@@ -757,10 +757,20 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             }
         }
     }
+    // S11: a function's rows of its row type, of a partition's, have its columns of now in what reads them.
+    auto row_changed = [&]() -> Expected<void> {
+        LOGOS_TRY_VOID(st.reread_row(t->oid));
+        if (!t->part_spec) return {};
+        LOGOS_TRY(const auto tree, partition_tree(st, t->oid));
+        if (!tree) return {};
+        for (uint64_t oid: partition_subtree(*tree, t->oid)) { LOGOS_TRY_VOID(st.reread_row(oid)); }
+        return {};
+    };
     // After the change: the readers it broke. RENAME is refused for
     // them (their SQL names the old column); DROP drops them with
     // CASCADE, else is refused. The statement's error undoes it.
     auto check_readers = [&]() -> Expected<void> {
+        LOGOS_TRY_VOID(row_changed());
         std::vector<std::string> views;
         for (const auto& [vk, before]: readers) {
             if (!st.catalog().view(vk) && !st.catalog().table(vk)) continue;
@@ -934,6 +944,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         if (!def && (rows.size() == 0 || !col.not_null) && checks.empty()) {
             LOGOS_TRY_VOID(st.redefine(key, nt));   // the rows read the new column as NULL
+            LOGOS_TRY_VOID(row_changed());
             return create_fkeys(st, key, ar_fkeys, true, ctx);   // FK1: ADD COLUMN ... REFERENCES
         }
         // The rows with the column's value: evaluated a row at a time.
@@ -955,6 +966,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             (void)k;
         }
         LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second));
+        LOGOS_TRY_VOID(row_changed());
         return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
     // DROP: the rows without the column (G4: and the generated columns CASCADE dropped).

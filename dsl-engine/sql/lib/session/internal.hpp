@@ -1590,9 +1590,8 @@ struct TypeDependent {
 void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>& out, bool deep = true);
 Expected<void> create_type(Prepared& p);
 
-Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s);
-Expected<void> alter_type(Prepared& p);
-Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s);
+Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s, Ctx& ctx);
+Expected<void> alter_type(Prepared& p, Ctx& ctx);
 Expected<void> drop_types(Prepared& p, Ctx& ctx);
 Expected<void> create_sequence(Prepared& p);
 Expected<void> change_sequence(Storage& st, const std::string& key, const Sequence& old, std::span<const SeqOpt> opts);

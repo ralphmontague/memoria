@@ -247,7 +247,7 @@ pub schema PolicyStmt : code(0x00010000000000EA) { name: WRef<Identifier> = 1, i
 pub schema RowSecurity : code(0x00010000000000EB) { op: &str = 4, neg: Option<&str> = 21, span: i64 = 51 }
 pub schema SetRelOptions : code(0x00010000000000EC) { op: &str = 4, with_: WRef<List> = 18, span: i64 = 51 }
 pub schema AlterTypeAttr : code(0x00010000000000ED) { name: WAny = 1, items: Option<WRef<List>> = 2, value: Option<WRef<Identifier>> = 3, op: Option<&str> = 4, target: Option<WRef<Identifier>> = 34, span: i64 = 51 }
-pub schema TypeAttrCmd : code(0x00010000000000EE) { name: Option<WRef<Identifier>> = 1, value: Option<WRef<CompAttr>> = 3, op: &str = 4, rhs: Option<WRef<CollClause>> = 6, ty: Option<WAny> = 9, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema TypeAttrCmd : code(0x00010000000000EE) { name: Option<WRef<Identifier>> = 1, value: Option<WRef<CompAttr>> = 3, op: &str = 4, rhs: Option<WRef<CollClause>> = 6, ty: Option<WAny> = 9, kind: Option<&str> = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
 pub schema AlterViewOpts : code(0x00010000000000EF) { name: WAny = 1, op: &str = 4, with_: Option<WRef<List>> = 18, kind: Option<&str> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
 pub schema LockTable : code(0x00010000000000F0) { op: Option<WRef<List>> = 4, cols: WRef<List> = 11, span: i64 = 51 }
 pub schema ExtensionStmt : code(0x00010000000000F1) { name: Option<WRef<Identifier>> = 1, items: Option<WAny> = 2, value: Option<WRef<List>> = 3, op: &str = 4, kind: Option<&str> = 23, target: Option<WRef<Identifier>> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }

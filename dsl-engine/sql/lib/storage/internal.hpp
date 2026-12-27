@@ -144,7 +144,8 @@ constexpr uint64_t DefaultTablespaceOid = 2;
 // docs/datalog-views-review.md, R4).
 // 6: stored names with their schemas, calls by their functions' RIDs (docs/sql-stored-expressions-design.md, S8, S9).
 // 7: a field with the RID of the type it is of, a function's columns in FROM all named (S10).
-constexpr uint64_t CatalogFormat = 7;
+// 8: those columns with the type's fields they are (S11).
+constexpr uint64_t CatalogFormat = 8;
 Expected<void> check_catalog_format(uint64_t format);
 
 // An object of the catalog as its document says (T-c1).
@@ -4229,7 +4230,8 @@ void retype_functions(Catalog& c, const std::function<bool (SqlType&)>& retyped,
 Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b);
 // M3 Q3: each view with a tree, its query made from the tree and its text's query
 // printed from it (the names now); written where the text changed.
-Expected<void> reread_views(Storage::Impl& m);
+// `only`: the definitions of these RIDs, but those that cannot be read (null: all).
+Expected<void> reread_views(Storage::Impl& m, const std::set<uint64_t>* only = nullptr);
 // A tree copied into a document of its own (declared above).
 // ---- transactions.cpp
 

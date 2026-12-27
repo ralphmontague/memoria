@@ -97,6 +97,7 @@ struct Scope {
     const std::vector<uint64_t>* path{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
+    bool type_fields{};   // S11: composite types' fields too, each its place from 1
     // S10: a function body's parameters' row types: their tables' RIDs (0: another type's).
     const std::vector<uint64_t>* params{};
     Renumbering* renumbering{};
@@ -198,7 +199,9 @@ Expected<std::vector<QueryH>> func_body_l2(const logos::writ::WritCtr& doc, cons
 // M3 Q6: the objects a definition's tree names (a query's, a policy's over `table`, a
 // body's), sorted, each once. Errors: a tree that does not read back.
 enum class DefKind { query, policy, body };
-Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table = nullptr);
+Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table = nullptr, bool types = false);
+// S11: those of one expression over s, composite types' fields too.
+Expected<std::vector<Ref>> refs_of(ExprRef e, const Scope& s);
 
 // S9: the objects any definition's tree names by RID (user functions, relations, a cast's
 // user types), sorted, each once: found by its nodes' keys, nothing read back.
@@ -210,7 +213,7 @@ Expected<std::vector<uint64_t>> named_objects(ExprRef e, const Scope& s);
 // or a view's whose row it is (0: a value of another type, an unnamed row); that of x as the
 // binder's record has it.
 uint64_t composite_rid(const Catalog& c, const SqlType& t);
-uint64_t field_owner(const Catalog& c, const Resolutions& rec, ExprRef x);
+uint64_t field_owner(const Catalog& c, const Resolutions& rec, const void* x);
 // S10: `to` for the name `from` in each node of any definition's tree that names a field of
 // the type `of` (`doc` is written to); whether any did.
 Expected<bool> rename_field(logos::writ::WritCtr& doc, uint64_t of, std::string_view from, std::string_view to);

@@ -319,7 +319,8 @@ struct Resolutions {
     std::unordered_map<const void*, std::vector<std::string>> columns;
     // Q7: an expression's type as the binder gave it (by its ast::Expr), and the type it
     // was coerced to where it is an argument (an implicit cast's; a literal's type then).
-    // S10: the type of the column an assignment sets a field of, by the assignment.
+    // S10: the type of the column an assignment sets a field of, by the assignment. S11: the
+    // type whose fields the columns of a function in FROM are, by the FROM item.
     std::unordered_map<const void*, SqlType> types;
     std::unordered_map<const void*, SqlType> coerced;
 };

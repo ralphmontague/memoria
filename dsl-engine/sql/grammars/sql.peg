@@ -1085,7 +1085,7 @@
                  => { CODE: ALTER_DOMAIN, NAME: $3, OP: "rename_constraint", TARGET: $6, RHS: $8 }
     comp_attr <- name type_name coll_clause? => { CODE: COMP_ATTR, NAME: $1, TYPE: $2, RHS: $3 }
     type_attr_cmd <- KW_ADD KW_ATTRIBUTE comp_attr drop_behavior? => { CODE: TYPE_ATTR_CMD, OP: "add", VALUE: $3 }
-                   / KW_DROP KW_ATTRIBUTE if_exists? name drop_behavior? => { CODE: TYPE_ATTR_CMD, OP: "drop", IF_EXISTS: $3, NAME: $4 }
+                   / KW_DROP KW_ATTRIBUTE if_exists? name drop_behavior? => { CODE: TYPE_ATTR_CMD, OP: "drop", IF_EXISTS: $3, NAME: $4, KIND: $5 }
                    / KW_ALTER KW_ATTRIBUTE name (KW_SET KW_DATA)? KW_TYPE type_name coll_clause? drop_behavior?
                      => { CODE: TYPE_ATTR_CMD, OP: "type", NAME: $3, TYPE: $6, RHS: $7 }
     range_opt <- name EQ type_name => { CODE: RANGE_OPT, NAME: $1, TYPE: $3 }

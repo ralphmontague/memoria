@@ -247,8 +247,9 @@ pub schema JoinRange : code(0x0003000000000048) {
     using_cols: Option<WSeq<WRef<Name>>> = 5, natural: Option<u8> = 6, alias: Option<&str> = 7,
     col_aliases: Option<WSeq<WRef<Name>>> = 8, cols: Option<WSeq<WRef<Name>>> = 9, pos: Option<u32> = 40
 }
-// A function in FROM: its call, its columns' names (the binder's), a column definition
-// list, WITH ORDINALITY.
+// A function in FROM: its call, its columns, a column definition list, WITH ORDINALITY.
+// S11 (docs/sql-stored-expressions-design.md): `cols` what the function gives, a type's
+// field by its name and its type (`of`); `col_aliases` the query's names for all of them.
 pub schema FuncRange : code(0x0003000000000049) {
     call: WRef<Func> = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3,
     cols: WSeq<WRef<Name>> = 4, col_defs: Option<WSeq<WRef<ColDefName>>> = 5, ordinality: Option<u8> = 6,

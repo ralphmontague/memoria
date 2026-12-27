@@ -2783,6 +2783,7 @@ private:
                 const auto op = lower(text_of(get(a, T::OP)));
                 s->alter_op = op + "_attribute";
                 s->if_exists = has(a, T::IF_EXISTS);
+                s->cascade = has(a, T::KIND) && lower(text_of(get(a, T::KIND))) == "cascade";
                 ColumnDef c;
                 AnyVal attr = op == "add" ? get(a, T::VALUE) : a;
                 c.name = ident(get(attr, T::NAME));

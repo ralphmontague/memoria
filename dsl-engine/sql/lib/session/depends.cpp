@@ -271,47 +271,57 @@ private:
         }
     }
 
-    Expected<bool> names(ExprRef e, uint64_t x, const Table* t) const
+    // Whether the expression over t names the object x; `part` (S11): its column or its field.
+    Expected<bool> names(ExprRef e, uint64_t x, const Table* t, const l3::Ref* part) const
     {
         l3::Scope s;
         s.table = t;
         s.domain = !t;
         s.cat = &st_.catalog().cat();
+        if (part) {
+            LOGOS_TRY(auto refs, l3::refs_of(e, s));
+            return std::ranges::find(refs, *part) != refs.end();
+        }
         LOGOS_TRY(auto r, l3::named_objects(e, s));
         return std::ranges::binary_search(r, x);
     }
 
-    // What of the object r names x: r is one whose trees or references have it.
-    Expected<void> named_by(uint64_t r, uint64_t x, std::vector<Edge>& out)
+    // What of the object r names x, or `part` of it (S11: a table's column, a composite type's field): r is one whose
+    // trees or references have x.
+    Expected<void> named_by(uint64_t r, uint64_t x, std::vector<Edge>& out, const l3::Ref* part = nullptr)
     {
         if (r == x) return {};
         if (auto it = tables_.find(r); it != tables_.end()) {
             const auto& t = *it->second;
             if (t.matview()) {
+                if (part) {
+                    LOGOS_TRY(const bool uses, reads(*t.mv_def, l3::DefKind::query, nullptr, *part));
+                    if (!uses) return {};
+                }
                 out.push_back({{K::relation, r, {}}, pg(r)});
                 return {};
             }
             for (size_t i = 0; i < t.cols.size(); i++) {
                 const auto& c = t.cols[i];
                 if (c.generated) {
-                    LOGOS_TRY(bool uses, names(*c.generated, x, &t));
+                    LOGOS_TRY(bool uses, names(*c.generated, x, &t, part));
                     // (PostgreSQL's dependency is the expression's, a part of the column: its OID.)
                     if (uses) out.push_back({{K::column, r, c.name}, key(r, 'd', c.name)});
                 }
                 else if (c.default_) {
-                    LOGOS_TRY(bool uses, names(*c.default_, x, &t));
+                    LOGOS_TRY(bool uses, names(*c.default_, x, &t, part));
                     if (uses) out.push_back({{K::default_, r, c.name}, key(r, 'd', c.name)});
                 }
             }
             for (const auto& k: t.checks) {
                 if (!k.expr) continue;
-                LOGOS_TRY(bool uses, names(*k.expr, x, &t));
+                LOGOS_TRY(bool uses, names(*k.expr, x, &t, part));
                 if (uses) out.push_back({{K::check, r, k.name}, key(r, 'c', k.name)});
             }
             if (t.part_spec) {
                 for (const auto& k: t.part_spec->keys) {
                     if (!k.expr) continue;
-                    LOGOS_TRY(bool uses, names(*k.expr, x, &t));
+                    LOGOS_TRY(bool uses, names(*k.expr, x, &t, part));
                     if (!uses) continue;
                     out.push_back({{K::relation, r, {}}, pg(r)});
                     break;
@@ -319,10 +329,26 @@ private:
             }
             return {};
         }
-        if (views_.contains(r)) out.push_back({{K::relation, r, {}}, pg(r)});
+        if (auto it = views_.find(r); it != views_.end()) {
+            if (part) {
+                LOGOS_TRY(const bool uses, reads(*it->second->def, l3::DefKind::query, nullptr, *part));
+                if (!uses) return {};
+            }
+            out.push_back({{K::relation, r, {}}, pg(r)});
+        }
         else if (auto it = indexes_.find(r); it != indexes_.end()) {
             const Index* ix = it->second;
-            if (auto t = st_.catalog().table(ix->table); t && t->oid == x) return {};   // its table's own
+            auto t = st_.catalog().table(ix->table);
+            if (t && t->oid == x) return {};   // its table's own
+            if (part && t) {
+                bool uses = false;
+                if (ix->where) { LOGOS_TRY(uses, names(*ix->where, x, t.get(), part)); }
+                for (const auto& e: ix->exprs) {
+                    if (uses || !e) continue;
+                    LOGOS_TRY(uses, names(*e, x, t.get(), part));
+                }
+                if (!uses) return {};
+            }
             while (ix->parent && indexes_.contains(ix->parent)) ix = indexes_.at(ix->parent);   // the partitioned one's
             out.push_back({{K::index, ix->oid, {}}, pg(ix->oid)});
         }
@@ -330,11 +356,12 @@ private:
             // By its arguments' or its result's row type alone: the type's (K::row_type).
             const auto& f = *it->second;
             const auto rts = f.rowtypes();
-            if (std::ranges::find(rts, x) != rts.end() && std::ranges::find(f.refs, x) == f.refs.end()) {
+            if (part || (std::ranges::find(rts, x) != rts.end() && std::ranges::find(f.refs, x) == f.refs.end())) {
                 bool uses = false;
+                if (part && f.def) { LOGOS_TRY(uses, reads(*f.def, l3::DefKind::body, nullptr, *part)); }
                 for (const auto& a: f.args) {
                     if (uses || !a.def_expr) continue;
-                    LOGOS_TRY(uses, names(*a.def_expr, x, nullptr));
+                    LOGOS_TRY(uses, names(*a.def_expr, x, nullptr, part));
                 }
                 if (!uses) return {};
             }
@@ -343,17 +370,25 @@ private:
         else if (auto it = types_.find(r); it != types_.end()) {
             const auto& u = *it->second;
             if (u.default_) {
-                LOGOS_TRY(bool uses, names(*u.default_, x, nullptr));
+                LOGOS_TRY(bool uses, names(*u.default_, x, nullptr, part));
                 if (uses) out.push_back({{K::type, r, {}}, pg(r)});
             }
             for (const auto& k: u.checks) {
-                LOGOS_TRY(bool uses, names(*k.expr, x, nullptr));
+                LOGOS_TRY(bool uses, names(*k.expr, x, nullptr, part));
                 if (uses) out.push_back({{K::domain_check, r, k.name}, key(r, 'c', k.name)});
             }
         }
         else if (auto it = triggers_.find(r); it != triggers_.end()) {
             auto [rel, name] = it->second;
             if (rel == x) return {};
+            if (part) {
+                auto t = tables_.find(rel);
+                if (t == tables_.end()) return {};
+                const auto tr = std::ranges::find(t->second->triggers, name, &Trigger::name);
+                if (tr == t->second->triggers.end() || !tr->when_expr) return {};
+                LOGOS_TRY(const bool uses, names(*tr->when_expr, x, t->second.get(), part));
+                if (!uses) return {};
+            }
             // A partition's clone: the trigger it is of.
             for (auto t = tables_.find(rel); t != tables_.end() && t->second->part_parent; t = tables_.find(rel)) {
                 auto tr = std::ranges::find(t->second->triggers, name, &Trigger::name);
@@ -365,7 +400,15 @@ private:
             out.push_back({{K::trigger, rel, name}, pg(trigger_oid(rel, name))});
         }
         else if (auto it = policies_.find(r); it != policies_.end()) {
-            if (it->second.first != x) out.push_back({{K::policy, it->second.first, it->second.second}, pg(r)});
+            const auto& [rel, name] = it->second;
+            if (part) {   // its own table's too
+                const auto& over = tables_.at(rel);
+                const auto pol = std::ranges::find(over->policies, name, &Policy::name);
+                LOGOS_TRY(const bool uses, reads(*pol->def, l3::DefKind::policy, over.get(), *part));
+                if (!uses) return {};
+            }
+            else if (rel == x) return {};
+            out.push_back({{K::policy, rel, name}, pg(r)});
         }
         return {};
     }
@@ -380,10 +423,10 @@ private:
         return it == list->end() ? 0 : it->oid;
     }
 
-    // Whether the definition reads the column.
+    // Whether the definition reads the column, the field.
     Expected<bool> reads(const logos::writ::WritCtr& def, l3::DefKind kind, const Table* over, const l3::Ref& col) const
     {
-        LOGOS_TRY(auto refs, l3::refs_of(def, kind, st_.catalog().cat(), over));
+        LOGOS_TRY(auto refs, l3::refs_of(def, kind, st_.catalog().cat(), over, true));
         return std::ranges::find(refs, col) != refs.end();
     }
 
@@ -486,24 +529,7 @@ private:
                 if (at < 0) break;
                 const l3::Ref col{o.rid, attnum_of(t, size_t(at))};
                 LOGOS_TRY(auto by, st_.depending(o.rid));
-                for (uint64_t r: by) {
-                    bool uses = false;
-                    if (auto v = views_.find(r); v != views_.end()) { LOGOS_TRY(uses, reads(*v->second->def, l3::DefKind::query, nullptr, col)); }
-                    else if (auto m = tables_.find(r); m != tables_.end() && m->second->matview()) { LOGOS_TRY(uses, reads(*m->second->mv_def, l3::DefKind::query, nullptr, col)); }
-                    else if (auto f = functions_.find(r); f != functions_.end() && f->second->def) {
-                        LOGOS_TRY(uses, reads(*f->second->def, l3::DefKind::body, nullptr, col));
-                        if (uses) out.push_back({{K::function, r, {}}, pg(r)});
-                        continue;
-                    }
-                    else if (auto p = policies_.find(r); p != policies_.end()) {
-                        const auto& over = tables_.at(p->second.first);
-                        auto pol = std::ranges::find(over->policies, p->second.second, &Policy::name);
-                        LOGOS_TRY(uses, reads(*pol->def, l3::DefKind::policy, over.get(), col));
-                        if (uses) out.push_back({{K::policy, over->oid, pol->name}, pg(r)});
-                        continue;
-                    }
-                    if (uses) out.push_back({{K::relation, r, {}}, pg(r)});
-                }
+                for (uint64_t r: by) { LOGOS_TRY_VOID(named_by(r, o.rid, out, &col)); }
                 for (size_t i = 0; i < t.cols.size(); i++) {
                     if (int(i) != at && t.cols[i].generated && reads_column(*t.cols[i].generated, o.name)) {
                         out.push_back({{K::column, o.rid, t.cols[i].name}, key(o.rid, 'd', t.cols[i].name)});
@@ -531,7 +557,16 @@ private:
                 }
                 break;
             }
-            case K::trigger: case K::policy: case K::default_: case K::check: case K::domain_check: case K::fkey: case K::attribute: break;
+            case K::attribute: {   // S11
+                const auto u = types_.at(o.rid);
+                const auto at = std::ranges::find(u->attrs, o.name, &RecordField::name);
+                if (at == u->attrs.end()) break;
+                const l3::Ref field{o.rid, int32_t(at - u->attrs.begin()) + 1};
+                LOGOS_TRY(auto by, st_.depending(o.rid));
+                for (uint64_t r: by) { LOGOS_TRY_VOID(named_by(r, o.rid, out, &field)); }
+                break;
+            }
+            case K::trigger: case K::policy: case K::default_: case K::check: case K::domain_check: case K::fkey: break;
         }
         return out;
     }
@@ -630,7 +665,7 @@ Expected<void> drop_one(Storage& st, Prepared* p, Ctx* ctx, const Dependent& d, 
         case K::array_type: case K::row_type: return {};
         case K::domain_check: case K::attribute: {
             auto u = c.user_type_by_rid(o.rid);
-            if (!u) return {};
+            if (!u || (d.root && o.kind == K::attribute)) return {};   // ALTER TYPE's own: it drops it
             const auto name = qualified(st, u->schema, u->name);
             return run_own(p, ctx, o.kind == K::attribute ? std::format("ALTER TYPE {} DROP ATTRIBUTE IF EXISTS {}", name, sql_ident(o.name))
                                                           : std::format("ALTER DOMAIN {} DROP CONSTRAINT IF EXISTS {}", name, sql_ident(o.name)));

@@ -72,7 +72,7 @@ private:
                     if (a.text() == "new" || a.text() == "old") v.qual = std::string(a.text());
                     return make_node(std::move(v));
                 }
-                const uint64_t of = l3::field_owner(st_.catalog().cat(), rec_, a);
+                const uint64_t of = l3::field_owner(st_.catalog().cat(), rec_, a.id());
                 if (!of) return std::nullopt;
                 ast::Expr v = open(x);
                 v.of = of;

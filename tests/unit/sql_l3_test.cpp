@@ -687,7 +687,7 @@ TEST_CASE("sql l3: S4c, a store of an older catalog format is refused", "[sql][l
             REQUIRE_FALSE(db);
             const std::string what = memoria::describe(db.error());
             INFO(what);
-            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 7 only. "
+            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 8 only. "
                                         "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
                                         format)) != std::string::npos);
         }
@@ -1317,6 +1317,109 @@ TEST_CASE("sql l3: S10, stored names of a type's fields follow the type", "[sql]
         CHECK(column_of(*db, "SELECT concat_ws(',', f, g) FROM star") == Rows{"21,x"});
         CHECK(column_of(*db, "SELECT count(*) FROM pg_attribute WHERE attrelid = 'star'::regclass") == Rows{"2"});
         CHECK(column_of(*db, "SELECT take(c)::text FROM w") == Rows{"42"});
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S11 (docs/sql-stored-expressions-design.md): an attribute dropped: refused while what is stored names it, with CASCADE
+// that goes too. The columns of a function in FROM are its type's fields, not places: what reads one reads it whatever
+// fields come and go before it.
+TEST_CASE("sql l3: S11, DROP ATTRIBUTE sees what names the field", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-drop-field-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        // What does not name the field that goes: the same before and after.
+        auto rest = [&](Database& db) {
+            CHECK(column_of(db, "SELECT concat_ws(',', (SELECT h FROM fh), (SELECT h FROM fo), (SELECT g FROM jp), (SELECT c FROM rc))") == Rows{"7,7,q,3"});
+            CHECK(column_of(db, "SELECT concat_ws(',', h, (c).g, keep(c)) FROM w, vh") == Rows{"12,x,x"});
+        };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE TYPE ct AS (f int, g text, h int)",
+                     "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+                     "CREATE FUNCTION made(x int) RETURNS ct IMMUTABLE LANGUAGE plpgsql AS 'DECLARE r ct; BEGIN r.h := x; RETURN r; END'",
+                     "CREATE TABLE w (a int PRIMARY KEY, c ct, chk ct CHECK ((chk).f > 0), gc int GENERATED ALWAYS AS ((c).f * 2) STORED)",
+                     "INSERT INTO w VALUES (1, ROW(11, 'x', 12), NULL)",
+                     "CREATE INDEX w_i ON w (((c).f))",
+                     "CREATE TRIGGER w_t BEFORE INSERT ON w FOR EACH ROW WHEN ((NEW.c).f > 0) EXECUTE FUNCTION tf()",
+                     "CREATE POLICY w_p ON w USING ((c).f > 0)",
+                     "CREATE VIEW vf AS SELECT (c).f FROM w",
+                     "CREATE VIEW vs AS SELECT (c).* FROM w",
+                     "CREATE VIEW vh AS SELECT (c).h FROM w",
+                     "CREATE VIEW vvf AS SELECT f + 1 AS x FROM vf",
+                     "CREATE FUNCTION takes(x ct) RETURNS int LANGUAGE sql RETURN (x).f",
+                     "CREATE FUNCTION keep(x ct) RETURNS text LANGUAGE sql RETURN (x).g",
+                     "CREATE FUNCTION puts(x int) RETURNS void LANGUAGE sql BEGIN ATOMIC UPDATE w SET c.f = x; END",
+                     "CREATE FUNCTION ins(x int) RETURNS void LANGUAGE sql BEGIN ATOMIC INSERT INTO w (a, c.f) VALUES (x, 1); END",
+                     "CREATE VIEW ff AS SELECT f FROM made(7)",
+                     "CREATE VIEW fh AS SELECT h FROM made(7)",
+                     "CREATE VIEW fo AS SELECT h, ordinality FROM made(7) WITH ORDINALITY",
+                     "CREATE VIEW jp AS SELECT g FROM jsonb_populate_record(NULL::ct, '{\"g\": \"q\"}')",
+                     "CREATE TABLE r (a int, b int, c int)",
+                     "INSERT INTO r VALUES (1, 2, 3)",
+                     "CREATE FUNCTION row1() RETURNS r STABLE LANGUAGE sql AS 'SELECT * FROM r LIMIT 1'",
+                     "CREATE VIEW rc AS SELECT c FROM row1()",
+                     "CREATE VIEW rj AS SELECT x.c FROM r JOIN row1() x USING (c)",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            rest(*db);
+            CHECK(run(*db, "ALTER TYPE ct DROP ATTRIBUTE f") == "2BP01");
+            CHECK(run(*db, "ALTER TYPE ct DROP ATTRIBUTE IF EXISTS f RESTRICT") == "2BP01");
+            CHECK(run(*db, "ALTER TYPE ct DROP ATTRIBUTE IF EXISTS nosuch") == "ok");
+            CHECK(column_of(*db, "SELECT x::text FROM vvf") == Rows{"12"});
+            // Renamed, it is the same field.
+            CHECK(run(*db, "ALTER TYPE ct RENAME ATTRIBUTE f TO ff") == "ok");
+            CHECK(run(*db, "BEGIN; ALTER TYPE ct DROP ATTRIBUTE ff CASCADE; ROLLBACK") == "ok");
+            CHECK(column_of(*db, "SELECT x::text FROM vvf") == Rows{"12"});
+            REQUIRE(db->close());
+        }
+        {
+            auto db = opened();
+            CHECK(run(*db, "ALTER TYPE ct DROP ATTRIBUTE ff") == "2BP01");
+            CHECK(run(*db, "ALTER TYPE ct DROP ATTRIBUTE ff CASCADE, ADD ATTRIBUTE z int, ADD ATTRIBUTE f int") == "ok");
+            rest(*db);
+            // A table's column is its row type's field.
+            CHECK(run(*db, "ALTER TABLE r DROP COLUMN a") == "ok");
+            rest(*db);
+            CHECK(column_of(*db, "SELECT c::text FROM rj") == Rows{"3"});
+            CHECK(run(*db, "ALTER TABLE r RENAME c TO cc") == "0A000");   // under JOIN USING
+            CHECK(run(*db, "DROP VIEW rj") == "ok");
+            CHECK(run(*db, "ALTER TABLE r RENAME c TO cc") == "ok");
+            CHECK(run(*db, "ALTER TABLE r ADD COLUMN a int DEFAULT 8, ADD COLUMN c int DEFAULT 9") == "ok");
+            rest(*db);
+            CHECK(run(*db, "ALTER TABLE r DROP COLUMN cc") == "2BP01");
+            REQUIRE(db->close());
+        }
+        auto db = opened();
+        rest(*db);
+        CHECK(column_of(*db, "SELECT relname FROM pg_class WHERE relkind = 'v' AND relnamespace = 'public'::regnamespace ORDER BY 1")
+              == Rows{"fh", "fo", "jp", "rc", "vh"});
+        CHECK(column_of(*db, "SELECT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace ORDER BY 1") == Rows{"keep", "made", "row1", "tf"});
+        CHECK(column_of(*db, "SELECT attname FROM pg_attribute WHERE attrelid = 'w'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum")
+              == Rows{"a", "c", "chk"});
+        CHECK(column_of(*db, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'w'::regclass AND contype = 'c'") == Rows{"0"});
+        CHECK(column_of(*db, "SELECT (SELECT count(*) FROM pg_trigger) + (SELECT count(*) FROM pg_policy)") == Rows{"0"});
+        CHECK(run(*db, "INSERT INTO w VALUES (2, ROW('y', 5, 6, 7), NULL)") == "ok");
+        CHECK(run(*db, "ALTER TABLE r DROP COLUMN cc CASCADE") == "ok");
+        CHECK(run(*db, "SELECT * FROM rc") == "42P01");
+        CHECK(run(*db, "ALTER TYPE ct DROP ATTRIBUTE z") == "ok");
         REQUIRE(db->close());
         std::filesystem::remove(path, ec);
     }

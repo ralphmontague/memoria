@@ -155,7 +155,7 @@ constexpr Handlers make_handlers()
     set({SK::alter_sequence}, {.run = no_ctx<alter_sequence>});
     set({SK::drop_sequence}, {.run = run_drop_sequence});
     set({SK::create_type}, {.run = no_ctx<create_type>});
-    set({SK::alter_type}, {.run = no_ctx<alter_type>});
+    set({SK::alter_type}, {.run = alter_type});
     set({SK::drop_type}, {.run = drop_types});
     set({SK::create_schema}, {.run = run_create_schema});
     set({SK::drop_schema}, {.run = run_drop_schema});

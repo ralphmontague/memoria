@@ -382,7 +382,7 @@ Expected<void> create_type(Prepared& p)
     return st.create_type(std::move(u));
 }
 
-Expected<void> alter_type(Prepared& p)
+Expected<void> alter_type(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
@@ -396,7 +396,7 @@ Expected<void> alter_type(Prepared& p)
     if (d.alter_op().ends_with("_attribute")) {   // H-R3
         // PostgreSQL's: the type's relation looked up (an enum, a domain have none).
         if (old->kind != 'c') return sql_error("42P01", std::format("relation \"{}\" does not exist", old->name));
-        return alter_composite(p, old, s);
+        return alter_composite(p, old, s, ctx);
     }
     if ((d.object_kind() == "domain") != (old->kind == 'd')) {
         if (old->kind == 'd') return sql_error("42809", std::format("\"{}\" is a domain", old->name));
@@ -458,7 +458,7 @@ std::string composite_sql(const Storage& st, const UserType& u)
 // tables given the new attributes (an added one NULL), as PostgreSQL's rows
 // read after it (they are not rewritten there; a row's missing attribute reads
 // NULL, a dropped one is gone).
-Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s)
+Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s, Ctx& ctx)
 {
     const TypeDefRef d(s);   // B5d
     auto& st = *p.engine->st;
@@ -491,6 +491,14 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
             }
         }
         if (!user.empty()) return sql_error("0A000", std::format("cannot alter type \"{}\" because column \"{}\" uses it", old->name, user));
+    }
+    // S11: what depends on an attribute dropped.
+    for (const Stmt* cs: cmds) {
+        const TypeDefRef c(*cs);
+        if (c.alter_op() != "drop_attribute" || std::ranges::find(old->attrs, c.column(), &RecordField::name) == old->attrs.end()) continue;
+        std::vector<std::string> dropped;
+        LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {DepObject{DepObject::K::attribute, old->oid, std::string(c.column())}}, c.cascade(), &dropped));
+        cascade_notice(p, dropped);
     }
     // The new attributes' places in the old (-1: added).
     std::vector<std::string> names;

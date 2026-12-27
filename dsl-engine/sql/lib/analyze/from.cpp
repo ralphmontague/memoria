@@ -310,6 +310,10 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             LOGOS_TRY(auto e, expr(a, fs));
             args.push_back(std::move(e));
         }
+        // S11: the type whose fields the function's columns are, by the FROM item.
+        auto gives = [&](const SqlType& type) {
+            if (resolutions) [[unlikely]] resolutions->types[t.id()] = type;
+        };
         // PB1: a column definition list's fields (its function's columns).
         LOGOS_TRY(const auto cdefs, col_def_fields(t));
         bool cdefs_taken = false;
@@ -460,6 +464,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                     }
                     const auto fs = record_shape_fields(args[0]->get_type().mod);
                     fields.assign(fs.begin(), fs.end());
+                    gives(args[0]->get_type());
                 }
             }
             else {
@@ -644,6 +649,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 if (t.has_col_defs()) base.type = base.ufn->ret;
                 cdefs_taken = true;
                 const Function& uf = *base.ufn;
+                gives(uf.ret);
                 std::vector<SSrf> srfs;
                 std::vector<std::string> names;
                 if (uf.ret.id == TypeId::record && !uf.cols.empty()) {
@@ -674,6 +680,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 cdefs_taken = true;
             }
             const auto fields = v->get_type().id == TypeId::record ? record_shape_fields(v->get_type().mod) : std::span<const RecordField>{};
+            gives(v->get_type());
             std::vector<SExpr> cols;
             std::vector<std::string> names;
             if (!fields.empty()) {

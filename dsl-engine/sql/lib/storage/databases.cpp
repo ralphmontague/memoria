@@ -558,15 +558,19 @@ Expected<std::string> printed_body(char body_kind, const lw::WritCtr& def, const
     return body_sql(body_kind, qs);
 }
 
-Expected<void> reread_views(Storage::Impl& m)
+Expected<void> reread_views(Storage::Impl& m, const std::set<uint64_t>* only)
 {
     auto& c = m.wcat();
+    const auto asked = [&](uint64_t rid) { return !only || only->contains(rid); };
     l3::Scope sc;
     sc.cat = &c;
     // Q5: a definition's text rewritten only where its tree prints another than when
     // last read (a name it uses renamed); the others keep their users' text.
     for (auto& [key, v]: c.views) {
-        LOGOS_TRY(auto q, l3::query_l2(*v.def, sc));   // B6e2
+        if (!asked(v.oid)) continue;
+        auto read = l3::query_l2(*v.def, sc);   // B6e2
+        if (!read && only) continue;
+        LOGOS_TRY(auto q, std::move(read));
         LOGOS_TRY(auto text, query_sql(*q));
         if (text == v.def_text) continue;
         v.def_text = text;
@@ -581,8 +585,10 @@ Expected<void> reread_views(Storage::Impl& m)
     }
     // Q3b: the materialized views'.
     for (auto& [key, tp]: c.tables) {
-        if (!tp->matview()) continue;
-        LOGOS_TRY(auto q, l3::query_l2(*tp->mv_def, sc));   // B6e2
+        if (!tp->matview() || !asked(tp->oid)) continue;
+        auto read = l3::query_l2(*tp->mv_def, sc);   // B6e2
+        if (!read && only) continue;
+        LOGOS_TRY(auto q, std::move(read));
         LOGOS_TRY(auto text, query_sql(*q));
         if (text == tp->mv_def_text) continue;
         LOGOS_TRY(auto sql, with_query_text(tp->mv_sql, text, std::format("materialized view {}", tp->name)));
@@ -607,8 +613,10 @@ Expected<void> reread_views(Storage::Impl& m)
         std::shared_ptr<Table> nt;
         for (size_t i = 0; i < tp->policies.size(); i++) {
             const Policy& pol = (nt ? *nt : *tp).policies[i];
+            if (!asked(pol.oid)) continue;
             Policy n = pol;
             if (auto r = reprint_policy(n, *tp, c); !r) {
+                if (only) continue;
                 if (sqlstate(r.error()) == "0A000") {
                     return sql_error("0A000", std::format("cannot rename: policy {} of table {} would read another relation by its table's name ({})",
                                                           pol.name, tp->name, sql_message(r.error())));
@@ -628,8 +636,10 @@ Expected<void> reread_views(Storage::Impl& m)
     // Q5: the SQL-standard bodies': each printed from its tree, the function's SQL made
     // again; a call parses the new body (fn_body's cache compares the SQL).
     for (auto& [oid, fp]: c.functions) {
-        if (!fp->def) continue;
-        LOGOS_TRY(auto text, printed_body(fp->body_kind, *fp->def, c));
+        if (!fp->def || !asked(oid)) continue;
+        auto printed = printed_body(fp->body_kind, *fp->def, c);
+        if (!printed && only) continue;
+        LOGOS_TRY(auto text, std::move(printed));
         if (text == fp->def_text) continue;
         auto nf = std::make_shared<Function>(*fp);
         nf->body = text;
@@ -2481,6 +2491,16 @@ Expected<void> Storage::rename_field_uses(uint64_t rid, std::string_view name, s
         fp = std::move(nf);
     }
     LOGOS_TRY_VOID(storage_impl::reread_dependents(m, before));
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::reread_row(uint64_t rid)
+{
+    LOGOS_TRY(const auto by, depending(rid));
+    if (by.empty()) return {};
+    const std::set<uint64_t> uses(by.begin(), by.end());
+    LOGOS_TRY_VOID(storage_impl::reread_views(*impl_, &uses));
     catalog_->version++;
     return {};
 }

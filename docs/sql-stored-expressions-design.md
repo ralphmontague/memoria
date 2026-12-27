@@ -4,7 +4,7 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
-named by their types): built 2026-12-27, catalog format 7 (M2 of
+named by their types) and S11 (a field dropped): built 2026-12-27, catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -919,14 +919,52 @@ without its history), so S4 introduces the format number and the migration (D8).
    **Law.** After a rename of an attribute or a column, every stored tree is the tree that the same
    definition, written with the new name, gets.
 
-   **Not done.** `ALTER TYPE .. DROP ATTRIBUTE` does not look for what names the attribute (PostgreSQL
-   refuses, or drops it with CASCADE): the `of` keys say it, `direct()` in `lib/session/depends.cpp` has
-   the place for it (`K::attribute`). A cast of a row written out, `ROW(1, 'a')::ct`, in a view fails after
+   **Not done.** A cast of a row written out, `ROW(1, 'a')::ct`, in a view fails after
    ADD ATTRIBUTE (PostgreSQL's tree has the row's NULL added).
 
    **Tests**: `sql l3: S10, ...` (both stores, renames of an attribute and a column, undone by a
    ROLLBACK, an open, under the laws); `tests/pgdiff/inputs/stored_fields.sql` (106 units against
    PostgreSQL 19, four printed with other parentheses); `stored_bodies.sql` has the rename.
+
+11. **S11. A field dropped, and what reads it.** Decided and built 2026-12-27.
+
+   **What was wrong** (against PostgreSQL 19). `ALTER TYPE ct DROP ATTRIBUTE f` did not look for what
+   names the field: it failed with the words of the first definition it broke, or went through and
+   left a view that could not be read. `CASCADE` was parsed and forgotten. And S10 made one thing
+   worse: the columns of a function in FROM were kept by their numbers, so that after a field dropped
+   and another added `SELECT h FROM mk(7)` in a view read the next one, silently.
+
+   **The rule.** A field is a part of its type that others depend on, as a column of its table.
+   - **A function's columns in FROM**: `FuncRange.cols` says what the function gives, each column the
+     field's name with its type (`of`, as an INSERT's path has), `col_aliases` the query's names for
+     them. A `Var` is a place in these lists. Read back, the fields the type has now, in its order,
+     get the query's names; one the type has got since gets a name of its own that the query does
+     not have. A rename writes `cols` again, the query's names stay.
+   - **References**: the reader notes a type's field as it notes a table's column, `Ref{the type's
+     RID, the field's place from 1}`, for `refs_of(.., types)`: `(x).f`, `p.f`, each of a `(x).*`,
+     `SET c.f`, `INSERT t(c.f)`, a `Var` of a function in FROM, JOIN USING of such a column. A
+     function's column in FROM that no `Var` names is no reference (PostgreSQL's: the same).
+   - **The walk** (S9b, `lib/session/depends.cpp`): `named_by` asks of each part of an object, a
+     DEFAULT, a CHECK, an index, whether it names the object, or this column or field of it. A type's
+     attribute has its dependents by it, and a table's column those that read it as a field of the
+     table's row.
+   - **`ALTER TYPE .. DROP ATTRIBUTE`** is refused with what depends on it (2BP01, a line each), or with
+     CASCADE takes those too and says so; a command after a command, as PostgreSQL's.
+   - **The catalog's format is 8**: a tree of format 7 does not say whose field a function's column
+     is, and would read another one silently.
+   - **A table's columns changed** (ADD, DROP, ALTER TYPE): what names its row type is read again by
+     them (`Storage::reread_row`); what cannot be read, a column of it gone, is the DROP's to refuse
+     or to take.
+
+   **Law.** After DROP ATTRIBUTE and DROP COLUMN each stored definition that is left binds, and gives
+   what it gave.
+
+   **Not done.** `ALTER TABLE .. DROP COLUMN` does not see a policy of another table whose subquery
+   reads the column (nor did it before): it looks among the table's own policies, views and bodies,
+   not by the walk.
+
+   **Tests**: `sql l3: S11, ...` (both stores, opens, a ROLLBACK); `tests/pgdiff/inputs/stored_fields_drop.sql`
+   (157 units, all as PostgreSQL 19's).
 
 ## 5. Costs
 

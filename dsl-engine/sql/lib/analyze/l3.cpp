@@ -160,6 +160,9 @@ std::optional<std::vector<std::string>> field_names(const Catalog& c, uint64_t r
         for (const auto& x: t->cols) r.push_back(x.name);
         return r;
     }
+    for (const auto& [k, v]: c.views) {
+        if (v.oid == rid) return v.cols;
+    }
     return std::nullopt;
 }
 
@@ -960,7 +963,7 @@ private:
                 LOGOS_TRY(auto x, ir::FuncRange::make(doc_));
                 LOGOS_TRY_VOID(x.set_call(f));
                 LOGOS_TRY_VOID(aliases(x));
-                LOGOS_TRY(auto cs, cols());
+                LOGOS_TRY(auto cs, given(t, bound_cols));
                 LOGOS_TRY_VOID(x.set_cols(cs));
                 if (t.has_col_defs()) {
                     LOGOS_TRY(auto ds, Seq<ir::ColDefName>::make(doc_, std::max<size_t>(1, t.col_defs().size())));
@@ -1231,9 +1234,25 @@ private:
         if (x.kind() == EK::param) return owner_of(x, param_row(x.param() - 1));
         return owner_of(x, r && r->kind == Resolution::K::param && !r->rid ? param_row(r->col) : 0);
     }
-    uint64_t owner_of(ExprRef x, uint64_t row) const { return row ? row : l3::field_owner(*s_.cat, *s_.rec, x); }
+    uint64_t owner_of(ExprRef x, uint64_t row) const { return row ? row : l3::field_owner(*s_.cat, *s_.rec, x.id()); }
     // A body's parameter's row type: its table's RID (0: none).
     uint64_t param_row(int i) const { return s_.params && i >= 0 && size_t(i) < s_.params->size() ? (*s_.params)[size_t(i)] : 0; }
+
+    // S11: the columns a function in FROM gives: its type's fields, by their names and the
+    // type; what is none (a scalar, WITH ORDINALITY's) by the query's name.
+    Expected<Seq<ir::Name>> given(RangeRef t, const std::vector<std::string>& cols)
+    {
+        LOGOS_TRY(auto r, names(cols));
+        const uint64_t of = s_.rec && s_.cat && !t.has_col_defs() ? l3::field_owner(*s_.cat, *s_.rec, t.id()) : 0;
+        const auto fs = of ? field_names(*s_.cat, of) : std::nullopt;
+        if (!fs || fs->size() > r.size()) return r;
+        for (size_t i = 0; i < fs->size(); i++) {
+            ir::Name n = r[i];
+            LOGOS_TRY_VOID(n.set_text((*fs)[i]));
+            LOGOS_TRY_VOID(n.set_of(rid(of)));
+        }
+        return r;
+    }
 
     // An assignment's path of fields, each name with the type it is a field of.
     Expected<Seq<ir::Name>> fields(AssignRef a)
@@ -1567,7 +1586,10 @@ public:
                 if (auto ks = n.agg_order()) { LOGOS_TRY(e->agg_order, sort_keys(*ks)); }
                 e->within_group = n.within_group().has_value();
                 if (auto q = n.qual()) e->qual = std::string(*q);
-                if (auto t = n.text()) e->text = std::string(*t);   // B2c4c2: an UPDATE target's call's
+                if (auto t = n.text()) {   // B2c4c2: an UPDATE target's call's
+                    e->text = std::string(*t);
+                    note_field(n.of().value_or(0), *t);
+                }
                 return {};
             },
             [&](const ir::Case& n) -> Expected<void> {
@@ -1812,6 +1834,7 @@ public:
                         LOGOS_TRY_VOID(push(x, f->arg()));
                         it.expr = w_.finish(std::move(x));
                         q->items.push_back(std::move(it));
+                        for (uint64_t k = 0; k < *f->star(); k++) note_field(f->of().value_or(0), (*ts)[i + k].name());
                         i += *f->star() - 1;
                         continue;
                     }
@@ -1927,7 +1950,10 @@ private:
                 }
             }
             if (auto v = n.value()) { LOGOS_TRY(a.value, expr(*v)); }
-            if (auto fs = n.fields()) a.fields = strings(*fs);
+            if (auto fs = n.fields()) {
+                a.fields = strings(*fs);
+                for (uint64_t i = 0; i < fs->size(); i++) note_field((*fs)[i].of().value_or(0), (*fs)[i].text());
+            }
             if (auto ss = n.subs()) { LOGOS_TRY(a.subs, exprs(*ss)); }
             r.push_back(std::move(a));
         }
@@ -1939,6 +1965,7 @@ private:
         std::string qual;                // its alias, else its name (empty: none)
         const Table* table{};            // a table's: its columns by attnum
         std::vector<std::string> cols;   // another's (a table's: its column aliases)
+        std::vector<std::pair<uint64_t, std::string>> fields;   // S11: a function's: the type's field each is
     };
     struct RLevel {
         std::vector<RRange> ranges;
@@ -2152,7 +2179,16 @@ private:
                 LOGOS_TRY(t->left, range(n.lhs()));
                 LOGOS_TRY(t->right, range(n.rhs()));
                 if (auto on = n.on()) { LOGOS_TRY(t->on, expr(*on)); }
-                if (auto us = n.using_cols()) t->using_cols = strings(*us);
+                if (auto us = n.using_cols()) {
+                    t->using_cols = strings(*us);
+                    // S11: those of functions, among the ranges under this one.
+                    const auto& rs = levels_.back().ranges;
+                    for (size_t i = idx + 1; i < rs.size(); i++) {
+                        for (size_t c = 0; c < rs[i].fields.size(); c++) {
+                            if (std::ranges::find(t->using_cols, rs[i].cols[c]) != t->using_cols.end()) note_field(rs[i].fields[c].first, rs[i].fields[c].second);
+                        }
+                    }
+                }
                 t->natural = n.natural().has_value();
                 aliases(n);
                 rr.qual = t->alias;
@@ -2194,6 +2230,10 @@ private:
                 t->ordinality = n.ordinality().has_value();
                 rr.qual = !t->alias.empty() ? t->alias : t->name;
                 rr.cols = named(strings(n.cols()));
+                if (const auto cs = n.cols(); cs.size() && cs[0].of()) {
+                    for (uint64_t i = 0; i < cs.size(); i++) rr.fields.emplace_back(cs[i].of().value_or(0), std::string(cs[i].text()));
+                    given_now(*t, rr.cols, rr.fields);
+                }
                 return {};
             },
             [&](const ir::ProgramRange& n) -> Expected<void> {
@@ -2368,10 +2408,39 @@ private:
         return true;
     }
 
-    // S10: a field of a table's row type is a reference to its column.
+    // S11: a function's columns in FROM as it gives them now: a type's fields in its order, each under the query's
+    // name for it (`cols`, by `fields`), one the type has got since under a name the query does not have.
+    void given_now(ast::TableRef& t, const std::vector<std::string>& cols, const std::vector<std::pair<uint64_t, std::string>>& fields) const
+    {
+        const auto now = s_.cat ? field_names(*s_.cat, fields[0].first) : std::nullopt;
+        if (!now) return;
+        std::vector<std::string> r;
+        auto taken = [&](const std::string& n) { return std::ranges::find(cols, n) != cols.end() || std::ranges::find(r, n) != r.end(); };
+        for (const auto& f: *now) {
+            size_t i = 0;
+            while (i < fields.size() && !(fields[i].first && fields[i].second == f)) i++;
+            std::string n = i < fields.size() ? cols[i] : f;
+            if (i == fields.size()) {
+                for (int k = 1; taken(n); k++) n = std::format("{}_{}", f, k);
+            }
+            r.push_back(std::move(n));
+        }
+        for (size_t i = 0; i < fields.size(); i++) {
+            if (!fields[i].first) r.push_back(cols[i]);   // WITH ORDINALITY's
+        }
+        t.col_aliases = std::move(r);
+    }
+
+    // S10: a field of a table's row type is a reference to its column; S11: a composite type's to it by its place.
     void note_field(uint64_t of, std::string_view name) const
     {
         if (!s_.refs || !s_.cat || !of) return;
+        for (const auto& [k, u]: s_.cat->types) {
+            if (u->oid != of) continue;
+            const auto at = std::ranges::find(u->attrs, name, &RecordField::name);
+            if (s_.type_fields && at != u->attrs.end()) note(of, int32_t(at - u->attrs.begin()) + 1);
+            return;
+        }
         for (const auto& [k, t]: s_.cat->tables) {
             if (t->oid != of) continue;
             const int i = t->find(name);
@@ -2426,6 +2495,7 @@ private:
         }
         if (attno < 1 || size_t(attno) > r.cols.size()) return sql_error("XX000", std::format("an L3 column's number {} is not its range's", attno));
         e.text = r.cols[size_t(attno - 1)];
+        if (!r.fields.empty()) note_field(r.fields[size_t(attno - 1)].first, r.fields[size_t(attno - 1)].second);
         return {};
     }
 
@@ -2755,12 +2825,24 @@ Expected<std::vector<ast::QueryP>> func_body_ast(const lw::WritCtr& doc, const S
     return r;
 }
 
-Expected<std::vector<Ref>> refs_of(const lw::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table)
+Expected<std::vector<Ref>> refs_of(ExprRef e, const Scope& s)
+{
+    LOGOS_TRY(auto t, of(e, s));
+    std::vector<Ref> r;
+    Scope in = s;
+    in.refs = &r;
+    in.type_fields = true;
+    LOGOS_TRY_VOID(to_ast(t.root(), in));
+    return r;
+}
+
+Expected<std::vector<Ref>> refs_of(const lw::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table, bool types)
 {
     std::vector<Ref> r;
     Scope s;
     s.cat = &cat;
     s.table = table;
+    s.type_fields = types;
     s.refs = &r;
     Error err;
     bool ok = true;
@@ -2869,13 +2951,13 @@ uint64_t composite_rid(const Catalog& c, const SqlType& t)
     return 0;
 }
 
-uint64_t field_owner(const Catalog& c, const Resolutions& rec, ExprRef x)
+uint64_t field_owner(const Catalog& c, const Resolutions& rec, const void* x)
 {
-    if (const auto t = rec.types.find(x.id()); t != rec.types.end()) {
+    if (const auto t = rec.types.find(x); t != rec.types.end()) {
         if (const uint64_t rid = composite_rid(c, t->second)) return rid;
     }
     // A function's result of a table's row type: an unnamed shape.
-    const auto r = rec.nodes.find(x.id());
+    const auto r = rec.nodes.find(x);
     if (r == rec.nodes.end() || r->second.kind != Resolution::K::function) return 0;
     const auto f = c.functions.find(r->second.rid);
     return f == c.functions.end() ? 0 : f->second->ret_rowtype;
