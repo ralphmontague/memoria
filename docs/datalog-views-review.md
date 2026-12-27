@@ -1,6 +1,6 @@
 # Series 14: adversarial testing of the Datalog engine and what SQL has of it
 
-Status: started 2026-12-26 (the user: «начинаем 10 раундов состязательного тестирования нового функционала», «Всего SQL/datalog движка»).
+Status: done 2026-12-27, all ten rounds; started 2026-12-26 (the user: «начинаем 10 раундов состязательного тестирования нового функционала», «Всего SQL/datalog движка»).
 
 What is new since series 13: the IRs L2, L3, L4 and the binder over them (M2–M5), the circuit of rules, the machine, its state in a store (M6, K1–K8), programs and queries as views, computed and incremental (V-a–V-f), and the
 hot path of a small transaction. Each round tries to break what its part promises: hostile input, failures at the worst place, a second way to the same answer. It fixes what breaks, with a test, and logs what held. A commit a round.
