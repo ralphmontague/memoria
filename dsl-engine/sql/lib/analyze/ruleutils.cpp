@@ -557,7 +557,7 @@ private:
     {
         indent_ += IndentStd;
         if (o_.indent) put(" ");
-        put("SELECT");
+        put(q.is_return() ? "RETURN" : "SELECT");
         if (!q.distinct_on().empty()) {
             put(" DISTINCT ON (");
             for (size_t i = 0; i < q.distinct_on().size(); i++) {

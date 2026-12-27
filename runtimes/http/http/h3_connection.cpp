@@ -186,7 +186,8 @@ int Http3Application::start() noexcept
     }
     nghttp3_settings settings;
     nghttp3_settings_default(&settings);
-    settings.max_field_section_size = config_.limits.max_head_bytes;
+    // max_field_section_size stays unlimited: nghttp3 (since 1.20) resets a stream over it,
+    // and the client would not see the 431 of on_field's own count.
     settings.qpack_max_dtable_capacity = h3config_.qpack_table_bytes;
     settings.qpack_encoder_max_dtable_capacity = h3config_.qpack_table_bytes;
     settings.qpack_blocked_streams = h3config_.qpack_blocked_streams;

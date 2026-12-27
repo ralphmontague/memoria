@@ -82,6 +82,11 @@ class Printer {
 public:
     Expected<std::string> query(QueryRef q)
     {
+        if (q.is_return()) {   // BEGIN ATOMIC's RETURN expr
+            if (q.items().size() != 1 || !q.items()[0].expr()) return sql_error("XX000", "a RETURN's tree is not one expression");
+            LOGOS_TRY(auto x, expr(q.items()[0].expr()));
+            return "RETURN " + x;
+        }
         std::string r;
         if (!q.with().empty()) {
             r += q.recursive() ? "WITH RECURSIVE " : "WITH ";

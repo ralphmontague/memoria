@@ -2,7 +2,6 @@
 48     # ROWS over peers of a NULL order key: the peers' order is the sort's (unspecified), the frames differ by it
 63     # ordered-set and hypothetical-set aggregates (WITHIN GROUP) are not implemented: rank(x) is no function
 68     # a window function's argument outside GROUP BY: the error has no position (bound expressions keep none)
-76     # ordered-set aggregates: WITHIN GROUP is not in the grammar
 78     # session TimeZone: values are shown and read in UTC whatever TimeZone says (open TZ stage)
 79     # session TimeZone (UTC only)
 81     # session TimeZone (UTC only): timestamptz + interval's days in UTC

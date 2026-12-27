@@ -1,4 +1,8 @@
 # generated_uuid_hostile.sql: the units known to differ from PostgreSQL 19 (docs/pg-gaps-cluster-review.md, H-R4).
+29   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
+31   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
+32   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
+33   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
 114    # pg_get_expr deparses the written expression: a string constant without its resolved type ('n', PostgreSQL's 'n'::text)
 123    # \d's generation expression and index key: no pretty mode's dropped parentheses, no domain's implicit cast (a::integer)
 218    # a single-row VALUES in FROM is not pulled up to constants: the inlined body is not folded at plan time, no "during inlining"

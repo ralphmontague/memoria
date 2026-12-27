@@ -508,7 +508,8 @@ Expected<void> H2Connection::init_session()
         {NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, streams},
         {NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, window},
         {NGHTTP2_SETTINGS_MAX_FRAME_SIZE, frame},
-        {NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE, static_cast<uint32_t>(std::min<std::size_t>(config_.limits.max_head_bytes, UINT32_MAX))},
+        // Not MAX_HEADER_LIST_SIZE: nghttp2 (since 1.72) resets a stream over the size
+        // announced, and the client would not see the 431 of on_header's own count.
     };
     rv = nghttp2_submit_settings(session_, NGHTTP2_FLAG_NONE, settings, std::size(settings));
     if (rv != 0) {

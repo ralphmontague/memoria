@@ -565,7 +565,7 @@ since `mem_send2` hands out whole frames) and closes.
 | CONTINUATION flood (CVE-2024-27316 and kin): a header block that never ends | `max_continuations` 8 (nghttp2), the header list limit (`max_head_bytes`), the header timeout for a block in pieces | GOAWAY ENHANCE_YOUR_CALM; 431 for a block within the frame count but over the list size | `h2_continuation_flood`: 1000 CONTINUATION frames; five 12 KB fields |
 | SETTINGS flood | `control_burst` 1000, `control_rate` 100/s over SETTINGS and PING; `max_outbound_ack` 1000 ACKs queued for a client that does not read (nghttp2) | GOAWAY ENHANCE_YOUR_CALM | `h2_settings_flood`: 5000 SETTINGS, never reading |
 | PING flood | the same bucket | GOAWAY ENHANCE_YOUR_CALM | `h2_ping_flood`: PINGs in batches of 100 with a reader taking the ACKs; 1000 ACKs, then GOAWAY |
-| HPACK bomb: small blocks that decode large | the header list (`max_head_bytes`, 32 KiB, also SETTINGS_MAX_HEADER_LIST_SIZE, counted as RFC 9113 6.5.2 does: name, value and 32 per field) and `max_headers` (100); past them the block is decoded (HPACK's state must stay in step) but nothing is kept | 431, the connection goes on | `h2_hpack_bomb`: a 3000-byte field in the dynamic table named 4000 times in one 4 KB block (12 MB decoded); nghttp2 held less than 1 MiB |
+| HPACK bomb: small blocks that decode large | the header list (`max_head_bytes`, 32 KiB, counted as RFC 9113 6.5.2 does: name, value and 32 per field; not announced, below) and `max_headers` (100); past them the block is decoded (HPACK's state must stay in step) but nothing is kept | 431, the connection goes on | `h2_hpack_bomb`: a 3000-byte field in the dynamic table named 4000 times in one 4 KB block (12 MB decoded); nghttp2 held less than 1 MiB |
 | Zero-window stall: a client that never opens its window | `timeouts.write` on a stream's queued response, and on the writer's socket writes | RST_STREAM CANCEL (the handler gets CLOSED); the close when the socket stalls | `h2_zero_window_stall`: INITIAL_WINDOW_SIZE 0; a raw client that never reads |
 | Slow headers, idle connections | `timeouts.header`, `timeouts.idle` | close; GOAWAY NO_ERROR | `h2_timeouts` |
 | Glitches (empty DATA frames and other useless frames) | `glitch_burst` 1000, `glitch_rate` 33/s (nghttp2) | GOAWAY | not tested separately |
@@ -576,6 +576,18 @@ connection yields after `yield_after_bytes` or `yield_after_requests` (streams d
 `h2_fairness_budget` sends one 128 MiB body from another CPU with a 16 MiB window, so the
 server's reader always finds data: with the budget a 1 ms watchdog on the server's CPU was at
 most 23 us late (53 to 1717 yields, as far as the client got ahead), without it 1 ms.
+
+### The header limit is not announced
+
+Until 2026-12-27 the server announced `max_head_bytes` as SETTINGS_MAX_HEADER_LIST_SIZE and
+SETTINGS_MAX_FIELD_SECTION_SIZE. Since nghttp2 1.72 and nghttp3 1.20 (both of December 2026) the
+libraries enforce what they announce: a request over it has its stream reset (PROTOCOL_ERROR,
+H3_EXCESSIVE_LOAD) before the server's own count is asked, and the client never sees the 431.
+The setting is advisory, and a server may hold a lower limit than it announced (RFC 9113, 6.5.2;
+RFC 9114, 4.2.2), so it announces none: the answer is 431 with every version of the libraries,
+and the connection goes on. What a header block may cost stays bounded by our own limits (the
+tables of attacks, above and for HTTP/3): nothing is kept past `max_head_bytes`, a block has at most
+`max_continuations` frames, and `timeouts.header` ends one that does not.
 
 ### The client
 
@@ -791,8 +803,8 @@ CONNECTION_REFUSED), sends each connection a GOAWAY with the largest stream ID
 
 QPACK: the client's encoder may use a 4 KiB dynamic table and leave 16 streams blocked on it
 (`qpack_table_bytes`, `qpack_blocked_streams`); the server's encoder uses 4 KiB of the client's.
-The field section limit is `max_head_bytes` (32 KiB, also SETTINGS_MAX_FIELD_SECTION_SIZE),
-counted as for HTTP/2; past it the section is still decoded (QPACK's state must stay in step)
+The field section limit is `max_head_bytes` (32 KiB), counted as for HTTP/2 and not announced
+either; past it the section is still decoded (QPACK's state must stay in step)
 and nothing is kept, and the answer is 431.
 
 Memory: ngtcp2 and nghttp3 allocate through a counting `ngtcp2_mem`/`nghttp3_mem` per

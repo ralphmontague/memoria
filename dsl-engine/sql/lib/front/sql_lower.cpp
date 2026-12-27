@@ -4190,6 +4190,7 @@ private:
                     SelectItem it;
                     it.expr = expr(get(x, T::VALUE));
                     q->items.push_back(std::move(it));
+                    q->is_return = true;
                     r->query = stmt_query(std::move(q));
                     f.atomic.push_back(std::move(r));
                     continue;

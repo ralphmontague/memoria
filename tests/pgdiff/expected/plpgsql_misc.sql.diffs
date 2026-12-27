@@ -1,5 +1,3 @@
 # plpgsql_misc.sql: the units known to differ from PostgreSQL 19 (docs/sql-functions-design.md, F2;
 # pl/plpgsql/src/sql/plpgsql_misc.sql as it is).
-1     # the body as written, not deparsed (F1 open)
-2     # the body as written, not deparsed (F1 open)
 17    # differs: do $$ declare r record;

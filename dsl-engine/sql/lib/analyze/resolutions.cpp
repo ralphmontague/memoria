@@ -212,6 +212,10 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
         return sql_error("XX000", std::format("M3 Q2: the query's tree read back binds to other L4, at {}: {} | {}", i, a.substr(from, 160),
                                               c.substr(from, 160)));
     }
+    if (q.is_return()) {   // no statement by itself
+        round_trips++;
+        return {};
+    }
     // Q-L3: printed, parsed, bound with a record and written, the same tree.
     auto text = query_sql(**back);
     if (!text) {

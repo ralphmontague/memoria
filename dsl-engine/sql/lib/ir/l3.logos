@@ -188,6 +188,8 @@ pub schema Query : code(0x0003000000000040) {
     // M4 B3b: L2's, a SELECT's targets as written (L3's are `targets`, named); the query's
     // place.
     items: Option<WSeq<WRef<Item>>> = 22,
+    // A BEGIN ATOMIC body's RETURN expr (its one target's; PostgreSQL's isReturn): printed so.
+    is_return: Option<u8> = 23,
     pos: Option<u32> = 40
 }
 // M4 B3b: an L2 target as written: its expression and alias (none: the binder names it),

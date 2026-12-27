@@ -388,6 +388,7 @@ public:
     ExprRef limit() const noexcept { return expr(18); }
     ExprRef offset() const noexcept { return expr(19); }
     bool with_ties() const noexcept { return l2::has(m_, 20); }
+    bool is_return() const noexcept { return l2::has(m_, 23); }   // BEGIN ATOMIC's RETURN expr
     RefList<CteRef> with() const noexcept { return RefList<CteRef>(l2::seq(m_, 1)); }
     bool recursive() const noexcept { return l2::has(m_, 2); }
     bool locking() const noexcept { return l2::has(m_, 21); }

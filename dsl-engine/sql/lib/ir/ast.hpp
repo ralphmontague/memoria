@@ -167,6 +167,7 @@ struct Query {
     std::vector<Cte> with;
     bool recursive{};
     bool locking{};   // FOR UPDATE | SHARE ...: had by the one transaction at a time; refused in a recursive query
+    bool is_return{};   // BEGIN ATOMIC's RETURN expr
     Pos pos{};
 };
 
@@ -473,6 +474,7 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
     for (const CteRef c: q.with()) r->with.push_back(cte_value(c, doc));   // B4d: a data-modifying one's statement too
     r->recursive = q.recursive();
     r->locking = q.locking();
+    r->is_return = q.is_return();
     r->pos = q.pos();
     return r;
 }

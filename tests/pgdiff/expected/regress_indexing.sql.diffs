@@ -2,12 +2,15 @@
 98   # a hash index shown as btree; psql's \d of index keys: pg_get_indexdef(oid, 0, true)'s pretty form not built
 130  # psql's \d of index keys: pg_get_indexdef(oid, 0, true)'s pretty form not built
 133  # psql's \d of index keys: pg_get_indexdef(oid, 0, true)'s pretty form not built
+156   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
 157  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 158  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 161  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 163  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 164  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 165  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
+173   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
+174   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
 175  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 176  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 177  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
@@ -46,6 +49,7 @@
 508  # brin and spgist not built
 509  # brin and spgist not built
 511  # EXPLAIN's plan of a partitioned table of one partition (an Append kept)
+605   # an error of a stored expression has its place and names its object, PostgreSQL gives the message alone (docs/sql-stored-expressions-design.md, S6, Q9)
 606  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 607  # a failed CREATE INDEX CONCURRENTLY leaves no invalid index here (the plain build, rolled back); REINDEX CONCURRENTLY not built
 615  # REPLICA IDENTITY not built

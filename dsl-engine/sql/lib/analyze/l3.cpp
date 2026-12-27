@@ -503,6 +503,7 @@ public:
         }
         LOGOS_TRY_VOID(n.set_with_ties(flag(q.with_ties())));
         LOGOS_TRY_VOID(n.set_locking(flag(q.locking())));
+        LOGOS_TRY_VOID(n.set_is_return(flag(q.is_return())));
         return n;
     }
 
@@ -1656,6 +1657,7 @@ public:
         if (auto x = n.offset()) { LOGOS_TRY(q->offset, expr(*x)); }
         q->with_ties = n.with_ties().has_value();
         q->locking = n.locking().has_value();
+        q->is_return = n.is_return().has_value();
         return q;
     }
 
@@ -3378,7 +3380,8 @@ Expected<void> check_round_trip([[maybe_unused]] ExprRef e, [[maybe_unused]] con
 #ifndef NDEBUG
     auto t = of(e, s);
     if (!t) {
-        if (sqlstate(t.error()) == "0A000") return {};
+        // (A column there is not: the binder's error, which comes after this and has its place.)
+        if (sqlstate(t.error()) == "0A000" || sqlstate(t.error()) == "42703") return {};
         return sql_error("XX000", std::format("L1: {}'s expression {} is not an L3 tree: {}", what, expr_sql_text(e), sql_message(t.error())));
     }
     LOGOS_TRY(auto back, to_ast(t->root(), s));

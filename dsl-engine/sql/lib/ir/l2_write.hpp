@@ -597,6 +597,7 @@ public:
         L2_TRY(opt(n.idl_map_, 19, q.offset));
         if (q.with_ties) { L2_TRY(n.set_with_ties(uint8_t(1))); }
         if (q.locking) { L2_TRY(n.set_locking(uint8_t(1))); }
+        if (q.is_return) { L2_TRY(n.set_is_return(uint8_t(1))); }
         return n;
     }
 
