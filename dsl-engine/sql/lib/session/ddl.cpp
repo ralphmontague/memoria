@@ -2294,7 +2294,7 @@ Expected<void> database_statement(Prepared& p)
         }
     }
     const auto* hooks = e.domains.get();
-    const int32_t pid = e.session ? e.session->pid : 0;
+    const int32_t pid = e.session ? e.session->pid.load() : 0;
     auto none = [&] {
         return sql_error_detail_hint("0A000", std::format("{} needs a server of many databases", what),
                                      "This database is its program's, or its server's only one.",

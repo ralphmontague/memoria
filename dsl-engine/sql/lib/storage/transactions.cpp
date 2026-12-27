@@ -257,6 +257,11 @@ namespace storage_impl {
                             "Branches are a store of branches' (a database made with --store swmr, StoreKind::swmr).");
 }
 
+[[gnu::cold]] Unexpected branch_goes(std::string_view name)
+{
+    return sql_error("55006", std::format("branch \"{}\" is being deleted or reset", name));
+}
+
 // A branch's name: a database name's part after '/' (docs/sql-branches-design.md 4.1).
 Expected<void> check_branch_name(std::string_view name)
 {
@@ -301,9 +306,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_branch(std::string_view name) c
     }
     LOGOS_TRY_VOID(check_branch_name(name));
     // One Shared a branch: its catalog's versions are its sessions' all.
-    if (m0.sh->host->deleting.contains(name)) {
-        return sql_error("3D000", std::format("branch \"{}\" does not exist", name));
-    }
+    if (m0.sh->host->deleting.contains(name)) return branch_goes(name);
     for (auto& b: m0.sh->open_branches()) {
         if (b->branch == name && !b->removed && !b->pinned) {
             std::unique_ptr<Storage> s(new Storage());
@@ -468,6 +471,17 @@ void commit_point(W& w)
 }
 }   // namespace storage_impl
 
+namespace storage_impl {
+// A branch's or a point's removal by another session, while this one waited: told as what is not there.
+Expected<void> or_gone(Storage::Impl& m, std::string_view branch, std::string_view at, Expected<void> r)
+{
+    if (r) return r;
+    LOGOS_TRY(auto h, catch_as_error([&]{ return HistoryView(*m.sh->swmr); }));
+    LOGOS_TRY_VOID(resolve_at(h, branch, at));
+    return r;
+}
+}   // namespace storage_impl
+
 Expected<void> Storage::create_branch(std::string_view name, std::string_view at)
 {
     auto& m = *impl_;
@@ -477,6 +491,7 @@ Expected<void> Storage::create_branch(std::string_view name, std::string_view at
         return sql_error("25001", "memoria_branch cannot run inside a transaction block");
     }
     LOGOS_TRY_VOID(check_branch_name(name));
+    if (m.sh->host->deleting.contains(name)) return branch_goes(name);
     LOGOS_TRY(bool taken, catch_as_error([&]{ return has_branch(*m.sh->swmr, name); }));
     if (taken) {
         return sql_error("42710", std::format("branch \"{}\" already exists", name));
@@ -488,18 +503,16 @@ Expected<void> Storage::create_branch(std::string_view name, std::string_view at
     LOGOS_TRY(size_t i, resolve_at(h, m.sh->branch, where));
     const auto source = h.infos[i].snapshot_id;
     const bool by_name = h.heads.contains(where);
-    return store_commit(m, [&] {
+    return or_gone(m, m.sh->branch, where, store_commit(m, [&] {
         auto w = by_name ? store::internal::branch_from(*m.sh->swmr, U8StringView(where), U8StringView(name))
                          : store::internal::branch_from(*m.sh->swmr, source, U8StringView(name));
         m.sh->keep_point(*w);
         commit_point(w);
-    });
+    }));
 }
 namespace storage_impl {
 
-// BR-L6: a branch with sessions (a server's, told by `in_use`; else the
-// open Storage of it) is not deleted or reset.
-Expected<void> check_branch_free(Storage::Impl& m, std::string_view name, std::optional<bool> in_use, const char* fn)
+Expected<void> check_branch_removable(Storage::Impl& m, std::string_view name, const char* fn)
 {
     if (name == "main") {
         return sql_error("0A000", std::format("{}: the branch main cannot be deleted or reset", fn));
@@ -511,8 +524,18 @@ Expected<void> check_branch_free(Storage::Impl& m, std::string_view name, std::o
     if (!there) {
         return sql_error("22023", std::format("branch \"{}\" does not exist", name));
     }
-    bool open = in_use.value_or(false);
-    if (!in_use) {
+    if (m.sh->host->deleting.contains(name)) return branch_goes(name);
+    return {};
+}
+
+// BR-L6: a branch with sessions (a server's, told by `close`; else the
+// open Storage of it) is not deleted or reset. While it is `deleting`: what
+// closed it is not opened again before the branch is gone, or another.
+Expected<void> close_branch(Storage::Impl& m, std::string_view name, const Storage::CloseBranch& close)
+{
+    const std::optional<bool> closed = close ? close() : std::nullopt;
+    bool open = !closed.value_or(true);
+    if (!closed) {
         for (auto& b: m.sh->open_branches()) {
             // A point's sessions read what stays (the points are held).
             if (b->branch == name && !b->removed && !b->pinned && b->branch_sessions > 0) open = true;
@@ -550,6 +573,7 @@ struct Deleting {
     Storage::StoreHost& h;
     std::string n;
     Deleting(Storage::StoreHost& host, std::string_view name): h(host), n(name) { h.deleting.insert(n); }
+    Deleting(const Deleting&) = delete;
     ~Deleting() { h.deleting.erase(n); }
 };
 
@@ -576,7 +600,7 @@ void finish_resets(Storage::Impl& m)
 }
 }   // namespace storage_impl
 
-Expected<void> Storage::delete_branch(std::string_view name, std::optional<bool> in_use)
+Expected<void> Storage::delete_branch(std::string_view name, const CloseBranch& close)
 {
     auto& m = *impl_;
     if (!m.sh->swmr) return no_branches();
@@ -584,12 +608,13 @@ Expected<void> Storage::delete_branch(std::string_view name, std::optional<bool>
     if (in_block()) {
         return sql_error("25001", "memoria_branch_delete cannot run inside a transaction block");
     }
-    LOGOS_TRY_VOID(check_branch_free(m, name, in_use, "memoria_branch_delete"));
+    LOGOS_TRY_VOID(check_branch_removable(m, name, "memoria_branch_delete"));
     Deleting deleting(*m.sh->host, name);
+    LOGOS_TRY_VOID(close_branch(m, name, close));
     return store_commit(m, [&] { remove_branch_now(m, name); });
 }
 
-Expected<void> Storage::reset_branch(std::string_view name, std::string_view at, std::optional<bool> in_use)
+Expected<void> Storage::reset_branch(std::string_view name, std::string_view at, const CloseBranch& close)
 {
     auto& m = *impl_;
     if (!m.sh->swmr) return no_branches();
@@ -597,11 +622,12 @@ Expected<void> Storage::reset_branch(std::string_view name, std::string_view at,
     if (in_block()) {
         return sql_error("25001", "memoria_branch_reset cannot run inside a transaction block");
     }
-    LOGOS_TRY_VOID(check_branch_free(m, name, in_use, "memoria_branch_reset"));
+    LOGOS_TRY_VOID(check_branch_removable(m, name, "memoria_branch_reset"));
     LOGOS_TRY(auto h, catch_as_error([&]{ return HistoryView(*m.sh->swmr); }));
     LOGOS_TRY(size_t i, resolve_at(h, name, at));
     const auto source = h.infos[i].snapshot_id;
     Deleting deleting(*m.sh->host, name);
+    LOGOS_TRY_VOID(close_branch(m, name, close));
     // A branch is made at a persistent point only, and the removal makes
     // the branch's points transient: a branch of the store's own (its name
     // has a control character: no user's) holds the point meanwhile. Four
@@ -611,7 +637,7 @@ Expected<void> Storage::reset_branch(std::string_view name, std::string_view at,
     for (const auto& b: m.sh->open_branches()) {
         if (b->branch == name) b->keeper.reset();   // V-b: its tables are others
     }
-    return store_commit(m, [&] {
+    return or_gone(m, name, at, store_commit(m, [&] {
         if (has_branch(*m.sh->swmr, hold)) remove_branch_now(m, hold);
         {
             auto w = store::internal::branch_from(*m.sh->swmr, source, U8StringView(hold));
@@ -624,7 +650,7 @@ Expected<void> Storage::reset_branch(std::string_view name, std::string_view at,
             commit_point(w);
         }
         remove_branch_now(m, hold);
-    });
+    }));
 }
 
 Expected<std::vector<Storage::BranchRow>> Storage::branches()

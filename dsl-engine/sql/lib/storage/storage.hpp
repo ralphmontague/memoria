@@ -233,12 +233,12 @@ public:
     // at once. Outside a transaction block (25001); 42710: the name taken.
     Expected<void> create_branch(std::string_view name, std::string_view at) override;
     // A branch removed (its snapshots go with the history's eviction): not
-    // main, not the session's, none with sessions (55006; `in_use`: a
-    // server's sessions of it).
-    Expected<void> delete_branch(std::string_view name, std::optional<bool> in_use = std::nullopt) override;
+    // main, not the session's, none with sessions (55006; `close`: a
+    // server's database of it).
+    Expected<void> delete_branch(std::string_view name, const CloseBranch& close = {}) override;
     // memoria_branch_reset (BR3): the branch made again at `at` (its later
     // points go with it); as delete_branch's refusals.
-    Expected<void> reset_branch(std::string_view name, std::string_view at, std::optional<bool> in_use = std::nullopt) override;
+    Expected<void> reset_branch(std::string_view name, std::string_view at, const CloseBranch& close = {}) override;
     Expected<std::vector<BranchRow>> branches() override;
 
     Expected<std::vector<PointRow>> points(bool ancestry) override;

@@ -222,12 +222,12 @@ public:
         signs_.push_back(sign);
         size_ += sign;
     }
-    Expected<void> settle()
+    Expected<void> settle(const std::function<Expected<void>()>& poll = {})
     {
         if (signs_.empty()) {
             return {};
         }
-        const auto sorted = views::SortedRows::of(columns_ + 1, cells_, signs_);
+        LOGOS_TRY(const auto sorted, views::SortedRows::of(columns_ + 1, cells_, signs_, poll));
         cells_.clear();
         signs_.clear();
         if (sorted.rows == 0) {

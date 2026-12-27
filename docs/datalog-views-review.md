@@ -234,3 +234,53 @@ events, timers, demand and limits; what only asks changes nothing, and what is d
 **Held**: 6,000 programs, of which 132,000 answers of `why` and 185,000 of `why_not` were checked; 6,000 sessions, some with a file and killed; 4,000 of garbage. The circuit's tests and 80 seeds of each kind under ASan and UBSan.
 
 **Costs**, instructions: `rules_bench 100000 circuit 1000`, a step 103,545 → 104,484, a rule in or out 55,955 → 56,066, the parse 99,979 → 100,852 a rule.
+
+## R8. Views under many sessions
+
+`tests/msqld/views_test.py` (`ctest -R msqld.views`, on the three stores; long runs by hand): writers with transactions, savepoints, ROLLBACK and a PREPARE TRANSACTION that is refused; readers, some with a snapshot that lasts; views made, dropped and
+replaced; ALTER TABLE, renames, REFRESH, indexes; cancels, ended sessions, timeouts of milliseconds; SIGKILL and a new start. In every snapshot a view is what its query gives. Besides it, by hand: branches of a SWMR store with views in each, five databases on
+two threads, a disk that is full, one long statement beside a session that asks `SELECT 1`.
+
+**Broken and fixed: the server ended**
+
+- **Entries removed from a branch node that is full.** Two databases in memory on two threads ended the server in one run of three: "packed update failed: there is no space for an update that must fit". It is no fault of the views, whose state only is what removes many
+  ranges, but of the containers, and of every store. A branch node of a container with several streams has a compressed bitmap that says which children begin a key. An entry taken from its middle may make it longer, and a node with no room had none for that. A leaf was split
+  then, a branch node was trusted to have room. It is split too (`ctr_remove_branch_entries`; `ctr_branch_remove_test.cpp`, which ended the process before).
+
+**Broken and fixed: rows lost**
+
+- **A TRUNCATE that was cancelled in a savepoint, then ROLLBACK TO and COMMIT: the table was empty** (OLTP and SWMR stores). Their savepoints have the inverses of rows written one by one, so ROLLBACK TO over DDL is refused, 0A000. What told it of DDL was the catalog's change, made when
+  the statement had succeeded: one that a cancel, a timeout or the error of an AFTER TRUNCATE trigger ended half way was not seen, and the ROLLBACK TO went through. The views, rolled back right, had the rows that the table had lost: so it was found, by one run in fifteen under TSan. Each
+  write past the undo log counts now, before it is made (`Impl::unlogged`; "oltp: savepoints by the undo log"). The same in PL/pgSQL's blocks with EXCEPTION. A statement refused before it wrote is rolled back to a savepoint as before.
+
+**Broken and fixed: races**, which TSan told of on a store in memory
+
+- `stop()` of the server looked at the database of a session while the session's thread made or ended it. The session has its interrupt by itself now.
+- A session's process ID was written after others could see the session.
+
+**Broken and fixed: a branch that was reset**
+
+- **`memoria_branch_reset` left the server's database of the branch open**, the old branch's. Sessions that came later were in its containers: "Container with id .. is not found". It is closed, as a deleted branch's was, and at once with finding that no session is there: a session that had
+  found it and not joined it yet looks again.
+- **The database stood still for 5 seconds**, each time a branch with sessions was deleted or reset. The statement waits for them to end, and kept the thread on which they were to end. So it nearly always waited in vain.
+- Two resets of one branch at once could lose it. The second is refused, 55006, and so are a session and a new branch of that name.
+- A branch or a point that was removed while a reset waited is told as missing, not as an internal error.
+- `memoria_checkout` to a branch that was gone by the statement's end left the session where it was, without a word. The session ends with the error.
+
+**Broken and fixed: neighbours that wait**
+
+- A statement looks for a cancel, and lets the others of its thread run, as the circuit's nodes put out rows. While tables took rows, a step was taken back or the state was sorted for the store it did neither. A session beside an UPDATE of 90,000 rows under a recursion of
+  700,000 waited 0.4 to 0.7 s, and up to 0.8 s after a cancel. It is 0.27 s now at most, 0.15 s after a cancel; with 1,350,000 rows 0.34 s. A table takes all of a batch or none, so an error that comes there ends the step a little later (`Circuit::set_poll`).
+
+**As it is**
+
+- A cancel is answered when the step has been taken back: in the largest of these, after 3 s of work, in 1.1 s.
+- ALTER TABLE that adds or drops a column throws the circuit away, and the next write fills it (sql-datalog-views-design.md, "Rows").
+- PREPARE TRANSACTION is refused, as by PostgreSQL with `max_prepared_transactions = 0`.
+- A condition on one side of an outer join is not passed below it: `pgdiff.spills_hostile` takes a minute for one LEFT JOIN of a skewed key, and passes its 300 s when the machine has other work. For R10.
+- A correlated NOT EXISTS is computed for each row (sql-l4-design.md): 18,000 rows against 20,000 take 17 s, NOT IN and LEFT JOIN milliseconds.
+
+**Held**: under TSan, the three stores with two seeds each, and the branches, without a report; SIGKILL at any moment, among them while the circuit is written: it is taken from the store after it, and the views are their queries; cancels and timeouts at any moment; a disk that is full: the statement is refused, the views stay, and all goes on when there is
+room.
+
+**Costs**, instructions: `rules_bench 100000 circuit 1000`, a step 104,484 → 105,385; `views_bench` of all kinds within 0.7 %; `recursion_bench` the same.

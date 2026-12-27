@@ -425,9 +425,10 @@ void Database::set_settings(Settings s)
 
 void Database::set_session(int32_t pid, std::function<void()> wake)
 {
-    auto& me = session_of(*e_);
-    me.pid = pid;
-    me.wake = std::move(wake);
+    if (!e_->session) return new_session(*e_, pid, std::move(wake));
+    std::lock_guard lk(e_->session->mutex);
+    e_->session->pid = pid;
+    e_->session->wake = std::move(wake);
 }
 
 std::vector<Notification> Database::take_notifications()
@@ -623,7 +624,7 @@ Expected<bool> Database::may_connect(std::string_view user)
 size_t Database::sessions_of(std::string_view user) const
 {
     if (!e_->registry) return 0;
-    const int32_t me = e_->session ? e_->session->pid : 0;
+    const int32_t me = e_->session ? e_->session->pid.load() : 0;
     size_t n = 0;
     for (const auto& s: e_->registry->live()) {
         if (s->pid == me) continue;
@@ -649,7 +650,7 @@ Database::LoginDatabase Database::login_database() const
         l.connlimit = a->connlimit;
     }
     if (e_->registry) {
-        const int32_t me = e_->session ? e_->session->pid : 0;
+        const int32_t me = e_->session ? e_->session->pid.load() : 0;
         for (const auto& s: e_->registry->live()) l.sessions += s->pid != me;
     }
     return l;

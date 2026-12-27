@@ -358,6 +358,82 @@ def retention(data):
         s.stop()
 
 
+def resets(port):
+    """Series 14, R8: a branch that the server has open is another after its reset: sessions went on in the old one's containers,
+    and failed with "Container ... is not found". Sessions that come meanwhile are told, or are in the new one."""
+    c = connect(port, "app")
+    q(c, "SELECT memoria_branch('rs')")
+    b = connect(port, "app/rs")
+    q(b, "CREATE TABLE rs (k int PRIMARY KEY, v int)")
+    q(b, "INSERT INTO rs SELECT x, x FROM generate_series(1, 500) x")
+    q(b, "CREATE MATERIALIZED VIEW rv WITH (incremental = true) AS SELECT v % 7 AS g, count(*) AS n FROM rs GROUP BY v % 7")
+    point = q(b, "SELECT memoria_snapshot()")[0][0]
+    q(b, "CREATE TABLE later (k int)")
+    q(b, "UPDATE rs SET v = v + 1")
+    same = "SELECT count(*) FROM (TABLE rv EXCEPT (SELECT v % 7, count(*) FROM rs GROUP BY 1)) d"
+    check(state(c, "SELECT memoria_branch_reset('rs', '%s')" % point) == "55006", "a branch in use is not reset")
+    b.terminate()
+    q(c, "SELECT memoria_branch_reset('rs', '%s')" % point)
+    b = connect(port, "app/rs")
+    check(q(b, "SELECT sum(v) FROM rs") == [[str(500 * 501 // 2)]], "the point's rows")
+    check(state(b, "SELECT 1 FROM later") == "42P01", "what was made later is gone")
+    q(b, "UPDATE rs SET v = v + 1 WHERE k < 100")
+    q(b, "CREATE TABLE another (k int)")
+    check(q(b, same) == [["0"]], "the view goes on")
+    b.terminate()
+
+    # At once: resets of one branch, sessions that come to it, a branch of its name.
+    states, lock, stop = {}, threading.Lock(), threading.Event()
+
+    def note(k):
+        with lock:
+            states[k] = states.get(k, 0) + 1
+
+    def reset():
+        me = connect(port, "app")
+        for _ in range(12):
+            note(("reset", state(me, "SELECT memoria_branch_reset('rs', '%s')" % point)))
+        me.terminate()
+
+    def come():
+        while not stop.is_set():
+            try:
+                me = connect(port, "app/rs")
+            except _ns["PgError"] as e:
+                note(("come", e.fields["C"]))
+                continue
+            note(("in", state(me, "UPDATE rs SET v = v + 1 WHERE k % 50 = 0")))
+            n = q(me, same)
+            if n != [["0"]]:
+                note(("view", str(n)))
+            me.terminate()
+            time.sleep(0.05)
+
+    def make():
+        me = connect(port, "app")
+        while not stop.is_set():
+            note(("make", state(me, "SELECT memoria_branch('rs')")))
+            time.sleep(0.01)
+        me.terminate()
+
+    resetting = [threading.Thread(target=reset) for _ in range(2)]
+    others = [threading.Thread(target=come), threading.Thread(target=make)]
+    for t in resetting + others:
+        t.start()
+    for t in resetting:
+        t.join()
+    stop.set()
+    for t in others:
+        t.join()
+    may = {("reset", None), ("reset", "55006"), ("come", "55006"), ("in", None), ("make", "42710"), ("make", "55006")}
+    check(set(states) <= may and states.get(("reset", None)) and states.get(("in", None)), "resets and sessions at once: %s" % states)
+    b = connect(port, "app/rs")
+    check(q(b, same) == [["0"]] and state(b, "SELECT 1 FROM later") == "42P01", "the branch after them")
+    b.terminate()
+    q(c, "SELECT memoria_branch_delete('rs')")
+    c.terminate()
+
+
 def main():
     data = os.path.join(WORK, "data")
     shutil.rmtree(data, ignore_errors=True)
@@ -375,6 +451,7 @@ def main():
         review_g_r2(s.port)
         review_g_r6(s.port)
         review_g_r7(s.port)
+        resets(s.port)
     finally:
         s.stop()
     # Reopened: the branches and their rows kept.

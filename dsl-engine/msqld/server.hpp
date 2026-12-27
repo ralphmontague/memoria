@@ -201,8 +201,10 @@ private:
     // `revision`: "branch", "branch@at", "@at" (BR3: a point's database, by
     // a point's ID or a time on the branch).
     Expected<std::shared_ptr<Hosted>> branch_host(const std::shared_ptr<Hosted>& h, const std::string& revision);
-    // `pid` moved to the database `to` (memoria_checkout) of the same store.
-    void move_session(int32_t pid, Hosted& from, Hosted& to);
+    // The session goes from `h` to the branch: one that was closed meanwhile is opened again, if it is there.
+    Expected<std::shared_ptr<Hosted>> join_branch(int32_t pid, const std::shared_ptr<Hosted>& h, const std::string& revision);
+    // `pid` moved to the database `to` (memoria_checkout) of the same store; false: it is closed.
+    bool move_session(int32_t pid, Hosted& from, Hosted& to);
     // A database opened on its home thread (the one of fewest homes): `oid`
     // written when not 0.
     Expected<std::shared_ptr<Hosted>> host(std::string name, std::string path, uint32_t oid);

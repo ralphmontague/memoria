@@ -772,6 +772,7 @@ Expected<Cursor*> find_cursor(Engine& e, const std::string& name);
 Expected<std::shared_ptr<Prepared>> find_prepared(Engine& e, std::string_view name);
 int64_t wall_clock_tstz();
 SessionEntry& session_of(Engine& e);
+void new_session(Engine& e, int32_t pid, std::function<void()> wake);
 namespace adv {
 
 bool take(SessionRegistry& r, const SessionEntry& me, AdvisoryKey k, bool excl, bool xact, bool wait);
@@ -1212,14 +1213,11 @@ public:
         if (!e_.domains || !e_.domains->workers) return {};
         return e_.domains->workers();
     }
-    std::optional<bool> branch_in_use(std::string_view branch) override
+    std::optional<bool> close_branch(std::string_view branch) override
     {
-        if (!e_.domains || !e_.domains->branch_in_use) return std::nullopt;
-        return e_.domains->branch_in_use(std::string(branch));
-    }
-    void branch_deleted(std::string_view branch) override
-    {
-        if (e_.domains && e_.domains->branch_deleted) e_.domains->branch_deleted(std::string(branch));
+        if (!e_.domains || !e_.domains->close_branch) return std::nullopt;
+        StackSuspend suspend;   // the sessions that it waits for end their statements meanwhile, on this thread
+        return e_.domains->close_branch(std::string(branch));
     }
     Expected<void> checkout(std::string_view branch) override
     {

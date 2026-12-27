@@ -144,7 +144,9 @@ public:
     // before the step, what was given still waiting. It costs a copy of the rows that a step adds to the tables, till its end.
     void set_limits(const Limits& limits) noexcept;
     // Asked as a step goes on, every some ten thousand rows that its nodes put out, with their number since the last
-    // time. An error stops the step, and is its error.
+    // time, and with 0 as tables take rows. An error ends the step, and is its error: not at once where a table has a
+    // part of its rows, so it is to be told again till the step has ended. What is asked while a step is taken back is
+    // only a turn for others.
     void set_poll(std::function<Expected<void>(size_t rows)> poll);
     // With limits or a history: what is given from here on belongs to the next step, which takes it back too if it fails.
     void hold();

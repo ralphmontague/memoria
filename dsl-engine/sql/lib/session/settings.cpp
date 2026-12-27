@@ -385,14 +385,19 @@ int64_t wall_clock_tstz()
 
 SessionEntry& session_of(Engine& e)
 {
-    if (!e.session) {
-        e.session = std::make_shared<SessionEntry>();
-        e.session->pid = int32_t(::getpid());
-        e.session->backend_start = wall_clock_tstz();
-        e.session->state_change = e.session->backend_start;
-        e.registry->add(e.session);
-    }
+    if (!e.session) new_session(e, int32_t(::getpid()), {});
     return *e.session;
+}
+// All that the other sessions read without its lock is there before it is registered.
+void new_session(Engine& e, int32_t pid, std::function<void()> wake)
+{
+    auto s = std::make_shared<SessionEntry>();
+    s->pid = pid;
+    s->wake = std::move(wake);
+    s->backend_start = wall_clock_tstz();
+    s->state_change = s->backend_start;
+    e.session = std::move(s);
+    e.registry->add(e.session);
 }
 namespace adv {
 
@@ -494,7 +499,7 @@ std::string deadlock(SessionRegistry& r, const SessionEntry& me, uint32_t db)
         // CC2: the branch's writer (a server's database: its lock).
         if (s->waits_for && alive(s->waits_for)) {
             out.push_back({s->waits_for, std::format("Process {} waits for ExclusiveLock on the writer of database {}; blocked by process {}.",
-                                                     s->pid, db, s->waits_for->pid)});
+                                                     s->pid.load(), db, s->waits_for->pid.load())});
         }
         for (const auto& [k, l]: r.advisory) {
             auto w = std::ranges::find_if(l.waits, [&](const auto& x) { return x.who == s; });

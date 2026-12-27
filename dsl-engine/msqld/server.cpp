@@ -310,8 +310,8 @@ public:
     }
     void cancel_running()
     {
-        if (idle || !db_) return;
-        db_->interrupt()->request();
+        if (idle || !interrupt_) return;
+        interrupt_->request();
         // A wait for a place on its thread ends too (P5c).
         srv_.workers_[size_t(cpu_)].cv.notify_all();
     }
@@ -432,6 +432,9 @@ private:
     Server& srv_;
     std::shared_ptr<Hosted> host_;
     std::optional<sql::Database> db_;
+    // Its interrupt, for this thread: a memory store's session is made and ended on the
+    // home one, and a cancel (a stop's) may come meanwhile. None: there is none yet, or no more.
+    std::shared_ptr<sql::Interrupt> interrupt_;
     std::unique_ptr<http::Stream> io_;
     // P3.2 (docs/msqld-parallelism-design.md): the session's thread, its
     // socket's. A message it does not run there (a write, a transaction's)
@@ -948,6 +951,7 @@ void Session::run()
             at(cpu, [&] { db_->close_thread_results(); return 0; });
         }
     }
+    interrupt_.reset();
     if (db_ && !host_->shared) at_home([&] { db_.reset(); return 0; });
     end_home();
     if (io_) {
@@ -1078,7 +1082,7 @@ Expected<bool> Session::startup()
         }
         if (!branch.empty()) {
             auto b = host_->db->has_branches()
-                         ? srv_.branch_host(host_, branch)
+                         ? srv_.join_branch(pid, host_, branch)
                          : Expected<std::shared_ptr<Hosted>>(sql_failure("3D000", std::format("database \"{}\" has no branches", dbname)));
             if (!b) {
                 srv_.detach(pid, *host_);
@@ -1088,7 +1092,6 @@ Expected<bool> Session::startup()
                 fatal(sql::sqlstate(b.error()), sql::sql_message(b.error()));
                 return false;
             }
-            srv_.move_session(pid, *host_, **b);
             host_ = std::move(*b);
         }
         // A memory store's session is made (and ended) on its home thread:
@@ -1099,6 +1102,7 @@ Expected<bool> Session::startup()
         else {
             at_home([&] { db_.emplace(host_->db->session()); return 0; });
         }
+        interrupt_ = db_->interrupt();
         // G7c (docs/sql-pg-gaps-design.md, R5): a role of the database logs in
         // by its password when it has one, then needs LOGIN and a free
         // CONNECTION LIMIT; another user (the bootstrap superuser) as before.
@@ -1330,17 +1334,22 @@ void Session::checkout()
     if (!db_) return;
     auto to = db_->take_checkout();
     if (!to) return;
-    auto target = srv_.branch_host(host_, *to);
-    if (!target || *target == host_) return;
+    // The branch gone since the statement: the client has been told that it is there, and is not left where it was.
+    auto target = srv_.join_branch(pid, host_, *to);
+    if (!target) {
+        fatal(sql::sqlstate(target.error()), sql::sql_message(target.error()));
+        return;
+    }
+    if (*target == host_) return;
     const auto old = db_->settings();
     entry.end_session();
-    srv_.move_session(pid, *host_, **target);
     host_ = std::move(*target);
     // Its prepared statements go with it, planned again on the branch (G-R2:
     // drivers prepare on their own, and checkout was refused for them).
     portals_.clear();
     auto from = std::move(*db_);
     db_.emplace(host_->db->session());
+    interrupt_ = db_->interrupt();
     sql::Database::Settings s;
     s.search_path = old.search_path;
     s.values = old.values;
@@ -1364,7 +1373,10 @@ Expected<void> Session::ready()
             srv_.release(*this);
         }
     }
-    if (status == 'I') checkout();
+    if (status == 'I') {
+        checkout();
+        if (closing_) return {};
+    }
     report_changes();
     // Notifications at a transaction's end (and an idle session's not sent yet).
     if (status == 'I') put_notifications(out_);
@@ -2499,41 +2511,36 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
             (void)b;
             return {};
         };
-        // BR-L6: a branch with the server's sessions is not deleted; one
-        // deleted, its database closed (here: the statement runs at home).
-        hooks.branch_in_use = [this, w](const std::string& branch) {
+        // BR-L6: a branch with the server's sessions is not deleted or reset;
+        // else its database is closed (here: the statement runs at home), and
+        // a session that has found it and has not joined it looks again.
+        hooks.close_branch = [this, w](const std::string& branch) {
             auto from = w.lock();
             std::shared_ptr<Hosted> root = from;
             if (auto p = from->parent.lock()) root = std::move(p);
             // PostgreSQL's DROP DATABASE: sessions ending are waited for, up
             // to 5 s (G-R2: a client's close just sent made it fail 55006).
+            std::shared_ptr<Hosted> b;
             for (int i = 0;; i++) {
                 {
                     std::lock_guard lk(dbs_mutex_);
                     auto it = root->branches.find(branch);
-                    if (it == root->branches.end() || it->second->pids.empty()) return false;
+                    if (it == root->branches.end()) return true;
+                    if (it->second->pids.empty()) {
+                        b = std::move(it->second);
+                        root->branches.erase(it);
+                        b->closed = true;
+                        break;
+                    }
                 }
-                if (i == 50) return true;
+                if (i == 50) return false;
                 fibers::this_fiber::sleep_for(std::chrono::milliseconds(100));
-            }
-        };
-        hooks.branch_deleted = [this, w](const std::string& branch) {
-            auto from = w.lock();
-            std::shared_ptr<Hosted> root = from;
-            if (auto p = from->parent.lock()) root = std::move(p);
-            std::shared_ptr<Hosted> b;
-            {
-                std::lock_guard lk(dbs_mutex_);
-                auto it = root->branches.find(branch);
-                if (it == root->branches.end()) return;
-                b = std::move(it->second);
-                root->branches.erase(it);
-                b->closed = true;
             }
             // The threads' read contexts are the store's (its other
             // branches'): a head of this one they hold goes at their next
             // publish.
             b->db.reset();
+            return true;
         };
     }
     if (many()) {
@@ -2648,6 +2655,7 @@ Expected<std::shared_ptr<Hosted>> Server::branch_host(const std::shared_ptr<Host
         std::optional<sql::Database> d;
         std::string key;
         auto r = on(h->home, [&]() -> Expected<void> {
+            if (!base->db) return sql_failure("3D000", std::format("branch \"{}\" of database \"{}\" does not exist", branch, h->name));
             LOGOS_TRY(auto p, base->db->at(at));
             key = "@" + p.point_id();
             d.emplace(std::move(p));
@@ -2731,14 +2739,24 @@ Expected<std::shared_ptr<Hosted>> Server::branch_host(const std::shared_ptr<Host
     return other;
 }
 
-void Server::move_session(int32_t pid, Hosted& from, Hosted& to)
+bool Server::move_session(int32_t pid, Hosted& from, Hosted& to)
 {
     std::lock_guard lk(dbs_mutex_);
+    if (to.closed) return false;
     from.pids.erase(pid);
     to.pids.insert(pid);
     // The store's database keeps it (its branches' sessions are its).
     if (auto p = to.parent.lock()) p->pids.insert(pid);
     else to.pids.insert(pid);
+    return true;
+}
+
+Expected<std::shared_ptr<Hosted>> Server::join_branch(int32_t pid, const std::shared_ptr<Hosted>& from, const std::string& revision)
+{
+    for (;;) {
+        LOGOS_TRY(auto to, branch_host(from, revision));
+        if (to == from || move_session(pid, *from, *to)) return to;
+    }
 }
 
 void Server::unhost(Hosted& h)

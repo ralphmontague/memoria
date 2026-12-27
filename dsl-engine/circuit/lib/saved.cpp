@@ -15,7 +15,6 @@
 #include <memoria/circuit/saved.hpp>
 
 #include <algorithm>
-#include <numeric>
 
 namespace memoria::circuit {
 
@@ -107,18 +106,52 @@ Expected<Batch> SortedRows::batch() const
     return b;
 }
 
-SortedRows SortedRows::of(size_t columns, std::span<const Word> rows, std::span<const int64_t> weights)
+Expected<SortedRows> SortedRows::of(size_t columns, std::span<const Word> rows, std::span<const int64_t> weights,
+                                    const std::function<Expected<void>()>& poll)
 {
-    std::vector<uint32_t> order(weights.size());
-    std::iota(order.begin(), order.end(), 0u);
+    constexpr size_t PART = 1 << 14;
+    // A row's first word stands beside its number, so that most comparisons do not go to the row.
+    struct Key {
+        Word first;
+        uint32_t row;
+    };
+    std::vector<Key> order(weights.size());
+    for (size_t i = 0; i < order.size(); i++) {
+        order[i] = {columns ? rows[i * columns] : 0, uint32_t(i)};
+    }
     const auto row = [&](uint32_t i) { return rows.subspan(i * columns, columns); };
-    const auto less = [&](uint32_t a, uint32_t b) { return std::ranges::lexicographical_compare(row(a), row(b)); };
+    const auto less = [&](const Key& a, const Key& b) {
+        return a.first != b.first ? a.first < b.first : std::ranges::lexicographical_compare(row(a.row), row(b.row));
+    };
     if (!std::ranges::is_sorted(order, less)) {
-        std::ranges::sort(order, less);
+        // Parts, then what is of them together.
+        const auto ask = [&] { return poll ? poll() : Expected<void>{}; };
+        for (size_t i = 0; i < order.size(); i += PART) {
+            std::ranges::sort(std::span(order).subspan(i, std::min(PART, order.size() - i)), less);
+            LOGOS_TRY_VOID(ask());
+        }
+        std::vector<Key> to(order.size() > PART ? order.size() : 0);
+        for (size_t size = PART; size < order.size(); size *= 2) {
+            for (size_t i = 0; i < order.size(); i += 2 * size) {
+                auto a = order.begin() + ptrdiff_t(i);
+                const auto a_end = order.begin() + ptrdiff_t(std::min(i + size, order.size()));
+                auto b = a_end;
+                const auto b_end = order.begin() + ptrdiff_t(std::min(i + 2 * size, order.size()));
+                for (auto out = to.begin() + ptrdiff_t(i); a != a_end || b != b_end;) {
+                    const auto a_part = a + std::min<ptrdiff_t>(PART, a_end - a);
+                    const auto b_part = a_part == a_end ? b_end : std::lower_bound(b, b_end, *a_part, less);
+                    out = std::merge(a, a_part, b, b_part, out, less);
+                    a = a_part;
+                    b = b_part;
+                    LOGOS_TRY_VOID(ask());
+                }
+            }
+            order.swap(to);
+        }
     }
     std::vector<std::pair<uint32_t, int64_t>> sums;
     sums.reserve(order.size());
-    for (const uint32_t i: order) {
+    for (const auto& [_, i]: order) {
         if (!sums.empty() && std::ranges::equal(row(sums.back().first), row(i))) {
             sums.back().second += weights[i];
         }
@@ -156,7 +189,7 @@ bool cancels_out(const Arrangement& a)
             weights.push_back(run.rows.weights()[i]);
         }
     }
-    return SortedRows::of(a.columns(), rows, weights).rows == 0;
+    return SortedRows::of(a.columns(), rows, weights)->rows == 0;
 }
 
 // ---- Tables

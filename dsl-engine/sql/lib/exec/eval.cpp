@@ -3225,8 +3225,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         case Fn::branch_delete: {
             if (!ctx.st) return sql_error("0A000", "no store here");
             const std::string name(a.s);
-            LOGOS_TRY_VOID(ctx.st->delete_branch(name, ctx.session ? ctx.session->branch_in_use(name) : std::nullopt));
-            if (ctx.session) ctx.session->branch_deleted(name);
+            LOGOS_TRY_VOID(ctx.st->delete_branch(name, [&] { return ctx.session ? ctx.session->close_branch(name) : std::nullopt; }));
             return Value::of_int(TypeId::int4, 0);
         }
         case Fn::branch_checkout: {
@@ -3237,7 +3236,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         case Fn::branch_reset: {
             if (!ctx.st) return sql_error("0A000", "no store here");
             const std::string name(a.s);
-            LOGOS_TRY_VOID(ctx.st->reset_branch(name, b.s, ctx.session ? ctx.session->branch_in_use(name) : std::nullopt));
+            LOGOS_TRY_VOID(ctx.st->reset_branch(name, b.s, [&] { return ctx.session ? ctx.session->close_branch(name) : std::nullopt; }));
             return Value::of_int(TypeId::int4, 0);
         }
         case Fn::current_point: {

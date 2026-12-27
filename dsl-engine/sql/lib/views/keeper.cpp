@@ -387,7 +387,11 @@ public:
             }
         }
         // All is written when `over` is there; of what moved, some may be of views that are gone.
-        LOGOS_TRY_VOID(saved_.write(st, *circuit_, beside, over ? std::vector<views::StoredState::Added>{} : moved_rows(), std::move(marks), std::move(over)));
+        std::vector<views::StoredState::Added> added;
+        if (!over) {
+            LOGOS_TRY(added, moved_rows(st));
+        }
+        LOGOS_TRY_VOID(saved_.write(st, *circuit_, beside, added, std::move(marks), std::move(over)));
         kept_ = true;
         return {};
     }
@@ -539,6 +543,7 @@ private:
     std::vector<Word> moved_cells_;
     std::vector<Word> words_, was_;
     Storage* st_{};                              // while something runs
+    std::optional<std::pair<std::string, std::string>> stopped_;   // what has ended it, SQLSTATE and message
     size_t given_{}, bytes_{};                   // rows since the memory was measured, and what it was
     size_t polled_{};                            // rows of the step that runs that were counted
     views::StoredState saved_;
@@ -581,7 +586,7 @@ private:
     }
 
     // What the transaction did to the views' rows.
-    std::vector<views::StoredState::Added> moved_rows() const
+    Expected<std::vector<views::StoredState::Added>> moved_rows(Storage& st) const
     {
         struct Of {
             std::vector<Word> cells;
@@ -598,7 +603,8 @@ private:
         std::vector<views::StoredState::Added> r;
         for (const auto& [view, of]: by_view) {
             const Loaded& p = programs_.at(view);
-            r.push_back({places_name(p), views::SortedRows::of(p.width() + 1, of.cells, of.signs)});
+            LOGOS_TRY(auto sorted, views::SortedRows::of(p.width() + 1, of.cells, of.signs, [&] { return st.poll(); }));
+            r.push_back({places_name(p), std::move(sorted)});
         }
         return r;
     }
@@ -1172,7 +1178,13 @@ private:
         Keeper& k;
         Storage* before;
         Runs(Keeper& keeper, Storage& st): k(keeper), before(std::exchange(keeper.st_, &st)) {}
-        ~Runs() { k.st_ = before; }
+        ~Runs()
+        {
+            k.st_ = before;
+            if (!before) {
+                k.stopped_.reset();
+            }
+        }
         Runs(const Runs&) = delete;
         Runs& operator=(const Runs&) = delete;
     };
@@ -1191,8 +1203,20 @@ private:
         if (!st_) {
             return {};
         }
-        LOGOS_TRY_VOID(st_->poll());
+        // The thread's others have their turns here, while a step is taken back too. A cancel is told once: it is kept for
+        // the circuit, which may have to go on for a while.
+        const auto go = st_->poll();
+        if (!go && !stopped_) {
+            stopped_.emplace(std::string(sqlstate(go.error())), sql_message(go.error()));
+        }
+        if (stopped_) [[unlikely]] {
+            return sql_error(stopped_->first, stopped_->second);
+        }
         given_ += rows;
+        return enough();
+    }
+    Expected<void> enough()
+    {
         const size_t most = st_->incremental_work_mem();
         // A row is some tens of bytes wherever it is kept: when enough of them came to matter.
         if (given_ * 64 + bytes_ < most) {
@@ -1966,7 +1990,7 @@ private:
                 move(oid, v, rest.subspan(at, n), first + int64_t(at / n), 1);
             }
         }
-        LOGOS_TRY_VOID(v.ids->settle());
+        LOGOS_TRY_VOID(v.ids->settle([this] { return go_on(0); }));
         return keys_hold(st, t, v, come);
     }
 
@@ -2058,7 +2082,7 @@ private:
             for (size_t i = 0; i < rids.size(); i++) {
                 v.ids->change(rows.subspan(i * n, n), rids[i], 1);
             }
-            return v.ids->settle();
+            return v.ids->settle([this] { return go_on(0); });
         };
         v.fresh = false;
         if (gone.empty() && come.empty()) {

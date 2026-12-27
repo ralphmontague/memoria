@@ -730,10 +730,12 @@ struct Circuit::Impl {
     // A relation's rows as they were declared.
     const Arrangement& rows_of(size_t relation) const { return has[relation].orders[0].rows; }
 
-    static Expected<void> add_to(Arrangement& a, const Rows& sorted)
+    // A long one lets the thread's others in between its frames, and ends all the same: a table has all of a batch, or none.
+    Expected<void> add_to(Arrangement& a, const Rows& sorted)
     {
         for (const auto& f: sorted.frames()) {
             LOGOS_TRY_VOID(a.add(f.view(), &f == &sorted.frames().back()));
+            run.took(f.view().rows());
         }
         return {};
     }
@@ -1008,6 +1010,7 @@ struct Circuit::Impl {
     {
         logging = false;
         run.most = std::numeric_limits<uint64_t>::max();
+        const Runner::Deaf deaf(run);
         has.each_own([](size_t, RelHas& r) {
             r.change.clear();
             r.agenda.clear();
@@ -1117,6 +1120,7 @@ struct Circuit::Impl {
         }
         ok = false;
         run.most = std::numeric_limits<uint64_t>::max();
+        const Runner::Deaf deaf(run);
         Layer l = std::move(layers.back());
         layers.pop_back();
         // Without what the step itself put off.
@@ -5061,6 +5065,7 @@ struct Circuit::Impl {
     Expected<void> end()
     {
         LOGOS_TRY_VOID(run_stage(LAST));
+        LOGOS_TRY_VOID(run.told());
         LOGOS_TRY_VOID(fit());
         stats.rows = run.rows;
         run.most = std::numeric_limits<uint64_t>::max();

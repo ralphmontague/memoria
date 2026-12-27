@@ -336,10 +336,10 @@ public:
         // `pid`'s branch becomes `branch` after its statement. None set:
         // 0A000 (an embedded session's branch is its Database's).
         std::function<Expected<void>(int32_t pid, const std::string& branch)> checkout;
-        // memoria_branch_delete: whether the server has sessions on the
-        // branch (BR-L6), and the branch deleted (its database closed).
-        std::function<bool(const std::string& branch)> branch_in_use;
-        std::function<void(const std::string& branch)> branch_deleted;
+        // memoria_branch_delete, memoria_branch_reset: the server's database
+        // of the branch closed, at once with finding that it has no sessions
+        // (BR-L6); false when it has. The next session opens the branch anew.
+        std::function<bool(const std::string& branch)> close_branch;
     };
     void set_server_hooks(ServerHooks hooks);
 

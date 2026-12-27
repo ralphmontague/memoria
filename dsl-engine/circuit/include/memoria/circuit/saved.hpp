@@ -41,8 +41,10 @@ struct SortedRows {
 
     const flow::Word* weights() const noexcept { return cells.data() + rows * columns; }
     Expected<flow::Batch> batch() const;
-    // Of rows as they come, `weights` a word each; those that cancel out leave.
-    static SortedRows of(size_t columns, std::span<const flow::Word> rows, std::span<const int64_t> weights);
+    // Of rows as they come, `weights` a word each; those that cancel out leave. `poll` is asked every some thousands of rows, and its
+    // error ends it.
+    static Expected<SortedRows> of(size_t columns, std::span<const flow::Word> rows, std::span<const int64_t> weights,
+                                   const std::function<Expected<void>()>& poll = {});
 };
 
 // Whether the rows of its runs come to nothing.

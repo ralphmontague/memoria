@@ -1190,9 +1190,10 @@ public:
     // The database's name as a server gave it (empty: the file's).
     virtual const std::string& name() const noexcept = 0;
     virtual Expected<void> create_branch(std::string_view name, std::string_view at) = 0;
-    virtual Expected<void> delete_branch(std::string_view name, std::optional<bool> in_use = std::nullopt) = 0;
-    virtual Expected<void> reset_branch(std::string_view name, std::string_view at,
-                                        std::optional<bool> in_use = std::nullopt) = 0;
+    // `close`: a server closes the branch's database, or says that it has sessions (false); none: no server's.
+    using CloseBranch = std::function<std::optional<bool>()>;
+    virtual Expected<void> delete_branch(std::string_view name, const CloseBranch& close = {}) = 0;
+    virtual Expected<void> reset_branch(std::string_view name, std::string_view at, const CloseBranch& close = {}) = 0;
     // The store's branches (memoria_branches).
     struct BranchRow {
         std::string name;

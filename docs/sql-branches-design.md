@@ -232,7 +232,9 @@ nobody writes is one; protected branches later).
   waits for them, 55006). A statement that names `memoria_` runs on the home thread (the
   store's calls). BR2 found the text test's case folding (`c | 0x20`) never matched `_`:
   letters only now. BR-L6 by the server's sessions of the branch (`ServerHooks::
-  branch_in_use`); a deleted branch's database closed (`branch_deleted`).
+  close_branch`): a branch without them has its database closed, for a deletion and for a
+  reset, and nobody joins it from then on (series 14, R8). While that goes on the branch's
+  name is refused to sessions and to `memoria_branch` (55006).
 - Tests: tests/unit/sql_branches_test.cpp (BR-L2, L4, L6, L7; reopen; errors),
   tests/msqld/branches_test.py, ctest `msqld.branches` (`db/branch`, checkout and its
   refusals, BR-L6, writers of two branches on four threads each commit read by a new

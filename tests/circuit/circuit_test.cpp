@@ -3220,7 +3220,8 @@ TEST_CASE("a step asks whether to go on, and what the tables take is told", "[ci
     size_t asked = 0, rows = 0;
     c->set_poll([&](size_t n) -> Expected<void> {
         rows += n;
-        return ++asked < 3 ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "enough");
+        asked += n > 0;
+        return asked < 3 ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "enough");
     });
     c->hold();
     for (int x = 10; x < 1000; x++) {
@@ -3229,11 +3230,42 @@ TEST_CASE("a step asks whether to go on, and what the tables take is told", "[ci
     const auto st = c->step();
     REQUIRE(!st);
     CHECK(to_string(st.error()).find("enough") != std::string::npos);
-    CHECK(asked == 3);
+    CHECK(asked >= 3);
     CHECK(rows >= 3 * 65536);
     CHECK(c.rows(1) == before);
     c.step();                                   // what was given for it went with it
     CHECK(c.rows(1) == before);
+
+    // An error may come wherever it asks, the tables' turns among them: the step does not go on to its end.
+    size_t in_all = 0;
+    for (size_t at = 1; at == 1 || at <= in_all; at = std::max(at + 1, at * 5 / 4)) {
+        INFO("asked for the " << at << "th time, of " << in_all);
+        size_t times = 0, turns = 0;
+        bool now = at > 1;
+        c->set_poll([&](size_t n) -> Expected<void> {
+            turns += n == 0;
+            return ++times < at || !now ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "enough");
+        });
+        c->hold();
+        for (int x = 10; x < 1000; x++) {
+            road(x, 1);
+        }
+        const auto went = c->step();
+        if (!now) {
+            REQUIRE(went);
+            CHECK(turns > 10);
+            in_all = times;
+            CHECK(c->size(1) == 1000 * 1001 / 2);
+            must(c->back());
+        }
+        else {
+            CHECK(!went);
+        }
+        now = false;
+        CHECK(c.rows(1) == before);
+        c.step();
+        CHECK(c.rows(1) == before);
+    }
 
     c->set_poll({});
     for (int x = 10; x < 1000; x++) {

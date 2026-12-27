@@ -368,11 +368,9 @@ public:
     virtual std::vector<CacheRow> caches() const { return {}; }
     virtual int32_t thread() const { return -1; }
     virtual Expected<std::string> set_domains(std::string_view) { return sql_error("0A000", "no session here"); }
-    // memoria_branch_delete (BR2): a server's sessions on the branch (none:
-    // the engine counts its open sessions), and the branch deleted (its
-    // database closed).
-    virtual std::optional<bool> branch_in_use(std::string_view) { return std::nullopt; }
-    virtual void branch_deleted(std::string_view) {}
+    // memoria_branch_delete, memoria_branch_reset: a server closes its database of the branch, or says that it has
+    // sessions (false). None: no server, the engine counts its open sessions.
+    virtual std::optional<bool> close_branch(std::string_view) { return std::nullopt; }
     // memoria_checkout (BR2): the session's branch becomes `branch` after
     // the statement (a server's connection; an embedded session's is its
     // Database's: Database::branch).
@@ -388,10 +386,10 @@ public:
 struct SessionEntry {
     // P3.2: the sessions are of several threads; the entry is written by
     // its session and read by the others (pg_stat_activity, a NOTIFY's
-    // delivery) under it. pid and backend_start are set before the entry is
-    // registered and do not change.
+    // delivery) under it. backend_start is set before the entry is registered
+    // and does not change; pid may: a login that ran a query before it had one.
     mutable std::mutex mutex;
-    int32_t pid{};
+    std::atomic<int32_t> pid{};
     std::set<std::string, std::less<>> channels;   // LISTEN's, committed
     std::deque<Notification> inbox;
     // The inbox not empty: read without the lock (a session becoming idle

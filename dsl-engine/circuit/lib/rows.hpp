@@ -175,6 +175,9 @@ public:
     static constexpr uint64_t OFTEN = 1 << 16;
     std::function<Expected<void>(size_t rows)> poll;
     uint64_t polled{};
+    // `poll` has told an error where a step cannot end: it is asked again soon. While a step is taken back none is heard.
+    bool stopped{};
+    bool deaf{};
 
     // The nodes that do for any rows, by their columns.
     struct Common {
@@ -183,7 +186,45 @@ public:
     Common own;
     Common* lent{};             // in place of its own, while there are some
 
-    void begin() noexcept { rows = polled = 0; }
+    void begin() noexcept
+    {
+        rows = polled = 0;
+        stopped = false;
+    }
+
+    // A table took rows: when they are enough, whoever waits for the thread has a turn, and the step goes on.
+    static constexpr uint64_t TURN = 1 << 14;
+    uint64_t taken{};
+    void took(size_t n)
+    {
+        if ((taken += n) >= TURN) [[unlikely]] {
+            taken = 0;
+            breathe();
+        }
+    }
+    [[gnu::noinline]] void breathe()
+    {
+        if (poll && !stopped && !poll(0) && !deaf) {
+            stopped = true;
+            polled = rows - OFTEN;
+        }
+    }
+    // While a step is taken back: what ended it does not end that.
+    struct Deaf {
+        Runner& run;
+        explicit Deaf(Runner& run) noexcept: run(run)
+        {
+            run.deaf = true;
+            run.stopped = false;
+        }
+        Deaf(const Deaf&) = delete;
+        ~Deaf() { run.deaf = false; }
+    };
+    // Whether the step was to end; it does at the latest here.
+    Expected<void> told()
+    {
+        return !stopped ? Expected<void>{} : poll(0);
+    }
 
     // Rows that were put out: whether to go on.
     Expected<void> count(size_t n)
@@ -193,7 +234,8 @@ public:
             return make_error(ErrorCode::REFUSED, "a step's work went over {} rows", most);
         }
         if (rows - polled >= OFTEN && poll) [[unlikely]] {
-            return poll(size_t(rows - std::exchange(polled, rows)));
+            auto go = poll(size_t(rows - std::exchange(polled, rows)));
+            return deaf ? Expected<void>{} : std::move(go);
         }
         return {};
     }

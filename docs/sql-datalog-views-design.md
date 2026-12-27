@@ -471,7 +471,7 @@ statement's error (23505), and names the view.
 
 - `incremental_work_mem`, a setting, 1 GB when not set: what the circuit and the RIDs of one branch may take in memory. A statement that would take
   more fails (53400), and its hint names the setting.
-- A cancel and `statement_timeout` are looked at every 65,536 rows that the circuit's nodes put out.
+- A cancel and `statement_timeout` are looked at every 65,536 rows that the circuit's nodes put out, and as tables take rows, every 16,384. The thread's other sessions run then too, also while a step is taken back.
 - Refused at CREATE with the place (0A000): a query that is not a program; a program with `autoinc()`, `ord()` or a choice-domain, none of
   which has a value that a step could find again; an SQL view under `.table`.
 - Refused later: row security on a table that is read (0A000), as which rows a view had would depend on who writes.
