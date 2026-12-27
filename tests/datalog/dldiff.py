@@ -137,6 +137,9 @@ class Gen:
                     args.append(self.value(t))
                 elif r.random() < 0.1:
                     args.append("_")
+                elif t == "number" and same_t and r.random() < 0.08:
+                    # Computed, of what this atom may bind itself.
+                    args.append("%s %s %d" % (r.choice(same_t), r.choice(["+", "-", "*"]), r.randint(0, 2)))
                 elif t == "P" and r.random() < 0.5:
                     x, y = self.var(), self.var()
                     bound[x] = bound[y] = "number"
@@ -265,6 +268,9 @@ class Gen:
                 args.append("_")
         if fn != "count" and local is None:
             fn = "count"
+        if fn == "count":
+            # Soufflé 2.5 counts one where all but some `_` is bound: `count : { b(x, _) }` is not `count : { b(x, y) }`.
+            args = ["u%d" % i if a == "_" else a for i, a in enumerate(args)]
         v = self.var()
         bound[v] = "float" if fn == "mean" else "number"
         target = "" if fn == "count" else " " + local
@@ -280,6 +286,12 @@ def run(cmd, cwd=None, timeout=120):
     except subprocess.TimeoutExpired:
         return -1, "timed out after %d s" % timeout
     return p.returncode, p.stdout + p.stderr
+
+
+def cells(path):
+    # A float is never -0 in mdatalog.
+    with open(path) as f:
+        return sorted("\t".join("0" if x == "-0" else x for x in line.split("\t")) for line in f.read().splitlines())
 
 
 def same_line(a, b):
@@ -303,14 +315,12 @@ def compare(want_dir, got_dir):
     for name in sorted(os.listdir(want_dir)):
         if not name.endswith(".csv"):
             continue
-        with open(os.path.join(want_dir, name)) as f:
-            want = sorted(f.read().splitlines())
+        want = cells(os.path.join(want_dir, name))
         path = os.path.join(got_dir, name)
         if not os.path.exists(path):
             problems.append("%s: not written" % name)
             continue
-        with open(path) as f:
-            got = sorted(f.read().splitlines())
+        got = cells(path)
         if want == got:
             continue
         if len(want) == len(got) and all(same_line(a, b) for a, b in zip(want, got)):

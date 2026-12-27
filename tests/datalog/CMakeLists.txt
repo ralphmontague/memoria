@@ -72,6 +72,15 @@ if(DLDIFF_PYTHON AND DLDIFF_SOUFFLE)
   set_tests_properties(dldiff PROPERTIES LABELS "datalog;dldiff" TIMEOUT 900)
 endif()
 
+# Random programs against an evaluation that shares nothing with the engines: as SQL's views, computed, asked and incremental,
+# in batch and as a machine (series 14, R6). Long runs by hand (oracle.py --seeds A:B).
+if(DLDIFF_PYTHON)
+  add_test(NAME datalog.oracle
+           COMMAND ${DLDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/oracle.py --msql $<TARGET_FILE:msql> --mdatalog $<TARGET_FILE:mdatalog>
+                   --seeds 1:300 --jobs 4)
+  set_tests_properties(datalog.oracle PROPERTIES LABELS "datalog;sql" TIMEOUT 600 PROCESSORS 4)
+endif()
+
 # The corpus as SQL's views (docs/sql-datalog-views-design.md, V1): as_views.txt says which programs a view takes.
 find_program(DATALOG_VIEWS_PYTHON python3)
 if(DATALOG_VIEWS_PYTHON)

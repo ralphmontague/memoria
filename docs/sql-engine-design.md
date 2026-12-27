@@ -432,7 +432,11 @@ zero fails the tuple. `count` and `sum` of nothing are 0; `min`, `max`, `mean` o
 no tuple. A variable of an aggregate's body used nowhere else in the rule is its own; such a
 variable of `min` or `max` that the head reads is a witness, bound from a tuple that gives the
 extremum (of several the least by their witnesses, in the order the variables are first written;
-until 2026-12-26 the first one met, which is any). A float is never -0: what gives it gives 0.
+until 2026-12-26 the first one met, which is any). Soufflé gives a tuple of the rule for each that has
+the extremum; here an aggregate is one value. So a witness is read by the head and nowhere else: a
+condition on it in the body would mean another thing in Soufflé, and is refused, and so is a variable
+that is a witness of two aggregates. An atom's argument may be computed from variables that the atom
+itself binds, `t(x, x + 1)`. A float is never -0: what gives it gives 0.
 
 **Corpus.** Soufflé's tests that the subset passes are copied, with their expected outputs,
 into `tests/datalog/souffle/` (UPL), and a CTest per test (label `datalog`) runs `mdatalog

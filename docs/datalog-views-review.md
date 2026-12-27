@@ -162,3 +162,36 @@ What is left of UBSan's reports is in Writ (`ArenaString::create` copies nothing
 - `ord` is of symbols only.
 
 **Costs**, instructions, before and after: `rules_bench 100000 circuit`: a rule in or out 54,909 and 55,299, a step 43,082 and 43,565; with 1,000 shapes 57,564 and 57,987, 110,189 and 111,584. `rules_bench 20000 rules 100`: the run 1,587.4 M and 1,587.1 M, a rule read 112,946 and 115,531 (its records' types, the aggregates' own variables). `recursion_bench`: the start 737.5 M and 737.6 M, an edge out 16.28 M and 16.27 M, one in 2.58 M and 2.59 M. A chain of 200,000 rules (`-O2`): the batch engine 4 s, and more than 100 s before; the machine 36 s.
+
+## R6. Programs against another evaluation
+
+`tests/datalog/oracle.py` (`ctest -R datalog.oracle`, long runs by hand) evaluates random programs by itself, from the trees that it made their texts from: every rule, over sets, until nothing is new. Each program stands over SQL tables, with equal
+rows and columns that it does not see, and is compared as a computed view, read whole, asked by constants, from a join and from a correlated subquery (magic sets); as a materialized one; as an incremental one after each of some INSERTs, UPDATEs, DELETEs and
+TRUNCATEs, some rolled back; and with the rows as facts, in batch and as a machine. `dldiff.py`, against Soufflé, has computed arguments now.
+
+**Broken and fixed: a program that is right was refused**
+
+- **An atom's argument computed from what the atom binds itself**, `r(x) :- t(x, x + 1)`, or from what another binds that waits for this one: "a rule's body has literals no order can ground", without a place. It is a condition now, and a key where its
+  variables are bound before.
+- **The kinds of a rule depended on the order of its literals**: `s = to_string(n), n = 1` was "the type of variable n is not known", and the same the other way round was taken.
+- **`min` and `max` of texts** were functions of numbers only.
+
+**Broken and fixed: another answer**
+
+- **A variable that the head takes from the rows of two aggregates**, `r(y) :- a = max x : { t(y, x) }, b = min z : { t(y, z) }`, was the first one's, whatever the second had. Refused.
+
+**Broken and fixed: a message that blames another**
+
+- A witness that is read in the body was told as "variable a in the head is not grounded", where `a` is the aggregate's value. It says what the variable waits for.
+
+**As it is**
+
+- **Soufflé gives a row for each tuple that has the extremum**, here an aggregate is one value, with the least witnesses. So what would read a witness anywhere but in the head is refused, and does not give another answer (sql-engine-design.md, 5.2).
+- **Soufflé 2.5 counts one for `count : { b(x, _) }`** where `x` is bound, and all of them for `count : { b(x, y) }`. Ours are both all; `dldiff.py` does not write the first.
+
+**Held**: 60,000 programs over tables of up to 9 rows, in which 5 were refused for their literals' order and no answer was wrong; after the fixes 4,000 with equal rows and UPDATEs and 15,000 of which each fifth has up to 40 or 150 rows in a
+table; 14,000 against Soufflé. Two of the wide ones were too large for `incremental_work_mem`: the statement is refused as a whole, and the views are as they were.
+
+**Not found**: in a run of 4,000 programs, 24 at a time, one `msql` did not end in 300 s; its script takes 0.13 s and sets a `statement_timeout` of 20 s. Some 30,000 more runs of the script, and 150,000 of `SELECT 1`, ended.
+
+**Costs**: the analysis 8,834 → 8,921 instructions a rule (`rules_bench 100000 circuit`), the load and the steps as before.

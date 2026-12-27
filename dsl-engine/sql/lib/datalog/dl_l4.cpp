@@ -559,7 +559,15 @@ private:
                     ungrounded();
                     return false;
                 }
-                fixed.emplace_back(uint32_t(c), expr(x, b));
+                Ex is = expr(x, b);
+                // By variables of this body, which this very atom may bind, or one that waits for it: a key where they are bound before.
+                std::set<int> of;
+                needed(x, of);
+                if (l.kind == LitKind::atom && std::ranges::any_of(of, [&](int v) { return b.home.at(v).kind == Ex::K::column; })) {
+                    b.preds.push_back(call(DlFn::eq, SqlType{TypeId::boolean}, {col(ts[c], lo[li] + int(c)), is}));
+                    continue;
+                }
+                fixed.emplace_back(uint32_t(c), std::move(is));
             }
             const bool anti = l.kind == LitKind::negation;
             LOGOS_TRY(auto u, keyed(rel, fixed, anti, ts));

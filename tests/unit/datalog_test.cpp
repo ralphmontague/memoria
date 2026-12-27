@@ -412,6 +412,50 @@ TEST_CASE("datalog: an aggregate's own variables are bound in it", "[datalog]")
     CHECK(run(a + "c(y) :- a(x), y = max x : { a(z), z < 4 }.\n").lines("c") == Lines{"3", "4"});
 }
 
+// Series 14, R6.
+TEST_CASE("datalog: an atom's argument of what the atom binds itself", "[datalog]")
+{
+    const std::string t = ".decl t(x: number, y: number)\nt(1, 2). t(3, 1). t(2, 4). t(5, 3).\n.decl s(s: symbol)\ns(\"1\").\n.decl r(x: number, y: number)\n";
+    CHECK(run(t + "r(x, 0) :- t(x, x + 1).\n").lines("r") == Lines{"1\t0"});
+    CHECK(run(t + "r(x, 0) :- s(n), t(x, x + to_number(n)).\n").lines("r") == Lines{"1\t0"});
+    // Each of two waits for the other.
+    CHECK(run(t + "r(x, y) :- t(x, y + 1), t(y, x + 1).\n").lines("r") == Lines{"1\t1"});
+    CHECK(run(t + "r(x, y) :- t(x, y - 1), t(y, x).\n").lines("r") == Lines{"1\t3"});
+    CHECK(run(t + "r(x, c) :- t(x, _), c = count : { t(y, y + x) }.\n").lines("r") == Lines{"1\t1", "2\t1", "3\t0", "5\t0"});
+}
+
+TEST_CASE("datalog: the least and the greatest of texts", "[datalog]")
+{
+    CHECK(run(".decl t(x: symbol, y: symbol)\nt(\"b\", \"ab\"). t(\"\", \"z\").\n.decl r(x: symbol, y: symbol, z: symbol)\n"
+              "r(min(x, y), max(x, y, \"c\"), z) :- t(x, y), z = max(\"a\", x).\n").lines("r") == Lines{"\tz\ta", "ab\tc\tb"});
+}
+
+TEST_CASE("datalog: a rule's kinds do not depend on the order of its literals", "[datalog]")
+{
+    const std::string r = ".decl f(x: float)\nf(1.5).\n.decl r(s: symbol)\n";
+    for (const char* n: {"n = 1", "n = 3 - 2", "n = range(1, 2)", "n = m, m = 1", "m = 1, n = m"}) {
+        INFO(n);
+        CHECK(run(r + "r(s) :- s = to_string(n), " + n + ".\n").lines("r") == Lines{"1"});
+        CHECK(run(r + "r(s) :- " + n + ", s = to_string(n).\n").lines("r") == Lines{"1"});
+    }
+    // Something says otherwise.
+    CHECK(run(r + "r(s) :- s = to_string(n), n = 1, n < x, f(x).\n").lines("r") == Lines{"1.000000"});
+    CHECK(run(r + "r(s) :- s = to_string(n), n = 1, n < m, m = 1.5.\n").lines("r") == Lines{"1.000000"});
+}
+
+TEST_CASE("datalog: what a variable without a value waits for", "[datalog]")
+{
+    const std::string t = ".decl t(x: number, y: number)\nt(1, 2).\n.decl r(x: number, y: number)\n";
+    const std::string witness = "t.dl:4:3: variable a in the head is not grounded: it waits for y, which is read outside the aggregate too and bound nowhere";
+    CHECK_THAT(error_of(t + "r(a, y) :- a = max x : { t(y, x) }, y > 1.\n"), ContainsSubstring(witness));
+    CHECK_THAT(error_of(t + "r(a, y) :- a = count : { t(y, _) }, y > 1.\n"), ContainsSubstring(witness));
+    CHECK_THAT(error_of(t + "r(a, 1) :- a = b + 1, b = c.\n"), ContainsSubstring("variable a in the head is not grounded: it waits for c"));
+    CHECK_THAT(error_of(t + "r(a, 1) :- a = a.\n"), ContainsSubstring("variable a in the head is not grounded: it waits for itself"));
+    CHECK_THAT(error_of(t + "r(a, 1) :- a = b, b = a.\n"), ContainsSubstring("variable a in the head is not grounded: it waits for b, in a circle"));
+    CHECK_THAT(error_of(t + "r(1, y) :- a = max x : { t(y, x) }, b = min z : { t(y, z) }.\n"),
+               ContainsSubstring("t.dl:4:41: variable y in the head is of two aggregates"));
+}
+
 TEST_CASE("datalog: what stands for a record is one", "[datalog]")
 {
     const std::string p = ".type list = [x: number, y: list]\n.type tree = Leaf {n: number} | Node {l: tree, r: tree}\n.decl p(x: list)\n.decl n(x: number)\n.decl t(x: tree)\n";

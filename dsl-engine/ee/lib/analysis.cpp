@@ -350,8 +350,7 @@ private:
         // constant's other than number, else the expected one, else a number.
         auto common = [&](std::optional<Kind> hint) -> std::optional<Kind> {
             std::optional<Kind> var_k, const_k;
-            const bool was = strict_;
-            strict_ = false;
+            const bool was = std::exchange(strict_, false), by_default = std::exchange(defaults_, false);
             for (auto& a: e->args) {
                 const auto was = done(a);
                 auto ak = was != done_.end() ? std::optional(was->second) : type(a, std::nullopt);
@@ -371,11 +370,12 @@ private:
                 }
             }
             strict_ = was;
+            defaults_ = by_default;
             if (var_k) return var_k;
             if (const_k && *const_k != Kind::number) return const_k;
             if (hint) return hint;
             // Only number constants: a number, once nothing else can say otherwise.
-            if (strict_) return Kind::number;
+            if (strict_ || defaults_) return Kind::number;
             return std::nullopt;
         };
         auto result = [&](Kind k) -> std::optional<Kind> {
@@ -394,8 +394,8 @@ private:
                 if (!k) {
                     return std::nullopt;
                 }
-                if (*k == Kind::symbol && e->name == "+") {
-                    all(k);   // Soufflé's deprecated concatenation
+                if (*k == Kind::symbol && (e->name == "+" || e->name == "min" || e->name == "max")) {
+                    all(k);   // `+`: Soufflé's deprecated concatenation
                     return result(Kind::symbol);
                 }
                 if (!numeric(*k) || (fi.cls != FClass::arith && *k == Kind::float_)) {
@@ -498,20 +498,23 @@ private:
     std::optional<std::string> type_rule()
     {
         kinds_.assign(size_t(r_.vars), std::nullopt);
-        // Atoms first (they fix the variables), then until nothing changes, then strict.
-        for (int pass = 0; pass <= r_.vars; pass++) {        // each finds a variable's at least
+        // Atoms first (they fix the variables), then until nothing changes, then strict. What only number constants are given to is a
+        // number once nothing says otherwise, wherever in the rule that stands: `s = to_string(n), n = 1`.
+        strict_ = defaults_ = false;
+        for (int pass = 0; pass <= 2 * r_.vars + 1; pass++) {        // each finds a variable's at least, or is the last of its sort
             changed_ = false;
-            strict_ = false;
             done_.clear();
             type_body(r_.body);
             type_atom(r_.head);
             if (error_) {
                 return error_;
             }
-            if (!changed_) {
+            if (!changed_ && (defaults_ || std::ranges::all_of(kinds_, [](const auto& k) { return k.has_value(); }))) {
                 break;
             }
+            defaults_ = !changed_;
         }
+        defaults_ = false;
         strict_ = true;
         done_.clear();
         type_body(r_.body);
@@ -915,6 +918,66 @@ private:
         return g;
     }
 
+    // Why `v` has no value, if some `v = e` would give it one.
+    std::string waits(int v, const std::vector<Literal>& body, const std::set<int>& g) const
+    {
+        std::set<int> seen;
+        std::string out;
+        while (seen.insert(v).second) {
+            int next = -1;
+            bool of_aggregate = false;
+            for (const auto& l: body) {
+                if (l.kind != LitKind::constraint || l.cond->name != "=" || next >= 0) {
+                    continue;
+                }
+                for (int side = 0; side < 2 && next < 0; side++) {
+                    const auto& is = l.cond->args[size_t(side)];
+                    const auto& other = l.cond->args[size_t(1 - side)];
+                    if (is->op != ExprOp::var || is->var != v) {
+                        continue;
+                    }
+                    for (const int w: needed(other)) {
+                        if (!g.contains(w)) {
+                            next = w;
+                            of_aggregate = other->op == ExprOp::aggregate;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (next < 0) {
+                break;
+            }
+            if (seen.contains(next)) {
+                return out.empty() ? ": it waits for itself" : out + ", in a circle";
+            }
+            out = std::format(": it waits for {}{}", r_.var_names[size_t(next)],
+                              of_aggregate ? ", which is read outside the aggregate too and bound nowhere" : "");
+            v = next;
+        }
+        return out;
+    }
+
+    // What the head takes from the row of a least or a greatest is of one of them.
+    std::optional<std::string> one_witness(const std::vector<Literal>& body) const
+    {
+        std::set<int> taken;
+        std::optional<std::string> error;
+        for (const auto& l: body) {
+            if (l.kind != LitKind::constraint) {
+                continue;
+            }
+            walk_top_aggregates(l.cond, [&](const ExprPtr& e) {
+                for (const int w: e->witnesses) {
+                    if (!taken.insert(w).second && !error) {
+                        error = err(e->loc, std::format("variable {} in the head is of two aggregates", r_.var_names[size_t(w)]));
+                    }
+                }
+            });
+        }
+        return error;
+    }
+
     std::optional<std::string> check_scope(const std::vector<Literal>& body, const std::set<int>& outer,
                                            const std::vector<ExprPtr>& results, Loc where)
     {
@@ -923,11 +986,14 @@ private:
             for (int v: needed(e)) {
                 if (!g.contains(v)) {
                     return err(e->loc.line ? e->loc : where,
-                               std::format("variable {} {} is not grounded", r_.var_names[size_t(v)], what));
+                               std::format("variable {} {} is not grounded{}", r_.var_names[size_t(v)], what, waits(v, body, g)));
                 }
             }
             return std::nullopt;
         };
+        if (auto x = one_witness(body)) {
+            return x;
+        }
         for (const auto& e: results) {
             if (auto x = check(e, &results == &head_ ? "in the head" : "that the aggregate is of")) {
                 return x;
@@ -1063,7 +1129,7 @@ private:
     std::unordered_map<const Expr*, Kind> done_;    // in this pass, those that say their kind whatever is expected
     std::vector<ExprPtr> head_;
     bool changed_{};
-    bool strict_{};
+    bool strict_{}, defaults_{};
     std::optional<std::string> error_;
 };
 
