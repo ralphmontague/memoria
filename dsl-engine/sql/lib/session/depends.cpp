@@ -92,7 +92,7 @@ public:
             case K::policy: return std::format("policy {} on {}", o.name, described(st_, relation_key(o.rid)));
             case K::default_: return std::format("default value for column {} of {}", o.name, described(st_, relation_key(o.rid)));
             case K::column: return std::format("column {} of {}", o.name, described(st_, relation_key(o.rid)));
-            case K::check: case K::fkey: return std::format("constraint {} on {}", o.name, described(st_, relation_key(o.rid)));
+            case K::check: case K::fkey: case K::key: return std::format("constraint {} on {}", o.name, described(st_, relation_key(o.rid)));
             case K::domain_check: return "constraint " + o.name;
             case K::attribute: return std::format("column {} of composite type {}", o.name, type_name(o.rid));
         }
@@ -259,7 +259,7 @@ private:
     {
         auto whole = [&](uint64_t rid) { return state_.contains(DepObject{K::relation, rid, {}}); };
         switch (o.kind) {
-            case K::trigger: case K::policy: case K::check: case K::fkey: case K::column: return whole(o.rid);
+            case K::trigger: case K::policy: case K::check: case K::fkey: case K::column: case K::key: return whole(o.rid);
             case K::default_: return whole(o.rid) || state_.contains(DepObject{K::column, o.rid, o.name});
             case K::domain_check: case K::attribute: return state_.contains(DepObject{K::type, o.rid, {}});
             case K::index: {
@@ -518,6 +518,16 @@ private:
                     for (const auto& q: own->second) {
                         if (q->owner_col == col.attnum) out.push_back({{K::sequence, q->oid, {}}, pg(q->oid), 0, true});
                     }
+                }
+                break;
+            }
+            case K::key: {   // S9c: the bodies whose ON CONFLICT names it
+                LOGOS_TRY(auto by, st_.depending(o.rid));
+                for (uint64_t r: by) {
+                    auto f = functions_.find(r);
+                    if (f == functions_.end() || !f->second->def) continue;
+                    LOGOS_TRY(const bool uses, l3::names_constraint(*f->second->def, st_.catalog().cat(), o.rid, o.name));
+                    if (uses) out.push_back({{K::function, r, {}}, pg(r)});
                 }
                 break;
             }

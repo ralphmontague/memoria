@@ -1452,7 +1452,14 @@ Expected<void> drop_table_key(Prepared& p, const std::string& key, Ctx& ctx)
         deps.emplace_back(fk->oid, std::format("constraint {} on table {} depends on index {}", fk->name, child->name, ar.column()));
         gone.emplace_back(rel_key(child->schema, child->name), fk->name);
     }
-    std::ranges::sort(deps);
+    // S9c: the SQL-standard bodies whose ON CONFLICT names it, and what depends on them.
+    const DepObject me{DepObject::K::key, t->oid, ar.column()};
+    LOGOS_TRY(const auto users, dependents_of(st, {me}));
+    for (size_t i = users.size(); i-- > 0;) {
+        const auto& d = users[i];
+        if (!d.root && !d.automatic) deps.emplace_back(std::numeric_limits<uint64_t>::max(), std::format("{} depends on {}", d.shown, d.on));
+    }
+    std::ranges::stable_sort(deps, {}, [](const auto& d) { return d.first; });
     if (!deps.empty() && !ar.cascade()) {
         std::string detail;
         for (const auto& [o, d]: deps) detail += (detail.empty() ? "" : "\n") + d;
@@ -1467,6 +1474,7 @@ Expected<void> drop_table_key(Prepared& p, const std::string& key, Ctx& ctx)
         LOGOS_TRY_VOID(fkey_clones_dropped(st, *c, n));   // P1c4a
         LOGOS_TRY_VOID(st.drop_fkey(ck, n));
     }
+    LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {me}, true, &named));
     cascade_notice(p, named);
     t = st.catalog().table(key);
     auto nt = std::make_shared<Table>(*t);
@@ -1527,7 +1535,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
                                                          sql_ident(ar.target()))));
         if (rk && (made_inh || invalid)) { LOGOS_TRY_VOID(st.set_key_tree(key, ar.target(), {}, made_inh, invalid)); }   // P1c2b
         if (rk && t->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), ar.column(), ar.target())); }
-        return {};
+        return rk ? st.rename_constraint_uses(t->oid, ar.column(), ar.target()) : Expected<void>{};
     }
     const auto fk = std::ranges::find(t->fkeys, ar.column(), &ForeignKey::name);
     // P1c4: a constraint derived from another (a partition's clone, a

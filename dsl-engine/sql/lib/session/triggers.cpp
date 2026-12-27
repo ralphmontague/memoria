@@ -736,8 +736,9 @@ Expected<void> check_sql_body(Engine& e, const Function& f, const Stmt& create)
 
 // M3 Q5 (docs/sql-stored-queries-design.md): an SQL-standard body's tree, its
 // statements bound each with a record, the function's parameters in scope. Null: a body
-// the tree does not hold (a quoted one, a write, a polymorphic function's, a part L3
-// does not hold), or one that does not bind (check_function_bodies off: as before).
+// the tree does not hold (a quoted one, a polymorphic function's, a part L3 does not
+// hold), or one that does not bind (check_function_bodies off: as before). S9c: a statement
+// that writes is a query with a command (stored_query).
 Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const Function& f)
 {
     using Tree = std::shared_ptr<const logos::writ::WritCtr>;
@@ -746,30 +747,47 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
     auto made = make_fn_body(e, f, false);
     if (!made) return Tree{};
     auto body = std::move(*made);
-    for (const auto& pp: body->stmts) {
-        const Stmt& s = *pp->stmt;
-        if (s.kind != SK::select || !statement_query(s)) return Tree{};
-        if (std::ranges::any_of(QueryRef(statement_query(s)).with(), [](const CteRef c) { return c.modifies(); })) return Tree{};
-    }
+    const bool laws = Binder::check_resolutions.load(std::memory_order_relaxed);
     const ParamScope* saved = st.catalog().param_scope;
     st.catalog().param_scope = &body->scope;
     struct Restore {
         Storage& st;
         const ParamScope* saved;
-        ~Restore() { st.catalog().param_scope = saved; }
-    } restore{st, saved};
+        std::vector<Notice>* notices;
+        ~Restore()
+        {
+            st.catalog().param_scope = saved;
+            st.catalog().bind_notices = notices;
+        }
+    } restore{st, saved, std::exchange(st.catalog().bind_notices, nullptr)};   // (check_sql_body gave them)
     std::vector<Resolutions> recs(body->stmts.size());
+    std::vector<QueryH> queries;
     std::vector<l3::BodyStatement> stmts;
     for (size_t i = 0; i < body->stmts.size(); i++) {
         auto& p = *body->stmts[i];
-        p.resolutions = &recs[i];
-        auto r = bind(p);
-        p.resolutions = nullptr;
+        auto r = [&]() -> Expected<void> {
+            LOGOS_TRY(auto q, stored_query(st, *p.stmt));
+            queries.push_back(q);
+            if (!q) return {};
+            TextPool pool;
+            auto params = p.declared;
+            Binder b(st, pool, params);
+            b.rls_off = true;
+            b.check_populated = false;
+            b.resolutions = &recs[i];
+            LOGOS_TRY_VOID(b.bind_query(*q));
+            return {};
+        }();
         if (!r) {
+            // The laws: what was bound as a statement binds as its query.
+            if (laws && check_bodies(e) && sqlstate(r.error()) != "XX000") {
+                return sql_error("XX000", std::format("M3 Q13: a statement of function {} does not bind as a query: {}", f.name, sql_message(r.error())));
+            }
             if (sqlstate(r.error()) == "XX000") return Unexpected(std::move(r.error()));
             return Tree{};
         }
-        stmts.push_back({*statement_query(*p.stmt), &recs[i]});
+        if (!queries.back()) return Tree{};   // a utility statement
+        stmts.push_back({*queries.back(), &recs[i]});
     }
     const auto path = st.catalog().search_schema_oids();   // S8
     auto doc = l3::func_body_of(stmts, st.catalog().cat(), &path);
@@ -777,7 +795,7 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
         if (sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
         return Tree{};
     }
-    if (Binder::check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] {
+    if (laws) [[unlikely]] {
         // The law: the body printed from the tree parses as as many queries.
         l3::Scope sc;
         sc.cat = &st.catalog().cat();
@@ -791,7 +809,11 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
             return sql_error("XX000", std::format("M3 Q5: function {}'s body printed from its tree does not parse ({}): {}", f.name,
                                                   sql_message(again.error()), text));
         }
-        if (again->size() != back.size() || std::ranges::any_of(*again, [](const StmtP& s) { return !s || s->kind != SK::select; })) {
+        const auto query_of = [&](const StmtP& s) {
+            auto q = s ? stored_query(st, *s) : Expected<QueryH>(QueryH());
+            return q && *q;
+        };
+        if (again->size() != back.size() || !std::ranges::all_of(*again, query_of)) {
             return sql_error("XX000", std::format("M3 Q5: function {}'s body printed from its tree is other statements: {}", f.name, text));
         }
     }

@@ -72,6 +72,15 @@ struct Renumbering {
     }
 };
 
+// S9c: a table's constraint as a body's ON CONFLICT ON CONSTRAINT names it; `now` (if any): its name now, which `set`
+// writes.
+struct ConstraintUse {
+    uint64_t rel{};
+    std::string name, now{};
+    bool found{};
+    std::vector<std::function<Expected<void>()>> set{};
+};
+
 struct Scope {
     const Table* table{};
     bool domain{};
@@ -88,6 +97,7 @@ struct Scope {
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
     Renumbering* renumbering{};
+    ConstraintUse* constraint{};
     // M4 B1 (docs/sql-binder-writ-design.md): the reader reads L2, the expression as
     // parsed: names, parameters by number, positions; nothing resolved (B3f1: L2's writer is
     // sql-ir's L2Writer).
@@ -191,6 +201,11 @@ Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind
 std::vector<uint64_t> named_objects(const logos::writ::WritCtr& doc);
 // Those one expression names, over s (its columns are not among them).
 Expected<std::vector<uint64_t>> named_objects(ExprRef e, const Scope& s);
+
+// S9c: whether an SQL-standard body names the constraint of the table `rel`; and with its name made `now` there (`body` is
+// written to).
+Expected<bool> names_constraint(const logos::writ::WritCtr& body, const Catalog& cat, uint64_t rel, std::string_view name);
+Expected<bool> rename_constraint(logos::writ::WritCtr& body, const Catalog& cat, uint64_t rel, std::string_view name, std::string_view now);
 
 // The numbers of columns in the tree made those there are now, in `cat` (`doc` is written to); whether any was another.
 Expected<bool> renumber(logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, Renumbering& r, const Table* table = nullptr);

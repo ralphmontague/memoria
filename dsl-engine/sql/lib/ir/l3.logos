@@ -190,6 +190,9 @@ pub schema Query : code(0x0003000000000040) {
     items: Option<WSeq<WRef<Item>>> = 22,
     // A BEGIN ATOMIC body's RETURN expr (its one target's; PostgreSQL's isReturn): printed so.
     is_return: Option<u8> = 23,
+    // S9c: a statement that writes (an INSERT, UPDATE, DELETE, MERGE of a stored body, a
+    // data-modifying WITH query of one): what it does with its level.
+    modify: Option<WRef<Modify>> = 24,
     pos: Option<u32> = 40
 }
 // M4 B3b: an L2 target as written: its expression and alias (none: the binder names it),
@@ -227,7 +230,10 @@ pub schema SysRange : code(0x0003000000000046) {
 }
 pub schema QueryRange : code(0x0003000000000047) {
     query: WRef<Query> = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3, lateral: Option<u8> = 4,
-    cols: Option<WSeq<WRef<Name>>> = 5, pos: Option<u32> = 40
+    cols: Option<WSeq<WRef<Name>>> = 5,
+    // L2's, a made one's (run_merge's): the schema of the table it is of, whose qualified name names it.
+    schema_name: Option<&str> = 6,
+    pos: Option<u32> = 40
 }
 // A join: ast::JoinKind's number; ON, USING or NATURAL; its alias.
 pub schema JoinRange : code(0x0003000000000048) {
@@ -260,6 +266,33 @@ pub schema FuncBody : code(0x000300000000004D) { stmts: WSeq<WRef<Query>> = 1 }
 // S9 (docs/sql-stored-expressions-design.md): a function's arguments' DEFAULTs, those that
 // have one, in the arguments' order.
 pub schema ArgDefaults : code(0x000300000000007F) { exprs: WSeq<WRef<Expr>> = 1 }
+// S9c (docs/sql-stored-queries-design.md, Q13): what a query that writes does, as
+// PostgreSQL's Query has its commandType, resultRelation, onConflict and mergeActionList.
+// Its level's first range is its target; an INSERT's second, if any, is `excluded`; an
+// UPDATE's, a DELETE's and a MERGE's others are FROM's or USING's. The query's `cond` is
+// WHERE, a MERGE's ON; its targets are RETURNING's. `command`: 'i' INSERT, 'u' UPDATE, 'd'
+// DELETE, 'm' MERGE. `sets`: SET's; an INSERT's columns, their values the source's (none
+// given: the first of the target's). `conflict`: 'n' DO NOTHING, 'u' DO UPDATE; its arbiter
+// `keys` (a column a Var) and their WHERE, or a constraint (its name: a rename writes it again).
+pub schema Modify : code(0x0003000000000080) {
+    command: u8 = 1, sets: Option<WSeq<WRef<Assign>>> = 2, overriding: Option<u8> = 3, source: Option<WRef<Query>> = 4,
+    conflict: Option<u8> = 5, keys: Option<WSeq<WRef<Expr>>> = 6, keys_cond: Option<WRef<Expr>> = 7,
+    constraint: Option<&str> = 8,
+    conflict_sets: Option<WSeq<WRef<Assign>>> = 10, conflict_cond: Option<WRef<Expr>> = 11,
+    whens: Option<WSeq<WRef<ModifyWhen>>> = 12
+}
+// A column assigned: its attnum (a view's: its place, from 1), L2's its name too; the value.
+// An INSERT's t(c.f.g), t(a[i]): the field's path, the subscripts.
+pub schema Assign : code(0x0003000000000081) {
+    attnum: i32 = 1, name: Option<&str> = 2, value: Option<WRef<Expr>> = 3, fields: Option<WSeq<WRef<Name>>> = 4,
+    subs: Option<WSeq<WRef<Expr>>> = 5
+}
+// A MERGE's WHEN clause, its letters MergeWhen's; an INSERT's `sets` its columns and their
+// values, none: DEFAULT VALUES.
+pub schema ModifyWhen : code(0x0003000000000082) {
+    matched: u8 = 1, cond: Option<WRef<Expr>> = 2, action: u8 = 3, sets: Option<WSeq<WRef<Assign>>> = 4,
+    overriding: Option<u8> = 5
+}
 // M4 B3b: an L2 relation by its name as written (a table's, a view's, a WITH query's, a
 // catalog relation's: the binder tells them apart); ONLY; its place and its name's end.
 pub schema RelName : code(0x000300000000004F) {
@@ -332,7 +365,7 @@ pub schema Insert : code(0x0003000000000055) {
     cols: Option<WSeq<WRef<Name>>> = 4, col_pos: Option<WSeq<i64>> = 5, col_fields: Option<WSeq<WRef<Names>>> = 6,
     col_subs: Option<WSeq<WRef<Row>>> = 7, overriding: Option<u8> = 8, source: Option<WRef<Query>> = 9,
     conflict: Option<WRef<OnConflict>> = 10, returning: Option<WSeq<WRef<Item>>> = 11, pass: Option<u32> = 12,
-    pass_qual: Option<&str> = 13, pos: Option<u32> = 40
+    pass_qual: Option<&str> = 13, pass_schema: Option<&str> = 24, pos: Option<u32> = 40
 }
 pub schema Update : code(0x0003000000000056) {
     ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, name: &str = 3, schema_name: Option<&str> = 20,

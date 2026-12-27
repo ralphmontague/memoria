@@ -141,6 +141,37 @@ struct Cte {
     bool modifies{};
 };
 
+// S9c (docs/sql-stored-queries-design.md, Q13): a column assigned: its attnum and name; the
+// value (an INSERT's: none, its source's); an INSERT's t(c.f.g), t(a[i]).
+struct Assign {
+    int32_t attnum{};
+    std::string name;
+    ExprH value;
+    std::vector<std::string> fields;
+    std::vector<ExprH> subs;
+};
+struct ModifyWhen {
+    char match{};
+    ExprH cond;
+    char action{};
+    std::vector<Assign> sets;
+    char overriding{};
+};
+// What a query that writes does (lib/ir/l3.logos's Modify).
+struct Modify {
+    char command{};
+    std::vector<Assign> sets;
+    char overriding{};
+    QueryP source;
+    char conflict{};
+    std::vector<ExprH> keys;
+    ExprH keys_cond;
+    std::string constraint;
+    std::vector<Assign> conflict_sets;
+    ExprH conflict_cond;
+    std::vector<ModifyWhen> whens;
+};
+
 struct Query {
     // A select block, or VALUES, or a set operation of two queries.
     SetOp op{SetOp::none};
@@ -170,6 +201,7 @@ struct Query {
     bool recursive{};
     bool locking{};   // FOR UPDATE | SHARE ...: had by the one transaction at a time; refused in a recursive query
     bool is_return{};   // BEGIN ATOMIC's RETURN expr
+    std::shared_ptr<Modify> modify;   // S9c: a query that writes
     Pos pos{};
 };
 
@@ -255,7 +287,7 @@ struct Draft: Stmt {
     // H-R1: a MERGE's INSERT: its query's last `merge_pass` columns are the
     // source's, not inserted, its RETURNING's (qualified `merge_pass_qual`).
     size_t merge_pass{};
-    std::string merge_pass_qual;
+    std::string merge_pass_qual, merge_pass_schema;   // (the schema: of a source not aliased)
     ExprH call;                    // CALL's
     std::string object_kind;       // rename's: "table", "view", "index"
     std::string target;            // rename's new name
@@ -452,6 +484,31 @@ inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& d
     return r;
 }
 
+inline std::vector<ast::Assign> assigns_ast(Assigns xs, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ast::Assign> r;
+    for (const AssignRef a: xs) r.push_back({a.attnum(), std::string(a.name()), operand_of(a.value(), doc), a.fields().strings(), exprs_ast(a.subs(), doc)});
+    return r;
+}
+
+inline std::shared_ptr<ast::Modify> modify_ast(ModifyRef m, const std::shared_ptr<const void>& doc)
+{
+    if (!m) return nullptr;
+    auto r = std::make_shared<ast::Modify>();
+    r->command = m.command();
+    r->sets = assigns_ast(m.sets(), doc);
+    r->overriding = m.overriding();
+    r->source = query_ast(m.source(), doc);
+    r->conflict = m.conflict();
+    r->keys = exprs_ast(m.keys(), doc);
+    r->keys_cond = operand_of(m.keys_cond(), doc);
+    r->constraint = m.constraint();
+    r->conflict_sets = assigns_ast(m.conflict_sets(), doc);
+    r->conflict_cond = operand_of(m.conflict_cond(), doc);
+    for (const ModifyWhenRef w: m.whens()) r->whens.push_back({w.match(), operand_of(w.cond(), doc), w.action(), assigns_ast(w.sets(), doc), w.overriding()});
+    return r;
+}
+
 inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
 {
     if (!q) return nullptr;
@@ -479,6 +536,7 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
     r->recursive = q.recursive();
     r->locking = q.locking();
     r->is_return = q.is_return();
+    r->modify = modify_ast(q.modify(), doc);
     r->pos = q.pos();
     return r;
 }
@@ -576,6 +634,7 @@ inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<con
     r->merge_action = s.merge_action();
     r->merge_pass = s.merge_pass();
     r->merge_pass_qual = s.merge_pass_qual();
+    r->merge_pass_schema = s.merge_pass_schema();
     return r;
 }
 

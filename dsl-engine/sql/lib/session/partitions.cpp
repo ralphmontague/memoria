@@ -1785,6 +1785,9 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             const std::string before = ar.column();
             if (o == "drop_constraint") {
                 LOGOS_TRY_VOID(not_in_use(p, *pv, "ALTER TABLE"));
+                std::vector<std::string> gone;   // S9c: the bodies whose ON CONFLICT names it
+                LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {DepObject{DepObject::K::key, pv->oid, before}}, ar.cascade(), &gone));
+                cascade_notice(p, gone);
                 if (pv->part_spec) { LOGOS_TRY_VOID(drop_attached_keys(st, *pv, before)); }
                 std::erase_if(keys, [&](const PartKeySql& d) { return d.name == before; });
                 return set_partition_own(st, *st.catalog().table(key), cols, checks, &keys);
@@ -1797,7 +1800,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             LOGOS_TRY_VOID(set_partition_own(st, *st.catalog().table(key), cols, checks, &keys));
             LOGOS_TRY_VOID(st.set_key_tree(key, ar.target(), {}, made_inh, invalid));
             if (pv->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), before, ar.target())); }
-            return {};
+            return st.rename_constraint_uses(pv->oid, before, ar.target());
         }
         else if (own_check) {
             auto it = std::ranges::find(checks, ar.column(), &CheckDef::name);

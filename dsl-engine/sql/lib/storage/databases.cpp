@@ -2343,6 +2343,29 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     return {};
 }
 
+Expected<void> Storage::rename_constraint_uses(uint64_t rel, std::string_view name, std::string_view now)
+{
+    auto& m = *impl_;
+    LOGOS_TRY(const auto by, depending(rel));
+    bool any = false;
+    for (const uint64_t rid: by) {
+        const auto it = m.cat().functions.find(rid);
+        if (it == m.cat().functions.end() || !it->second->def) continue;
+        LOGOS_TRY(auto d, storage_impl::copy_def(*it->second->def));
+        LOGOS_TRY(const bool uses, l3::rename_constraint(d, m.cat(), rel, name, now));
+        if (!uses) continue;
+        LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
+        LOGOS_TRY(auto o, m.object(rid));
+        LOGOS_TRY(o.def, storage_impl::copy_def(d));
+        LOGOS_TRY_VOID(m.save(rid, o));
+        auto nf = std::make_shared<Function>(*it->second);
+        nf->def = std::make_shared<const lw::WritCtr>(std::move(d));
+        m.wcat().functions[rid] = std::move(nf);
+        any = true;
+    }
+    return any ? reread_views() : Expected<void>{};
+}
+
 Expected<void> Storage::reread_views()
 {
     LOGOS_TRY_VOID(storage_impl::reread_views(*impl_));

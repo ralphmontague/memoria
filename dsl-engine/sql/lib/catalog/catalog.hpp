@@ -646,7 +646,7 @@ struct Function {
     std::string sql;                   // its CREATE, canonical
     // M3 Q5 (docs/sql-stored-queries-design.md): an SQL-standard body as an L3 FuncBody,
     // the objects it names by RID; `body` printed from it after a rename (`def_text`:
-    // the text it printed when last read). Null: none (a quoted body, a write, a
+    // the text it printed when last read). Null: none (a quoted body, a
     // polymorphic function's, one the tree does not hold).
     std::shared_ptr<const logos::writ::WritCtr> def;
     std::string def_text;

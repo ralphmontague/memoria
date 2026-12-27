@@ -216,6 +216,7 @@ public:
     bool merge_action() const noexcept { return l2::has(m_, 19); }
     size_t merge_pass() const noexcept { return size_t(l2::num<uint32_t>(m_, 12, 0)); }
     TextRef merge_pass_qual() const noexcept { return TextRef(l2::str(m_, 13)); }
+    TextRef merge_pass_schema() const noexcept { return TextRef(l2::str(m_, 24)); }   // its schema, not aliased
 
 private:
 

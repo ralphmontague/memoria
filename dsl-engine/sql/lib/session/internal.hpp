@@ -1526,7 +1526,8 @@ struct DepObject {
         schema, relation, sequence, index, function, type,
         array_type, row_type,             // a type's array type, a relation's row type (made with it)
         trigger, policy, default_, column, check, fkey,   // a relation's, by `name`
-        domain_check, attribute           // a type's, by `name`
+        domain_check, attribute,          // a type's, by `name`
+        key                               // a table's unique constraint, by `name` (S9c)
     };
     K kind{};
     uint64_t rid{};      // the object's; a part's: the relation's or the type's

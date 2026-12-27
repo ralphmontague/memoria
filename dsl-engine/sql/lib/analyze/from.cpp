@@ -730,6 +730,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         LOGOS_TRY(plan, std::move(sq));
         LOGOS_TRY(plan, unknowns_as_text(plan));
         origins = plan->get_origins();
+        rel_schema = t.schema();   // run_merge's, of a table not aliased: s.t names it
         if (alias.empty() || alias == "*subquery*") {
             alias = "";
         }

@@ -116,6 +116,29 @@ struct LawWalk {
         }
     }
 
+    // S9c: a query that writes.
+    void assigns(Assigns xs)
+    {
+        for (const AssignRef a: xs) {
+            expr(a.value());
+            for (ExprRef x: a.subs()) expr(x);
+        }
+    }
+    void modify(ModifyRef m)
+    {
+        if (!m) return;
+        assigns(m.sets());
+        query(m.source());
+        for (ExprRef k: m.keys()) expr(k);
+        expr(m.keys_cond());
+        assigns(m.conflict_sets());
+        expr(m.conflict_cond());
+        for (const ModifyWhenRef w: m.whens()) {
+            expr(w.cond());
+            assigns(w.sets());
+        }
+    }
+
     void query(QueryRef q)
     {
         if (!q || !missing.empty()) return;
@@ -142,6 +165,7 @@ struct LawWalk {
             }
             expr(i.expr());
         }
+        modify(q.modify());
         expr(q.where());
         for (ExprRef g: q.group()) expr(g);
         expr(q.having());
@@ -244,9 +268,14 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
         return sql_error("XX000", std::format("M3 Q2b: the query's text: {}", sql_message(text.error())));
     }
     auto stmts = parse_sql(*text);
-    if (!stmts || stmts->size() != 1 || !statement_query(*(*stmts)[0])) {
+    if (!stmts || stmts->size() != 1) {
         return sql_error("XX000", std::format("M3 Q2b: the query's text does not parse: {}: {}", *text,
                                               stmts ? std::string("not one query") : sql_message(stmts.error())));
+    }
+    auto parsed = stored_query(st_, *(*stmts)[0]);   // S9c: a statement that writes too
+    if (!parsed || !*parsed) {
+        return sql_error("XX000", std::format("M3 Q2b: the query's text is no query: {}: {}", *text,
+                                              parsed ? std::string("a statement of another kind") : sql_message(parsed.error())));
     }
     std::vector<SqlType> params3 = params_;
     Binder b3(st_, pool_, params3);
@@ -256,7 +285,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
     b3.collect_relations = collect_relations;
     Resolutions rec3;
     b3.resolutions = &rec3;
-    const QueryRef q3 = *statement_query(*(*stmts)[0]);
+    const QueryRef q3 = **parsed;
     auto p3 = [&] {
         const auto in = b3.doc_.scope(st_);
         return b3.query(q3, nullptr, nullptr);

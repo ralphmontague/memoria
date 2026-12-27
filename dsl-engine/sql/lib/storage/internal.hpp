@@ -176,7 +176,7 @@ struct ObjDoc {
     // M2 (docs/sql-stored-expressions-design.md, S3): the object's definition as an L3
     // tree: a table's, a domain's (no `sql` beside it), an index's (`sql` its CREATE INDEX
     // as text); a trigger's WHEN, a view's query, a policy's expressions, an SQL-standard
-    // function body (null: one the tree does not hold, a statement that writes: its `sql`).
+    // function body (null: one the tree does not hold: its `sql`).
     lw::WritCtr def;
     // The database object's: the next PostgreSQL OID (Catalog::next_pg; S-R9).
     uint64_t next_oid{};

@@ -599,6 +599,72 @@ public:
         if (q.with_ties) { L2_TRY(n.set_with_ties(uint8_t(1))); }
         if (q.locking) { L2_TRY(n.set_locking(uint8_t(1))); }
         if (q.is_return) { L2_TRY(n.set_is_return(uint8_t(1))); }
+        if (q.modify) {
+            L2_LET(m, modify(*q.modify));
+            L2_TRY(n.set_modify(m));
+        }
+        return n;
+    }
+
+    // S9c: what a query that writes does.
+    std::optional<logos::idl::Seq<l2w::Assign>> assigns(const std::vector<ast::Assign>& xs)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(r, logos::idl::Seq<l2w::Assign>::make(d, std::max<size_t>(1, xs.size())));
+        for (const auto& a: xs) {
+            L2_LET(x, l2w::Assign::make(d));
+            L2_TRY(x.set_attnum(a.attnum));
+            if (!a.name.empty()) { L2_TRY(x.set_name(std::string_view(a.name))); }
+            L2_TRY(opt(x.idl_map_, 3, a.value));
+            if (!a.fields.empty()) {
+                L2_LET(ns, names(a.fields));
+                L2_TRY(x.set_fields(ns));
+            }
+            if (!a.subs.empty()) { L2_TRY(list(x.idl_map_, 5, a.subs, 0)); }
+            L2_TRY(r.push_back(x));
+        }
+        return r;
+    }
+
+    std::optional<l2w::Modify> modify(const ast::Modify& m)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(n, l2w::Modify::make(d));
+        L2_TRY(n.set_command(uint8_t(m.command)));
+        if (!m.sets.empty()) {
+            L2_LET(ss, assigns(m.sets));
+            L2_TRY(n.set_sets(ss));
+        }
+        if (m.overriding) { L2_TRY(n.set_overriding(uint8_t(m.overriding))); }
+        if (m.source) {
+            L2_LET(s, query(*m.source));
+            L2_TRY(n.set_source(s));
+        }
+        if (m.conflict) { L2_TRY(n.set_conflict(uint8_t(m.conflict))); }
+        if (!m.keys.empty()) { L2_TRY(list(n.idl_map_, 6, m.keys, 0)); }
+        L2_TRY(opt(n.idl_map_, 7, m.keys_cond));
+        if (!m.constraint.empty()) { L2_TRY(n.set_constraint(std::string_view(m.constraint))); }
+        if (!m.conflict_sets.empty()) {
+            L2_LET(ss, assigns(m.conflict_sets));
+            L2_TRY(n.set_conflict_sets(ss));
+        }
+        L2_TRY(opt(n.idl_map_, 11, m.conflict_cond));
+        if (!m.whens.empty()) {
+            L2_LET(ws, logos::idl::Seq<l2w::ModifyWhen>::make(d, m.whens.size()));
+            for (const auto& w: m.whens) {
+                L2_LET(x, l2w::ModifyWhen::make(d));
+                L2_TRY(x.set_matched(uint8_t(w.match)));
+                L2_TRY(opt(x.idl_map_, 2, w.cond));
+                L2_TRY(x.set_action(uint8_t(w.action)));
+                if (!w.sets.empty()) {
+                    L2_LET(ss, assigns(w.sets));
+                    L2_TRY(x.set_sets(ss));
+                }
+                if (w.overriding) { L2_TRY(x.set_overriding(uint8_t(w.overriding))); }
+                L2_TRY(ws.push_back(x));
+            }
+            L2_TRY(n.set_whens(ws));
+        }
         return n;
     }
 
@@ -1872,6 +1938,7 @@ public:
                 }
                 if (s.merge_pass) { L2_TRY(x.set_pass(uint32_t(s.merge_pass))); }
                 if (!s.merge_pass_qual.empty()) { L2_TRY(x.set_pass_qual(std::string_view(s.merge_pass_qual))); }
+                if (!s.merge_pass_schema.empty()) { L2_TRY(x.set_pass_schema(std::string_view(s.merge_pass_schema))); }
                 return l2w::Dml(x);
             }
             case SK::update: {
@@ -2053,6 +2120,7 @@ public:
                 L2_TRY(x.set_query(sq));
                 L2_TRY(aliases(x));
                 if (t.lateral) { L2_TRY(x.set_lateral(uint8_t(1))); }
+                if (!t.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(t.schema))); }
                 return l2w::Range(x);
             }
             case ast::TableRef::K::join: {

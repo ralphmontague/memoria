@@ -471,6 +471,9 @@ public:
     Expected<void> replace_view(std::string_view key, View v);
     // M3 Q3: the views with trees read again from them (a column's rename's).
     Expected<void> reread_views();
+    // S9c: a constraint of the table `rel` is named `now`: the SQL-standard bodies that name it (ON CONFLICT ON
+    // CONSTRAINT) do so by its new name.
+    Expected<void> rename_constraint_uses(uint64_t rel, std::string_view name, std::string_view now);
     Expected<void> drop_view(std::string_view key);
 
     // A new sequence: its object, its heap, its state at its start.

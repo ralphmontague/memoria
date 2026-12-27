@@ -59,7 +59,22 @@ namespace memoria::sql {
 
 // The file's helpers live in a named namespace, not an anonymous one, so that the
 // files of lib/analyze share them (M1); lookup is as an anonymous namespace's.
-namespace binder_impl {}
+namespace binder_impl {
+// S9c: an UPDATE's item for a column (sql_lower's calls): SET c[i] = v, SET c.f.g = v, one
+// after another for one column: each one's path and value, in their order.
+struct AssignStep {
+    std::string field;
+    ExprRef sub;   // a subscript's (its bounds), else a field's
+};
+struct AssignItem {
+    std::vector<AssignStep> path;   // empty: the whole column
+    ExprRef value;
+};
+std::vector<AssignItem> assignments_of(ExprRef v);
+// SET (a, b) = (SELECT ..): the number of its columns, at the first one's value (its
+// argument the sub-SELECT) and at the others' (none); 0: another value.
+size_t multiassign_width(ExprRef v);
+}
 using namespace binder_impl;
 Expected<uint16_t> collation_named(std::string_view name, const TypeScope* scope);
 Expected<SqlType> type_named(const TypeName& t, const TypeScope* scope);

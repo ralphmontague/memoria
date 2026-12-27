@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: built 2026-12-25 (approved 2026-12-22, the user: Q10, Q11 and Q12 as recommended): Q1 to Q8; Q8b dropped with the support of older stores; Q13 decided 2026-12-27, being built. M3 of
+Status: built 2026-12-25 (approved 2026-12-22, the user: Q10, Q11 and Q12 as recommended): Q1 to Q8; Q8b dropped with the support of older stores; Q13 (bodies that write) built 2026-12-27. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -690,8 +690,8 @@ law reads.
    - `rewrite_view_refs`, `view_text_rewritten`, `expr_relation_renamed`, the binder's
      `ViewText` and `Storage::set_matview_sql` are gone. A view, a materialized view or a
      policy without a tree is an internal error at its write and CORRUPT_DATA at a load.
-   - **What stays text:** a function's quoted body (Q12) and a `BEGIN ATOMIC` body that
-     writes; a rename does not follow into either.
+   - **What stays text:** a function's quoted body (Q12) and a polymorphic function's; a
+     rename does not follow into either.
    - Tests: `sql m3: Q8c, a view over JSON_TABLE follows renames, across an open`; `sql
      m3: Q4, a policy's subquery over a range of its table's name`; JSON_TABLE's queries
      in `sql m3: Q2, queries read back as themselves`.
@@ -719,7 +719,7 @@ law reads.
   PostgreSQL. **Recommended:** not; a quoted body stays text.
 
 - **Q13. Bodies that write** (S9c of
-  [sql-stored-expressions-design.md](sql-stored-expressions-design.md); decided 2026-12-27).
+  [sql-stored-expressions-design.md](sql-stored-expressions-design.md); built 2026-12-27).
   An INSERT, UPDATE, DELETE or MERGE of a `BEGIN ATOMIC` body, and a data-modifying `WITH`
   query, had no tree: the body stayed the text the user wrote, read under the caller's
   `search_path`, following no rename and with no dependencies.
@@ -750,10 +750,28 @@ law reads.
     statement itself is bound first as it always is, so an error is the statement's.
   - **What runs is still the text**, printed from the tree with whole names, as for bodies
     that only read. The path of a statement does not change.
-  - **Dependencies**: the target, its columns an INSERT's or UPDATE's lists name (as
-    PostgreSQL's), and all that its expressions name.
+  - **Dependencies**: the target, the columns it assigns, and all that its expressions name.
+    PostgreSQL has the columns of an INSERT's and an UPDATE's lists only; here ON CONFLICT's
+    and MERGE's SET and lists too, for a body that names a dropped column fails at its call.
+  - **A constraint** of `ON CONFLICT ON CONSTRAINT` is kept by its name, a constraint having
+    no RID here: its rename writes the trees that name it again
+    (`Storage::rename_constraint_uses`), and `DROP CONSTRAINT` asks them (`DepObject::K::key`).
+  - **A view** is a target as a table is, its columns by their places.
   - **`pg_get_function_sqlbody`** prints them in ruleutils' layout.
-  - **Law.** Q-L3 for these too: the printed body, made a tree again, is the same tree.
+  - **Law.** Q-L3 for these too: the printed body, made a tree again, is the same tree. And
+    what binds as a statement binds as its query.
+  - **An older store** opens as it did: a body written before stays text until the function
+    is replaced.
+  - **Found by it.** A stored query with a WITH query of `SELECT *` named twice in FROM was
+    refused ("a query's targets outnumber the binder's output names"), a view too: the record
+    had the `*`'s columns once for each binding. A MERGE's target or source written with its
+    schema (`MERGE INTO public.t USING public.s ON public.t.a = ..`) was not found in ON.
+  - **Not followed:** `ALTER TYPE .. RENAME ATTRIBUTE`: a field is kept by its name, in views'
+    `(c).f` as in a body's `SET c.f`.
+  - Tests: `sql l3: S9c, SQL-standard bodies that write` (both stores, another search path,
+    renames, opens, DROPs, under the laws); `tests/pgdiff/inputs/stored_bodies.sql` (114 units
+    against PostgreSQL 19, three of them another way: the columns a MERGE assigns, twice, and
+    an error's words).
 
 ## 7. Seen while surveying (2026-12-22)
 

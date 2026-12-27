@@ -3,8 +3,7 @@
 Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and S6c (section
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
-search path) built 2026-12-27; S9 (dependencies by identifier): S9a and S9b built
-2026-12-27, S9c being built (M2 of
+search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -857,7 +856,7 @@ without its history), so S4 introduces the format number and the migration (D8).
 
    **S9c. SQL-standard bodies that write.** An INSERT, UPDATE, DELETE or MERGE of a
    `BEGIN ATOMIC` body, and a data-modifying WITH, get trees, so such a body means the same
-   under any path, follows renames and has dependencies. Its design is in
+   under any path, follows renames and has dependencies. Its design and tests are in
    [sql-stored-queries-design.md](sql-stored-queries-design.md), Q13.
 
    **Costs.** A RID is one key of a node that is there already. A DDL statement binds each
@@ -890,6 +889,10 @@ seen.
 |---|---|---|---|
 | upsert-expr-insert | 1,173,565,421 | 1,173,456,775 | −0.009 % (spread 0.03 %) |
 | insert (control) | 200,978,107 | 200,805,136 | −0.09 % (spread 0.17 %) |
+| prepare-ddl | 646,249,408 | 646,165,899 | −0.013 % |
+
+(20k rows, the median of 3 runs, `scripts/perf-probe.sh`.) The schemas are given to a
+statement's ON CONFLICT once, and to a definition where it is stored.
 
 | Probe (S9a, S9b; 100k rows, 3 runs) | Before | After | Change |
 |---|---|---|---|
@@ -898,10 +901,6 @@ seen.
 | prepare-view | 266,885,849 | 264,086,542 | −1.0 % |
 | upsert-expr-insert | 6,409,279,421 | 6,412,018,776 | +0.04 % |
 | insert (control) | 1,057,247,031 | 1,057,524,486 | +0.03 % (spread 0.09 %) |
-| prepare-ddl | 646,249,408 | 646,165,899 | −0.013 % |
-
-(20k rows, the median of 3 runs, `scripts/perf-probe.sh`.) The schemas are given to a
-statement's ON CONFLICT once, and to a definition where it is stored.
 
 The binder does what it does today: a stored expression is bound per statement from an AST.
 What changes cost is the load (no replay: faster), the comparisons (tree equality in place of

@@ -79,6 +79,8 @@ std::string sql_quoted(std::string_view s)
 }
 
 class Printer {
+    bool bare_{};   // ON CONFLICT's keys: columns by their names alone
+
 public:
     Expected<std::string> query(QueryRef q)
     {
@@ -92,7 +94,7 @@ public:
             r += q.recursive() ? "WITH RECURSIVE " : "WITH ";
             for (size_t i = 0; i < q.with().size(); i++) {
                 const CteRef c = q.with()[i];
-                if (c.modifies() || !c.query()) return not_printed("a data-modifying WITH query");
+                if (c.modifies() || !c.query()) return not_printed("a data-modifying WITH query");   // (L2's as parsed)
                 if (i) r += ", ";
                 r += ident(c.name());
                 if (!c.cols().empty()) r += "(" + names(c.cols()) + ")";
@@ -107,6 +109,10 @@ public:
             LOGOS_TRY(auto rt, query(q.right()));
             const char* op = q.op() == SetOp::union_ ? " UNION " : q.op() == SetOp::intersect ? " INTERSECT " : " EXCEPT ";
             r += "(" + l + ")" + op + (q.all() ? "ALL " : "") + "(" + rt + ")";
+        }
+        else if (q.modify()) {
+            LOGOS_TRY(auto s, modify(q));
+            return r + s;
         }
         else if (q.is_values()) {
             r += "VALUES ";
@@ -140,6 +146,201 @@ public:
         return r;
     }
 
+    // ---- S9c: a query that writes.
+
+    // A SET list: c = v; c[i] = v and c.f = v, one after another; (a, b) = (SELECT ..).
+    Expected<std::string> sets(Assigns xs)
+    {
+        std::string r;
+        auto put = [&](const std::string& item) { r += (r.empty() ? "" : ", ") + item; };
+        for (size_t i = 0; i < xs.size(); i++) {
+            const ExprRef v = xs[i].value();
+            if (!v) return sql_error("XX000", "an assignment's value is missing");
+            if (const size_t n = multiassign_width(v); n && !v.args().empty()) {
+                std::string cols;
+                for (size_t k = 0; k < n && i + k < xs.size(); k++) cols += (k ? ", " : "") + ident(xs[i + k].name());
+                LOGOS_TRY(auto q, expr(v.args()[0]));
+                put("(" + cols + ") = " + q);
+                i += n - 1;
+                continue;
+            }
+            for (const auto& [path, value]: assignments_of(v)) {
+                std::string at = ident(xs[i].name());
+                for (const auto& p: path) {
+                    if (!p.sub) at += "." + ident(p.field);
+                    else {
+                        LOGOS_TRY(auto b, bounds(p.sub));
+                        at += b;
+                    }
+                }
+                LOGOS_TRY(auto x, expr(value));
+                put(at + " = " + x);
+            }
+        }
+        return r;
+    }
+
+    Expected<std::string> bounds(ExprRef sub)
+    {
+        std::string r = "[";
+        for (size_t i = 0; i < (sub.star() ? 2u : 1u); i++) {
+            if (i) r += ":";
+            if (i < sub.args().size() && sub.args()[i]) {
+                LOGOS_TRY(auto x, expr(sub.args()[i]));
+                r += x;
+            }
+        }
+        return r + "]";
+    }
+
+    Expected<std::string> columns(Assigns xs)
+    {
+        std::string r;
+        for (size_t i = 0; i < xs.size(); i++) {
+            r += (i ? ", " : "") + ident(xs[i].name());
+            for (const TextRef f: xs[i].fields()) r += "." + ident(f);
+            for (const ExprRef b: xs[i].subs()) {
+                LOGOS_TRY(auto x, bounds(b));
+                r += x;
+            }
+        }
+        return r;
+    }
+
+    static std::string overriding(char c) { return c == 's' ? " OVERRIDING SYSTEM VALUE" : c == 'u' ? " OVERRIDING USER VALUE" : ""; }
+
+    Expected<std::string> modify(QueryRef q)
+    {
+        const ModifyRef m = q.modify();
+        if (q.from().empty()) return sql_error("XX000", "a query that writes has no target");
+        LOGOS_TRY(const auto target, range(q.from()[0]));
+        auto others = [&](const char* word) -> Expected<std::string> {
+            std::string r;
+            for (size_t i = 1; i < q.from().size(); i++) {
+                LOGOS_TRY(auto t, range(q.from()[i]));
+                r += (i > 1 ? ", " : word) + t;
+            }
+            return r;
+        };
+        auto cond = [&](const char* word, ExprRef e) -> Expected<std::string> {
+            if (!e) return std::string();
+            LOGOS_TRY(auto x, expr(e));
+            return word + x;
+        };
+        std::string r;
+        switch (m.command()) {
+            case 'i': {
+                r = "INSERT INTO " + target;
+                if (!m.sets().empty()) {
+                    LOGOS_TRY(auto cs, columns(m.sets()));
+                    r += " (" + cs + ")";
+                }
+                r += overriding(m.overriding());
+                if (const QueryRef src = m.source()) {
+                    LOGOS_TRY(auto s, query(src));
+                    r += " " + s;
+                }
+                else {
+                    r += " DEFAULT VALUES";
+                }
+                if (m.conflict()) {
+                    r += " ON CONFLICT";
+                    if (!m.keys().empty()) {
+                        bare_ = true;   // its keys and their WHERE name the target's columns alone
+                        std::string ks;
+                        for (size_t i = 0; i < m.keys().size(); i++) {
+                            const ExprRef k = m.keys()[i];
+                            auto x = expr(k);
+                            if (!x) {
+                                bare_ = false;
+                                return x;
+                            }
+                            ks += (i ? ", " : "") + (k.kind() == EK::column ? *x : "(" + *x + ")");
+                        }
+                        auto w = cond(" WHERE ", m.keys_cond());
+                        bare_ = false;
+                        LOGOS_TRY(auto wh, std::move(w));
+                        r += " (" + ks + ")" + wh;
+                    }
+                    else if (!m.constraint().empty()) {
+                        r += " ON CONSTRAINT " + ident(m.constraint());
+                    }
+                    if (m.conflict() == 'n') r += " DO NOTHING";
+                    else {
+                        LOGOS_TRY(auto ss, sets(m.conflict_sets()));
+                        LOGOS_TRY(auto w, cond(" WHERE ", m.conflict_cond()));
+                        r += " DO UPDATE SET " + ss + w;
+                    }
+                }
+                break;
+            }
+            case 'u': {
+                LOGOS_TRY(auto ss, sets(m.sets()));
+                LOGOS_TRY(auto f, others(" FROM "));
+                LOGOS_TRY(auto w, cond(" WHERE ", q.where()));
+                r = "UPDATE " + target + " SET " + ss + f + w;
+                break;
+            }
+            case 'd': {
+                LOGOS_TRY(auto f, others(" USING "));
+                LOGOS_TRY(auto w, cond(" WHERE ", q.where()));
+                r = "DELETE FROM " + target + f + w;
+                break;
+            }
+            case 'm': {
+                LOGOS_TRY(auto f, others(" USING "));
+                LOGOS_TRY(auto on, cond(" ON ", q.where()));
+                r = "MERGE INTO " + target + f + on;
+                for (const ModifyWhenRef w: m.whens()) {
+                    r += w.match() == 'm' ? " WHEN MATCHED" : w.match() == 's' ? " WHEN NOT MATCHED BY SOURCE" : " WHEN NOT MATCHED BY TARGET";
+                    LOGOS_TRY(auto c, cond(" AND ", w.cond()));
+                    r += c + " THEN ";
+                    if (w.action() == 'n') r += "DO NOTHING";
+                    else if (w.action() == 'd') r += "DELETE";
+                    else if (w.action() == 'u') {
+                        LOGOS_TRY(auto ss, sets(w.sets()));
+                        r += "UPDATE SET " + ss;
+                    }
+                    else if (w.sets().empty()) r += "INSERT" + overriding(w.overriding()) + " DEFAULT VALUES";
+                    else {
+                        LOGOS_TRY(auto cs, columns(w.sets()));
+                        std::string vs;
+                        for (size_t i = 0; i < w.sets().size(); i++) {
+                            LOGOS_TRY(auto x, expr(w.sets()[i].value()));
+                            vs += (i ? ", " : "") + x;
+                        }
+                        r += "INSERT (" + cs + ")" + overriding(w.overriding()) + " VALUES (" + vs + ")";
+                    }
+                }
+                break;
+            }
+            default: return sql_error("XX000", "a query of no command");
+        }
+        if (!q.items().empty()) {
+            LOGOS_TRY(auto xs, items(q));
+            r += " RETURNING " + xs;
+        }
+        return r;
+    }
+
+    Expected<std::string> items(QueryRef q)
+    {
+        std::string r;
+        for (size_t i = 0; i < q.items().size(); i++) {
+            const ItemRef it = q.items()[i];
+            if (i) r += ", ";
+            if (it.star()) {
+                r += it.star_qual().empty() ? std::string("*") : dotted(it.star_qual()) + ".*";
+                continue;
+            }
+            if (!it.expr()) return sql_error("XX000", "a select item is missing");
+            LOGOS_TRY(auto x, expr(it.expr()));
+            r += x;
+            if (!it.alias().empty()) r += " AS " + ident(it.alias());
+        }
+        return r;
+    }
+
     Expected<std::string> expr(ExprRef e)
     {
         switch (e.kind()) {
@@ -156,7 +357,7 @@ public:
                 }
                 return sql_error("XX000", "a literal of no kind");
             case EK::column: {
-                std::string q = e.qual().empty() ? std::string() : dotted(e.qual()) + ".";
+                std::string q = e.qual().empty() || bare_ ? std::string() : dotted(e.qual()) + ".";
                 if (e.star()) {
                     // A range's whole row, as an expression: (t.*). By the range's own name:
                     // the binder takes no schema before it, and one level's ranges are
@@ -679,18 +880,8 @@ private:
         else if (q.distinct()) {
             r += "DISTINCT ";
         }
-        for (size_t i = 0; i < q.items().size(); i++) {
-            const ItemRef it = q.items()[i];
-            if (i) r += ", ";
-            if (it.star()) {
-                r += it.star_qual().empty() ? std::string("*") : dotted(it.star_qual()) + ".*";
-                continue;
-            }
-            if (!it.expr()) return sql_error("XX000", "a select item is missing");
-            LOGOS_TRY(auto x, expr(it.expr()));
-            r += x;
-            if (!it.alias().empty()) r += " AS " + ident(it.alias());
-        }
+        LOGOS_TRY(auto xs, items(q));
+        r += xs;
         if (!q.from().empty()) {
             r += " FROM ";
             for (size_t i = 0; i < q.from().size(); i++) {

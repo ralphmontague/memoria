@@ -1114,3 +1114,109 @@ TEST_CASE("sql l3: S9, stored calls follow their functions, and DROP sees what n
         std::filesystem::remove(path, ec);
     }
 }
+
+// S9c (docs/sql-stored-queries-design.md, Q13): an SQL-standard body's statements that write
+// are trees too: they mean the same under any search path, follow renames, are read again at
+// an open, and are what a DROP sees. The laws: each binds as its query and its printed text
+// makes the same tree.
+TEST_CASE("sql l3: S9c, SQL-standard bodies that write", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-bodies-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        // Each body does the same whatever the caller's path and its objects' names are now.
+        auto use = [&](Database& db, const char* t, const char* b) {
+            CHECK(run(db, "SET search_path TO other") == "ok");
+            CHECK(run(db, std::format("DELETE FROM public.{}", t)) == "ok");
+            CHECK(run(db, "DELETE FROM public.l") == "ok");
+            CHECK(run(db, "SELECT public.ins(1); SELECT public.ins(1); SELECT public.ins(2)") == "ok");
+            CHECK(column_of(db, std::format("SELECT concat_ws(',', a, {0}, array_to_string(d, '/'), (c).f) FROM public.{1} ORDER BY a", b, t))
+                  == Rows{"1,n+n,1/2,5", "2,n,1/2,5"});
+            CHECK(column_of(db, "SELECT public.cte(1)") == Rows{"1"});
+            CHECK(run(db, "SELECT public.upd(1)") == "ok");
+            CHECK(column_of(db, std::format("SELECT concat_ws(',', {0}, array_to_string(d, '/'), (c).f, (c).g) FROM public.{1} WHERE a = 1", b, t))
+                  == Rows{"two,1/9,7,G"});
+            CHECK(run(db, "SELECT public.mrg()") == "ok");
+            CHECK(column_of(db, std::format("SELECT concat_ws(',', a, {0}) FROM public.{1} ORDER BY a", b, t)) == Rows{"1,m", "2,alone"});
+            CHECK(run(db, "CALL public.del(1)") == "ok");
+            CHECK(column_of(db, "SELECT public.vw(5)") == Rows{"vw"});
+            CHECK(run(db, "SELECT public.two(9)") == "ok");
+            CHECK(column_of(db, std::format("SELECT a::text FROM public.{} ORDER BY a", t)) == Rows{"2"});
+            CHECK(run(db, "RESET search_path") == "ok");
+        };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE SCHEMA other",
+                     "CREATE TYPE ct AS (f int, g text)",
+                     "CREATE TABLE t (a int PRIMARY KEY, b text, d int[] DEFAULT '{1,2}', c ct, CONSTRAINT t_u UNIQUE (b, a))",
+                     "CREATE TABLE l (a int)",
+                     "CREATE TABLE other.t (x int)",
+                     "CREATE TABLE other.l (x int)",
+                     "CREATE FUNCTION ins(x int) RETURNS int LANGUAGE sql BEGIN ATOMIC"
+                     "  INSERT INTO t (a, b, c.f) VALUES (x, 'n', 5) ON CONFLICT (a) DO UPDATE SET b = t.b || '+' || excluded.b RETURNING a; END",
+                     "CREATE FUNCTION cte(x int) RETURNS bigint LANGUAGE sql BEGIN ATOMIC"
+                     "  WITH n AS (INSERT INTO l VALUES (x) RETURNING a) SELECT count(*) FROM n; END",
+                     "CREATE FUNCTION upd(x int) RETURNS void LANGUAGE sql BEGIN ATOMIC"
+                     "  UPDATE t SET (b, a) = (SELECT 'two', l.a), d[2] = 9, c.f = 7, c.g = 'G' FROM l WHERE t.a = l.a AND l.a = x; END",
+                     "CREATE PROCEDURE del(x int) LANGUAGE sql BEGIN ATOMIC DELETE FROM t USING l WHERE t.a = l.a AND l.a = x; END",
+                     "CREATE FUNCTION mrg() RETURNS void LANGUAGE sql BEGIN ATOMIC"
+                     "  MERGE INTO t USING l ON t.a = l.a WHEN MATCHED THEN UPDATE SET b = 'm' WHEN NOT MATCHED THEN INSERT VALUES (l.a, 'i')"
+                     "  WHEN NOT MATCHED BY SOURCE THEN UPDATE SET b = 'alone'; END",
+                     "CREATE FUNCTION con() RETURNS void LANGUAGE sql BEGIN ATOMIC"
+                     "  INSERT INTO t VALUES (9, 'c') ON CONFLICT ON CONSTRAINT t_u DO NOTHING; END",
+                     // A WITH query named twice is bound twice: its `*` is one all the same.
+                     "CREATE FUNCTION two(x int) RETURNS bigint LANGUAGE sql BEGIN ATOMIC"
+                     "  WITH n AS (INSERT INTO l VALUES (x) RETURNING *), m AS (SELECT * FROM n) SELECT count(*) FROM n, n n2, m, m m2; END",
+                     "CREATE VIEW twice AS WITH m AS (SELECT * FROM l) SELECT m.a FROM m, m m2",
+                     "CREATE VIEW tv AS SELECT a AS x, b AS y FROM t WHERE a > 0 WITH CHECK OPTION",
+                     "CREATE FUNCTION vw(x int) RETURNS text LANGUAGE sql BEGIN ATOMIC"
+                     "  INSERT INTO tv VALUES (x, 'v'); UPDATE tv SET y = y || 'w' WHERE tv.x = vw.x; DELETE FROM tv WHERE tv.x = vw.x RETURNING y; END",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db, "t", "b");
+            for (const char* s: {"ALTER TABLE t RENAME TO t2", "ALTER TABLE t2 RENAME b TO b2", "ALTER TABLE t2 RENAME CONSTRAINT t_u TO t_u2"}) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db, "t2", "b2");
+            REQUIRE(db->close());
+        }
+        {
+            auto db = opened();
+            use(*db, "t2", "b2");
+            CHECK(run(*db, "SELECT con(); SELECT con()") == "ok");
+            const auto body = column_of(*db, "SELECT pg_get_function_sqlbody('con'::regproc)");
+            REQUIRE(body.size() == 1);
+            CHECK(body[0].contains("ON CONFLICT ON CONSTRAINT t_u2 DO NOTHING"));
+            CHECK(run(*db, "ALTER TABLE t2 DROP CONSTRAINT t_u2") == "2BP01");   // con's
+            CHECK(run(*db, "DROP VIEW tv") == "2BP01");                          // vw's
+            CHECK(run(*db, "DROP TABLE l") == "2BP01");
+            CHECK(run(*db, "DROP TABLE t2") == "2BP01");
+            CHECK(run(*db, "ALTER TABLE t2 DROP COLUMN b2") == "2BP01");
+            CHECK(run(*db, "ALTER TABLE t2 DROP COLUMN d") == "2BP01");   // upd's SET names it
+            CHECK(run(*db, "DROP TABLE l CASCADE") == "ok");
+            CHECK(column_of(*db, "SELECT proname FROM pg_proc WHERE proname IN ('ins', 'cte', 'upd', 'del', 'mrg', 'con') ORDER BY 1") == Rows{"con", "ins"});
+            CHECK(run(*db, "ALTER TABLE t2 DROP CONSTRAINT t_u2 CASCADE") == "ok");
+            CHECK(run(*db, "SELECT con()") == "42883");
+            CHECK(run(*db, "DROP TABLE t2 CASCADE") == "ok");
+            CHECK(column_of(*db, "SELECT proname FROM pg_proc WHERE proname IN ('ins', 'vw')").empty());
+            REQUIRE(db->close());
+        }
+        std::filesystem::remove(path, ec);
+    }
+}

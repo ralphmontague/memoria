@@ -258,6 +258,7 @@ public:
         switch (code()) {
             case l2::code::RelName: return l2::str(m_, 1);
             case l2::code::FuncRange: return l2::str(m_, 7);
+            case l2::code::QueryRange: return l2::str(m_, 6);   // run_merge's: its table's
             default: return std::string_view();
         }
     }
@@ -351,6 +352,8 @@ private:
 using Ranges = RefList<RangeRef>;
 using ExprRows = RefList<ExprRef::Args>;
 
+class ModifyRef;
+
 class QueryRef {
 public:
     QueryRef() = default;
@@ -394,6 +397,7 @@ public:
     ExprRef offset() const noexcept { return expr(19); }
     bool with_ties() const noexcept { return l2::has(m_, 20); }
     bool is_return() const noexcept { return l2::has(m_, 23); }   // BEGIN ATOMIC's RETURN expr
+    ModifyRef modify() const noexcept;   // S9c: a query that writes, what it does (none: it reads)
     RefList<CteRef> with() const noexcept { return RefList<CteRef>(l2::seq(m_, 1)); }
     bool recursive() const noexcept { return l2::has(m_, 2); }
     bool locking() const noexcept { return l2::has(m_, 21); }
@@ -406,6 +410,68 @@ private:
 
     l2::Map m_{};
 };
+
+// S9c (docs/sql-stored-queries-design.md, Q13): a column assigned, a MERGE's WHEN clause,
+// what a query that writes does (lib/ir/l3.logos's Assign, ModifyWhen, Modify).
+class AssignRef {
+public:
+    static AssignRef of_l2(l2::Map m) noexcept { return AssignRef(m); }
+    void operator&() const = delete("an AssignRef is read, not kept");
+    int32_t attnum() const noexcept { return l2::num<int32_t>(m_, 1, 0); }
+    TextRef name() const noexcept { return TextRef(l2::str(m_, 2)); }
+    ExprRef value() const noexcept { return l2::has(m_, 3) ? ExprRef::of_l2(l2::child(m_, 3)) : ExprRef(); }
+    NameRefs fields() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    Exprs subs() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 5)); }
+
+private:
+    explicit AssignRef(l2::Map m) noexcept: m_(m) {}
+    l2::Map m_{};
+};
+using Assigns = RefList<AssignRef>;
+
+class ModifyWhenRef {
+public:
+    static ModifyWhenRef of_l2(l2::Map m) noexcept { return ModifyWhenRef(m); }
+    void operator&() const = delete("a ModifyWhenRef is read, not kept");
+    char match() const noexcept { return char(l2::num<uint8_t>(m_, 1, 0)); }
+    ExprRef cond() const noexcept { return l2::has(m_, 2) ? ExprRef::of_l2(l2::child(m_, 2)) : ExprRef(); }
+    char action() const noexcept { return char(l2::num<uint8_t>(m_, 3, 0)); }
+    Assigns sets() const noexcept { return Assigns(l2::seq(m_, 4)); }
+    char overriding() const noexcept { return char(l2::num<uint8_t>(m_, 5, 0)); }
+
+private:
+    explicit ModifyWhenRef(l2::Map m) noexcept: m_(m) {}
+    l2::Map m_{};
+};
+
+class ModifyRef {
+public:
+    ModifyRef() = default;
+    static ModifyRef of_l2(l2::Map m) noexcept
+    {
+        ModifyRef r;
+        r.m_ = m;
+        return r;
+    }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
+    void operator&() const = delete("a ModifyRef is read, not kept");
+    char command() const noexcept { return char(l2::num<uint8_t>(m_, 1, 0)); }
+    Assigns sets() const noexcept { return Assigns(l2::seq(m_, 2)); }
+    char overriding() const noexcept { return char(l2::num<uint8_t>(m_, 3, 0)); }
+    QueryRef source() const noexcept { return l2::has(m_, 4) ? QueryRef::of_l2(l2::child(m_, 4)) : QueryRef(); }
+    char conflict() const noexcept { return char(l2::num<uint8_t>(m_, 5, 0)); }
+    Exprs keys() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 6)); }
+    ExprRef keys_cond() const noexcept { return expr(7); }
+    TextRef constraint() const noexcept { return TextRef(l2::str(m_, 8)); }
+    Assigns conflict_sets() const noexcept { return Assigns(l2::seq(m_, 10)); }
+    ExprRef conflict_cond() const noexcept { return expr(11); }
+    RefList<ModifyWhenRef> whens() const noexcept { return RefList<ModifyWhenRef>(l2::seq(m_, 12)); }
+
+private:
+    ExprRef expr(uint8_t k) const noexcept { return l2::has(m_, k) ? ExprRef::of_l2(l2::child(m_, k)) : ExprRef(); }
+    l2::Map m_{};
+};
+inline ModifyRef QueryRef::modify() const noexcept { return l2::has(m_, 24) ? ModifyRef::of_l2(l2::child(m_, 24)) : ModifyRef(); }
 
 inline QueryRef CteRef::query() const noexcept { return QueryRef::of_l2(l2::child(m_, 3)); }
 inline QueryRef RangeRef::query() const noexcept

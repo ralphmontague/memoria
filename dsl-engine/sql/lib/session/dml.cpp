@@ -2097,6 +2097,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         LOGOS_TRY(plan, compile(b.bind_query(q)));
         Binder::ExtraRel x;
         x.alias = s.merge_pass_qual();
+        x.schema = s.merge_pass_schema();
         for (size_t i = plan->types.size() - pass; i < plan->types.size(); i++) {
             x.cols.push_back(plan->names[i]);
             x.types.push_back(plan->types[i]);
@@ -3463,6 +3464,15 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         return sql_error("0A000", "MERGE whose source is a join of several relations is not supported (a subquery is)");
     }
     const std::string sq = src.alias().empty() ? src.name() : src.alias();
+    // A relation not aliased: its schema, so that s.t.a names its column (J's sides and the
+    // actions' sources are subqueries under their names).
+    auto schema_of = [&](std::string_view schema, std::string_view name) {
+        const auto k = st.catalog().resolve(schema, name);
+        return k.empty() ? std::string() : st.catalog().schema_name(key_schema(k));
+    };
+    const std::string self_schema = s.alias().empty() ? schema_of(s.schema(), s.name()) : std::string();
+    const bool src_cte = src.schema().empty() && std::ranges::any_of(s.with(), [&](const CteRef c) { return c.name() == src.name(); });
+    const std::string src_schema = src.kind() == ast::TableRef::K::table && src.alias().empty() && !src_cte ? schema_of(src.schema(), src.name()) : std::string();
     if (sq == self) {
         return sql_error_detail_hint("42712", std::format("name \"{}\" specified more than once", self),
                                      "The name is used both as MERGE target table and data source.", "");
@@ -3561,7 +3571,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         it.alias = "\x01sp";
         q->items.push_back(std::move(it));
     }
-    auto wrap = [&](ast::TableRefP inner, const std::string& alias, const char* col) {
+    auto wrap = [&](ast::TableRefP inner, const std::string& alias, const std::string& schema, const char* col) {
         auto sub = std::make_shared<ast::Query>();
         sub->pos = at;
         ast::SelectItem star;
@@ -3576,6 +3586,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         r->kind = ast::TableRef::K::subquery;
         r->pos = at;
         r->alias = alias;
+        r->schema = schema;
         r->query = sub;
         return ast::TableRefP(r);
     };
@@ -3588,9 +3599,9 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     auto join = std::make_shared<ast::TableRef>();
     join->kind = ast::TableRef::K::join;
     join->pos = at;
-    join->left = need_t ? wrap(target, self, "\x01tp") : ast::TableRefP(target);
+    join->left = need_t ? wrap(target, self, self_schema, "\x01tp") : ast::TableRefP(target);
     const ast::TableRefP source = range_ast(s.from()[0], nullptr);
-    join->right = need_s ? wrap(source, sq, "\x01sp") : source;
+    join->right = need_s ? wrap(source, sq, src_schema, "\x01sp") : source;
     join->join = need_t && need_s ? JoinKind::full : need_t ? JoinKind::right : need_s ? JoinKind::left : JoinKind::inner;
     join->on = s.where();
     q->from.push_back(join);
@@ -3638,6 +3649,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         r->kind = ast::TableRef::K::subquery;
         r->pos = at;
         r->alias = sq;
+        r->schema = src_schema;
         r->query = sub;
         return ast::TableRefP(r);
     };
@@ -3755,6 +3767,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                 sel->items.push_back(std::move(it));
                 ns->merge_pass = source_width;
                 ns->merge_pass_qual = sq;
+                ns->merge_pass_schema = src_schema;
             }
             ns->query = written_query(*sel);   // B6e3: a draft's query is L2's (sel complete)
             if (!ns->query) return sql_error("XX000", "MERGE: an action's query is not held by L2");

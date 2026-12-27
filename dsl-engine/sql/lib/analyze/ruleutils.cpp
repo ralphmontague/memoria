@@ -131,6 +131,7 @@ private:
     int indent_{};
     std::vector<Level> levels_;
     std::unordered_map<const void*, std::string> refname_;
+    const void* insert_source_{};   // an INSERT's query (its id())
 
     void put(std::string_view s) { *buf_ += s; }
 
@@ -366,19 +367,14 @@ private:
         if (q.op() != SetOp::none) {
             LOGOS_TRY_VOID(setop_inner(q, names, col_names_visible));
         }
+        else if (q.modify()) {
+            return modify_query_def(q);
+        }
         else if (q.is_values()) {
             // get_values_def, after get_basic_select_query's indentation.
             indent_ += IndentStd;
-            put(o_.indent ? " VALUES " : "VALUES ");
-            for (size_t i = 0; i < q.values().size(); i++) {
-                put(i ? ", (" : "(");
-                for (size_t j = 0; j < q.values()[i].size(); j++) {
-                    if (!q.values()[i][j]) return sql_error("XX000", "a VALUES item is missing");
-                    if (j) put(",");
-                    LOGOS_TRY_VOID(expr(q.values()[i][j], false));
-                }
-                put(")");
-            }
+            if (o_.indent) put(" ");
+            LOGOS_TRY_VOID(values_def(q));
         }
         else if (q.from().size() == 1 && q.from()[0].kind() == TableRef::K::program) {
             // V-a: the program, its columns named where the view names them otherwise.
@@ -436,6 +432,264 @@ private:
                 if (t) walk(t);
             }
             for (size_t i = 0; i < rels.size(); i++) put((i ? ", " : " OF ") + rels[i]);
+        }
+        return {};
+    }
+
+    // get_values_def.
+    Expected<void> values_def(QueryRef q)
+    {
+        put("VALUES ");
+        for (size_t i = 0; i < q.values().size(); i++) {
+            put(i ? ", (" : "(");
+            for (size_t j = 0; j < q.values()[i].size(); j++) {
+                if (!q.values()[i][j]) return sql_error("XX000", "a VALUES item is missing");
+                if (j) put(",");
+                LOGOS_TRY_VOID(expr(q.values()[i][j], false));
+            }
+            put(")");
+        }
+        return {};
+    }
+
+    // ---- S9c: get_insert_query_def, get_update_query_def, get_delete_query_def,
+    // get_merge_query_def.
+
+    // processIndirection, printSubscripts: a column's field or subscript assigned.
+    Expected<void> subscript_of(ExprRef sub)
+    {
+        put("[");
+        for (size_t i = 0; i < (sub.star() ? 2u : 1u); i++) {
+            if (i) put(":");
+            if (i < sub.args().size() && sub.args()[i]) { LOGOS_TRY_VOID(expr(sub.args()[i], false)); }
+        }
+        put("]");
+        return {};
+    }
+
+    // An INSERT's column names.
+    Expected<void> insert_columns(Assigns xs)
+    {
+        for (size_t i = 0; i < xs.size(); i++) {
+            put((i ? ", " : "") + quote_ident(xs[i].name()));
+            for (const TextRef f: xs[i].fields()) put("." + quote_ident(f));
+            for (const ExprRef b: xs[i].subs()) { LOGOS_TRY_VOID(subscript_of(b)); }
+        }
+        return {};
+    }
+
+    // get_update_query_targetlist_def.
+    Expected<void> set_list(Assigns xs)
+    {
+        const char* sep = "";
+        for (size_t i = 0; i < xs.size(); i++) {
+            const ExprRef v = xs[i].value();
+            if (!v) return sql_error("XX000", "an assignment's value is missing");
+            if (const size_t n = multiassign_width(v); n && !v.args().empty()) {
+                put(sep);
+                put("(");
+                for (size_t k = 0; k < n && i + k < xs.size(); k++) put((k ? ", " : "") + quote_ident(xs[i + k].name()));
+                put(") = ");
+                LOGOS_TRY_VOID(expr(v.args()[0], false));
+                sep = ", ";
+                i += n - 1;
+                continue;
+            }
+            for (const auto& [path, value]: assignments_of(v)) {
+                put(sep + quote_ident(xs[i].name()));
+                for (const auto& p: path) {
+                    if (!p.sub) put("." + quote_ident(p.field));
+                    else { LOGOS_TRY_VOID(subscript_of(p.sub)); }
+                }
+                put(" = ");
+                LOGOS_TRY_VOID(expr(value, false));
+                sep = ", ";
+            }
+        }
+        return {};
+    }
+
+    Expected<void> where_clause(ExprRef e)
+    {
+        if (!e) return {};
+        keyword(" WHERE ", -IndentStd, IndentStd, 1);
+        return expr(e, false);
+    }
+
+    // The target: its name, its alias where it has one or needs one.
+    Expected<void> target_name(RangeRef t)
+    {
+        if (t.only()) put("ONLY ");
+        put(relation_name(t));
+        const auto it = refname_.find(t.id());
+        const std::string refname = it == refname_.end() ? std::string(t.name()) : it->second;
+        if (!t.alias().empty() || refname != t.name()) put(" AS " + quote_ident(refname));
+        return {};
+    }
+
+    Expected<void> modify_query_def(QueryRef q)
+    {
+        const ModifyRef m = q.modify();
+        if (q.from().empty()) return sql_error("XX000", "a query that writes has no target");
+        const RangeRef target = q.from()[0];
+        indent_ += IndentStd;
+        if (o_.indent) put(" ");
+        switch (m.command()) {
+            case 'i': {
+                LOGOS_TRY_VOID(insert_def(m, target));
+                break;
+            }
+            case 'u': {
+                put("UPDATE ");
+                LOGOS_TRY_VOID(target_name(target));
+                put(" SET ");
+                LOGOS_TRY_VOID(set_list(m.sets()));
+                LOGOS_TRY_VOID(from_list(q, 1, " FROM "));
+                LOGOS_TRY_VOID(where_clause(q.where()));
+                break;
+            }
+            case 'd': {
+                put("DELETE FROM ");
+                LOGOS_TRY_VOID(target_name(target));
+                LOGOS_TRY_VOID(from_list(q, 1, " USING "));
+                LOGOS_TRY_VOID(where_clause(q.where()));
+                break;
+            }
+            case 'm': {
+                put("MERGE INTO ");
+                LOGOS_TRY_VOID(target_name(target));
+                LOGOS_TRY_VOID(from_list(q, 1, " USING "));
+                keyword(" ON ", -IndentStd, IndentStd, 2);
+                LOGOS_TRY_VOID(expr(q.where(), false));
+                bool by_source = false;
+                for (const ModifyWhenRef w: m.whens()) by_source = by_source || w.match() == 's';
+                for (const ModifyWhenRef w: m.whens()) { LOGOS_TRY_VOID(when_def(w, by_source)); }
+                break;
+            }
+            default: return sql_error("XX000", "a query of no command");
+        }
+        if (!q.items().empty()) {
+            keyword(" RETURNING", -IndentStd, IndentStd, 1);
+            LOGOS_TRY_VOID(target_list(q, nullptr, false));
+        }
+        return {};
+    }
+
+    Expected<void> insert_def(ModifyRef m, RangeRef target)
+    {
+        put("INSERT INTO ");
+        LOGOS_TRY_VOID(target_name(target));
+        put(" ");
+        if (!m.sets().empty()) {
+            put("(");
+            LOGOS_TRY_VOID(insert_columns(m.sets()));
+            put(") ");
+        }
+        if (m.overriding()) put(m.overriding() == 's' ? "OVERRIDING SYSTEM VALUE " : "OVERRIDING USER VALUE ");
+        const QueryRef src = m.source();
+        if (!src) put("DEFAULT VALUES");
+        else if (!src.is_values()) {
+            insert_source_ = src.id();
+            LOGOS_TRY_VOID(query_def(src, nullptr, false, indent_));
+        }
+        else if (src.values().size() > 1) { LOGOS_TRY_VOID(values_def(src)); }
+        else {
+            keyword("VALUES (", -IndentStd, IndentStd, 2);
+            for (size_t i = 0; i < src.values()[0].size(); i++) {
+                if (i) put(", ");
+                LOGOS_TRY_VOID(expr(src.values()[0][i], false));
+            }
+            put(")");
+        }
+        if (!m.conflict()) return {};
+        put(" ON CONFLICT");
+        if (!m.keys().empty()) {
+            const bool prefix = std::exchange(levels_.back().varprefix, false);   // the target's columns alone
+            auto r = [&]() -> Expected<void> {
+                put("(");
+                for (size_t i = 0; i < m.keys().size(); i++) {
+                    if (i) put(", ");
+                    const ExprRef k = m.keys()[i];
+                    const bool paren = k.kind() != EK::column && (k.kind() != EK::func || k.sql_syntax());
+                    if (paren) put("(");
+                    LOGOS_TRY_VOID(expr(k, false));
+                    if (paren) put(")");
+                }
+                put(")");
+                return where_clause(m.keys_cond());
+            }();
+            levels_.back().varprefix = prefix;
+            if (!r) return r;
+        }
+        else if (!m.constraint().empty()) {
+            put(" ON CONSTRAINT " + quote_ident(m.constraint()));
+        }
+        if (m.conflict() == 'n') {
+            put(" DO NOTHING");
+            return {};
+        }
+        put(" DO UPDATE SET ");
+        LOGOS_TRY_VOID(set_list(m.conflict_sets()));
+        return where_clause(m.conflict_cond());
+    }
+
+    // `by_source`: a WHEN clause is NOT MATCHED BY SOURCE's, so the others say BY TARGET.
+    Expected<void> when_def(ModifyWhenRef w, bool by_source)
+    {
+        keyword(" WHEN ", -IndentStd, IndentStd, 2);
+        put(w.match() == 'm' ? "MATCHED" : w.match() == 's' ? "NOT MATCHED BY SOURCE" : by_source ? "NOT MATCHED BY TARGET" : "NOT MATCHED");
+        if (w.cond()) {
+            keyword(" AND ", -IndentStd, IndentStd, 3);
+            LOGOS_TRY_VOID(expr(w.cond(), false));
+        }
+        keyword(" THEN ", -IndentStd, IndentStd, 3);
+        switch (w.action()) {
+            case 'u':
+                put("UPDATE SET ");
+                return set_list(w.sets());
+            case 'd': put("DELETE"); return {};
+            case 'n': put("DO NOTHING"); return {};
+            default: break;
+        }
+        put("INSERT");
+        if (!w.sets().empty()) {
+            put(" (");
+            LOGOS_TRY_VOID(insert_columns(w.sets()));
+            put(")");
+        }
+        if (w.overriding()) put(w.overriding() == 's' ? " OVERRIDING SYSTEM VALUE" : " OVERRIDING USER VALUE");
+        if (w.sets().empty()) {
+            put(" DEFAULT VALUES");
+            return {};
+        }
+        keyword(" VALUES (", -IndentStd, IndentStd, 4);
+        for (size_t i = 0; i < w.sets().size(); i++) {
+            if (i) put(", ");
+            LOGOS_TRY_VOID(expr(w.sets()[i].value(), false));
+        }
+        put(")");
+        return {};
+    }
+
+    // get_from_clause: the ranges from the `first`.
+    Expected<void> from_list(QueryRef q, size_t first, const char* word)
+    {
+        for (size_t i = first; i < q.from().size(); i++) {
+            if (!q.from()[i]) return sql_error("XX000", "a FROM item is missing");
+            if (i == first) {
+                keyword(word, -IndentStd, IndentStd, 2);
+                LOGOS_TRY_VOID(from_item(q.from()[i]));
+                continue;
+            }
+            put(", ");
+            std::string item;
+            std::string* saved = std::exchange(buf_, &item);
+            auto r = from_item(q.from()[i]);
+            buf_ = saved;
+            if (!r) return r;
+            if (!item.empty() && item[0] == '\n') remove_spaces();
+            else keyword("", -IndentStd, IndentStd, IndentVar);
+            put(item);
         }
         return {};
     }
@@ -578,30 +832,8 @@ private:
             put(" DISTINCT");
         }
         LOGOS_TRY_VOID(target_list(q, names, col_names_visible));
-        if (!q.from().empty()) {
-            for (size_t i = 0; i < q.from().size(); i++) {
-                if (!q.from()[i]) return sql_error("XX000", "a FROM item is missing");
-                if (i == 0) {
-                    keyword(" FROM ", -IndentStd, IndentStd, 2);
-                    LOGOS_TRY_VOID(from_item(q.from()[i]));
-                }
-                else {
-                    put(", ");
-                    std::string item;
-                    std::string* saved = std::exchange(buf_, &item);
-                    auto r = from_item(q.from()[i]);
-                    buf_ = saved;
-                    if (!r) return r;
-                    if (!item.empty() && item[0] == '\n') remove_spaces();
-                    else keyword("", -IndentStd, IndentStd, IndentVar);
-                    put(item);
-                }
-            }
-        }
-        if (q.where()) {
-            keyword(" WHERE ", -IndentStd, IndentStd, 1);
-            LOGOS_TRY_VOID(expr(q.where(), false));
-        }
+        LOGOS_TRY_VOID(from_list(q, 0, " FROM "));
+        LOGOS_TRY_VOID(where_clause(q.where()));
         if (!q.group().empty() || q.has_grouping_sets()) {
             keyword(" GROUP BY ", -IndentStd, IndentStd, 1);
             if (!q.has_grouping_sets()) {
@@ -673,7 +905,11 @@ private:
             std::string* saved = std::exchange(buf_, &target);
             std::optional<std::string> attname;
             const Resolution* col = column_of(it.expr());
-            auto r = col && !it.expr().star() ? (attname = it.expr().text(), var(it.expr(), *col)) : expr(it.expr(), true);
+            const ExprRef x = it.expr();
+            // An INSERT's query: its literals are the columns', of no type of their own.
+            const bool untyped = q.id() == insert_source_ && x.kind() == EK::literal && x.lit() == Lit::string && literal_type(x).id == TypeId::unknown;
+            auto r = untyped ? (put(quote_literal(x.text())), Expected<void>{})
+                   : col && !x.star() ? (attname = x.text(), var(x, *col)) : expr(x, true);
             if (!col || it.expr().star()) attname = col_names_visible ? std::nullopt : std::optional<std::string>("?column?");
             std::string colname = names && i < names->size() ? (*names)[i] : outs && i < outs->size() ? (*outs)[i] : it.alias();
             if (!colname.empty() && (!attname || *attname != colname)) target += " AS " + quote_ident(colname);
@@ -1209,6 +1445,10 @@ private:
             for (auto& c: w) c = char(std::toupper(uint8_t(c)));
             if (w == "CURRENT_ROLE") w = "CURRENT_USER";
             put(w);
+            return {};
+        }
+        if (lower == "merge_action" && e.args().empty()) {   // MergeSupportFunc
+            put("MERGE_ACTION()");
             return {};
         }
         if ((lower == "nextval" || lower == "currval" || lower == "setval") && !e.args().empty() && e.args()[0] &&

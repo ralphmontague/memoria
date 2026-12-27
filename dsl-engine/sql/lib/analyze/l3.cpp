@@ -197,6 +197,7 @@ public:
                 if ((e.filter() || !e.agg_order().empty()) && !clauses()) return not_held("an aggregate's FILTER or ORDER BY");
                 LOGOS_TRY(auto n, ir::Func::make(doc_));
                 LOGOS_TRY_VOID(n.set_name(e.op()));
+                if (e.op() == "\x01field_set" || e.op() == "\x01multiassign") { LOGOS_TRY_VOID(n.set_text(e.text())); }   // S9c: SET c.f, SET (a, b)
                 LOGOS_TRY(auto as, sequence_call(e) ? sequence_args(e) : list(e.args(), 0));
                 LOGOS_TRY_VOID(n.set_args(as));
                 LOGOS_TRY_VOID(n.set_distinct(flag(e.distinct())));
@@ -334,14 +335,18 @@ public:
             }
             case EK::subscript: {
                 LOGOS_TRY(auto n, ir::Subscript::make(doc_));
-                LOGOS_TRY(auto a, arg(e, 0));
-                LOGOS_TRY_VOID(n.set_arg(a));
-                if (e.args().size() > 1 && e.args()[1]) {
-                    LOGOS_TRY(auto lo, expr(e.args()[1]));
+                const size_t base = e.spec() ? 0 : 1;   // S9c: an assignment's has no base
+                if (e.spec()) { LOGOS_TRY_VOID(n.set_spec(flag(true))); }
+                else {
+                    LOGOS_TRY(auto a, arg(e, 0));
+                    LOGOS_TRY_VOID(n.set_arg(a));
+                }
+                if (e.args().size() > base && e.args()[base]) {
+                    LOGOS_TRY(auto lo, expr(e.args()[base]));
                     LOGOS_TRY_VOID(n.set_lo(lo));
                 }
-                if (e.args().size() > 2 && e.args()[2]) {
-                    LOGOS_TRY(auto hi, expr(e.args()[2]));
+                if (e.args().size() > base + 1 && e.args()[base + 1]) {
+                    LOGOS_TRY(auto hi, expr(e.args()[base + 1]));
                     LOGOS_TRY_VOID(n.set_hi(hi));
                 }
                 LOGOS_TRY_VOID(n.set_slice(flag(e.star())));
@@ -455,11 +460,14 @@ public:
             LOGOS_TRY(auto rows, Seq<ir::Row>::make(doc_, std::max<size_t>(1, q.values().size())));
             for (const auto& row: q.values()) {
                 LOGOS_TRY(auto r, ir::Row::make(doc_));
-                LOGOS_TRY(auto xs, list(row, 0));
+                LOGOS_TRY(auto xs, values_row(row));
                 LOGOS_TRY_VOID(r.set_items(xs));
                 LOGOS_TRY_VOID(rows.push_back(r));
             }
             LOGOS_TRY_VOID(n.set_rows(rows));
+        }
+        else if (q.modify()) {
+            LOGOS_TRY_VOID(modify(q, n));
         }
         else {
             LOGOS_TRY_VOID(select(q, n));
@@ -483,6 +491,22 @@ public:
     }
 
 private:
+    // An INSERT's VALUES may say DEFAULT (S9c).
+    Expected<Seq<ir::Expr>> values_row(Exprs row)
+    {
+        LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, std::max<size_t>(1, row.size())));
+        for (const ExprRef e: row) {
+            if (e.kind() == EK::default_) {
+                LOGOS_TRY(auto d, ir::DefaultExpr::make(doc_));
+                LOGOS_TRY_VOID(r.push_back(ir::Expr(d)));
+                continue;
+            }
+            LOGOS_TRY(auto x, expr(e));
+            LOGOS_TRY_VOID(r.push_back(x));
+        }
+        return r;
+    }
+
     struct Level {
         const void* q{};   // the query's id()
         std::vector<RangeRef> ranges;   // its FROM tree's, in preorder
@@ -521,16 +545,127 @@ private:
             LOGOS_TRY_VOID(n.set_distinct_on(xs));
         }
         LOGOS_TRY_VOID(targets(q, n));
-        if (!q.from().empty()) {
-            LOGOS_TRY(auto rs, Seq<ir::Range>::make(doc_, q.from().size()));
-            for (const auto& t: q.from()) {
-                if (!t) return sql_error("XX000", "an L3 query's range is missing");
-                LOGOS_TRY(auto r, range(t));
-                LOGOS_TRY_VOID(rs.push_back(r));
-            }
-            LOGOS_TRY_VOID(n.set_ranges(rs));
-        }
+        LOGOS_TRY_VOID(ranges(q, n));
         return select_clauses(q, n);
+    }
+
+    Expected<void> ranges(QueryRef q, ir::Query& n)
+    {
+        if (q.from().empty()) return {};
+        LOGOS_TRY(auto rs, Seq<ir::Range>::make(doc_, q.from().size()));
+        for (const auto& t: q.from()) {
+            if (!t) return sql_error("XX000", "an L3 query's range is missing");
+            LOGOS_TRY(auto r, range(t));
+            LOGOS_TRY_VOID(rs.push_back(r));
+        }
+        return n.set_ranges(rs);
+    }
+
+    // S9c (Q13): a query that writes: its ranges, RETURNING, WHERE (ON), what it does.
+    Expected<void> modify(QueryRef q, ir::Query& n)
+    {
+        const ModifyRef m = q.modify();
+        LOGOS_TRY_VOID(ranges(q, n));
+        if (!q.items().empty()) { LOGOS_TRY_VOID(targets(q, n)); }
+        if (q.where()) {
+            LOGOS_TRY(auto x, expr(q.where()));
+            LOGOS_TRY_VOID(n.set_cond(x));
+        }
+        LOGOS_TRY(auto x, ir::Modify::make(doc_));
+        LOGOS_TRY_VOID(x.set_command(uint8_t(m.command())));
+        if (m.overriding()) { LOGOS_TRY_VOID(x.set_overriding(uint8_t(m.overriding()))); }
+        if (!m.sets().empty()) {
+            LOGOS_TRY(auto xs, assigns(m.sets()));
+            LOGOS_TRY_VOID(x.set_sets(xs));
+        }
+        if (const QueryRef src = m.source()) {
+            if (m.sets().empty()) {
+                // No column list: the first of the target's, as many as the source has.
+                size_t width = 0;
+                if (src.is_values()) width = src.values()[0].size();
+                else if (auto it = s_.rec->outputs.find(src.id()); it != s_.rec->outputs.end()) width = it->second.size();
+                else return sql_error("XX000", "the binder's record has no output names of an INSERT's query");
+                LOGOS_TRY(auto xs, Seq<ir::Assign>::make(doc_, std::max<size_t>(1, width)));
+                const Resolution* to = resolution(q.from()[0].id());
+                const Table* tab = to ? table_by_rid(to->rid) : nullptr;
+                for (size_t i = 0; i < width; i++) {
+                    if (tab && i >= tab->cols.size()) return sql_error("XX000", "an INSERT's query has more columns than its table");
+                    LOGOS_TRY(auto a, ir::Assign::make(doc_));
+                    LOGOS_TRY_VOID(a.set_attnum(tab ? int32_t(attnum_of(*tab, i)) : int32_t(i + 1)));
+                    LOGOS_TRY_VOID(xs.push_back(a));
+                }
+                LOGOS_TRY_VOID(x.set_sets(xs));
+            }
+            LOGOS_TRY(auto sq, query(src));
+            LOGOS_TRY_VOID(x.set_source(sq));
+        }
+        if (m.conflict()) { LOGOS_TRY_VOID(x.set_conflict(uint8_t(m.conflict()))); }
+        if (!m.keys().empty()) {
+            LOGOS_TRY(auto ks, list(m.keys(), 0));
+            LOGOS_TRY_VOID(x.set_keys(ks));
+        }
+        if (m.keys_cond()) {
+            LOGOS_TRY(auto c, expr(m.keys_cond()));
+            LOGOS_TRY_VOID(x.set_keys_cond(c));
+        }
+        if (!m.constraint().empty()) { LOGOS_TRY_VOID(x.set_constraint(m.constraint())); }
+        if (!m.conflict_sets().empty()) {
+            LOGOS_TRY(auto xs, assigns(m.conflict_sets()));
+            LOGOS_TRY_VOID(x.set_conflict_sets(xs));
+        }
+        if (m.conflict_cond()) {
+            LOGOS_TRY(auto c, expr(m.conflict_cond()));
+            LOGOS_TRY_VOID(x.set_conflict_cond(c));
+        }
+        if (!m.whens().empty()) {
+            LOGOS_TRY(auto ws, Seq<ir::ModifyWhen>::make(doc_, m.whens().size()));
+            for (const ModifyWhenRef w: m.whens()) {
+                LOGOS_TRY(auto y, ir::ModifyWhen::make(doc_));
+                LOGOS_TRY_VOID(y.set_matched(uint8_t(w.match())));
+                if (w.cond()) {
+                    LOGOS_TRY(auto c, expr(w.cond()));
+                    LOGOS_TRY_VOID(y.set_cond(c));
+                }
+                LOGOS_TRY_VOID(y.set_action(uint8_t(w.action())));
+                if (!w.sets().empty()) {
+                    LOGOS_TRY(auto xs, assigns(w.sets()));
+                    LOGOS_TRY_VOID(y.set_sets(xs));
+                }
+                if (w.overriding()) { LOGOS_TRY_VOID(y.set_overriding(uint8_t(w.overriding()))); }
+                LOGOS_TRY_VOID(ws.push_back(y));
+            }
+            LOGOS_TRY_VOID(x.set_whens(ws));
+        }
+        return n.set_modify(x);
+    }
+
+    Expected<Seq<ir::Assign>> assigns(Assigns xs)
+    {
+        LOGOS_TRY(auto r, Seq<ir::Assign>::make(doc_, std::max<size_t>(1, xs.size())));
+        for (const AssignRef a: xs) {
+            LOGOS_TRY(auto x, ir::Assign::make(doc_));
+            LOGOS_TRY_VOID(x.set_attnum(a.attnum()));
+            if (const ExprRef v = a.value()) {
+                if (v.kind() == EK::default_) {
+                    LOGOS_TRY(auto d, ir::DefaultExpr::make(doc_));
+                    LOGOS_TRY_VOID(x.set_value(ir::Expr(d)));
+                }
+                else {
+                    LOGOS_TRY(auto e, expr(v));
+                    LOGOS_TRY_VOID(x.set_value(e));
+                }
+            }
+            if (!a.fields().empty()) {
+                LOGOS_TRY(auto ns, names(a.fields()));
+                LOGOS_TRY_VOID(x.set_fields(ns));
+            }
+            if (!a.subs().empty()) {
+                LOGOS_TRY(auto ss, list(a.subs(), 0));
+                LOGOS_TRY_VOID(x.set_subs(ss));
+            }
+            LOGOS_TRY_VOID(r.push_back(x));
+        }
+        return r;
     }
 
     // L3's targets: the binder's names, its expansion of `*`.
@@ -1589,6 +1724,7 @@ public:
             }
             q->distinct = n.distinct().has_value();
             if (auto xs = n.distinct_on()) { LOGOS_TRY(q->distinct_on, exprs(*xs)); }
+            if (auto m = n.modify()) { LOGOS_TRY(q->modify, modify(*m)); }
             if (auto ts = n.targets()) {
                 for (uint64_t i = 0; i < ts->size(); i++) {
                     const ir::Target t = (*ts)[i];
@@ -1652,6 +1788,78 @@ public:
     }
 
 private:
+    // S9c (Q13): what a query that writes does, its ranges read.
+    Expected<std::shared_ptr<ast::Modify>> modify(const ir::Modify& n)
+    {
+        auto m = std::make_shared<ast::Modify>();
+        m->command = char(n.command());
+        m->overriding = char(n.overriding().value_or(0));
+        if (auto xs = n.sets()) { LOGOS_TRY(m->sets, assigns(*xs)); }
+        if (auto src = n.source()) { LOGOS_TRY(m->source, query(*src)); }
+        m->conflict = char(n.conflict().value_or(0));
+        if (auto ks = n.keys()) { LOGOS_TRY(m->keys, exprs(*ks)); }
+        if (auto x = n.keys_cond()) { LOGOS_TRY(m->keys_cond, expr(*x)); }
+        m->constraint = std::string(n.constraint().value_or(""));
+        if (auto* k = s_.constraint; k && m->constraint == k->name && !levels_.back().ranges.empty()) {
+            const Table* t = levels_.back().ranges[0].table;
+            if (t && t->oid == k->rel) {
+                k->found = true;
+                if (!k->now.empty()) k->set.push_back([node = n, now = k->now]() mutable { return node.set_constraint(std::string_view(now)); });
+            }
+        }
+        if (auto xs = n.conflict_sets()) { LOGOS_TRY(m->conflict_sets, assigns(*xs)); }
+        if (auto x = n.conflict_cond()) { LOGOS_TRY(m->conflict_cond, expr(*x)); }
+        if (auto ws = n.whens()) {
+            for (uint64_t i = 0; i < ws->size(); i++) {
+                const ir::ModifyWhen w = (*ws)[i];
+                ast::ModifyWhen x;
+                x.match = char(w.matched());
+                if (auto c = w.cond()) { LOGOS_TRY(x.cond, expr(*c)); }
+                x.action = char(w.action());
+                if (auto xs = w.sets()) { LOGOS_TRY(x.sets, assigns(*xs)); }
+                x.overriding = char(w.overriding().value_or(0));
+                m->whens.push_back(std::move(x));
+            }
+        }
+        return m;
+    }
+
+    // Columns assigned: the target's (the level's first range), by their numbers.
+    Expected<std::vector<ast::Assign>> assigns(const Seq<ir::Assign>& xs)
+    {
+        std::vector<ast::Assign> r;
+        for (uint64_t i = 0; i < xs.size(); i++) {
+            const ir::Assign n = xs[i];
+            ast::Assign a;
+            a.attnum = n.attnum();
+            if (s_.l2) a.name = std::string(n.name().value_or(""));
+            else {
+                if (levels_.back().ranges.empty()) return sql_error("XX000", "an L3 assignment has no target");
+                const RRange& t = levels_.back().ranges[0];
+                if (t.table) {
+                    a.attnum = number(t.table->oid, n, a.attnum, &ir::Assign::set_attnum);
+                    note(t.table->oid, a.attnum);
+                    const int c = column_at(*t.table, int16_t(a.attnum));
+                    if (c < 0) {
+                        return sql_error("XX000", std::format("an L3 tree assigns attnum {}, a column {} does not have", a.attnum, t.table->name));
+                    }
+                    a.name = t.table->cols[size_t(c)].name;
+                }
+                else {
+                    if (a.attnum < 1 || size_t(a.attnum) > t.cols.size()) {
+                        return sql_error("XX000", std::format("an L3 assignment's number {} is not its target's", a.attnum));
+                    }
+                    a.name = t.cols[size_t(a.attnum - 1)];
+                }
+            }
+            if (auto v = n.value()) { LOGOS_TRY(a.value, expr(*v)); }
+            if (auto fs = n.fields()) a.fields = strings(*fs);
+            if (auto ss = n.subs()) { LOGOS_TRY(a.subs, exprs(*ss)); }
+            r.push_back(std::move(a));
+        }
+        return r;
+    }
+
     // A level's ranges, numbered as the writer numbered them: what names a column of each.
     struct RRange {
         std::string qual;                // its alias, else its name (empty: none)
@@ -2002,6 +2210,7 @@ private:
                 t->kind = ast::TableRef::K::subquery;
                 t->lateral = n.lateral().has_value();
                 aliases(n);
+                t->schema = std::string(n.schema_name().value_or(""));
                 LOGOS_TRY(t->query, query(n.query()));
                 return {};
             },
@@ -2510,6 +2719,27 @@ Expected<std::vector<uint64_t>> named_objects(ExprRef e, const Scope& s)
 {
     LOGOS_TRY(auto t, of(e, s));
     return named_objects(t.doc());
+}
+
+Expected<bool> names_constraint(const lw::WritCtr& body, const Catalog& cat, uint64_t rel, std::string_view name)
+{
+    ConstraintUse u{rel, std::string(name)};
+    Scope s;
+    s.cat = &cat;
+    s.constraint = &u;
+    LOGOS_TRY_VOID(func_body_ast(body, s));
+    return u.found;
+}
+
+Expected<bool> rename_constraint(lw::WritCtr& body, const Catalog& cat, uint64_t rel, std::string_view name, std::string_view now)
+{
+    ConstraintUse u{rel, std::string(name), std::string(now)};
+    Scope s;
+    s.cat = &cat;
+    s.constraint = &u;
+    LOGOS_TRY_VOID(func_body_ast(body, s));
+    for (const auto& set: u.set) { LOGOS_TRY_VOID(set()); }
+    return u.found;
 }
 
 Expected<bool> renumber(lw::WritCtr& doc, DefKind kind, const Catalog& cat, Renumbering& r, const Table* table)

@@ -226,6 +226,9 @@ SExpr column_of(const Rel& rel, size_t c)
 
 Expected<bool> Binder::star_items(ItemRef it, Scope& s, std::vector<SExpr>& items, std::vector<std::string>& names)
 {
+    // Its columns anew: a WITH query named twice is bound twice.
+    const bool several = it.star() || (it.expr().kind() == EK::field && it.expr().star());
+    if (resolutions && several) [[unlikely]] resolutions->stars[it.id()].clear();
     if (it.star()) {
         bool any = false;
         // '*': the FROM's columns, USING's first and once; t.*: t's own,
@@ -247,7 +250,6 @@ Expected<bool> Binder::star_items(ItemRef it, Scope& s, std::vector<SExpr>& item
             if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = s.query, .range = rel.ref});   // M3 Q1
             any = true;
         }
-        if (resolutions) [[unlikely]] resolutions->stars.try_emplace(it.id());   // (none: no columns)
         if (!it.star_qual().empty() && !any) {
             bool known = false;
             for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual());
@@ -928,6 +930,7 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
         defs.push_back(std::move(d));
     }
     auto r = [&]() -> Expected<RExpr> {
+        if (q.modify()) return modify(q, parent, corr);
         if (q.op() != SetOp::none) {
             LOGOS_TRY(auto p, set_query(q, parent, corr));
             // ORDER BY and LIMIT of a set operation: its output columns.
@@ -1190,6 +1193,7 @@ Expected<void> Binder::target_scope(Scope& s, const Table& t, const std::string&
     if (returning_extra) {
         Rel x;
         x.alias = returning_extra->alias;
+        x.schema = returning_extra->schema;
         x.cols = returning_extra->cols;
         x.types = returning_extra->types;
         x.hidden.assign(x.cols.size(), false);

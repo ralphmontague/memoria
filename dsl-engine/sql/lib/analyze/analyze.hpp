@@ -322,6 +322,15 @@ struct Resolutions {
     std::unordered_map<const void*, SqlType> coerced;
 };
 
+// S9c (docs/sql-stored-queries-design.md, Q13): an INSERT, UPDATE, DELETE or MERGE as a
+// query with a command (QueryRef::modify), its target's columns by their numbers; a query
+// whose data-modifying WITH queries are such queries.
+Expected<QueryH> modify_query(StoreAccess& st, DmlRef s);
+Expected<QueryH> modifying_with(StoreAccess& st, QueryRef q);
+// What a stored body keeps of a statement: a SELECT's query, a writing one's (above); none:
+// a statement of another kind.
+Expected<QueryH> stored_query(StoreAccess& st, const Stmt& s);
+
 // Whether a query is `DATALOG <string>` (V-a).
 bool is_program(QueryRef q);
 
@@ -444,6 +453,7 @@ public:
     // MERGE's INSERT: the source's).
     struct ExtraRel {
         std::string alias;
+        std::string schema;   // a relation's not aliased (Rel::schema)
         std::vector<std::string> cols;
         std::vector<SqlType> types;
     };
@@ -572,6 +582,8 @@ private:
     std::vector<SeenRel> seen_;
     // H-R1: a multiple-column SET's sub-SELECT, bound once for its columns.
     std::map<const void*, SExpr> multi_subs_;
+    ExprRef multi_sub_{};          // the last one
+    int merge_returning_ = 0;      // S9c: a MERGE's RETURNING is bound (modify): merge_action() is allowed
     ExprBuilder made_;   // B2b: the expressions the binder makes
     std::vector<ExprH> stored_;   // S9: the functions' DEFAULTs bound, their documents kept
     int depth_ = 0;
@@ -580,6 +592,7 @@ private:
     Unexpected missing_rte(std::string_view qual, const Scope& s) const;
     Expected<RExpr> query(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
     Expected<RExpr> set_query(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
+    Expected<RExpr> modify(QueryRef q, Scope* parent, std::vector<SExpr>* corr);   // S9c (modify.cpp)
     Expected<RExpr> select(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
     // `target`: the first item is an UPDATE's or a DELETE's target, not seen by the others (its scope and conditions kept there).
     struct TargetJoin;

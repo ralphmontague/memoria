@@ -627,6 +627,7 @@ Expected<SExpr> Binder::func(ExprRef e, Scope& s)
 {
     if (e.op() == "merge_action" && e.args().empty()) {
         // G6: a MERGE's RETURNING's (run_merge replaces it by its action's word).
+        if (merge_returning_) return constant(Value::null_of(TypeId::text), SqlType{TypeId::text});   // S9c: its query's
         return sql_error_at("42601", "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command", e.pos());
     }
     if (e.fn_rid() && st_.catalog().function(e.fn_rid())) return user_func(e, s, false);   // S9
@@ -902,7 +903,10 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         // subquery for its columns, PostgreSQL's MULTIEXPR), the column's field.
         const auto slash = e.text().find('/');
         const size_t k = std::stoul(std::string(e.text().substr(0, slash))), n = std::stoul(std::string(e.text().substr(slash + 1)));
-        ExprRef sq = e.args()[0];
+        // (S9c: a stored one's columns after the first: the first's.)
+        ExprRef sq = e.args().empty() ? multi_sub_ : e.args()[0];
+        if (!sq) return sql_error("XX000", "a multiple-column assignment has no sub-SELECT");
+        multi_sub_ = sq;
         auto it = multi_subs_.find(sq.id());
         if (it == multi_subs_.end()) {
             std::vector<SExpr> corr;
