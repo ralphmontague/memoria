@@ -295,6 +295,15 @@ def build_for(suite, names):
         ninja(suite, sorted(want))
 
 
+def build_new(suite):
+    """A target that was never built has one test in the list, which stands for all of its own."""
+    new = sorted({t.name.split("_NOT_BUILT")[0] for t in suite.tests.values() if "_NOT_BUILT" in t.name})
+    if new:
+        print(f"mt: building {', '.join(new)} for the first time", flush=True)
+        ninja(suite, new)
+        suite.load()
+
+
 def known():
     r = {}
     for line in open(os.path.join(ROOT, "tests/known-failures.txt")):
@@ -357,6 +366,8 @@ def check(suite):
         if t.areas or t.name in placed or t.disabled:
             continue
         if t.name.startswith("unit.") and not (unit_built and t.source):
+            continue
+        if "_NOT_BUILT" in t.name:              # it stands for a target's tests until the target is built
             continue
         bad.append(f"test '{t.name}' ({t.source or ', '.join(t.labels) or 'no label'}) is in no area")
     for f in out(["git", "ls-files", "*.cpp", "*.hpp", "*.logos", "*.peg", "*.py"], cwd=ROOT).split("\n"):
@@ -422,6 +433,7 @@ def main():
         if not a.no_build:
             ninja(suite, ["build.ninja"])   # CMake again if its lists changed: new tests
             suite.load()
+            build_new(suite)
         if a.failed or (a.named and a.level is None):
             def names():
                 if a.named:
