@@ -102,6 +102,16 @@ class Server:
         self.p.wait()
 
 
+def load(threads, enough, seconds):
+    """The threads run till they have done `enough`, however slow the server is, and for `seconds` more."""
+    for t in threads:
+        t.start()
+    end = time.time() + 30
+    while not enough() and time.time() < end and all(t.is_alive() for t in threads):
+        time.sleep(0.01)
+    time.sleep(seconds)
+
+
 def connect(server, db="postgres", user="postgres"):
     return Client(server.port, user=user, params={"database": db})
 
@@ -357,8 +367,7 @@ def crashes(s):
             who = (round, t)
             told[who] = []
             threads.append(threading.Thread(target=pays, args=(s, who, 1000000 * (6 * round + t + 1), t < 3)))
-            threads[-1].start()
-        time.sleep(0.7)
+        load(threads, lambda: all(told[(round, t)] for t in range(6)), 0.7)
         s.kill()
         for t in threads:
             t.join()
@@ -450,9 +459,8 @@ def versions(s):
     last[0] = 1
     for round in range(4):
         threads = [threading.Thread(target=defines, args=(s,))] + [threading.Thread(target=sends, args=(s, 1000001 * (4 * round + t + 1))) for t in range(4)]
-        for t in threads:
-            t.start()
-        time.sleep(0.5 + 0.2 * round)
+        was, had = done[0], len(told)
+        load(threads, lambda: done[0] >= was + 2 and len(told) >= had + 6, 0.5 + 0.2 * round)
         s.kill()
         for t in threads:
             t.join()

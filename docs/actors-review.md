@@ -89,7 +89,7 @@ The laws B1-B5 are in [actors-shard-design.md](actors-shard-design.md), SD1-SD7 
 
 **What it costs**: `reeve_actor_bench`, instructions of an entry before and after all of the series: without a handler 111,300 and 112,700; two statements 775,500 and 816,200; by rules 363,800 and 372,000; four statements over ten rows 2,113,000 and 2,100,000.
 
-**Beside it**: in the full run, on a busy machine, `msqld.branches` met a reset of a branch that another session was resetting, and was told that there is no such branch (22023) for the moment in which there is none. It is told that the branch is in use (55006) now, as at any other moment.
+**Beside it**: in the full run, on a busy machine, `msqld.branches` failed once: `memoria_branch_reset` gave 22023, which the test does not expect. The error's text was not kept, so the cause is not known for certain. By the code, a reset of a branch that another session is resetting could be told that there is no such branch (22023), for two of the reset's commits; it is told that the branch is in use (55006) now, as at any other moment. That this was the failure is likely, not shown: without load the test passed before the change too (4 of 4; after it 6 of 6). If it fails again, look at the other 22023 of `resolve_at`: a point past the history's retention, no point at or before a time.
 
 ## Known, and left
 
