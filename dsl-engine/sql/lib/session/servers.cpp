@@ -234,13 +234,15 @@ Expected<void> ask_services(Prepared& p)
         return sql_error_detail_hint("25001", "reeve_service(.., true) cannot run inside a transaction block", "", "It waits for the service, and a transaction is not to be held meanwhile.");
     }
     EngineSession session(e);
+    Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
+    LOGOS_TRY_VOID(arm_interrupt(e, ctx));
     e.asked.clear();
     for (const auto& name: p.asks_services) {
         LOGOS_TRY_VOID(st.begin_statement(false));      // the catalog as it is now
         auto s = session.service(name);
         LOGOS_TRY_VOID(st.end_statement(true, false));
         if (!s) return Unexpected(std::move(s.error()));
-        LOGOS_TRY(e.asked[name], reeve::ask_description(session, **s));
+        LOGOS_TRY(e.asked[name], reeve::ask_description(session, ctx, **s));
     }
     return {};
 }
@@ -262,12 +264,30 @@ Expected<std::shared_ptr<ServicePeer>> EngineSession::service_peer(const Foreign
     if (!e_.core->service_peers) {
         return sql_error_detail_hint("0A000", "this program calls no services", "", "in a module's tests a stub takes their place: `stub mail { fn send(m) { .. } }`");
     }
-    ServiceTarget to{s.name, s.options, {}};
+    ServiceTarget to{s.name, s.options, {}, {}, std::chrono::milliseconds(ServiceTimeoutMs), {}, {}};
     const auto& cat = e_.st->catalog();
     auto m = cat.user_mapping(s.oid, current_who(e_).rid);
     if (!m) m = cat.user_mapping(s.oid, AclPublic);
     if (m) to.mapping = m->options;
+    for (const auto& [n, v]: to.options) {
+        if (n == "address") { LOGOS_TRY(to.address, service_address(v)); }
+        else if (n == "timeout") { LOGOS_TRY(const auto ms, service_timeout_ms(v)); to.timeout = std::chrono::milliseconds(ms); }
+        else if (n == "ca") to.ca = v;
+    }
+    for (const auto& [n, v]: to.mapping) if (n == "certificate") to.certificate = v;
     return e_.core->service_peers(to);
+}
+
+void EngineSession::waits_for(std::string_view what)
+{
+    if (what.empty() && e_.waiting) e_.waiting(false);
+    {
+        auto& me = session_of(e_);
+        const std::lock_guard lk(me.mutex);
+        me.wait_event_type = what.empty() ? "" : "Extension";   // as postgres_fdw's
+        me.wait_event = std::string(what);
+    }
+    if (!what.empty() && e_.waiting) e_.waiting(true);
 }
 
 Expected<void> EngineSession::keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d)

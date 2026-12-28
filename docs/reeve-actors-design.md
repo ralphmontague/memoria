@@ -105,7 +105,7 @@ Modules belong to a database, so actors do too: beside `NAME.mdb` is a directory
 
 DROP DATABASE takes the directory away, RENAME renames it. While they do, it is called `NAME%gone.actors` or `NAME%to%TARGET.actors`, which no database's name gives, and after a crash the database's file decides which way it goes: the file is still there, or it is not. A directory whose database is not there is nobody's: CREATE DATABASE of that name is refused (58P02), and so is the start of `--db FILE` with a new file.
 
-`--actor-shards N` is the number of shards of a new directory (0, one for each CPU), `--actor-actions N` how many actions of a database run at once, `--actor-step-limit MS` the time of a step (section 3). Each database with actors has threads of its own, one for each shard up to the number of CPUs.
+`--actor-shards N` is the number of shards of a new directory (0, one for each CPU), `--actor-actions N` how many actions of a database run at once, `--actor-waiting N` (1000) how many wait beside them for a service or for an actor ([reeve-services-design.md](reeve-services-design.md), 6), `--actor-step-limit MS` the time of a step (section 3). Each database with actors has threads of its own, one for each shard up to the number of CPUs.
 
 **The memory** of a database's actors has two parts.
 

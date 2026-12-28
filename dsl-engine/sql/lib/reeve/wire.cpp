@@ -45,7 +45,8 @@ namespace tc = logos::writ::tc;
 namespace {
 
 constexpr std::string_view Ok = "Ok", Err = "Err";
-constexpr size_t MostCommand = 64 << 20;       // bytes, about: HRPC's max_message_bytes
+// Bytes, about: a message of HRPC has 64 MiB at most, and one that is larger ends the session, with all calls on it.
+constexpr size_t MostCommand = 63 << 20;
 
 // Where a value stands in its document, "order.items[2].sku": a chain on the stack, made a text only
 // for an error.

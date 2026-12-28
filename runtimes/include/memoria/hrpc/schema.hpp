@@ -1046,7 +1046,10 @@ public:
 
 
 class TCPClientSocketConfig: public TCPProtocolConfig {
+    static constexpr NamedCode CONNECT_TIMEOUT = NamedCode(10, "connect_timeout_ms");
 public:
+    static constexpr uint64_t FIELDS = 10;
+
     TCPClientSocketConfig() {}
 
     explicit TCPClientSocketConfig(TinyMap map):
@@ -1058,6 +1061,17 @@ public:
         cfg.set_host(host);
         cfg.set_port(port);
         return cfg;
+    }
+
+    // How long the connection may take to be made; 0, the default: the
+    // kernel's time.
+    std::chrono::milliseconds connect_timeout() const {
+        auto val = get(CONNECT_TIMEOUT);
+        return std::chrono::milliseconds(val ? val->as_i64().value_or(0) : 0);
+    }
+
+    void set_connect_timeout(std::chrono::milliseconds timeout) {
+        put(CONNECT_TIMEOUT, static_cast<int64_t>(timeout.count()));
     }
 };
 

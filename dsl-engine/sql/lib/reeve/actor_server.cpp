@@ -746,7 +746,10 @@ public:
             }
         } gone{*this, call};
         LOGOS_TRY_VOID(go(call));
-        LOGOS_TRY(const auto bytes, wait_for(ctx, a));
+        LOGOS_TRY(const auto bytes, [&] {
+            const Outside outside(*ctx.session, "actor");
+            return wait_for(ctx, a);
+        }());
         LOGOS_TRY(auto m, read_from_body(bytes));
         auto& r = std::get<ReplyMessage>(m);
         if (r.state.empty()) return std::move(r.value);

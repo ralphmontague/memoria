@@ -76,18 +76,24 @@ if(MEMORIA_LOGOSC)
   set_tests_properties(sql.ir.fresh PROPERTIES TIMEOUT 120 LABELS "unit;sql")
 endif()
 
-# The services of Reeve's tests, as Logos describes them (docs/reeve-services-design.md, SV2).
+# Interfaces as Logos describes them (docs/reeve-services-design.md, SV2): those of Reeve's tests, and
+# the one that every server of interfaces has. `files`: of desc,client.
 if(MEMORIA_LOGOSC)
-  set(_services_dir ${PROJECT_SOURCE_DIR}/tests/unit/data/services)
-  add_custom_target(services-update
-    COMMAND ${CMAKE_COMMAND} -DLOGOSC=${MEMORIA_LOGOSC} -DDIR=${_services_dir} -DOUT_DIR=${_services_dir}
-            -P ${PROJECT_SOURCE_DIR}/cmake/ServicesGenerate.cmake
-    COMMENT "Generating the description and the client of the tests' services"
-    VERBATIM)
-  add_test(NAME sql.services.fresh
-      COMMAND ${CMAKE_COMMAND} -DLOGOSC=${MEMORIA_LOGOSC} -DDIR=${_services_dir} -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR} -DCHECK=1
-          -P ${PROJECT_SOURCE_DIR}/cmake/ServicesGenerate.cmake)
-  set_tests_properties(sql.services.fresh PROPERTIES TIMEOUT 120 LABELS "unit;sql")
+  add_custom_target(services-update)
+  function(memoria_service name files dir)
+    set(args -DLOGOSC=${MEMORIA_LOGOSC} -DDIR=${dir} -DNAME=${name} -DFILES=${files})
+    set(script -P ${PROJECT_SOURCE_DIR}/cmake/ServicesGenerate.cmake)
+    add_custom_target(services-update-${name}
+      COMMAND ${CMAKE_COMMAND} ${args} -DOUT_DIR=${dir} ${script}
+      COMMENT "Generating ${files} of ${name}.logos"
+      VERBATIM)
+    add_dependencies(services-update services-update-${name})
+    add_test(NAME sql.services.fresh_${name}
+        COMMAND ${CMAKE_COMMAND} ${args} -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR} -DCHECK=1 ${script})
+    set_tests_properties(sql.services.fresh_${name} PROPERTIES TIMEOUT 120 LABELS "unit;sql")
+  endfunction()
+  memoria_service(acme desc,client ${PROJECT_SOURCE_DIR}/tests/unit/data/services)
+  memoria_service(describe client ${PROJECT_SOURCE_DIR}/runtimes/idl)
 endif()
 
 # R2: the items describe the trees the grammars build (peg_gen_cpp --check-schema; skipped

@@ -21,12 +21,14 @@
 #include "h2_common.hpp"
 #include "out_queue.hpp"
 
+#include <memoria/fibers/alarm.hpp>
 #include <memoria/fibers/condition_variable.hpp>
 #include <memoria/fibers/fiber.hpp>
 #include <memoria/fibers/mutex.hpp>
 #include <memoria/fibers/scheduler.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <optional>
 #include <unordered_map>
@@ -509,7 +511,8 @@ Http2Client::~Http2Client() noexcept
 Expected<std::unique_ptr<Http2Client>> Http2Client::connect(const reactor::IPAddress& address, uint16_t port,
                                                             Http2ClientConfig config)
 {
-    LOGOS_TRY(auto tcp, TcpStream::connect(address, port));
+    const auto began = std::chrono::steady_clock::now();
+    LOGOS_TRY(auto tcp, TcpStream::connect(address, port, config.connect_timeout));
     auto impl = std::make_unique<Impl>();
     std::string name = config.server_name.empty() ? address.to_string() : config.server_name;
     impl->authority = !config.authority.empty() ? config.authority
@@ -518,7 +521,19 @@ Expected<std::unique_ptr<Http2Client>> Http2Client::connect(const reactor::IPAdd
     if (config.tls)
     {
         LOGOS_TRY(auto t, TlsStream::client(config.tls, std::move(tcp), name));
-        LOGOS_TRY_VOID(t->handshake());
+        {
+            // A server that says nothing: its connection is cut.
+            const auto limit = config.connect_timeout;
+            const auto left = limit - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+            fibers::Alarm alarm(limit.count() ? std::max(left, std::chrono::milliseconds(1)) : limit, [s = t.get()] { s->abort(); });
+            auto shaken = t->handshake();
+            if (!shaken) {
+                if (alarm.rung()) {
+                    return make_error(ErrorCode::IO, "{}: no TLS handshake in {} ms", t->peer(), limit.count());
+                }
+                return std::unexpected(std::move(shaken.error()));
+            }
+        }
         if (t->alpn() != "h2") {
             return make_error(ErrorCode::UNSUPPORTED, "{}: ALPN selected '{}', not h2", t->peer(), t->alpn());
         }

@@ -28,7 +28,7 @@ namespace memoria::sql::reeve {
 struct Trace {
     struct Step {
         int depth{}, line{};
-        const char* kind{};           // call, return, set, sql, log, error
+        const char* kind{};           // call, return, set, sql, service, log, error
         std::string function, name, value;
         int64_t rows{-1}, us{-1};     // -1: none
     };

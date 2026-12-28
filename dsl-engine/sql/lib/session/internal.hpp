@@ -273,6 +273,7 @@ public:
     int64_t txn_now{INT64_MIN};
     // Stops a running statement (docs/sql-interrupt.md).
     std::shared_ptr<Interrupt> interrupt = std::make_shared<Interrupt>();
+    std::function<void(bool)> waiting;    // Database::set_waiting
     bool& server_files{core->server_files};
     bool& closed{core->closed};
     std::shared_ptr<const Database::ServerHooks>& domains{core->domains};
@@ -922,6 +923,7 @@ public:
     Expected<std::shared_ptr<const ForeignServer>> service(std::string_view name) override;
     bool may_use(const ForeignServer& s) const override { return bool(check_any(e_, s.oid, 'S', priv::usage, "foreign server", s.name)); }
     Expected<std::shared_ptr<ServicePeer>> service_peer(const ForeignServer& s) override;
+    void waits_for(std::string_view what) override;
     Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d) override;
     Expected<void> at_commit(Ctx& ctx, std::shared_ptr<ActorHost> to, ToActor message) override;
     uint64_t at_commits() const override { return e_.at_commits; }

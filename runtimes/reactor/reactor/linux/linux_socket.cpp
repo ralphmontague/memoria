@@ -95,9 +95,9 @@ ServerSocketConnection::operator SocketConnection() const {
 
 
 
-Expected<ClientSocket> ClientSocket::create(const IPAddress& ip_address, uint16_t ip_port)
+Expected<ClientSocket> ClientSocket::create(const IPAddress& ip_address, uint16_t ip_port, std::chrono::milliseconds limit)
 {
-    LOGOS_TRY(auto impl, make_local_shared_init<ClientSocketImpl>(ip_address, ip_port));
+    LOGOS_TRY(auto impl, make_local_shared_init<ClientSocketImpl>(ip_address, ip_port, limit));
     return ClientSocket(std::move(impl));
 }
 

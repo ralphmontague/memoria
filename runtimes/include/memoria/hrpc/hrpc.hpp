@@ -234,14 +234,38 @@ public:
 
     virtual PoolSharedPtr<EndpointRepository> endpoints() = 0;
 
+    // Waits until the peer's SESSION_START has come: it speaks this version
+    // of the protocol. ErrorCode::CLOSED when the session has ended before;
+    // why, handle_messages() says. A call does not need it: call() waits
+    // for the same.
+    [[nodiscard]] virtual Expected<void> ready() = 0;
+
     // Sends the request. ErrorCode::CLOSED when the session is closed; the
     // transport's error when the request can't be sent.
+    //
+    // call() may wait before it sends: for the peer's SESSION_START, and for
+    // a place among the calls the peer takes at once. `go`, when given, is
+    // asked once after that, right before the request goes: false, and
+    // nothing is sent (ErrorCode::REFUSED). So a caller that gives up knows
+    // on which side of the sending it was: once `go` has said true, the
+    // request may have reached the peer, whatever call() returns. (QUIC
+    // waits for a stream after `go`.) It must not wait.
     [[nodiscard]] virtual Expected<PoolSharedPtr<Call>> call(
             const EndpointID& endpoint_id,
             Request request,
             Optional<ShardID> shard_id,
-            CallCompletionFn completion_fn
+            CallCompletionFn completion_fn,
+            std::function<bool()> go
     ) = 0;
+
+    [[nodiscard]] Expected<PoolSharedPtr<Call>> call(
+            const EndpointID& endpoint_id,
+            Request request,
+            Optional<ShardID> shard_id,
+            CallCompletionFn completion_fn
+    ) {
+        return call(endpoint_id, request, shard_id, completion_fn, std::function<bool()>{});
+    }
 
     [[nodiscard]] Expected<PoolSharedPtr<Call>> call(
             const EndpointID& endpoint_id,

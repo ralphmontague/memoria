@@ -22,7 +22,7 @@ target_include_directories(RuntimeApi PUBLIC
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_PREFIX}/${MEMORIA_INCLUDES_INSTALL_DIR}/runtimes/include>
 )
 
-file(GLOB RUNTIME_API_SOURCES *.cpp)
+file(GLOB RUNTIME_API_SOURCES CONFIGURE_DEPENDS *.cpp)
 file(GLOB_RECURSE RUNTIME_API_HEADERS include/*.hpp)
 
 target_sources(

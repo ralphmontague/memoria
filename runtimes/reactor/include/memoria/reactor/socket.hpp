@@ -21,6 +21,7 @@
 #include <memoria/core/tools/pimpl_base.hpp>
 #include <memoria/core/tools/iostreams.hpp>
 
+#include <chrono>
 #include <string>
 
 namespace memoria {
@@ -119,8 +120,11 @@ public:
     MMA_PIMPL_DECLARE_DEFAULT_FUNCTIONS(ClientSocket)
 
     // Connects to the address and port; blocks the calling fiber until the
-    // connection is made. Only IPv4 addresses.
-    [[nodiscard]] static Expected<ClientSocket> create(const IPAddress& ip_address, uint16_t ip_port);
+    // connection is made. Only IPv4 addresses. `limit`: how long it waits,
+    // then ErrorCode::IO (0: as long as the kernel, about two minutes when
+    // nobody answers).
+    [[nodiscard]] static Expected<ClientSocket> create(const IPAddress& ip_address, uint16_t ip_port,
+                                                       std::chrono::milliseconds limit = std::chrono::milliseconds{0});
 
     BinaryInputStream  input();
     BinaryOutputStream output();

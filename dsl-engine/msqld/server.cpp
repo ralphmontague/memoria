@@ -210,15 +210,16 @@ public:
     // A cancel or the server's stop ends the wait (P-R1: it waited for the
     // place): the statement starts beyond the cap and fails at once with its
     // interrupt (57014) or the stop (57P01), its ticket handed on.
-    Admission(Server& srv, int cpu, const sql::Interrupt& interrupt): w_(srv.workers_[size_t(cpu)]), cap_(srv.options_.max_active)
+    Admission(Server& srv, int cpu, const sql::Interrupt& interrupt): srv_(srv), w_(srv.workers_[size_t(cpu)]), cap_(srv.options_.max_active)
     {
         std::unique_lock lk(w_.mutex);
         const uint64_t ticket = w_.next_ticket++;
         auto ended = [&] { return interrupt.requested() || srv.stopping_.load(); };
-        if (w_.serving != ticket || w_.running.load(std::memory_order_relaxed) >= cap_) {
+        const auto room = [&] { return w_.serving == ticket && w_.returning == 0 && w_.running.load(std::memory_order_relaxed) < cap_; };
+        if (!room()) {
             w_.queued.fetch_add(1, std::memory_order_relaxed);
             w_.cv.wait(lk, [&] {
-                return ended() || (w_.serving == ticket && w_.running.load(std::memory_order_relaxed) < cap_);
+                return ended() || room();
             });
             w_.queued.fetch_sub(1, std::memory_order_relaxed);
         }
@@ -233,18 +234,89 @@ public:
         w_.running.fetch_add(1, std::memory_order_relaxed);
         w_.cv.notify_all();   // the next ticket may start too
     }
-    ~Admission()
+    ~Admission() { leave(); }
+    // While its statement waits for something outside (docs/reeve-services-design.md,
+    // "Places for actions"), and when that is there: before those who have not begun.
+    void leave()
     {
         std::unique_lock lk(w_.mutex);
         w_.running.fetch_sub(1, std::memory_order_relaxed);
+        w_.cv.notify_all();
+    }
+    void come_back(const sql::Interrupt& interrupt)
+    {
+        std::unique_lock lk(w_.mutex);
+        w_.returning++;
+        w_.cv.wait(lk, [&] { return interrupt.requested() || srv_.stopping_.load() || w_.running.load(std::memory_order_relaxed) < cap_; });
+        w_.returning--;
+        w_.running.fetch_add(1, std::memory_order_relaxed);
         w_.cv.notify_all();
     }
     Admission(const Admission&) = delete;
     Admission& operator=(const Admission&) = delete;
 
 private:
+    Server& srv_;
     Server::Worker& w_;
     int cap_;
+};
+
+// The places of a database's actions, on its home thread: `most` run at once. One that waits for a service or
+// for an actor gives its place to another (docs/reeve-services-design.md, "Places for actions"); past
+// `waiting` that do, it keeps it.
+class ActionPlaces {
+public:
+    ActionPlaces(int most, int waiting): most_(most), most_waiting_(waiting) {}
+    // For one that has not begun: after those that come back.
+    void room()
+    {
+        std::unique_lock lk(mutex_);
+        cv_.wait(lk, [&] { return run_ < most_ && returning_ == 0; });
+    }
+    void begin()
+    {
+        room();
+        run_++;
+        all_++;
+    }
+    void end()
+    {
+        run_--;
+        all_--;
+        cv_.notify_all();
+    }
+    bool leave()
+    {
+        if (waiting_ >= most_waiting_) return false;
+        waiting_++;
+        run_--;
+        cv_.notify_all();
+        return true;
+    }
+    // A cancelled one goes on without a place: to its end.
+    void come_back(const sql::Interrupt& interrupt)
+    {
+        waiting_--;
+        returning_++;
+        {
+            std::unique_lock lk(mutex_);
+            while (run_ >= most_ && !interrupt.requested()) cv_.wait_for(lk, std::chrono::milliseconds(20));
+        }
+        returning_--;
+        run_++;
+        cv_.notify_all();
+    }
+    void wait_for_all()
+    {
+        std::unique_lock lk(mutex_);
+        cv_.wait(lk, [&] { return all_ == 0; });
+    }
+
+private:
+    const int most_, most_waiting_;
+    int run_{}, waiting_{}, returning_{}, all_{};
+    fibers::mutex mutex_;
+    fibers::condition_variable cv_;
 };
 
 class Session {
@@ -436,6 +508,18 @@ private:
     // Its interrupt, for this thread: a memory store's session is made and ended on the
     // home one, and a cancel (a stop's) may come meanwhile. None: there is none yet, or no more.
     std::shared_ptr<sql::Interrupt> interrupt_;
+    // Of its statement that runs on its own thread, while it does.
+    Admission* place_{};
+    // `db_` is a new one.
+    void made()
+    {
+        interrupt_ = db_->interrupt();
+        db_->set_waiting([this](bool waits) {
+            if (!place_ || reactor::engine().cpu() != cpu_) return;
+            if (waits) place_->leave();
+            else place_->come_back(*interrupt_);
+        });
+    }
     std::unique_ptr<http::Stream> io_;
     // P3.2 (docs/msqld-parallelism-design.md): the session's thread, its
     // socket's. A message it does not run there (a write, a transaction's)
@@ -908,6 +992,7 @@ void Session::run()
                 // writer it holds may be what a statement with a place waits for).
                 std::optional<Admission> place;
                 if (srv_.options_.max_active > 0 && !held && (f->type == 'Q' || f->type == 'E')) place.emplace(srv_, cpu_, *db_->interrupt());
+                place_ = place ? &*place : nullptr;
                 // P5d: a session of another thread than the home one, with no
                 // transaction (runs_here()), runs its reads where its thread's
                 // load says; its socket stays.
@@ -915,6 +1000,7 @@ void Session::run()
                 // from the other thread's read context, ended on this one).
                 const int where = cpu_ != host_->home && srv_.options_.rebalance && f->type == 'Q' && !portal_open() ? read_cpu() : cpu_;
                 go = where == cpu_ ? message(*f) : at(where, [&] { return message(*f); });
+                place_ = nullptr;
             }
             else {
                 go = at_home([&] { return message(*f); });
@@ -1103,7 +1189,7 @@ Expected<bool> Session::startup()
         else {
             at_home([&] { db_.emplace(host_->db->session()); return 0; });
         }
-        interrupt_ = db_->interrupt();
+        made();
         // G7c (docs/sql-pg-gaps-design.md, R5): a role of the database logs in
         // by its password when it has one, then needs LOGIN and a free
         // CONNECTION LIMIT; another user (the bootstrap superuser) as before.
@@ -1350,7 +1436,7 @@ void Session::checkout()
     portals_.clear();
     auto from = std::move(*db_);
     db_.emplace(host_->db->session());
-    interrupt_ = db_->interrupt();
+    made();
     sql::Database::Settings s;
     s.search_path = old.search_path;
     s.values = old.values;
@@ -2510,6 +2596,7 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
 
 void Server::set_hooks(const std::shared_ptr<Hosted>& h)
 {
+    h->db->set_service_peers(services_.peers());
     sql::Database::ServerHooks hooks{
         .list = [this] { return domain_rows(); },
         .workers = [this] { return worker_rows(); },
@@ -2828,29 +2915,26 @@ void Server::start_actors(const std::shared_ptr<Hosted>& h)
 // On its home thread, till the host has no more: each action on a fiber of its own, in a session of its own.
 void Server::run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host)
 {
-    fibers::mutex mutex;
-    fibers::condition_variable ended;
-    int run = 0;
-    std::unique_lock lk(mutex);
+    ActionPlaces places(options_.actor_actions, options_.actor_waiting);
     while (true) {
-        ended.wait(lk, [&] { return run < options_.actor_actions; });
-        lk.unlock();
+        places.room();
         auto a = host->next();
-        lk.lock();
         if (!a) break;
-        run++;
+        places.begin();
         fibers::fiber(fibers::attributes{"msqld action", 8u << 20}, [&, a = std::move(a)]() mutable {
             {
                 auto session = h.db->session();
+                session.set_waiting([&places, left = false, interrupt = session.interrupt()](bool waits) mutable {
+                    if (waits) left = places.leave();
+                    else if (std::exchange(left, false)) places.come_back(*interrupt);
+                });
                 host->run(session, a);
                 a.reset();
             }
-            std::lock_guard one(mutex);
-            run--;
-            ended.notify_all();
+            places.end();
         }).detach();
     }
-    ended.wait(lk, [&] { return run == 0; });
+    places.wait_for_all();
 }
 
 void Server::end_actors(Hosted& h)
@@ -3178,6 +3262,9 @@ void Server::close_all()
         single_.reset();
     }
     for (auto& h: all) unhost(*h);
+    for (int cpu = 0; cpu < cpus_; cpu++) {
+        reactor::engine().run_at_v(cpu, [&] { services_.close_here(); });
+    }
     // The cluster's store after its databases' (their sessions of it gone).
     if (cluster_) on(main_, [&] { cluster_.reset(); return 0; });
 }

@@ -144,6 +144,7 @@ The TCP provider works with `TCPLimits`, taken from the session's `ProtocolConfi
 |---|---|---|
 | `max_message_bytes` | 64 MiB | `PARSE_ERROR`, before the body is read; the buffer starts at 1 MiB at most and doubles as bytes come |
 | `message_timeout` | 10 s (0: off) | a message that has begun and gets no byte for that long closes the connection; `IO` |
+| `connect_timeout` (the client's config) | 0: the kernel's, about two minutes | a connection that is not made for that long is given up; `IO`. `Http2ClientConfig::connect_timeout` is the same with the TLS handshake in it |
 | `write_timeout` | 30 s (0: off) | a write whose current piece of 256 KiB does not go out for that long (the peer does not read) closes the connection; the writer and the session fail with `IO` |
 | `max_concurrent_calls` | 100 (0: off) | sent in SESSION_START; the peer's `call()` waits at that many calls without a response; a CALL past it from a peer that does not wait is parked and the read loop stops until a handler finishes (TCP, HTTP/2, HTTP/3) |
 | `max_channels_per_call` | 16 each way | the session answers with `HrpcErrors::LIMIT` without running the handler (every transport) |
@@ -184,6 +185,14 @@ go in its DATA frames, framed by their own size field as on TCP. The provider of
 reads and writes that one stream; flow control of the HTTP layer sits under HRPC's own channel
 windows and does not replace them.
 
+## A caller that does not wait for ever
+
+- **`Session::ready()`** waits for the peer's SESSION_START: it speaks this version of the protocol. A server that accepts a connection and says nothing is told by a time of the caller's own, `fibers::Alarm(limit, [&] { session->terminate(..); })` around it. It gives `CLOSED` when the session has ended; why, `handle_messages()` says.
+- **`call(.., go)`** asks `go` once, right before the request goes: `call()` may have waited before that, for SESSION_START and for a place among the calls that the peer takes at once. False, and nothing is sent (`REFUSED`), and the place is free again. So who gives a call up knows whether the peer can have seen it.
+
+## Logos's interfaces
+
+`memoria/hrpc/interface.hpp` carries the interfaces of Logos's ADR 0064 over HRPC, as [reeve-services-design.md](reeve-services-design.md), section 4, has it: the endpoint is made of the interface's name, the command's document is the request's `parameters`, the reply's the response's `result`. `serve_interfaces()` serves them, each a description and a function from command to reply, and beside them `logos.idl.Describe`, which tells what there is. `interface_request()`, `interface_reply()`, `described()` are the caller's side; `CallerInfo` is what a caller tells of itself in `metadata`. Tests: `tests/hrpc/hrpc_interface_test.cpp`.
 
 ## HTTP/2 and HTTP/3
 

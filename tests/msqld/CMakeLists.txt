@@ -19,6 +19,7 @@
 #  - msqld.crash: SIGKILL under writers and DDL, recovery checked (X-R5);
 #  - msqld.views: incremental views under sessions, cancels, SIGKILL (R8 of docs/datalog-views-review.md);
 #  - msqld.actors: modules' actors in shards, over restarts, SIGKILL and DDL of databases;
+#  - msqld.services: calls of services over HRPC, good ones and bad ones (msqld_test_service);
 #  - msqld.fuzz: malformed clients, binary parameters of every type (X-R6);
 #  - msqld.resources: descriptors, max_connections, file size limits (X-R7);
 #  - msqld.session_store: sessions' stores' files, crash cleanup, no barriers;
@@ -89,6 +90,20 @@ if (MSQLD_PYTHON)
   add_test(NAME msqld.actors
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/actors_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/actors)
   set_tests_properties(msqld.actors PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
+  # Calls of services over HRPC (docs/reeve-services-design.md, SV3), those of ../unit/data/services.
+  if(TARGET HRPCHttpLib)
+    add_executable(msqld_test_service service.cpp ${PROJECT_SOURCE_DIR}/tests/http/http_test_support.cpp)
+    target_include_directories(msqld_test_service PRIVATE ${PROJECT_SOURCE_DIR}/runtimes)
+    target_compile_definitions(msqld_test_service PRIVATE ACME_DIR="${PROJECT_SOURCE_DIR}/tests/unit/data/services")
+    target_link_libraries(msqld_test_service PRIVATE HRPCHttpLib AppInit)
+    if(TARGET HRPCQuicLib)
+      target_link_libraries(msqld_test_service PRIVATE HRPCQuicLib)
+      target_compile_definitions(msqld_test_service PRIVATE MSQLD_HRPC_QUIC)
+    endif()
+    add_test(NAME msqld.services
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/services_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msqld_test_service> ${CMAKE_CURRENT_BINARY_DIR}/services)
+    set_tests_properties(msqld.services PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
+  endif()
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/fuzz 80)

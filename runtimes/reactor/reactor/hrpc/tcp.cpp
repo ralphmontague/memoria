@@ -60,7 +60,7 @@ Expected<PoolSharedPtr<st::MessageProvider>> ReactorTCPClientMessageProvider::
 
     LOGOS_TRY(auto addr, parse_host(config.host()));
     U8String peer = tcp_peer(addr, config.port());
-    MEMORIA_TRY_CONTEXT(auto socket, reactor::ClientSocket::create(addr, config.port()),
+    MEMORIA_TRY_CONTEXT(auto socket, reactor::ClientSocket::create(addr, config.port(), config.connect_timeout()),
         "HRPC: connecting to {}", peer);
 
     return PoolSharedPtr<st::MessageProvider>(pool->allocate_shared(std::move(socket), std::move(peer), TCPLimits::of(config)));

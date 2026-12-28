@@ -4,13 +4,14 @@
 // as with a stub that gives the same answers (V1); a command of Reeve's is, byte for byte, that of a
 // client made by Logos (V4).
 
-#include "data/services/acme_client.hpp"
+#include "data/services/acme_service.hpp"
 
 #include "../../dsl-engine/sql/lib/catalog/interface.hpp"
 
 #include <memoria/core/tools/writ_documents.hpp>
 #include <memoria/sql/actors.hpp>
 #include <memoria/sql/database.hpp>
+#include <memoria/core/tools/sha256.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/service_peer.hpp>
 #include <memoria/sql/value.hpp>
@@ -45,23 +46,10 @@ Bytes file(const std::string& name)
     return Bytes(std::istreambuf_iterator<char>(in), {});
 }
 
-template <class T>
-T must(logos::expected<T> r)
-{
-    REQUIRE(r);
-    return std::move(*r);
-}
-
-// A document with this root, as bytes.
-Bytes image(lw::WritCtr& doc, lw::AnyVal root)
-{
-    doc.set_root(root);
-    const auto packed = must(lw::compactify(doc));
-    return Bytes(packed.blob_data(), packed.blob_data() + packed.blob_size());
-}
-template <class T>
-Bytes reply(lw::WritCtr& doc, const T& v) { return image(doc, must(logos::idl::Wire<T>::make(doc.holder(), v))); }
-lw::WritCtr document() { return must(lw::WritCtr::make(1024)); }
+using acme::service::document;
+using acme::service::image;
+using acme::service::must;
+using acme::service::reply;
 
 std::string text(std::string_view s) { return std::string(s); }
 
@@ -76,8 +64,10 @@ public:
     static inline std::function<Expected<Bytes>(std::span<const uint8_t>)> instead;    // answers in its place
     static inline std::function<void()> waiting;       // while the program waits
     static inline Bytes description;                   // empty: that of acme.logos
+    static inline bool strict = false;                 // it looks which one a command was made by
+    static inline ServiceCaller caller;
 
-    Expected<Bytes> describe(std::string_view interface) override
+    Expected<Bytes> describe(std::string_view interface, const ServiceCaller&) override
     {
         described++;
         seen = to;
@@ -85,79 +75,26 @@ public:
         CHECK(interface == *option("interface"));
         return description.empty() ? file("acme.desc") : description;
     }
-    Expected<Bytes> call(std::string_view, std::span<const uint8_t> command) override
+    Expected<std::optional<Bytes>> call(std::string_view, const Digest& digest, std::span<const uint8_t> command, const ServiceCaller& from) override
     {
         calls++;
         seen = to;
+        caller = from;
         last.assign(command.begin(), command.end());
         CHECK(reinterpret_cast<uintptr_t>(command.data()) % 8 == 0);
         if (waiting) waiting();
+        if (strict && digest != Sha256::hash(std::span<const uint8_t>(description.empty() ? file("acme.desc") : description))) return std::optional<Bytes>();
         if (instead) return instead(command);
-        const auto cmd = must(logos::idl::document_of(command));
-        const auto root = cmd.root_object();
-        auto doc = document();
-        if (const auto c = acme::Bank__pay::view(root)) return pay(doc, *c);
-        if (const auto c = acme::Bank__balance::view(root)) {
-            using R = std::expected<int64_t, std::string_view>;
-            return reply<R>(doc, c->account() == "none" ? R(std::unexpected(std::string_view("no such account"))) : R(int64_t(c->account().size()) * 10'000'000'000));
-        }
-        if (const auto c = acme::Bank__order::view(root)) {
-            const auto o = c->order();
-            int64_t cents = 0;
-            for (size_t i = 0; i < o.items().size(); i++) cents += o.items()[i].qty() * o.items()[i].parts() * 100;
-            auto p = must(acme::Paid::make(doc));
-            must2(p.set_receipt(text(o.items()[0].sku()) + "/" + std::to_string(o.id_())));
-            must2(p.set_cents(cents));
-            return reply(doc, acme::Outcome(p));
-        }
-        if (acme::Bank__close::view(root)) return image(doc, {});
-        if (const auto c = acme::Kinds__numbers::view(root)) {
-            const double all = double(c->a()) + c->b() + c->c() + double(c->d()) + c->e() + c->f() + c->g() + double(c->h()) + double(c->x()) + c->y();
-            return reply(doc, c->yes() ? all : -all);
-        }
-        if (const auto c = acme::Kinds__texts::view(root)) {
-            Bytes b(c->b().begin(), c->b().end());
-            for (const char x: text(c->s()) + "|" + text(c->own())) b.push_back(uint8_t(x));
-            return reply(doc, std::span<const uint8_t>(b));
-        }
-        if (const auto c = acme::Kinds__lists::view(root)) {
-            auto r = must(logos::idl::Seq<int64_t>::make(doc));
-            for (size_t i = 0; i < c->xs().size(); i++) must2(r.push_back(c->xs()[i] + c->names().get("add").value_or(0)));
-            if (c->may()) must2(r.push_back(*c->may()));
-            return reply(doc, r);
-        }
-        if (const auto c = acme::Kinds__options::view(root)) return reply(doc, c->o());
-        if (const auto c = acme::Kinds__echo::view(root)) return reply(doc, c->any());
-        if (acme::Kinds__big::view(root)) return reply(doc, uint64_t(UINT64_MAX));
-        return service_failed("no such command");
+        auto r = acme::service::answer(command);
+        if (!r) return service_failed("no such command");
+        return r;
     }
 
 private:
-    static void must2(logos::expected<void> r) { REQUIRE(r); }
     const std::string* option(std::string_view name) const
     {
         for (const auto& [n, v]: to.options) if (n == name) return &v;
         return nullptr;
-    }
-    static Bytes pay(lw::WritCtr& doc, const acme::Bank__pay& c)
-    {
-        using R = std::expected<acme::Outcome, acme::Refusal>;
-        if (c.cents() > 1000) {
-            auto no = must(acme::NoMoney::make(doc));
-            must2(no.set_message("only 10.00 there"));
-            must2(no.set_short_of(c.cents() - 1000));
-            return reply<R>(doc, std::unexpected(acme::Refusal(no)));
-        }
-        if (c.account() == "closed") return reply<R>(doc, std::unexpected(acme::Refusal(must(acme::Closed::make(doc)))));
-        if (c.cents() == 0) {
-            auto l = must(acme::Later::make(doc));
-            must2(l.set_days(30));
-            return reply<R>(doc, acme::Outcome(l));
-        }
-        auto p = must(acme::Paid::make(doc));
-        must2(p.set_receipt("r-" + text(c.account())));
-        must2(p.set_cents(c.cents()));
-        return reply<R>(doc, acme::Outcome(p));
     }
 };
 
@@ -169,6 +106,7 @@ struct Reset {
         Acme::instead = {};
         Acme::waiting = {};
         Acme::description.clear();
+        Acme::strict = false;
     }
     ~Reset()
     {
@@ -516,7 +454,7 @@ TEST_CASE("sql reeve services: answers that are none", "[sql][reeve][services]")
     CHECK(cut.size() < 1000);
     // What a program sends is bounded too.
     exec(db, "create table if not exists kept(v jsonb)");
-    CHECK(wrong(db, "do $reeve$ use service kinds; let a = @[1]; for i in 0..40 { a = @[$a, $a]; } kinds.echo(@{any: $a}); $reeve$ language reeve") == "54000 kinds.echo: the document has more than 64 MiB");
+    CHECK(wrong(db, "do $reeve$ use service kinds; let a = @[1]; for i in 0..40 { a = @[$a, $a]; } kinds.echo(@{any: $a}); $reeve$ language reeve") == "54000 kinds.echo: the document has more than 63 MiB");
     // Bytes that are no document, and every byte of a good one changed.
     Acme::instead = [](std::span<const uint8_t>) -> Expected<Bytes> { return Bytes(24, 0xEE); };
     CHECK(value(db, "bank.close()").starts_with("P0001 bank.close: the answer is not what the interface says"));
@@ -545,6 +483,18 @@ TEST_CASE("sql reeve services: answers that are none", "[sql][reeve][services]")
     CHECK(value(db, "bank.close()") == R"(P0001 nobody is there {"kind": "unavailable", "data": null})");
     Acme::instead = [](std::span<const uint8_t>) -> Expected<Bytes> { return make_error(ErrorCode::IO, "the line broke"); };
     CHECK(value(db, "bank.close()") == R"(P0001 bank.close: the line broke (h2://bank.example:443) {"kind": "no_answer", "data": null})");
+    // One whose text is none, and one without end.
+    using namespace std::string_literals;
+    Acme::instead = [](std::span<const uint8_t>) -> Expected<Bytes> { return service_failed("a\xFF" "b\xC3(\0\xE2\x82\xAC\xED\xA0\x80\xE2\x82"s); };
+    CHECK(value(db, "bank.close()").starts_with("P0001 a\uFFFDb\uFFFD(\uFFFD\u20AC\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD {"));
+    Acme::instead = [](std::span<const uint8_t>) -> Expected<Bytes> {
+        std::string all = "x";
+        while (all.size() < 1'000'000) all += "\u20AC";
+        return service_no_answer(all);
+    };
+    const auto most = value(db, "bank.close()");
+    CHECK(most.size() < 2100);
+    CHECK(most.contains("\u20AC\u20AC .. {"));
 }
 
 TEST_CASE("sql reeve services: calls checked when the module is made", "[sql][reeve][services]")
@@ -560,6 +510,8 @@ TEST_CASE("sql reeve services: calls checked when the module is made", "[sql][re
     exec(db, "select reeve_service('bank', true), reeve_service('kinds', true)");
     CHECK(rows(db, "select callee, problem from reeve_calls") == "pey|the service `bank` has no method `pey` (is `pay` meant?)");
     CHECK(made("bank.pey(@{a: 1});") == "42601 line 1:72: the service `bank` has no method `pey` (is `pay` meant?)");
+    CHECK(sql_detail(db.exec("create or replace module as $reeve$module c; use service bank; pub task t() { bank.pey(); }$reeve$").error())
+              .ends_with("This is by what the service said when it was asked last. `SELECT reeve_service('bank', true)` asks again."));
     const auto what = [&](const std::string& call) {
         const auto s = made(call);
         return s.starts_with("42601 line 1:") ? s.substr(s.find(": ") + 2) : s;
@@ -720,6 +672,63 @@ TEST_CASE("sql reeve services: descriptions that grow", "[sql][reeve][services]"
     exec(db, Servers + "select reeve_service('bank', true)");
     CHECK(rows(db, "select count(*) between 1000 and 1100, count(distinct length(field)) > 30 from reeve_methods") == "t|t");
     CHECK(rows(db, "select count(*) from jsonb_object_keys(reeve_service('bank')->'schemas')") == "40");
+}
+
+// The description has changed since it was kept: it is read again, and the call is made by the new one.
+TEST_CASE("sql reeve services: a service that has become another one", "[sql][reeve][services]")
+{
+    Reset r;
+    Acme::strict = true;
+    auto db = open_db();
+    std::string waits;
+    db.set_waiting([&](bool w) { waits += w ? "(" : ")"; });
+    exec(db, Servers);
+    CHECK(waits.empty());
+    const std::string Balance = R"(bank.balance(@{account: "a"}))";
+    CHECK(value(db, Balance) == "10000000000");
+    CHECK((Acme::described == 1 && Acme::calls == 1));
+    CHECK(waits == "()()");
+    Acme::description = file("acme.desc");
+    Acme::description.resize(Acme::description.size() + 8);
+    CHECK(value(db, Balance) == "10000000000");
+    CHECK((Acme::described == 2 && Acme::calls == 3));
+    CHECK(value(db, Balance) == "10000000000");
+    CHECK((Acme::described == 2 && Acme::calls == 4));
+    CHECK(waits == "()()()()()()");
+    // Without the method now.
+    Made m;
+    Acme::description = m.of("acme.Bank", "i64", {});
+    CHECK(value(db, Balance) == "42883 the service `bank` has no method `balance` (`acme.Bank` has get)");
+    // With it again: a call that does not fit what is kept asks for what there is now.
+    Acme::description = file("acme.desc");
+    CHECK(value(db, Balance) == "10000000000");
+    const int before = Acme::described;
+    CHECK(value(db, "bank.balance(5)") == "42804 bank.balance: an int, a document expected (`bank.balance(@{account: ..})`)");
+    CHECK(value(db, "bank.nothing()").starts_with("42883 "));
+    CHECK(Acme::described == before + 2);
+    // Another one each time.
+    Acme::waiting = [] { Acme::description.resize(Acme::description.size() + 8); };
+    CHECK(value(db, Balance) == "P0001 bank.balance: the service says something else of itself each time that it is asked (h2://bank.example:443) {\"kind\": \"unavailable\", \"data\": null}");
+}
+
+// What a run did, step by step: a call too, and a stub in its place.
+TEST_CASE("sql reeve services: calls in reeve_steps", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    const std::string Steps = "select line, kind, name, value from reeve_steps where kind = 'service' and run = (select max(run) from reeve_runs) order by step";
+    exec(db, R"(do $$ use service bank;
+bank.balance(@{account: "ab"});
+try { bank.pay(@{account: "a", cents: 1200}); } catch e { let x = 1; }
+bank.close(); $$ language reeve)");
+    CHECK(rows(db, Steps) == R"(2|service|bank.balance|{"given": {"account": "ab"}, "got": 20000000000}
+3|service|bank.pay|{"given": {"account": "a", "cents": 1200}, "error": "bank.pay: only 10.00 there"}
+4|service|bank.close|{"given": null, "got": null})");
+    exec(db, R"(select reeve_try('use service bank;
+stub bank { fn balance(p) { let y = 2; return 7; } }
+bank.balance(@{account: "ab"});'))");
+    CHECK(rows(db, Steps) == R"(3|service|bank.balance|{"given": {"account": "ab"}, "got": 7})");
 }
 
 // A description comes from outside too: any byte of it changed, it is read or refused.

@@ -134,7 +134,7 @@ Expected<CertPtr> make_cert(const std::string& cn, EVP_PKEY* key, X509* issuer, 
     }
     else {
         LOGOS_TRY_VOID(add_ext(x, iss, NID_basic_constraints, "critical,CA:FALSE"));
-        LOGOS_TRY_VOID(add_ext(x, iss, NID_ext_key_usage, "serverAuth"));
+        LOGOS_TRY_VOID(add_ext(x, iss, NID_ext_key_usage, "serverAuth,clientAuth"));
         LOGOS_TRY_VOID(add_ext(x, iss, NID_subject_alt_name, san));
     }
     if (X509_sign(x, issuer_key, EVP_sha256()) == 0) {

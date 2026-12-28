@@ -221,6 +221,9 @@ public:
         (void)s;
         return sql_error("0A000", "a session is needed here");
     }
+    // SV3: while a program waits for `what`, outside of the database, and holds nothing of the database: shown in pg_stat_activity and
+    // told to who runs the session (Database::set_waiting). Empty: it goes on, which may take its time too.
+    virtual void waits_for(std::string_view what) { (void)what; }
     virtual Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d)
     {
         (void)of; (void)d;

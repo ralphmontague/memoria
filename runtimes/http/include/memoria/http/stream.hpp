@@ -25,6 +25,7 @@
 #include <memoria/core/error.hpp>
 #include <memoria/reactor/socket.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -92,8 +93,9 @@ public:
     // Takes an accepted connection.
     static std::unique_ptr<TcpStream> accepted(reactor::ServerSocketConnection conn);
 
-    // Connects, blocking the fiber.
-    [[nodiscard]] static Expected<std::unique_ptr<TcpStream>> connect(const reactor::IPAddress& address, uint16_t port);
+    // Connects, blocking the fiber; `limit` as ClientSocket::create()'s.
+    [[nodiscard]] static Expected<std::unique_ptr<TcpStream>> connect(const reactor::IPAddress& address, uint16_t port,
+                                                                      std::chrono::milliseconds limit = std::chrono::milliseconds{0});
 
     [[nodiscard]] Expected<std::size_t> read(uint8_t* data, std::size_t size) override;
     [[nodiscard]] Expected<void> write(const uint8_t* data, std::size_t size) override;

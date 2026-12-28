@@ -73,9 +73,9 @@ std::unique_ptr<TcpStream> TcpStream::accepted(reactor::ServerSocketConnection c
     return std::unique_ptr<TcpStream>(new TcpStream(std::move(conn), std::move(peer)));
 }
 
-Expected<std::unique_ptr<TcpStream>> TcpStream::connect(const reactor::IPAddress& address, uint16_t port)
+Expected<std::unique_ptr<TcpStream>> TcpStream::connect(const reactor::IPAddress& address, uint16_t port, std::chrono::milliseconds limit)
 {
-    MEMORIA_TRY_CONTEXT(auto socket, reactor::ClientSocket::create(address, port), "connecting to {}:{}", address, port);
+    MEMORIA_TRY_CONTEXT(auto socket, reactor::ClientSocket::create(address, port, limit), "connecting to {}:{}", address, port);
     return std::unique_ptr<TcpStream>(new TcpStream(std::move(socket), fmt::format("tcp {}:{}", address, port)));
 }
 

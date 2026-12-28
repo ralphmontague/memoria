@@ -1,0 +1,254 @@
+
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// Logos's interfaces over HRPC (memoria/hrpc/interface.hpp): commands and replies both ways, what a server
+// tells of its interfaces, what a caller tells of itself; and what a caller that does not wait for ever
+// needs: Session::ready(), call()'s `go`, a limit for connecting.
+
+#include "hrpc_tests_common.hpp"
+#include "hrpc_test_transport.hpp"
+
+#include <memoria/core/tools/sha256.hpp>
+#include <memoria/fibers/alarm.hpp>
+#include <memoria/hrpc/interface.hpp>
+#include <memoria/reactor/hrpc/tcp.hpp>
+#include <memoria/reactor/reactor.hpp>
+#include <memoria/reactor/socket.hpp>
+
+#include <logos/writ/clone.hpp>
+
+#include <chrono>
+#include <string>
+#include <vector>
+
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+using namespace memoria;
+using namespace memoria::hrpc;
+using namespace std::chrono_literals;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// A document that is a text of `n` bytes.
+InterfaceImage text_of(size_t n)
+{
+    auto doc = *logos::writ::WritCtr::make(64);
+    doc.set_root(*logos::writ::make_str_in(doc.arena(), std::string(n, 'x')));
+    auto packed = *logos::writ::compactify(doc);
+    return InterfaceImage(packed.blob_data(), packed.blob_data() + packed.blob_size());
+}
+
+struct Fixture {
+    int answered = 0;
+    CallerInfo from;
+    PoolSharedPtr<st::Server> server;
+    PoolSharedPtr<st::Session> client;
+    std::vector<fibers::fiber> loops;
+
+    explicit Fixture(uint64_t calls = 100)
+    {
+        auto endpoints = st::EndpointRepository::make();
+        serve_interfaces(*endpoints, {{"test.Echo", text_of(100), [this](std::span<const uint8_t> command, const ContextPtr& ctx) -> Expected<InterfaceImage> {
+            answered++;
+            from = CallerInfo::of(ctx->request());
+            if (from.action == "refuse") {
+                return make_error(ErrorCode::CONFLICT, "told so");
+            }
+            while (from.action == "wait" && !ctx->is_cancelled()) {
+                fibers::this_fiber::sleep_for(2ms);
+            }
+            return InterfaceImage(command.begin(), command.end());
+        }}});
+        server = require_value(make_test_server(endpoints, 0, {.max_concurrent_calls = calls}));
+        require_value(server->listen());
+        loops.emplace_back([this] {
+            while (auto s = server->new_session()) {
+                loops.emplace_back([s = *s] { (void)s->handle_messages(); });
+            }
+        });
+        client = require_value(open_test_session(st::EndpointRepository::make(), test_server_port(*server)));
+        loops.emplace_back([this] { (void)client->handle_messages(); });
+    }
+    ~Fixture()
+    {
+        (void)client->close();
+        (void)server->stop(0ms);
+        for (size_t i = 0; i < loops.size(); i++) {
+            (void)loops[i].join();
+        }
+    }
+    Expected<InterfaceImage> call(std::string_view interface, std::span<const uint8_t> command, const CallerInfo& by = {})
+    {
+        LOGOS_TRY(auto rq, interface_request(command, by));
+        LOGOS_TRY(auto c, client->call(endpoint_id_of_name(interface), rq));
+        LOGOS_TRY(auto rs, c->wait());
+        if (rs.status_code() != StatusCode::OK) {
+            return make_error(ErrorCode::OTHER, "{}", rs.error().description());
+        }
+        return interface_reply(rs);
+    }
+};
+
+// A port where connect() hangs: nobody accepts, and the queue is full.
+struct Full {
+    std::vector<int> fds;
+    uint16_t port{};
+    Full()
+    {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+        socklen_t n = sizeof(a);
+        const int l = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        fds.push_back(l);
+        REQUIRE(::bind(l, reinterpret_cast<sockaddr*>(&a), n) == 0);
+        REQUIRE(::listen(l, 0) == 0);
+        REQUIRE(::getsockname(l, reinterpret_cast<sockaddr*>(&a), &n) == 0);
+        port = ::ntohs(a.sin_port);
+        for (int i = 0; i < 4; i++) {
+            const int c = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+            (void)::connect(c, reinterpret_cast<sockaddr*>(&a), n);
+            fds.push_back(c);
+        }
+    }
+    ~Full()
+    {
+        for (const int f: fds) {
+            ::close(f);
+        }
+    }
+};
+
+}
+
+TEST_CASE( "Interface: commands, replies, and who calls" ) {
+    // As Logos has it: FNV-1a from four seeds.
+    CHECK(endpoint_id_of_name("a").atoms()[0] == 0xaf63dc4c8601ec8cull);
+    CHECK(endpoint_id_of_name("a") != endpoint_id_of_name("b"));
+
+    Fixture f;
+    // Of any length: the request is made around the command, in its document, which grows for it.
+    for (size_t n = 0; n < 700; n += n < 100 ? 1 : 37) {
+        const auto command = text_of(n);
+        const auto r = require_value(f.call("test.Echo", command, {std::string(n % 90, 'k'), std::chrono::milliseconds(n)}));
+        REQUIRE(r == command);
+        REQUIRE(f.from.action == std::string(n % 90, 'k'));
+        REQUIRE(f.from.left == std::chrono::milliseconds(n));
+    }
+    require_value(f.call("test.Echo", text_of(5)));
+    CHECK(f.from.action.empty());
+    CHECK(!f.from.left);
+    const auto large = text_of(5 << 20);
+    CHECK(require_value(f.call("test.Echo", large)) == large);
+
+    CHECK(describe(f.call("test.Echo", text_of(5), {"refuse", {}}).error()).contains("told so"));
+    CHECK(!f.call("test.Other", text_of(5)));
+    const std::vector<uint8_t> none(12, 7);
+    CHECK(error_code(interface_request(none).error()) == ErrorCode::PARSE_ERROR);
+    CHECK(error_code(interface_request({}).error()) == ErrorCode::PARSE_ERROR);
+}
+
+TEST_CASE( "Interface: what a server tells of its interfaces" ) {
+    Fixture f;
+    const auto ask = [&](const InterfaceImage& command) { return require_value(described(require_value(f.call(DESCRIBE_INTERFACE, command)))); };
+    CHECK(ask(describe_command("test.Echo")) == text_of(100));
+    const auto digest = Sha256::hash(std::span<const uint8_t>(text_of(100)));
+    CHECK(ask(digest_command("test.Echo")) == InterfaceImage(digest.begin(), digest.end()));
+    CHECK(!ask(describe_command("test.Other")));
+    CHECK(!ask(digest_command("")));
+    CHECK(describe(f.call(DESCRIBE_INTERFACE, text_of(3)).error()).contains("has no such method"));
+    CHECK(error_code(described(text_of(3)).error()) == ErrorCode::PARSE_ERROR);
+}
+
+TEST_CASE( "Session: ready() and a call given up before it goes" ) {
+    Fixture f(1);
+    require_value(f.client->ready());
+    const auto id = endpoint_id_of_name("test.Echo");
+    const auto rq = require_value(interface_request(text_of(5)));
+    int asked = 0;
+    auto r = f.client->call(id, rq, {}, {}, [&] { asked++; return false; });
+    REQUIRE(!r);
+    CHECK(error_code(r.error()) == ErrorCode::REFUSED);
+    CHECK(asked == 1);
+    // One waits for its place while another runs; it is asked when it has got it, not before.
+    auto first = require_value(f.client->call(id, require_value(interface_request(text_of(5), {"wait", {}}))));
+    fibers::fiber second([&] { r = f.client->call(id, rq, {}, {}, [&] { asked++; return false; }); });
+    fibers::this_fiber::sleep_for(50ms);
+    if (!test_transport().is_quic()) {        // there a place is a stream, waited for after `go`
+        CHECK(asked == 1);
+    }
+    require_value(first->cancel());
+    (void)first->wait();
+    (void)second.join();
+    CHECK(asked == 2);
+    CHECK(!r);
+    // Neither has taken the place with it, and nothing of them has gone.
+    CHECK(require_value(f.call("test.Echo", text_of(5))) == text_of(5));
+    CHECK(f.answered == 2);
+}
+
+TEST_CASE( "Session: a peer that says nothing" ) {
+    const Full full;
+    const auto began = Clock::now();
+    const auto took = [&] { return Clock::now() - began; };
+    auto s = reactor::ClientSocket::create(reactor::IPAddress(127, 0, 0, 1), full.port, 100ms);
+    REQUIRE(!s);
+    CHECK(error_code(s.error()) == ErrorCode::IO);
+    CHECK(describe(s.error()).contains("no answer in 100 ms"));
+    CHECK(took() >= 100ms);
+    auto c = TCPClientSocketConfig::of_host("127.0.0.1", full.port);
+    CHECK(c.connect_timeout() == 0ms);
+    c.set_connect_timeout(100ms);
+    CHECK(!reactor::hrpc::open_tcp_session(c, st::EndpointRepository::make()));
+    CHECK(took() < 5s);
+
+    // It has taken the connection, and says nothing: ready() ends with the session.
+    const int l = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    socklen_t n = sizeof(a);
+    REQUIRE(::bind(l, reinterpret_cast<sockaddr*>(&a), n) == 0);
+    REQUIRE(::listen(l, 5) == 0);
+    REQUIRE(::getsockname(l, reinterpret_cast<sockaddr*>(&a), &n) == 0);
+    auto silent = require_value(reactor::hrpc::open_tcp_session(TCPClientSocketConfig::of_host("127.0.0.1", ::ntohs(a.sin_port)), st::EndpointRepository::make()));
+    fibers::fiber loop([&] { (void)silent->handle_messages(); });
+    {
+        const fibers::Alarm alarm(50ms, [&] { silent->terminate("it says nothing"); });
+        auto ready = silent->ready();
+        REQUIRE(!ready);
+        CHECK(alarm.rung());
+        CHECK(error_code(ready.error()) == ErrorCode::CLOSED);
+    }
+    (void)loop.join();
+    ::close(l);
+}
+
+TEST_CASE( "Alarm: rings once, or not at all" ) {
+    int rung = 0;
+    {
+        fibers::Alarm a(10ms, [&] { rung++; });
+        fibers::this_fiber::sleep_for(40ms);
+        CHECK(a.rung());
+        CHECK(rung == 1);
+        fibers::Alarm never(0ms, [&] { rung++; });
+        fibers::Alarm early(10s, [&] { rung++; });
+        fibers::this_fiber::sleep_for(10ms);
+        CHECK(!never.rung());
+    }
+    CHECK(rung == 1);
+}

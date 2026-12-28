@@ -283,6 +283,24 @@ int serve()
     so.actor_durable = !opts.count("no-sync");
     so.actor_step_limit = opts["actor-step-limit"].as<int64_t>();
     so.actor_memory = opts["actor-memory"].as<int64_t>();
+    so.actor_waiting = opts["actor-waiting"].as<int>();
+    if (so.actor_waiting < 0) {
+        std::cerr << "msqld: --actor-waiting " << so.actor_waiting << ": 0 or more\n";
+        return 2;
+    }
+    // docs/reeve-services-design.md.
+    if (opts.count("service-keys")) {
+        so.service_keys = opts["service-keys"].as<std::string>();
+        if (std::error_code ec; !std::filesystem::is_directory(so.service_keys, ec)) {
+            std::cerr << "msqld: --service-keys " << so.service_keys << ": no such directory\n";
+            return 2;
+        }
+    }
+    so.service_idle = std::chrono::seconds(opts["service-idle"].as<int>());
+    if (so.service_idle.count() < 1) {
+        std::cerr << "msqld: --service-idle: seconds, 1 or more\n";
+        return 2;
+    }
     if (so.actor_memory < 0) {
         std::cerr << "msqld: --actor-memory " << so.actor_memory << ": MiB, or 0\n";
         return 2;
@@ -536,6 +554,12 @@ int main(int argc, char** argv)
          "MiB that the actors of a database take while they are awake, about; those idle longest sleep on the disk; 0: any")
         ("actor-step-limit", boost::program_options::value<int64_t>()->default_value(10'000),
          "ms that a step of an actor may take before it is refused; 0: as long as it wants")
+        ("actor-waiting", boost::program_options::value<int>()->default_value(1000),
+         "actions of a database that wait for a service or for an actor beside those that run; one more keeps its place while it waits")
+        ("service-keys", boost::program_options::value<std::string>(),
+         "a directory of certificates for calls of services: NAME.crt and NAME.key of a user mapping's option certificate 'NAME', NAME.crt of a server's option ca 'NAME'")
+        ("service-idle", boost::program_options::value<int>()->default_value(300),
+         "seconds after which a connection to a service that nobody calls is closed")
         ("actor-shards", boost::program_options::value<int>()->default_value(0),
          "shards of a database's actors, when it gets its first actor; 0: one for each CPU")
         ("max-active", boost::program_options::value<int>()->default_value(0),
@@ -544,13 +568,10 @@ int main(int argc, char** argv)
          "the threads' domains: numa (a domain per memory node), l3 (a domain per L3 cache) or CORES@NODE; ... (e.g. 0-7,16-23@0; 8-15,24-31@0); thread i is on domain i mod their number"),
         ("make-verifier", "read a password from stdin, print its SCRAM verifier for --passwords");
 
-    bool tls = false;
-    for (int i = 1; i < argc; i++) tls |= std::string(argv[i]).starts_with("--tls");
-    if (tls) {
-        if (auto r = http::init_tls(); !r) {
-            std::cerr << "msqld: " << to_string(r.error()) << "\n";
-            return 1;
-        }
+    // Not only for --tls: a service of any database may be one behind TLS.
+    if (auto r = http::init_tls(); !r) {
+        std::cerr << "msqld: " << to_string(r.error()) << "\n";
+        return 1;
     }
     return Application::run(options, argc, argv, [] { return serve(); });
 }

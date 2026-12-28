@@ -67,6 +67,10 @@ struct Http2ClientConfig {
     // a few bytes on the wire into megabytes).
     std::size_t max_head_bytes{64 * 1024};
 
+    // How long connect() takes at most, its TLS handshake with it
+    // (ErrorCode::CLOSED or IO after it); 0: no limit.
+    std::chrono::milliseconds connect_timeout{0};
+
     // A stream's write() blocks while this much of its request body waits.
     std::size_t stream_output_bytes{64 * 1024};
     // The largest whole response body request() takes.

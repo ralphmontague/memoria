@@ -26,6 +26,8 @@
 // until it is idle at a Sync (or the end of a simple query); a transaction
 // keeps it to its end. Others wait, or fail with 55P03 after lock_timeout.
 
+#include "services.hpp"
+
 #include <memoria/http/stream.hpp>
 #include <memoria/http/tls.hpp>
 #include <memoria/pgwire/hba.hpp>
@@ -92,6 +94,9 @@ struct ServerOptions {
     int64_t actor_step_limit{10'000};
     int64_t actor_memory{1024};             // MB, of a database's
     int actor_shards{0};
+    int actor_waiting{1000};                // actions that wait for a service or an actor beside those that run
+    std::string service_keys;               // docs/reeve-services-design.md: --service-keys
+    std::chrono::milliseconds service_idle{300'000};
     bool actor_durable{true};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a
     // --data directory's DIR/pg_hba.conf when there is one. No file: the
@@ -314,9 +319,12 @@ private:
         fibers::mutex mutex;
         fibers::condition_variable cv;
         uint64_t next_ticket{}, serving{};
+        int returning{};                              // those that waited for something outside and go on: first
         std::set<uint64_t> skipped;                   // tickets that left the queue (a cancel, the stop)
     };
     std::unique_ptr<Worker[]> workers_;
+    // Who is behind the databases' foreign servers (docs/reeve-services-design.md).
+    Services services_{ServiceSettings{.keys = options_.service_keys, .idle = options_.service_idle}, cpus_};
     std::atomic<uint64_t> place_seed_{0x9e3779b97f4a7c15ull};
     friend class Admission;
     // H-R13: the logins admitted, per database and per role (all of the

@@ -21,6 +21,7 @@
 #include "interface.hpp"
 
 #include <memoria/core/error.hpp>
+#include <memoria/sql/service_peer.hpp>
 
 #include <array>
 #include <cstdint>
@@ -69,15 +70,6 @@ struct UserMapping {
 // The one wrapper there is.
 inline constexpr std::string_view HrpcWrapper = "hrpc";
 inline constexpr uint32_t HrpcWrapperOid = 13619;   // its PostgreSQL OID, among the system's
-
-struct ServiceAddress {
-    enum class Kind: uint8_t { tcp, h2c, h2, h3, quic };
-    Kind kind{};
-    std::string host;   // without an IPv6 address's brackets
-    uint16_t port{};
-    // The peer proves by a certificate who it is.
-    bool secure() const noexcept { return kind >= Kind::h2; }
-};
 
 // The options' values (HV024 when not one).
 Expected<ServiceAddress> service_address(std::string_view text);

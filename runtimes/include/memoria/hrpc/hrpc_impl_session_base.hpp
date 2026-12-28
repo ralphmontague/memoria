@@ -275,11 +275,24 @@ public:
     }
 
 
+    Expected<void> ready() override {
+        if (!negotiated_ && !is_closed()) {
+            wait_for_negotiation();
+        }
+        if (!negotiated_) {
+            return closed_error();
+        }
+        return {};
+    }
+
+    using Session::call;
+
     Expected<PoolSharedPtr<Call>> call(
             const EndpointID& endpoint_id,
             Request request,
             Optional<ShardID> shard_id,
-            CallCompletionFn completion_fn
+            CallCompletionFn completion_fn,
+            std::function<bool()> go
     ) override {
         // Before the closed check: a session whose peer drained closes itself
         // when its calls end, and a call after it is still REFUSED (it may be
@@ -307,6 +320,11 @@ public:
             if (MMA_UNLIKELY(is_closed())) {
                 return closed_error();
             }
+        }
+        if (go && !go()) {
+            return make_error(ErrorCode::REFUSED, "HRPC: a call to {} was given up before it was sent", peer());
+        }
+        if (call_window_) {
             // Counted before anything can suspend this fiber.
             calls_out_++;
         }

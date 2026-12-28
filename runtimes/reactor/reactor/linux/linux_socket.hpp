@@ -179,10 +179,10 @@ class ClientSocketImpl final: public ClientSocketConnectionImpl {
 
     SocketIOMessage fiber_io_message_;
 
-    ClientSocketImpl(Error& err, const IPAddress& ip_address, uint16_t ip_port);
+    ClientSocketImpl(Error& err, const IPAddress& ip_address, uint16_t ip_port, std::chrono::milliseconds limit);
 
-    [[nodiscard]] Expected<void> open();
-    [[nodiscard]] Expected<void> connect();
+    [[nodiscard]] Expected<void> open(std::chrono::milliseconds limit);
+    [[nodiscard]] Expected<void> connect(std::chrono::milliseconds limit);
 
 public:
      virtual ~ClientSocketImpl() noexcept;

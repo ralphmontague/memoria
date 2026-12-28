@@ -1,6 +1,6 @@
 # Services for Reeve
 
-**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 and SV2 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
+**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1, SV2 and SV3 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
 
 ## 1. What is decided, and what there is
 
@@ -99,10 +99,10 @@ A description is a Writ document (the ADR, D6.1): the interfaces, their methods,
 |---|---|
 | what is read of a description, and of an answer | 16 times its bytes and 64 KiB, then an error |
 | a name or a type in a description | 1000 bytes (Logos has no such limit, and knows of no case near it) |
-| what a program sends | about 64 MiB, HRPC's `max_message_bytes`; `54000` above it |
+| what a program sends | about 63 MiB, a little less than HRPC's `max_message_bytes`; `54000` above it |
 | the rows of one method in `reeve_methods` | documents within documents are shown up to 1000 |
 
-**V4** needs a client made by Logos. An interface of the tests, `tests/unit/data/services/acme.logos`, has every kind of type; the description and the client that `logos-idl` makes of it are kept beside it, as the IRs' views are in `lib/ir`, with a target that makes them anew (`services-update`) and a test that they are fresh (`sql.services.fresh`). What was built is stronger than the law: the commands are the same byte for byte. The build needs no Logos compiler.
+**V4** needs a client made by Logos. An interface of the tests, `tests/unit/data/services/acme.logos`, has every kind of type; the description and the client that `logos-idl` makes of it are kept beside it, as the IRs' views are in `lib/ir`, with a target that makes them anew (`services-update`) and a test that they are fresh (`sql.services.fresh_acme`). What was built is stronger than the law: the commands are the same byte for byte. The build needs no Logos compiler.
 
 ## 4. A call on the wire
 
@@ -144,11 +144,11 @@ The endpoint of the root is the ADR's own rule (D5). The rest is decided nowhere
 
 1. It looks for the server and the right to use it, checks the document, and makes the command.
 2. It ends the transaction, as `call` of an actor does. **Nothing of the database is held while it waits**: not its writer, no snapshot, no place for actions (below). A `for` over a query has its rows already.
-3. It takes this thread's session with the service, or opens one. A session belongs to its thread; there is one for each server and mapping, and all calls of the thread share it. After five minutes without a call it is closed.
+3. It takes this thread's session with the service, or opens one. A session belongs to its thread; there is one for each address and certificate, and all calls of the thread share it. After five minutes without a call it is closed.
 4. It sends the request and waits. A cancel of the statement or of the action, `within`, `statement_timeout` and the server's `timeout` end the wait; the service is told by HRPC's cancel.
 5. It checks the answer against the description and makes a value of it.
 
-**Places for actions.** msqld runs `--actor-actions` (8) actions at a time, and each keeps its place to its end. That is right for work in the database and wrong for waiting: eight slow answers of a language model would stop every action of the database. So an action gives its place back while it waits for a service, or for an actor by `call`, and takes one again before it goes on. `--actor-waiting` (1000) bounds how many wait so. Each has a fiber and a session, and what these take will be measured in SV3. The service itself bounds its calls by HRPC's own limit; who is above it waits.
+**Places for actions.** msqld runs `--actor-actions` (8) actions at a time, and each keeps its place to its end. That is right for work in the database and wrong for waiting: eight slow answers of a language model would stop every action of the database. So an action gives its place back while it waits for a service, or for an actor by `call`, and takes one again before it goes on. `--actor-waiting` (1000) bounds how many wait so. Each has a fiber and a session; what these take is in "SV3 in detail". The service itself bounds its calls by HRPC's own limit; who is above it waits.
 
 ### When it fails
 
@@ -165,6 +165,77 @@ For a `once` it matters whether the service may have done something.
 A `once` that ends by an error gives `failed` if it has committed nothing, no service has given it a good answer, and each call that went wrong has a "yes" here; else `unknown`. A call whose error a `try` has caught counts too. What it committed and good answers count today; a request without an answer will.
 
 **Nothing is sent twice behind the program's back**, with one exception: a request that a service refused because it is closing goes once more, over a new session, since that one says it was not run. (A session that is found closed before the request has gone is just replaced.) All else is up to `retry`, and the service knows a repeated call by the `action.id` that the program gives it.
+
+### SV3 in detail
+
+*Written 2026-12-28, before the code; built the same day.* Code: `msqld/services.cpp`; `lib/reeve/services.cpp` (the call); `runtimes/hrpc_interface.cpp`; `Admission` and `ActionPlaces` in `msqld/server.cpp`. Tests: `tests/msqld/services_test.py`, `tests/hrpc/hrpc_interface_test.cpp`, `tests/unit/sql_reeve_services_test.cpp`.
+
+**Where it is.** `dsl-engine/msqld/services.cpp`, a `ServicePeers` over HRPC. The SQL engine does not link HRPC: it knows `ServicePeer` only. That gets three things more than SV2 gave it:
+
+| | |
+|---|---|
+| how long to wait | the statement's `Interrupt` and its deadline go into each call of a peer. The server's `timeout` (60 s) is the peer's own; the earlier one counts |
+| `action.id` | goes to the service in the request's `metadata`, `{action: .., timeout_ms: ..}` |
+| the SHA-256 of the description that is kept | goes with each command. If the service has another one by now, the peer sends nothing and says so; then the description is read again and the command is made and checked again, three times at most |
+
+**Sessions.** Each thread has a table of them, by address, `ca` and `certificate`: two servers that name the same peer share one. A session is opened by the first call that needs it; others that come meanwhile wait for the same opening. A name is resolved in the thread pool, to IPv4, as the reactor has no other. An opening that takes longer than 10 s is given up. Five minutes without a call close a session. `ALTER SERVER` needs nothing: another address is another key, and the old session goes by its five minutes.
+
+**Is the description still right?** A new session asks `digest` for each interface, once, before its first command goes out. If it is another one, `describe` is asked and the command is made and checked again; it may then be an error that nothing was sent for. A service without `digest` is asked for the whole description. The commands of `logos.idl.Describe` are made as all others are, from a description of it that is built in (`describe.logos`, by `services-update`), so its codes are Logos's.
+
+A call that does not fit the description that is kept, or names a method that is not in it, is not sent, so the service cannot say that it has the method by now. Then the description is asked for once more, and only if it is the same the call is the program's error. A definition asks nobody; its error says how to ask.
+
+**One call.** HRPC's `call()` itself waits when the service has as many calls of ours as it takes at once, and nothing ends that wait. So a fiber of its own opens the session, asks for the digest and sends; it ends when the request is out, and a waiting call has none besides the program's. The program's fiber waits for the answer, for the cancel, and for the time. HRPC asks right before it sends whether the request is still wanted (`call()`'s `go`), so it is known on which side of the sending a call was given up. When the program leaves first:
+
+1. A request that has not gone is dropped, and nothing has happened.
+2. One that has gone is cancelled by HRPC's cancel, and a fiber waits till the service has said so.
+3. A service that does not even answer a cancel for 10 s is not to be trusted with a session: it gets no new call on it, and the session is cut when its other calls have ended. Else a hundred such calls would close it to everybody.
+
+One fiber of a thread looks at all its waiting calls every 20 ms, for cancels and deadlines; not one for each call.
+
+**What an error of HRPC is:**
+
+| HRPC | `e.kind` | |
+|---|---|---|
+| the name is unknown, no connection, TLS refuses, another protocol version; no opening in time | `unavailable` | nothing has gone |
+| the session was found closed before the request | | a new session, once |
+| `REFUSED`, the service is closing | | a new session, once; then `unavailable` |
+| the service has no such object (`INVALID_ENDPOINT`), or takes no such call (`LIMIT`) | `unavailable` | it was not run |
+| any other error of the response | `service_error`, with the service's text: 2000 bytes of it at most, each byte that is no UTF-8 as U+FFFD | the service says so |
+| an error of sending; `CLOSED` or anything else after it; the time is over | `no_answer` | it is not known |
+
+A cancel is `57014`, as everywhere, and makes an action `unsure` if the request had gone.
+
+**Places.** A session of the database gets a callback, `Database::set_waiting(std::function<void(bool)>)`, called with `true` when it begins to wait for something outside with nothing of the database held, and with `false` before it goes on. A call of a service and `call` of an actor use it. msqld gives back then:
+
+- for an action, its place among the `--actor-actions`. It takes one again before it goes on, ahead of actions that have not begun: an answer that is there is not to wait for new work.
+- for a client's statement, its place among those that a thread runs at once (`--max-active`).
+
+If `--actor-waiting` (1000) actions wait so already, the next keeps its place and waits with it: slower, and no error.
+
+**Keys.** `--service-keys DIR`: `certificate 'shop'` is `DIR/shop.crt` and `DIR/shop.key`, `ca 'lab'` is `DIR/lab.crt`. A key that others than its owner can read is refused, as PostgreSQL's server does (root's may be read by its group). They are read when a session is opened, so a new certificate needs no restart. Without the option a mapping that names a certificate is an error of the call, `unavailable`.
+
+**What is seen.** `pg_stat_activity` shows `wait_event_type` `Extension` and as `wait_event` the service's name, as `postgres_fdw`'s waits are shown. `reeve_steps` has the kind `service`: the method, the document, the answer or the error, the time. Long documents are cut there as rows are.
+
+**What HRPC got for this:** `Session::ready()`, which says that the peer speaks the protocol; `go` of `call()`; a limit for making a connection, for TCP and HTTP/2, which had none: a server that does not answer kept a fiber and a socket for two minutes, and one that accepts and is silent for ever.
+
+**Options of msqld:** `--service-keys DIR`, `--actor-waiting N` (1000), `--service-idle S` (300).
+
+**The service of the tests** is a program, `tests/msqld/service.cpp`, on Memoria's HRPC: the interfaces of `acme.logos`, served by the code that the tests of SV2 have, and by its options a bad one: it closes at a given message, answers late or never, answers nonsense, says another digest, drains. It stands on a small helper, `memoria/hrpc/interface.hpp`: a description and a function from command to reply, made into HRPC endpoints, `Describe` among them. That is what a service in C++ needs until there is more (Q4), and what SV5 begins with.
+
+**Laws in tests:** V2 with a proxy that cuts the connection after any number of bytes, both ways, and with a service that cuts it itself; the service counts what it has done, and `failed` never stands beside a count of one. V3 with 100 waiting actions, a writer beside them, and the actions' throughput with and without them; V5 with the bad services; V7 as a time.
+
+**Costs**, release build, 2026-12-28, over TCP on one machine:
+
+| | |
+|---|---|
+| a call from a task, `bank.balance(@{account: "abc"})` in a loop | 25 to 30 us, of which HRPC's round trip is 7.5 us; about 30 thousand instructions of msqld's own code, the rest is its thread turning while it waits |
+| an action that waits | 89 KB: its fiber, its session, its program. A thousand are 89 MB |
+| 100 actions that wait, beside 8 actors whose actions work, `--actor-actions 4` | the working ones do 3000 to 3900 actions a second, without them 3100 to 3800 (seven runs) |
+| a cancel | 18 ms, the look at waiting calls being each 20 ms; the slowest of ten 18 ms |
+| a statement that calls nobody (a prepared `SELECT` by key) | 198 to 205 thousand instructions a round trip with the waiting for the next one, 203 to 209 thousand before |
+| msqld that has started | 3.6 MB more: OpenSSL is made ready in any case now, not only for `--tls`, since any database may name a service behind TLS |
+
+**What stays so:** a stop of msqld waits for a session that is being opened, 10 s at most. IPv6 is not there, as the reactor has none.
 
 ## 7. Streams
 
@@ -241,7 +312,7 @@ Each leaves the suite green and brings its part of the documents and of `example
 
 1. **SV1. The catalog**, built. `CREATE`, `ALTER`, `DROP SERVER` and `USER MAPPING`, `GRANT .. ON FOREIGN SERVER` and on the wrapper, the relations, pg_dump and back.
 2. **SV2. Descriptions and values**, built. The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process; `explain(about: "mail")` of `msql --mcp`. V1, V4.
-3. **SV3. Calls.** Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; the kind `service` of `reeve_steps`; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
+3. **SV3. Calls**, built. Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; the kind `service` of `reeve_steps`; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
 4. **SV4. Streams**, out and in.
 5. **SV5. A module as a service.** `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
 6. **SV6. Objects**: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.

@@ -337,15 +337,20 @@ std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call)
 Expected<void> check_service_calls(const Definition& d, std::string_view text, const Session& session, const SessionCatalog& cat)
 {
     std::vector<Diag> all;
+    std::string service;
     for (const auto& x: d.module->references) {
         if (x.kind != "service") continue;
         const auto s = cat.server(x.module);
         if (!s || !session.may_use(*s)) continue;
         for (auto& p: call_problems(*s, x)) all.push_back(std::move(p));
+        if (service.empty() && !all.empty()) service = s->name;
     }
     if (all.empty()) return {};
     std::ranges::stable_sort(all, {}, &Diag::pos);
-    return told(text, all);
+    const Error e = told(text, all).error();
+    const std::string detail(sql_detail(e));
+    auto r = sql_error_detail_hint(sqlstate(e), sql_message(e), std::format("{}{}This is by what the service said when it was asked last. `SELECT reeve_service('{}', true)` asks again.", detail, detail.empty() ? "" : "\n", service), sql_hint(e));
+    return Unexpected(with_position(std::move(r.error()), all[0].pos));
 }
 
 std::vector<std::vector<SessionCell>> method_rows(const SessionCatalog& cat, const Session& session)

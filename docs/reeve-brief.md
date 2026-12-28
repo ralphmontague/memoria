@@ -1,6 +1,6 @@
 # Reeve in brief
 
-**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services in the same process. Not built: services over the network, their sequences. The design and its reasons are in [reeve-design.md](reeve-design.md).
+**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services, in the same process and over HRPC. Not built: a service's sequences, a module as a service. The design and its reasons are in [reeve-design.md](reeve-design.md).
 
 Reeve is a small dynamic language inside a database. It joins control flow, SQL (PostgreSQL's dialect) and Datalog (Soufflé's dialect). A program is a **module**.
 

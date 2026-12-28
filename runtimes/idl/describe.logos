@@ -1,0 +1,22 @@
+// What every server of interfaces has (docs/reeve-services-design.md, 3): an object that tells of the others.
+// `services-update` makes describe_client.hpp of it, a client and the commands in C++. That the interface is
+// Logos's own is proposed (2026-12-28), and so is `digest`.
+#![no_main]
+package logos.idl;
+use logos.lang.idl;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.option;
+use logos.mem.writ.el_ir;
+
+#[interface]
+pub trait Describe {
+    // The image that `logosc --emit-idl` makes of the interface; none: it is not served here.
+    fn describe(&self, name: &str) -> Option<&[u8]>;
+    fn interfaces(&self) -> WSeq<&str>;
+    // The SHA-256 of what `describe` gives.
+    fn digest(&self, name: &str) -> Option<&[u8]>;
+}
+export Describe;

@@ -349,6 +349,9 @@ public:
     // Who is behind the database's foreign servers, the services that Reeve's modules call (docs/reeve-services-design.md): asked for
     // each call. Before the sessions. None set: 0A000.
     void set_service_peers(ServicePeers peers);
+    // Told by this session, on its fiber, that a program of it begins to wait for a service or an actor, with nothing of the database held
+    // (true), and that it is to go on (false): who has a place for it among those that run gives it to another meanwhile.
+    void set_waiting(std::function<void(bool waits)> fn);
 
     // A server's database (docs/msqld-databases-design.md, D2): the name
     // current_database() and pg_database give (none set: the file's without

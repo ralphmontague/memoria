@@ -31,8 +31,22 @@ Expected<const service::Method*> method_of(const ForeignServer& s, const service
 // The one document that a call has.
 Expected<Val> argument_of(const std::string& service, const std::string& fn, std::vector<Val> args);
 
+// A program waits for `what`, outside of the database, and holds nothing of it: the thread has other fibers, and the place among those that
+// run another session.
+class Outside {
+public:
+    Outside(Session& session, std::string_view what): session_(session) { session_.waits_for(what); }
+    ~Outside() { session_.waits_for({}); }
+    Outside(const Outside&) = delete;
+    Outside& operator=(const Outside&) = delete;
+
+private:
+    StackSuspend suspend_;            // first made, last ended: the place is waited for without it too
+    Session& session_;
+};
+
 // What the service says of itself, asked now: the calling fiber waits, and no transaction is to be held meanwhile.
-Expected<ServiceDescriptionP> ask_description(Session& session, const ForeignServer& s);
+Expected<ServiceDescriptionP> ask_description(Session& session, Ctx& ctx, const ForeignServer& s);
 // Where a call in a text does not fit what the service says of itself; nothing is told of what is known at the run alone.
 std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call);
 // `reeve_methods`: of the services that the session may use.

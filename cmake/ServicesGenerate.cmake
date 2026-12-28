@@ -12,26 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The services of Reeve's tests (docs/reeve-services-design.md, SV2): of DIR/acme.logos what
-# `logosc --emit-idl` says of its interfaces (acme.desc) and a client in C++ (acme_client.hpp), kept in
-# the tree so that a build needs no logosc. cmake -P with LOGOSC, DIR, OUT_DIR; CHECK=1 compares with
-# DIR's instead (sql.services.fresh).
-foreach(kind desc client.hpp)
-    set(file "acme.desc")
+# Interfaces of Logos's (docs/reeve-services-design.md, SV2): of DIR/NAME.logos what `logosc
+# --emit-idl` says of them (NAME.desc) and a client in C++ (NAME_client.hpp), kept in the tree so that a
+# build needs no logosc. FILES names those that are kept, of desc,client. cmake -P with LOGOSC, DIR,
+# NAME, FILES, OUT_DIR; CHECK=1 compares with DIR's instead (sql.services.fresh_NAME).
+string(REPLACE "," ";" FILES "${FILES}")
+foreach(kind ${FILES})
+    set(file "${NAME}.desc")
     set(flags)
-    if(kind STREQUAL "client.hpp")
-        set(file "acme_client.hpp")
+    if(kind STREQUAL "client")
+        set(file "${NAME}_client.hpp")
         set(flags --cxx)
     endif()
-    execute_process(COMMAND "${LOGOSC}" acme.logos --emit-idl ${flags} -o "${OUT_DIR}/${file}"
+    execute_process(COMMAND "${LOGOSC}" ${NAME}.logos --emit-idl ${flags} -o "${OUT_DIR}/${file}"
         WORKING_DIRECTORY "${DIR}" RESULT_VARIABLE rc ERROR_VARIABLE err)
     if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "${DIR}/acme.logos: logosc --emit-idl ${flags} failed:\n${err}")
+        message(FATAL_ERROR "${DIR}/${NAME}.logos: logosc --emit-idl ${flags} failed:\n${err}")
     endif()
     if(CHECK)
         execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files "${OUT_DIR}/${file}" "${DIR}/${file}" RESULT_VARIABLE diff)
         if(NOT diff EQUAL 0)
-            message(FATAL_ERROR "${DIR}/${file} is not what acme.logos generates: cmake --build --preset dev --target services-update, then commit both")
+            message(FATAL_ERROR "${DIR}/${file} is not what ${NAME}.logos generates: cmake --build --preset dev --target services-update, then commit both")
         endif()
     endif()
 endforeach()

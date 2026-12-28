@@ -1085,6 +1085,7 @@ void Database::set_server_hooks(ServerHooks hooks)
     e_->domains = std::make_shared<const ServerHooks>(std::move(hooks));
 }
 
+void Database::set_waiting(std::function<void(bool)> fn) { e_->waiting = std::move(fn); }
 void Database::set_service_peers(ServicePeers peers) { e_->core->service_peers = std::move(peers); }
 
 void Database::set_name(std::string name)

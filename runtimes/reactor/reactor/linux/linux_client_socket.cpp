@@ -20,6 +20,8 @@
 #include "linux_socket.hpp"
 #include "linux_fd.hpp"
 
+#include <memoria/fibers/alarm.hpp>
+
 #include <utility>
 
 #include <stdio.h>
@@ -39,16 +41,16 @@
 namespace memoria {
 namespace reactor {
 
-ClientSocketImpl::ClientSocketImpl(Error& err, const IPAddress& ip_address, uint16_t ip_port):
+ClientSocketImpl::ClientSocketImpl(Error& err, const IPAddress& ip_address, uint16_t ip_port, std::chrono::milliseconds limit):
     ip_address_(ip_address),
     ip_port_(ip_port),
     sock_address_{tools::make_zeroed<sockaddr_in>()},
     fiber_io_message_(engine().cpu(), "::client_socket_connection")
 {
-    MEMORIA_CTOR_TRY_VOID(err, open());
+    MEMORIA_CTOR_TRY_VOID(err, open(limit));
 }
 
-Expected<void> ClientSocketImpl::open()
+Expected<void> ClientSocketImpl::open(std::chrono::milliseconds limit)
 {
     if (!ip_address_.is_v4()) {
         return make_error(ErrorCode::UNSUPPORTED, "client socket {}: only IPv4 sockets are supported", ip_address_);
@@ -72,14 +74,17 @@ Expected<void> ClientSocketImpl::open()
     );
     registered_ = true;
 
-    return connect();
+    return connect(limit);
 }
 
-Expected<void> ClientSocketImpl::connect()
+Expected<void> ClientSocketImpl::connect(std::chrono::milliseconds limit)
 {
     sock_address_.sin_family        = AF_INET;
     sock_address_.sin_addr.s_addr   = ip_address_.to_in_addr().s_addr;
     sock_address_.sin_port          = htons(ip_port_);
+
+    // A socket's connect() has no limit of its own: the fiber is woken.
+    fibers::Alarm alarm(limit, [this] { fiber_io_message_.wake_all(); });
 
     while(true)
     {
@@ -91,6 +96,9 @@ Expected<void> ClientSocketImpl::connect()
 
         int err = errno;
         if (err == EAGAIN || err == EWOULDBLOCK || err == EINPROGRESS || err == EALREADY) {
+            if (alarm.rung()) {
+                return make_error(ErrorCode::IO, "can't connect to {}:{}: no answer in {} ms", ip_address_, ip_port_, limit.count());
+            }
             fiber_io_message_.wait_for();
         }
         else if (err != EINTR) {

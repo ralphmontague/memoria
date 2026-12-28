@@ -1,6 +1,6 @@
 # Reeve, a scripting language for the database
 
-**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. ML5 is, actors in tests and in msqld ([reeve-actors-design.md](reeve-actors-design.md)). Services are parsed and checked and have their place in the catalog, and calls go to services in the same process, not yet over the network: ML6, [reeve-services-design.md](reeve-services-design.md), of whose steps SV1 and SV2 are built. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
+**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. ML5 is, actors in tests and in msqld ([reeve-actors-design.md](reeve-actors-design.md)). Services are parsed and checked and have their place in the catalog, and calls go to them over HRPC, from tasks and actions: ML6, [reeve-services-design.md](reeve-services-design.md), of whose steps SV1 to SV3 are built; streams, modules as services and objects are not. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
 questions are in section 15. Points marked *(trial)* came from [the first trial on paper](reeve-trial.md); the user has agreed to them, 2026-12-26. *(trial 2)* is from the second one, of the same day; the user has agreed to these too, 2026-12-26. Actors are written in this language: [reeve-actors-design.md](reeve-actors-design.md) says how they run, this document how they are written.
 
 ## 1. What it is for
@@ -400,7 +400,7 @@ How the changes are found: the session's storage tells each changed row to the i
 
 ### 11.4. Steps
 
-A run by `reeve_try` or `DO` is written down: a call with its arguments, what it returned, a variable set, a statement of SQL with its values, its rows and its time, an error and whether it was caught. `reeve_steps(run, step, depth, function, line, kind, name, value, rows, us)` has them, for the last 10 runs of the session, the first 10,000 steps of each; a value is cut at 400 bytes. With the values set, the variables at any step can be told from the relation, and a question about a run is a query:
+A run by `reeve_try` or `DO` is written down: a call with its arguments, what it returned, a variable set, a statement of SQL with its values, its rows and its time, a call of a service with its document, the answer or the error and the time, an error and whether it was caught. `reeve_steps(run, step, depth, function, line, kind, name, value, rows, us)` has them, for the last 10 runs of the session, the first 10,000 steps of each; a value is cut at 400 bytes. With the values set, the variables at any step can be told from the relation, and a question about a run is a query:
 
 ```sql
 select line, value from reeve_steps where run = 7 and kind = 'set' and name = 'total';
