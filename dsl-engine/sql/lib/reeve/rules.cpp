@@ -40,7 +40,7 @@ struct Type_ {
 };
 
 struct Infer {
-    const RulesRead& r;
+    const std::vector<ee::Rule>& rules;
     std::map<std::string, std::vector<Type_>, std::less<>> rels;
     bool changed{};
 
@@ -75,10 +75,15 @@ struct Infer {
                     {"cat", K::symbol}, {"substr", K::symbol}, {"to_string", K::symbol}, {"strlen", K::number}, {"ord", K::number}, {"to_number", K::number},
                     {"to_float", K::float_}, {"to_unsigned", K::unsigned_}, {"autoinc", K::number}};
                 if (auto it = fixed.find(e.name); it != fixed.end()) return is(it->second);
+                std::optional<Type_> first;
                 for (const auto& a: e.args) {
-                    if (Type_ t = type(*a, env); t.known) return t;
+                    Type_ t = type(*a, env);
+                    if (!t.known) continue;
+                    // One time less another is a number.
+                    if (first && e.name == "-" && !first->domain.empty() && !t.domain.empty()) return is(K::number);
+                    if (!first || (first->domain.empty() && !t.domain.empty())) first = std::move(t);
                 }
-                return {};
+                return first.value_or(Type_{});
             }
             default: return {};
         }
@@ -104,7 +109,7 @@ struct Infer {
     {
         do {
             changed = false;
-            for (const auto& rule: r.program.rules) {
+            for (const auto& rule: rules) {
                 auto it = rels.find(rule.head.rel);
                 if (it == rels.end()) continue;
                 Env env;
@@ -161,7 +166,7 @@ int RulesRead::find(std::string_view name) const noexcept
     return -1;
 }
 
-RulesText rules_text(const Rules& r)
+RulesText rules_text(const Rules& r, const std::vector<std::string>* literals)
 {
     // The words that are names here: a parameter's, or a rule's head's.
     std::set<std::string_view> renamed;
@@ -195,7 +200,7 @@ RulesText rules_text(const Rules& r)
     std::vector<Piece> clause;
     auto flush = [&](bool ended) {
         std::vector<int> used;
-        for (const auto& p: clause) if (p.capture) used.push_back(p.no);
+        for (const auto& p: clause) if (p.capture && !literals) used.push_back(p.no);
         std::string args;
         if (!used.empty() && ended) {
             args = "reeve_args(";
@@ -287,19 +292,21 @@ RulesText rules_text(const Rules& r)
             }
         }
         cut(part.size());
-        if (k < r.text.captures.size()) clause.push_back({std::format("reeve_c{}", k), r.text.captures[k].at, true, int(k)});
+        if (k < r.text.captures.size()) clause.push_back({literals ? (*literals)[k] : std::format("reeve_c{}", k), r.text.captures[k].at, true, int(k)});
     }
     flush(false);
     if (out.runs.empty()) out.runs.push_back({0, r.text.begin, false});
     return out;
 }
 
-std::expected<RulesRead, RulesError> read_rules(const Rules& r)
+std::expected<RulesRead, RulesError> read_rules(const Rules& r) { return read_rules(rules_text(r), r.pos); }
+
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where)
 {
     RulesRead out;
-    out.text = rules_text(r);
+    out.text = std::move(text);
     auto p = parse_datalog(out.text.text, "rules");
-    auto place = [&](ee::Loc l) { return l.line ? out.text.place(datalog_offset(out.text.text, l)) : r.pos; };
+    auto place = [&](ee::Loc l) { return l.line ? out.text.place(datalog_offset(out.text.text, l)) : where; };
     if (!p) {
         const DatalogError e = datalog_error(p.error());
         std::string hint;
@@ -402,9 +409,41 @@ void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors)
     }
 }
 
+std::expected<std::vector<ee::RelDecl>, RulesError> derived_relations(const RulesRead& r, std::span<const ee::RelDecl> known)
+{
+    Infer in{r.program.rules, {}, false};
+    const auto types_of = [&](const ee::RelDecl& d) {
+        std::vector<Type_> ts;
+        for (const auto& a: d.attrs) ts.push_back({a.kind, a.domain, true});
+        in.rels[d.name] = std::move(ts);
+    };
+    for (const auto& d: r.derived) in.rels.emplace(d.rel, std::vector<Type_>(d.columns.size()));
+    for (const auto& d: r.program.rels) types_of(d);
+    for (const auto& d: known) types_of(d);
+    in.run();
+    std::vector<ee::RelDecl> out;
+    for (const auto& d: r.derived) {
+        if (d.declared || std::ranges::any_of(known, [&](const auto& k) { return k.name == d.rel; })) continue;
+        ee::RelDecl x;
+        x.name = d.rel;
+        const auto& ts = in.rels[d.rel];
+        for (size_t i = 0; i < ts.size(); i++) {
+            if (!ts[i].known) return std::unexpected(RulesError{d.at, std::format("the type of column {} of `{}` does not follow from the rules", i + 1, d.name), std::format("declare it: `.decl {}(..: number, ..: symbol)`", d.name)});
+            ee::Attr a;
+            a.name = std::format("c{}", i + 1);
+            a.kind = ts[i].kind;
+            a.domain = ts[i].domain;
+            a.type_name = type_word(ts[i]);
+            x.attrs.push_back(std::move(a));
+        }
+        out.push_back(std::move(x));
+    }
+    return out;
+}
+
 std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::span<const RulesTable> tables, std::span<const SqlType> args, size_t want)
 {
-    Infer in{r, {}, false};
+    Infer in{r.program.rules, {}, false};
     std::string text;
     auto add_table = [&](const std::string& from, const std::string& name, const std::vector<std::string>& cols, std::span<const SqlType> types) -> std::optional<RulesError> {
         std::vector<Type_> ts;

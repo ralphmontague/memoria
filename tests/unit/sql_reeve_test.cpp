@@ -512,7 +512,7 @@ TEST_CASE("reeve: the brief's programs", "[reeve]")
 // service may say that there is none yet, and nothing else.
 TEST_CASE("reeve: the examples", "[reeve]")
 {
-    size_t n = 0, tests = 0, waiting = 0;
+    size_t n = 0, tests = 0;
     const std::string brief = read(MEMORIA_REEVE_BRIEF);
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_REEVE_EXAMPLES)) {
         if (f.path().extension() != ".sql") continue;
@@ -534,13 +534,12 @@ TEST_CASE("reeve: the examples", "[reeve]")
             if (*format(st->column(1)) == "t") continue;
             INFO(*format(st->column(0)));
             const std::string why(format(st->column(2)).value_or(""));
-            CHECK((why == "actors are not built yet" || why == "services are not built yet" || s.contains("Actors are not built yet")));
-            waiting++;
+            CHECK(why == "");
         }
         exec(db, s.substr(end));   // the calls after the module
     }
     CHECK(n == 30);
-    CHECK(tests - waiting == 15);
+    CHECK(tests == 33);
 }
 
 TEST_CASE("reeve: rows taken stand in FROM as they were", "[reeve]")

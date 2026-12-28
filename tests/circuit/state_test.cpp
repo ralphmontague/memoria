@@ -670,6 +670,79 @@ TEST_CASE("a machine's state with bytes that are not its own is refused, or is a
     CHECK(refused > opened * 10);
 }
 
+TEST_CASE("a machine that began with another's states is kept as one that did not (S1)", "[machine][state][begins]")
+{
+    size_t reopened = 0, had = 0;
+    for (const uint64_t seed: seeds(150)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        const auto step = [&](Machine& m, int64_t at) {
+            if (auto st = m.step(at); !st) FAIL(st.error().message());
+        };
+        Given of_type;
+        const auto type = story.type(of_type);
+        Machine was(type);
+        int64_t time = 0;
+        for (int i = 0; i < 4; i++) {
+            Given g = story.some(time, i == 0);
+            g.rules.clear();
+            give(was, g);
+            step(was, time = g.time);
+        }
+        // Two of the same rows, one of them on a shelf from the first on.
+        Kept k;
+        k.type = type;
+        CHECK_FALSE(k.open());
+        k.m->set_history(0);
+        Machine twin(type);
+        for (Machine* const m: {k.m.get(), &twin}) {
+            for (size_t r = 0; r < was.declared().rels.size(); r++) {
+                const auto& of = was.declared().rels[r];
+                if (of.is != ee::RelKind::state && of.is != ee::RelKind::timer) continue;
+                was.rows(r, [&](auto row) {
+                    REQUIRE(m->change(size_t(m->declared().find_rel(of.name)), row, 1));
+                    had++;
+                });
+            }
+            if (auto st = m->begin(time); !st) FAIL(st.error().message());
+        }
+        for (int i = 0; i < 6; i++) {
+            const Given given = [&] {
+                Given g = story.some(time, false);
+                g.rules.clear();
+                return g;
+            }();
+            // What is given after the last step is kept too.
+            if (dice(2)) {
+                give(*k.m, given);
+                REQUIRE(k.commit());
+            }
+            else {
+                if (i == 0 && dice(3) == 0) {               // a commit that fails, and the next one
+                    k.shelf.left = dice(3);
+                    (void)k.commit();
+                }
+                REQUIRE(k.commit());
+                give(*k.m, given);
+            }
+            if (dice(2) && k.shelf.kept.size()) {
+                REQUIRE(k.commit());
+                CHECK(k.open());
+                reopened++;
+            }
+            give(twin, given);
+            time = given.time;
+            step(*k.m, time);
+            step(twin, time);
+            same_now(*k.m, twin, false, false);
+        }
+    }
+    INFO(reopened << " times opened, " << had << " rows to begin with");
+    CHECK(reopened > 200);
+    CHECK(had > 500);
+}
+
 TEST_CASE("a machine of a type is kept without the type's rules, and with the type's name", "[machine][state][typed]")
 {
     const std::string rules = MANY + many_rules(0, 5) + "+s(x, n) :- e(x, n).\n";

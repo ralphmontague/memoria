@@ -2129,15 +2129,10 @@ Expected<void> Machine::feed(int64_t time)
         }
         else {
             w.compare = false;
-            std::set<Row> was;
-            c.rows(w.before, [&](auto row) { was.emplace(row.begin(), row.end()); });
-            c.rows(inner, [&](auto row) {
-                if (!was.erase(Row(row.begin(), row.end()))) {
-                    give(w.before, row, 1);
+            if (st) {
+                if (auto seen = see(inner, w); !seen) {
+                    st = std::unexpected(std::move(seen.error()));
                 }
-            });
-            for (const Row& row: was) {
-                give(w.before, row, -1);
             }
         }
     }
@@ -2301,6 +2296,96 @@ Expected<void> Machine::step(int64_t time)
         log_->step(time, program_.circuit().stats().rows);
     }
     return {};
+}
+
+Expected<void> Machine::begin(int64_t time)
+{
+    if (time_ || history_ || limits_ || !marks_.empty() || !ok_) {
+        return make_error(ErrorCode::CONFLICT, "a machine begins with another's rows before any step, and with no history, limits or supposition");
+    }
+    ok_ = false;
+    Circuit& c = program_.circuit();
+    c.set_history(false);                           // nothing before the step below can be gone back over
+    for (const size_t r: busy_) {
+        if (kind(r) == RelKind::state) {
+            for (const auto& [row, on]: std::exchange(has_.change(r).pending, {})) {
+                LOGOS_TRY_VOID(c.change(known_[r].base, row, on ? 1 : -1));
+            }
+        }
+    }
+    // The circuit alone, till each phase has seen all that there is. What was news to a rule in one round made rows that go in the next, and those that
+    // rest on them after it; the rules' order within a step is the bound.
+    std::vector<size_t> watches;
+    for (const auto& [inner, w]: watches_) {
+        watches.push_back(inner);
+    }
+    constexpr size_t MOST = 1000;
+    for (size_t round = 0;; round++) {
+        if (round == MOST) {
+            return make_error(ErrorCode::REFUSED, "the rules do not come to rest with the rows that the machine begins with");
+        }
+        do {
+            LOGOS_TRY_VOID(c.step());
+        } while (!c.finished());
+        bool rests = true;
+        for (const size_t inner: watches) {
+            Watch& w = watches_.change(inner);
+            w.begins_as.reset();
+            w.through.clear();
+            w.began.reset();
+            w.compare = true;
+            LOGOS_TRY(const bool same, see(inner, w));
+            rests = rests && same;
+        }
+        if (rests) {
+            break;
+        }
+    }
+    // What is wished of the states is no news to the step, which looks at them because of this.
+    for (size_t r = 0; r < known_.size(); r++) {
+        if (kind(r) != RelKind::state) {
+            continue;
+        }
+        for (const auto& [phase, wish]: known_[r].wishes) {
+            for (const size_t inner: {wish.in, *wish.out}) {
+                c.rows(inner, [&](auto row) { held(r).taken_back.emplace(row.begin(), row.end()); });
+            }
+        }
+    }
+    fresh_.clear();
+    given_.clear();
+    given_rows_.clear();
+    said_.clear();
+    ahead_.clear();
+    touched_since_ = given_in_part_ = false;
+    keep_journal();
+    ok_ = true;
+    LOGOS_TRY_VOID(step(time));
+    if (log_) {
+        log_->need_image();                         // the record knows of steps alone
+    }
+    return {};
+}
+
+// What the phases saw last of a watched relation is what it has now. Whether it was so.
+Expected<bool> Machine::see(size_t inner, const Watch& w)
+{
+    Circuit& c = program_.circuit();
+    std::set<Row> was;
+    std::vector<Row> came;
+    c.rows(w.before, [&](auto row) { was.emplace(row.begin(), row.end()); });
+    c.rows(inner, [&](auto row) {
+        if (Row r(row.begin(), row.end()); !was.erase(r)) {
+            came.push_back(std::move(r));
+        }
+    });
+    for (const Row& row: came) {
+        LOGOS_TRY_VOID(c.change(w.before, row, 1));
+    }
+    for (const Row& row: was) {
+        LOGOS_TRY_VOID(c.change(w.before, row, -1));
+    }
+    return came.empty() && was.empty();
 }
 
 Expected<void> Machine::make(int64_t time)

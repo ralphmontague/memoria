@@ -42,6 +42,7 @@ enum class Fn: uint8_t {
     cat, strlen, substr, ord, to_number, to_string, to_unsigned, to_float,
     match, contains, yes, no, not_,
     pack, field,
+    shown,          // set_value_text's
     range,          // several values; the last of its code
     both,           // of two conditions; no function of the language
     outside,        // one of who holds the circuit (Circuit::add_function)

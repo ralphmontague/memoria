@@ -1244,7 +1244,7 @@ Expected<void> engine_savepoint(Engine& e, std::string_view name, bool internal)
 {
     LOGOS_TRY_VOID(e.st->savepoint(name, internal));
     e.sp_settings.push_back({std::string(name), e.settings, e.local_saved, e.local_search_path});
-    e.sp_notify.emplace_back(e.notes.size(), e.listens.size());
+    e.sp_notify.push_back({e.notes.size(), e.listens.size(), e.at_commits});
     e.sp_cursors.push_back(e.cursors ? e.cursors->next_seq : 0);
     e.sp_sub.push_back(++e.sub_seq);
     return {};
@@ -1338,6 +1338,7 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
         return sql_error_detail_hint("42601", std::format("the text is of the module `{}`, and the statement says `{}`", d->name, std::string_view(r.schema())), {}, "the name may be left out: CREATE MODULE AS $$ .. $$");
     }
     if (auto done = reeve::define_module(*d, text, r.or_replace(), ctx); !done) return placed(std::move(done.error()));
+    p.engine->modules_changed.insert(d->name);
     return {};
 }
 
@@ -1355,6 +1356,7 @@ Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, Reeve
 Expected<void> do_reeve(Prepared& p, const std::string& code, Ctx& ctx)
 {
     auto& e = *p.engine;
+    if (const auto* inner = std::exchange(e.inner, nullptr)) return pl_call(e, [&] { return (*inner)(ctx, *e.st); });
     NonAtomic na(e, !e.st->in_transaction() && !e.implicit_block && (e.fn_depth == 0 || e.pl_nonatomic));
     auto r = pl_call(e, [&] { return reeve::do_piece(code, *e.st, ctx); });
     if (r || sql_position(r.error()) <= 0) return r;

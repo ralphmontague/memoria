@@ -39,12 +39,15 @@ constexpr uint64_t number_of(uint64_t actor) noexcept { return actor & ((uint64_
 
 // Whoever is no actor: what is sent to it goes out of the shards.
 constexpr uint64_t OUTSIDE = 0;
+// Nobody either: what is sent to it stays among the shard's refused messages.
+constexpr uint64_t LOST = 1;
 
 struct Entry {
     uint64_t number;                    // in the actor's queue; one that was refused is missing
     int64_t time;                       // not less than that of the one before
     bool tick;                          // no message: a time has come that wake() told; an entry before this one may have changed it since
     std::span<const uint8_t> bytes;     // till take() returns
+    bool opened{};                      // no message: the shard was opened, and the body asks()
 };
 
 struct Message {
@@ -61,12 +64,24 @@ public:
     virtual Expected<bool> open(circuit::Shelf& shelf) = 0;
     // The next entry. What it sends goes into `out`. After an error the body is of no use, and is made again without this entry.
     virtual Expected<void> take(const Entry& entry, std::vector<Message>& out) = 0;
+    // Instead of open(), and the entry is that: it goes on where `before`, a body of the actor's former type, is now. False: it does not, and
+    // `before` stays the actor's body; `out` has what there is to say of it. The first write() after it has the shelf empty.
+    virtual Expected<bool> follow(Body& before, const Entry& entry, std::vector<Message>& out)
+    {
+        (void)before, (void)entry, (void)out;
+        return make_error(ErrorCode::UNSUPPORTED, "actors of this type take over nothing from those of another");
+    }
     // When it wants an entry without a message.
     virtual std::optional<int64_t> wake() const = 0;
+    // Whether it wants an entry after the shard is opened again: it waits for something that the end of the process may have taken.
+    virtual bool asks() const { return false; }
     // Its state as it is now, in the transaction that is about to be, and how that ended.
     virtual Expected<void> write(circuit::Shelf& shelf) = 0;
     virtual void done(bool committed) noexcept = 0;
 };
+
+// Types that are versions of one kind are called `kind@version`.
+constexpr std::string_view kind_of(std::string_view type) noexcept { return type.substr(0, type.rfind('@')); }
 
 // Makes the body of an actor of this type.
 using Maker = std::function<Expected<std::unique_ptr<Body>>(std::string_view type, uint64_t actor)>;

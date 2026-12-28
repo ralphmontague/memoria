@@ -2286,6 +2286,117 @@ TEST_CASE("machines of a type are as those that stand alone (T1)", "[machine][ty
     CHECK(declared > 300);
 }
 
+TEST_CASE("a machine that begins with another's states goes on as that one", "[machine][begins]")
+{
+    size_t begun = 0, had = 0, steps = 0, orders = 0, more = 0;
+    for (const uint64_t seed: seeds(400)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        Machine was;
+        REQUIRE(was.declare(read(story.decls)));
+        std::string log = story.decls;
+        std::vector<ee::Rule> rules;
+        Given inputs;
+        int64_t time = 0;
+        // What the phases did is no state, and a rule that asks for it is told nothing of the machine before.
+        const auto some = [&](bool first) {
+            Given g = story.some(time, first);
+            std::erase_if(g.rules, [&](const auto& r) { return !first || r.first.contains("sys_"); });
+            for (const auto& [text, w]: g.rules) log += "  + " + text + "\n";
+            for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
+            return g;
+        };
+        const auto step = [&](Machine& m, int64_t at) {
+            if (auto st = m.step(at); !st) FAIL(st.error().message());
+        };
+        for (int i = 0; i < 4; i++) {
+            const Given g = some(i == 0);
+            for (const auto& [text, w]: g.rules) rules.push_back(read(text).rules[0]);
+            for (const auto& f: g.facts) {
+                if (std::get<0>(f) == "i") inputs.facts.push_back(f);
+            }
+            give(was, g);
+            time = g.time;
+            log += std::format("step {}\n", time);
+            step(was, time);
+        }
+        // A step with nothing given: `-d` of a derived one is true a step after its rows were there, and that is no state either.
+        for (int i = 0; i < 20 && (i == 0 || was.waiting()); i++) step(was, time);
+        if (was.waiting()) continue;
+        // Rules that it has and the former one had not: what they wish of the states is done, as of rules that come to a machine.
+        for (size_t i = dice(4); i-- > 0;) {
+            const std::string text = story.rule();
+            const auto rule = read(text).rules[0];
+            const int to = was.declared().find_rel(rule.head.rel);
+            if (text.contains("sys_") || !rule.head.change || to < 0 || was.declared().rels[size_t(to)].is != ee::RelKind::state) continue;
+            if (!was.add(rule, "t.dl")) continue;
+            log += "  + " + text + "\n";
+            rules.push_back(rule);
+            more++;
+        }
+        std::unique_ptr<Machine> is;
+        const auto fill = [&](Machine& m) {
+            REQUIRE(m.declare(read(story.decls)));
+            for (const auto& r: rules) (void)m.add(r, "t.dl");
+        };
+        if (dice(2)) {
+            auto of = std::make_unique<Machine>();
+            fill(*of);
+            auto t = circuit::MachineType::make(std::move(of));
+            if (!t) FAIL(t.error().message());
+            is = std::make_unique<Machine>(*t);
+        }
+        else {
+            is = std::make_unique<Machine>();
+            fill(*is);
+        }
+        give(*is, inputs);
+        for (size_t r = 0; r < was.declared().rels.size(); r++) {
+            const auto& of = was.declared().rels[r];
+            if (of.is != ee::RelKind::state && of.is != ee::RelKind::timer) continue;
+            was.rows(r, [&](auto row) {
+                REQUIRE(is->change(size_t(is->declared().find_rel(of.name)), row, 1));
+                had++;
+            });
+        }
+        time += int64_t(dice(2));
+        log += std::format("begin {}\n", time);
+        INFO(log);
+        step(was, time);
+        if (auto st = is->begin(time); !st) FAIL(st.error().message());
+        CHECK_FALSE(is->begin(time));
+        const auto same_as = [&] {
+            const auto what = [](Machine& m) {
+                auto all = told(m, true);
+                std::erase_if(all, [](const auto& x) { return x.first.starts_with("sys_"); });
+                return all;
+            };
+            same(what(*is), what(was));
+        };
+        same_as();
+        begun++;
+        for (int i = 0; i < 5; i++) {
+            const Given g = some(false);
+            time = g.time;
+            log += std::format("step {}\n", time);
+            INFO(log);
+            for (Machine* const m: {&was, is.get()}) {
+                give(*m, g);
+                step(*m, time);
+            }
+            same_as();
+            steps++;
+            is->actions([&](size_t, auto) { orders++; });
+        }
+    }
+    INFO(begun << " begun with " << had << " rows, " << steps << " steps after it, " << orders << " actions, " << more << " rules more");
+    CHECK(more > 100);
+    CHECK(begun > 200);
+    CHECK(had > 500);
+    CHECK(orders > 100);
+}
+
 TEST_CASE("a type of machines: what is refused", "[machine][typed]")
 {
     const auto p = read(".decl e(x: number) event\n.decl s(x: number) state\n.decl d(x: number)\n+s(x) :- e(x).\nd(x) :- s(x), x > 1.\n");

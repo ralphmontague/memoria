@@ -564,6 +564,20 @@ def extended(port):
     check(err is not None, "an array of arrays in binary is refused")
     res, err = c.query("SELECT 1")
     check(err is None, "the server still answers")
+
+    # A batch's first CALL or DO may COMMIT, as PostgreSQL's; one after another statement is in its transaction.
+    c.query("CREATE TABLE committed (n int)")
+    c.query("CREATE PROCEDURE commits(n int) LANGUAGE plpgsql AS $$BEGIN INSERT INTO committed VALUES (n); COMMIT; INSERT INTO committed VALUES (n + 1); ROLLBACK; END$$")
+    for sql, before, want in (("CALL commits(1)", None, None), ("DO $$BEGIN INSERT INTO committed VALUES (3); COMMIT; END$$", None, None),
+                              ("CALL commits(5)", "INSERT INTO committed VALUES (0)", "2D000")):
+        for x in (before, sql) if before else (sql,):
+            c.parse(x)
+            c.bind()
+            c.execute()
+        _, err = c.sync()
+        check((err and err.code) == want, "%s in a batch: %s" % (sql, err and err.fields))
+    res, err = c.query("SELECT n FROM committed ORDER BY n")
+    check(rows_of(res) == [["1"], ["3"]], "what the procedures committed: %s" % rows_of(res))
     c.terminate()
 
 

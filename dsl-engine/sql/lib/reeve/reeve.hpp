@@ -38,9 +38,15 @@ struct Definition {
         char kind{'f'};                       // 'p': a task, a procedure
         std::string args, returns;            // SQL's: "id integer, msg jsonb", "jsonb"
         std::string types;                    // the arguments' types: "integer, jsonb"
+        std::string body{};                   // of an actor's: "clerk.placed"; empty: the name
+    };
+    struct Event {                            // an actor's `pub event`: a view that takes INSERTs
+        std::string name;
+        std::vector<std::pair<std::string, std::string>> cols;     // the actor first
     };
     std::string name;
     std::vector<Fn> fns;
+    std::vector<Event> events;
     std::vector<std::pair<std::string, uint32_t>> uses;            // the modules it names, and where
     std::vector<std::pair<std::string, uint32_t>> sql_functions;   // the functions of SQL's it calls
 };
@@ -69,6 +75,8 @@ std::optional<std::string> last_report(Session& s);
 std::vector<std::vector<SessionCell>> program_rows(const SessionCatalog& cat, std::unordered_map<const void*, std::shared_ptr<void>>& caches, const Session& session, SessionRelation which);
 // The rows under a number, while the statement they were given to runs; null: none.
 SqlRows held_rows(std::unordered_map<const void*, std::shared_ptr<void>>& caches, int64_t number);
+// Those of a `pub state` of actors, where they run.
+Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx);
 std::vector<std::vector<SessionCell>> run_rows(const std::unordered_map<const void*, std::shared_ptr<void>>& caches, SessionRelation which);
 
 Expected<Value> call_function(const Function& f, std::span<const Value> args, Ctx& ctx);

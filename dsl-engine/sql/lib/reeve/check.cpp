@@ -468,10 +468,19 @@ private:
                     return;
                 case NameKind::actor: {
                     const Actor& a = m_.actors[size_t(e.a->index)];
-                    if (e.text != "new" || message) error(e.pos, std::format("`{}` is the kind of an actor, not one of them", a.name), std::format("`let x = {}.new(..);` makes one", a.name));
+                    if (e.text == "upgraded" && !message) {
+                        arguments(e, 1, "`upgraded`");
+                        if (fr_->kind != FnKind::test) error(e.pos, "`upgraded` belongs to a test: it makes an actor that had an older version", "elsewhere CREATE OR REPLACE MODULE gives the new version to the actors that there are");
+                        else if (std::ranges::none_of(a.handlers, [](const auto& h) { return h->event == "upgrade"; })) error(e.pos, std::format("the actor `{}` has no `on upgrade`", a.name), "without one, all that it had comes over as it is");
+                        return;
+                    }
+                    if (e.text == "new" && in_step()) error(e.pos, "a step does not make actors yet", "an action can: `do name(..);`, and it sends what it made to `self`");
+                    else if (e.text != "new" || message) error(e.pos, std::format("`{}` is the kind of an actor, not one of them", a.name), std::format("`let x = {}.new(..);` makes one", a.name));
                     return;
                 }
-                case NameKind::self: return;
+                case NameKind::self:
+                    if (!message) error(e.pos, "`self` is an actor, and gets messages", in_step() ? std::format("a function of the actor is called by its name: `{}(..)`", e.text) : std::format("`send self.{}(..);`, or `ask self.{}(..)`", e.text, e.text));
+                    return;
                 default: break;
             }
             return name(*e.a, false);
@@ -562,7 +571,10 @@ private:
             case sql::SK::listen: case sql::SK::unlisten:
                 error(p.begin, "this statement is a client's, not a function's");
                 break;
-            default: break;
+            case sql::SK::insert: case sql::SK::update: case sql::SK::delete_: case sql::SK::merge: break;
+            default:
+                if (in_step()) error(p.begin, "a step changes the actor's states and timers and defines nothing", "an action, `do name(..);`, works with the database");
+                break;
         }
     }
 
@@ -735,6 +747,7 @@ private:
         for (const auto& r: a.rels) {
             once(r.name, r.pos);
             for (const auto& c: r.cols) type(c.type);
+            if (r.name == "new" || r.name == "upgrade") error(r.pos, std::format("`{}` is a name of the language's own", r.name), std::format("`on {}(..) {{ .. }}` is there without an event", r.name));
             if (r.kind == Rel::timer && (r.cols.empty() || r.cols[0].type.name != "timestamptz")) {
                 error(r.pos, "a timer's first column is its time", std::format("write `timer {}(at: timestamptz, ..);`", r.name));
             }
@@ -777,6 +790,13 @@ private:
             return error(h.pos, std::format("the actor has no action `{}`", h.event));
         }
         if (h.event == "new") return;
+        if (h.event == "upgrade") {
+            if (h.params.empty()) error(h.pos, "`on upgrade` names the former states that this version has no place for", "write `on upgrade(balance) { .. }`: each is a list of documents, the rows that it had");
+            for (const auto& p: h.params) {
+                if (p.type.given()) error(p.pos, std::format("`{}` is a former state: a list of documents, whose type is of no use here", p.name), std::format("write `on upgrade({})`", names(h.params)));
+            }
+            return;
+        }
         for (const auto& r: a.rels) {
             if (r.name != h.event) continue;
             if (r.kind == Rel::state) return error(h.pos, std::format("`{}` is a state: a handler is of an event or a timer", r.name));

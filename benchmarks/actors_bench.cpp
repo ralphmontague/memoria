@@ -199,7 +199,7 @@ int many(uint64_t actors, double seconds, size_t count, uint64_t clients, const 
     settings.shard.cache_mb = 64;
     settings.heaps = 0;
     memory::start_heaps({.cpus = uint32_t(usable_cpus().size())});
-    auto shards = must(Shards::open(directory, settings, clerks(), [&](uint64_t, const Shard::Out&) { went.fetch_add(1, std::memory_order_relaxed); }));
+    auto shards = must(Shards::open(directory, settings, clerks(), [&](uint64_t, const Shard::Out&) { went.fetch_add(1, std::memory_order_relaxed); return true; }));
     std::vector<uint64_t> all(actors);
     std::atomic<uint64_t> made{};
     for (uint64_t i = 0; i < actors; i++) {

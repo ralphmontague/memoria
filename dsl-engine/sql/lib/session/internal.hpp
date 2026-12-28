@@ -154,7 +154,24 @@ public:
     std::vector<std::pair<std::string, std::string>> notes;
     std::set<std::pair<std::string, std::string>> note_set;
     std::vector<std::pair<char, std::string>> listens;
-    std::vector<std::pair<size_t, size_t>> sp_notify;
+    struct AtSavepoint {
+        size_t notes{}, listens{};
+        uint64_t at_commits{};
+    };
+    std::vector<AtSavepoint> sp_notify;
+    // The transaction's messages to actors; `at_commits`: how many there ever were, less those forgotten. One that is to go with the commit takes the
+    // others along. `actor_sent`: how many of them each actor has; one that is made there takes all. `outbox_to`: the commit has rows of the outbox up to here.
+    std::vector<ToActor> at_commit;
+    uint64_t at_commits{};
+    std::shared_ptr<ActorHost> at_commit_to;
+    bool at_commit_surely{};
+    std::unordered_map<uint64_t, uint64_t> actor_sent;
+    uint64_t outbox_to{};
+    // The modules that the transaction has defined; as it commits, the types that their actors are to have, and its number among those with such.
+    std::set<std::string> modules_changed;
+    std::map<std::string, std::string, std::less<>> actor_types;
+    uint64_t actor_types_number{};
+    std::shared_ptr<ActorHost> actor_types_to;
     // Each savepoint's first cursor number: ROLLBACK TO closes the cursors
     // declared after it (PostgreSQL's).
     std::vector<uint64_t> sp_cursors;
@@ -191,6 +208,11 @@ public:
     int pl_subs_active{};
     bool stmt_write{};
     int fn_depth{};
+    const std::function<Expected<void>(Ctx&, Storage&)>* inner{};   // a bench's: what its DO runs (bench.cpp)
+    bool inner_task{};       // it is an actor's action (actor_host.cpp)
+    // The running statement is a task of Reeve: each of its transactions is begun by the first statement in it (pl_begin), and takes the
+    // writer when that writes. A task waits for actors and services, and nobody is to wait for the writer meanwhile.
+    bool stmt_task{};
     bool relation_reads{};   // a relation of Reeve is read: no statement of it writes (docs/reeve-design.md, 6)
     bool nested_wrote{};
     int nested_stmts{};   // a function's statements running (K-R2: SET CONSTRAINTS in one)
@@ -402,6 +424,8 @@ struct NamedStatements {
 
 // Another Database's insides (a server's databases' sessions, D5).
 struct DatabaseAccess {
+    static Expected<Database> memory();   // whatever MEMORIA_SQL_STORE says
+    static Engine& engine(const Database& d) { return *d.e_; }
     static SessionRegistry& registry(const Database& d) { return *d.e_->registry; }
     // pg_database_size's: its file's bytes; 0 in memory (A-R9).
     static int64_t disk_size(const Database& d)
@@ -816,9 +840,15 @@ Expected<void> queue_notify(Engine& e, std::string_view channel, std::string_vie
 void deliver(Engine& e, const std::vector<std::pair<char, std::string>>& listens,
              const std::vector<std::pair<std::string, std::string>>& notes);
 void notify_at_end(Engine& e, bool committed);
+// Before a commit, after all that may write: the messages to actors that are to be there if the transaction is. True: they are rows that the commit
+// has to have. And after it, committed or not.
+Expected<bool> actors_before_commit(Engine& e);
+void actors_at_end(Engine& e, bool committed);
+std::vector<std::vector<SessionCell>> refused_rows(const Engine& e);
 void deliver(Engine& e, const std::vector<std::pair<char, std::string>>& listens,
              const std::vector<std::pair<std::string, std::string>>& notes);
 void notify_rollback_to(Engine& e, size_t i);
+void forget_after(Engine& e, uint64_t mark);     // of Engine::at_commit
 
 // Before a SET (LOCAL or not) of a setting: a local one's value before it,
 // put back at the transaction's end; a plain one after SET LOCAL is the
@@ -854,6 +884,7 @@ bool transaction_read_only(const Engine& e);
 // Reeve for models (docs/reeve-design.md, 11.1): its functions, and DO's block.
 Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx);
 Expected<void> do_reeve(Prepared& p, const std::string& code, Ctx& ctx);
+Expected<std::unique_ptr<Bench>> make_bench(std::string_view setup);   // bench.cpp
 
 class EngineSession final: public Session {
 public:
@@ -878,10 +909,17 @@ public:
     {
         return reeve_function(e_, *this, f, a, b, ctx);
     }
+    Expected<std::unique_ptr<Bench>> bench(std::string_view setup) override { return make_bench(setup); }
     SqlRows held_rows(int64_t number) const override { return reeve::held_rows(e_.pl_caches, number); }
+    Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx) override { return reeve::state_rows(state, actor, ctx); }
+    Expected<std::shared_ptr<ActorHost>> actor_host(bool make) override;
+    Expected<void> at_commit(Ctx& ctx, std::shared_ptr<ActorHost> to, ToActor message) override;
+    uint64_t at_commits() const override { return e_.at_commits; }
+    void forget_at_commit(uint64_t mark) override { forget_after(e_, mark); }
     std::vector<std::vector<SessionCell>> relation_rows(SessionRelation r) const override
     {
         if (r == SessionRelation::runs || r == SessionRelation::steps) return reeve::run_rows(e_.pl_caches, r);
+        if (r == SessionRelation::refused) return refused_rows(e_);
         return reeve::program_rows(e_.st->catalog(), e_.pl_caches, *this, r);
     }
     SqlUses uses_of(std::string_view sql, std::span<const SqlType> types, std::string_view unknown) const override { return uses_in(e_, sql, types, unknown); }
@@ -976,6 +1014,7 @@ public:
         if (auto it = e_.cursors->by_name.find(name); it != e_.cursors->by_name.end()) it->second->pinned = pin;
     }
     Expected<void> pl_transaction(bool rollback, bool chain) override;
+    Expected<void> pl_begin(bool write, std::string_view text) override;
     bool set_nonatomic(bool v) override { return std::exchange(e_.pl_nonatomic, v); }
     bool set_relation_reads(bool v) override { return std::exchange(e_.relation_reads, v); }
     std::string cursor_unnamed() override

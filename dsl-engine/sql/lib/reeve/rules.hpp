@@ -35,7 +35,8 @@ struct RulesText {
     std::vector<SqlText::Run> runs;
     Pos place(size_t at) const noexcept;
 };
-RulesText rules_text(const Rules& r);
+// `literals`: an actor's, whose captures are constants: their values, as Datalog writes them.
+RulesText rules_text(const Rules& r, const std::vector<std::string>* literals = nullptr);
 
 // A relation given to the rules: a query's columns.
 struct RulesTable {
@@ -64,6 +65,11 @@ struct RulesRead {
     int find(std::string_view name) const noexcept;
 };
 std::expected<RulesRead, RulesError> read_rules(const Rules& r);
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where);
+
+// The relations that the rules derive and do not declare, with the types that follow from the
+// rules and from `known`, the relations there are.
+std::expected<std::vector<ee::RelDecl>, RulesError> derived_relations(const RulesRead& r, std::span<const ee::RelDecl> known);
 
 // The whole program that gives one derived relation, `.table`s of the CTEs reeve_in_1, .. (the
 // tables) and reeve_in_args (columns c0, ..): its text and the columns' names.

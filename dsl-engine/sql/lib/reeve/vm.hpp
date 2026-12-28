@@ -18,6 +18,7 @@
 // it, as blocking code; its frames are on the heap. SQL is run by the session as nested
 // statements, as PL/pgSQL's.
 
+#include "actor_host.hpp"
 #include "program.hpp"
 #include "trace.hpp"
 
@@ -55,6 +56,10 @@ struct SessionState {
     int64_t last_held{};
     static constexpr size_t MostKept = 2000, MostRuns = 10;
     Trace* trace{};                   // the watched run's
+    Actors* actors{};                 // where they run: a test's; null: at the database's host
+    std::unique_ptr<Actors> own_actors;
+    using Given = std::map<std::string, std::shared_ptr<const Program>, std::less<>>;
+    std::shared_ptr<const Given> given;   // a bench's modules, which its catalog does not have
     std::deque<Ran> runs;             // the last ones
     int last_run{};
     Stmt_ take(const std::string& key);
@@ -98,7 +103,23 @@ public:
     // Why a relation of a set of rules has a row, or has none (why.cpp).
     Expected<std::string> why(const Val& relation, const Val& row);
 
+    // A function that a value is.
+    Expected<Val> apply(const Val& fn, std::vector<Val> args);
+    // A try of an action: what it has not committed goes with its error.
+    Expected<Val> attempt(std::shared_ptr<const Program> p, int code, std::vector<Val> args, ActionRun& a);
+    Expected<std::shared_ptr<const Program>> module(std::string_view name) { return module_named(ctx_, name); }
+    Expected<SqlType> type_of_column(const Program& p, const Type& t) { return column_type(p, t); }
+    Expected<Val> from_sql_to(const Program& p, int actor, const std::string& what, std::vector<Val> args);
+    // In a task or an action, and in none of its transactions.
+    bool between_transactions() const noexcept;
+    // What was done and sent so far, as at the end of a task's statement; an error where a transaction goes on.
+    Expected<void> end_transaction();
+    Ctx& ctx() noexcept { return ctx_; }
+    Session& session() noexcept { return session_; }
+
     bool testing{};                   // a test's run: no transaction of its own ends
+    StepHost* step_host{};            // of a handler, and of what it calls
+    ActionRun* action{};              // of an action, likewise
 
 private:
     static constexpr size_t MaxFrames = 10000;
@@ -118,6 +139,7 @@ private:
         enum Sub : uint8_t { none, wanted, begun } sub{};
         bool task{};                  // of a task's own statements
         uint64_t number{};
+        uint64_t sent{};              // messages before it
     };
     struct Iter;
     struct Text {                     // a statement composed
@@ -142,6 +164,7 @@ private:
     struct Line { const Code* code{}; int line{}; } last_;   // of an error's CONTEXT
     static constexpr size_t MostLines = 40;
     bool ran_{};                      // the task's transaction has something in it
+    bool wrote_{};                    // it may have changed something
     uint32_t ticks_{};
     Trace* const trace_;
     const int depth_;                 // of its first call in the watched run
@@ -190,6 +213,15 @@ private:
     Expected<void> call_module(const std::string& module, const std::string& name, size_t args, bool task);
     Expected<Val> ruleset(const Program& p, int rules, std::vector<Val> args);
 
+    // ---- actors (vm_actor.cpp)
+    Expected<void> actor_step(Frame& f, const Ins& i);
+    Expected<Actors*> actors();
+    Expected<EventMessage> to_actor(const Program& p, const std::string& event, size_t args);
+    Expected<Val> actor_builtin(BI b, std::vector<Val> a);
+    uint64_t mark() const;
+    void back(uint64_t mark);
+    Expected<void> wrote();           // a statement that may write has run
+
     // ---- types
     Expected<Val> as_type(const Program& p, Val v, const Type& t, How how, const std::string& path);
     Expected<Val> as_schema(const Program& p, Val v, const Schema& s, How how, const std::string& path);
@@ -218,8 +250,10 @@ private:
     Expected<Val> gathered(Iter& it);
     Expected<Val> outcome(Iter& it);
     Expected<Val> scalar_sql(std::string_view text, std::span<const Val> args, bool reads = true);
-    Expected<void> before_write();
+    Expected<void> before_write(bool write = true, std::string_view text = {});
+    Expected<void> may_write() const;
     Expected<void> transaction_end(bool rollback);
+    Expected<void> transaction_begin(bool write, std::string_view text);
 };
 
 // A function's name with its module's; a piece of code's own.
@@ -229,5 +263,6 @@ std::string name_of(const Program& p, const Code& c);
 // DETAIL, a JSON document), and back: @{kind, message, data, hint, where}.
 Unexpected raised(std::string_view kind, std::string message, const Val& data, std::string_view hint = {});
 Expected<Val> error_value(const Error& e);
+std::string error_kind(const Error& e);            // empty: not a program's
 
 }

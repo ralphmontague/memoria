@@ -607,6 +607,7 @@ void notify_at_end(Engine& e, bool committed)
     e.truncated_in.clear();
     e.top_sub = ++e.sub_seq;
     advisory_at_end(e);
+    actors_at_end(e, committed);
     if (!committed || (notes.empty() && listens.empty())) return;
     deliver(e, listens, notes);
 }
@@ -641,11 +642,20 @@ void deliver(Engine& e, const std::vector<std::pair<char, std::string>>& listens
     for (auto& w: woken) w();
 }
 
+void forget_after(Engine& e, uint64_t mark)
+{
+    for (; !e.at_commit.empty() && e.at_commits > mark; e.at_commits--) {
+        if (!e.at_commit.back().type.empty()) e.actor_sent.erase(e.at_commit.back().actor);      // it will not be made
+        e.at_commit.pop_back();
+    }
+}
+
 // ROLLBACK TO: the work after savepoint `i` dropped.
 void notify_rollback_to(Engine& e, size_t i)
 {
     if (i >= e.sp_notify.size()) return;
-    const auto [n, l] = e.sp_notify[i];
+    const auto [n, l, m] = e.sp_notify[i];
+    forget_after(e, m);
     e.notes.resize(std::min(n, e.notes.size()));
     e.listens.resize(std::min(l, e.listens.size()));
     e.note_set = {e.notes.begin(), e.notes.end()};

@@ -53,6 +53,7 @@ class Engine;
 struct Cursors;
 struct NamedStatements;
 struct TempSchema;
+class ActorHost;
 struct SessionEntry;
 struct SessionRegistry;
 
@@ -340,6 +341,8 @@ public:
         // of the branch closed, at once with finding that it has no sessions
         // (BR-L6); false when it has. The next session opens the branch anew.
         std::function<bool(const std::string& branch)> close_branch;
+        // The database's actors (docs/reeve-actors-design.md, 8), opened, or made if `make` says so and there are none; else null.
+        std::function<Expected<std::shared_ptr<ActorHost>>(bool make)> actors;
     };
     void set_server_hooks(ServerHooks hooks);
 
@@ -407,6 +410,8 @@ public:
     bool views_write_sequences() const;
     // The text calls a user function that may write (docs/sql-functions-design.md, F-L10).
     bool calls_writing_function(std::string_view text) const;
+    // A CALL's or a DO's text: a procedure that may COMMIT, a task of Reeve. A server begins no implicit transaction for it.
+    bool ends_transactions(std::string_view text) const;
     // The store changed since its file was written (a memory store's commits
     // since its last checkpoint; S-R14: a SELECT nextval commits too).
     bool dirty() const;

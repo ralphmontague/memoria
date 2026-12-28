@@ -375,6 +375,12 @@ public:
     Expected<void> put_view_state(int64_t number, std::span<const uint8_t> value);
     Expected<void> drop_view_state(int64_t from, int64_t to);
     Expected<void> drop_view_state();            // all, the container too
+    // The outbox: messages to actors that go with the commit of the transaction that has the writer, by their numbers.
+    bool has_writer() const noexcept;
+    Expected<uint64_t> outbox_last();            // the greatest number there; 0: none
+    Expected<void> outbox(const std::function<Expected<void>(uint64_t number, std::span<const uint8_t> value)>& fn);
+    Expected<void> put_outbox(uint64_t number, std::span<const uint8_t> value);
+    Expected<void> forget_outbox(uint64_t up_to);
     // Which rows a table with rows has, as this transaction sees it: another mark when some row changed, and the same after an open.
     // None: it has none of its own, or is not there.
     Expected<std::optional<Hash128>> rows_mark(uint64_t table);

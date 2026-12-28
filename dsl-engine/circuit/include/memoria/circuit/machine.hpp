@@ -80,6 +80,11 @@ public:
     // Times do not go back. After an error of the circuit the machine is of no use, unless it has limits.
     Expected<void> step(int64_t time);
 
+    // The first step of a machine that goes on with what another one had: the rows of states and of inputs that were given for it have been there
+    // all along, and so has what follows from them. So `+r` is not true of them, and nothing is handed out because of them; what rules wish of the
+    // states comes as ever. CONFLICT after a step, with a history, limits or a supposition.
+    Expected<void> begin(int64_t time);
+
     // From the next step on (docs/datalog-why-design.md, 7). One that would do more is REFUSED, and with limits all is after
     // any error as it was before the step, what was given still waiting: to be mended, or taken back.
     void set_limits(const Limits& limits);
@@ -512,6 +517,7 @@ private:
     Expected<Word> constant(const ee::Expr& e, const std::string& file);
 
     Expected<void> feed(int64_t time);
+    Expected<bool> see(size_t inner, const Watch& w);
     Expected<void> make(int64_t time);
     void remember();
     void recall();

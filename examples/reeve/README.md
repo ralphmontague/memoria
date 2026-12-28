@@ -17,7 +17,13 @@ build/release/dsl-engine/msql -f examples/reeve/orders.sql
 | [roads.sql](roads.sql) | a query as an argument, a set of rules over it |
 | [parts.opus.sql](parts.opus.sql) | rules for "contains, to any depth", a table by its name |
 | [archive.opus.sql](archive.opus.sql) | a `task`: each batch is a transaction of its own |
+| [shop.sql](shop.sql) | an actor: events, a timer, rules, an action, and a test that passes four days |
 
 Files with a model's name (`parts.haiku.sql`) were written by that model from the brief alone, before the language had a compiler: [the two trials](../../docs/reeve-trial.md). They are as they were written, so one task can be compared in several hands. Programs that the compiler refuses are not here.
 
-Actors and services are not built yet. The programs that need them (`library`, `machine`, `rooms`, `payouts`, `shop`, `robot`, `assistant`) are checked when they are defined, and say so when they run.
+Actors live in msqld, in a database that is a file, and in a module's tests. `shop`, `payouts` and `rooms` have such tests, where `stub` takes the place of a service and `pass` moves the clock. `library`, `machine`, `robot` and `assistant` have none and are checked when they are defined. Services are to come, so in msqld an action that uses one fails.
+
+```
+build/release/dsl-engine/msqld --data DIR &
+psql -h 127.0.0.1 -p 5433 -U postgres -f examples/reeve/shop.sql
+```

@@ -1,6 +1,5 @@
 -- An actor: a clerk who reminds of an unpaid order.
 -- From docs/reeve-brief.md.
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create module shop as $reeve$
 module shop;

@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <memoria/sql/binary_codec.hpp>
 
+#include <memoria/actors/shards.hpp>
 #include <memoria/fibers/fiber.hpp>
 #include <memoria/reactor/application.hpp>
 #include <memoria/reactor/reactor.hpp>
@@ -2000,7 +2001,9 @@ Expected<void> Session::execute(std::string_view body)
     std::optional<std::vector<std::pair<std::string, std::string>>> before;
     if (!portal.started) {
         bool skip = false;
-        LOGOS_TRY_VOID(before_statement(p.kind, skip));
+        // PostgreSQL's: a batch's first CALL or DO may COMMIT, it is in no transaction block yet.
+        const bool commits = (p.kind == SK::call || p.kind == SK::do_block) && !implicit_ && db_->transaction_status() == 'I' && db_->ends_transactions(p.text);
+        if (!commits) { LOGOS_TRY_VOID(before_statement(p.kind, skip)); }
         if (skip) {
             portal.done = true;
             pgwire::command_complete(out_, "BEGIN");
@@ -2196,13 +2199,23 @@ std::optional<std::string> decode_name(std::string_view file)
     return r;
 }
 
+// The actors of the database in `file` (docs/reeve-actors-design.md, 8).
+std::string actors_dir(const std::string& file)
+{
+    return (file.ends_with(".mdb") ? file.substr(0, file.size() - 4) : file) + ".actors";
+}
+
+// While a DROP or a RENAME goes on, the directory has a name that no database's name gives (encode_name): what
+// the database's file says decides, after a crash, which way it goes.
+constexpr std::string_view Gone = "%gone.actors", To = "%to%", Actors = ".actors";
+
 // PostgreSQL's FirstNormalObjectId: a created database's OID is from it.
 constexpr uint32_t FirstNormalOid = 16384;
 
 }
 
 Server::Server(ServerOptions options):
-    options_(std::move(options)),
+    options_(std::move(options)), cpus_allowed_(actors::usable_cpus()),
     main_(reactor::engine().cpu()), cpus_(reactor::engine().cpu_num()), homes_(size_t(cpus_)), local_(size_t(cpus_)),
     workers_(std::make_unique<Worker[]>(size_t(cpus_)))
 {
@@ -2220,6 +2233,7 @@ Expected<void> Server::open()
     if (!many()) {
         LOGOS_TRY(single_, host({}, options_.db, 0));
         divide_caches();
+        start_actors(single_);
         return {};
     }
     namespace fs = std::filesystem;
@@ -2249,6 +2263,7 @@ Expected<void> Server::open()
     }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
     if (found.empty()) found.emplace_back("postgres", file_of("postgres"));
+    recover_actors();
     // postgres first: of two databases of one OID it keeps its own.
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
         return std::pair(a.first != "postgres", a.first) < std::pair(b.first != "postgres", b.first);
@@ -2275,6 +2290,7 @@ Expected<void> Server::open()
     }
     LOGOS_TRY_VOID(open_cluster());
     divide_caches();
+    for (const auto& h: hosts()) start_actors(h);
     return {};
 }
 
@@ -2463,6 +2479,9 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
         // L1: a database made here now (in memory, or its file new) in the server's locale.
         std::error_code fec;
         const bool fresh = h->path.empty() || !std::filesystem::exists(h->path, fec);
+        if (const auto dir = actors_dir(h->path); fresh && !h->path.empty() && sql::ActorHost::there(dir)) {
+            return make_error(ErrorCode::CONFLICT, "{} has the actors of another database: move it away or remove it", dir);
+        }
         LOGOS_TRY(auto db, h->path.empty() ? sql::Database::open() : sql::Database::open(h->path, options_.store));
         if (many()) db.set_name(h->name);
         if (oid) {
@@ -2501,6 +2520,11 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
     };
     hooks.reload_conf = [this] { (void)reload_hba(); return true; };   // PostgreSQL's: true (the signal sent)
     hooks.hba_file_rules = [this] { return hba_rules(); };
+    // A branch, a point of history, a database in memory or on a raw device has no actors.
+    if (std::error_code ec; h->branch.empty() && std::filesystem::is_regular_file(h->path, ec)) {
+        std::weak_ptr<Hosted> w = h;
+        hooks.actors = [this, w](bool make) { return actors_of(w.lock(), make); };
+    }
     if (h->db->has_branches()) {
         // memoria_checkout (BR2): the branch's database opened now (its
         // error the statement's); the session moves to it at its ReadyForQuery.
@@ -2759,8 +2783,124 @@ Expected<std::shared_ptr<Hosted>> Server::join_branch(int32_t pid, const std::sh
     }
 }
 
+Expected<std::shared_ptr<sql::ActorHost>> Server::actors_of(const std::shared_ptr<Hosted>& h, bool make)
+{
+    {
+        std::lock_guard lk(h->actors_mutex);
+        if (h->actors) return h->actors;
+    }
+    const auto dir = actors_dir(h->path);
+    if (!make && !sql::ActorHost::there(dir)) return nullptr;
+    return on(h->home, [&]() -> Expected<std::shared_ptr<sql::ActorHost>> {
+        std::unique_lock one(h->actors_change);
+        if (h->actors_ended || stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
+        if (h->actors) return h->actors;
+        sql::ActorHost::Settings s;
+        s.shards = size_t(options_.actor_shards);
+        s.cpus = cpus_allowed_;
+        s.durable = options_.actor_durable;
+        // It reads and flushes files, and waits for the threads that it starts.
+        auto host = reactor::engine().run_in_thread_pool([&] { return sql::ActorHost::open(dir, s); });
+        if (!host) return sql_failure("58030", std::format("the actors in {} cannot be opened: {}", dir, to_string(host.error())));
+        {
+            auto session = h->db->session();
+            if (auto r = (*host)->resume(session); !r) {
+                (void)reactor::engine().run_in_thread_pool([&] { return (*host)->stop(); });
+                return sql_failure("58030", std::format("the messages to the actors in {} cannot be read: {}", dir, sql::sql_message(r.error())));
+            }
+        }
+        h->actions = fibers::fiber(fibers::attributes{"msqld actions"}, [this, &h = *h, host = *host] { run_actions(h, host); });
+        std::lock_guard lk(h->actors_mutex);
+        h->actors = *host;
+        return h->actors;
+    });
+}
+
+void Server::start_actors(const std::shared_ptr<Hosted>& h)
+{
+    if (h->path.empty() || !sql::ActorHost::there(actors_dir(h->path))) return;
+    // The database is served without them: a statement that wants them has the error.
+    if (auto r = actors_of(h, false); !r) std::fprintf(stderr, "msqld: %s: %s\n", h->name.c_str(), sql::sql_message(r.error()).c_str());
+}
+
+// On its home thread, till the host has no more: each action on a fiber of its own, in a session of its own.
+void Server::run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host)
+{
+    fibers::mutex mutex;
+    fibers::condition_variable ended;
+    int run = 0;
+    std::unique_lock lk(mutex);
+    while (true) {
+        ended.wait(lk, [&] { return run < options_.actor_actions; });
+        lk.unlock();
+        auto a = host->next();
+        lk.lock();
+        if (!a) break;
+        run++;
+        fibers::fiber(fibers::attributes{"msqld action", 8u << 20}, [&, a = std::move(a)]() mutable {
+            {
+                auto session = h.db->session();
+                host->run(session, a);
+                a.reset();
+            }
+            std::lock_guard one(mutex);
+            run--;
+            ended.notify_all();
+        }).detach();
+    }
+    ended.wait(lk, [&] { return run == 0; });
+}
+
+void Server::end_actors(Hosted& h)
+{
+    on(h.home, [&] {
+        std::unique_lock one(h.actors_change);
+        h.actors_ended = true;
+        std::shared_ptr<sql::ActorHost> host;
+        {
+            std::lock_guard lk(h.actors_mutex);
+            host.swap(h.actors);
+        }
+        if (!host) return 0;
+        host->end_actions();
+        (void)h.actions.join();
+        if (auto r = reactor::engine().run_in_thread_pool([&] { return host->stop(); }); !r) {
+            std::fprintf(stderr, "msqld: the actors of %s: %s\n", h.path.c_str(), to_string(r.error()).c_str());
+        }
+        return 0;
+    });
+}
+
+void Server::recover_actors()
+{
+    namespace fs = std::filesystem;
+    const fs::path data = options_.data;
+    std::error_code ec;
+    std::vector<std::string> cut;
+    for (const auto& e: fs::directory_iterator(data, ec)) {
+        const auto f = e.path().filename().string();
+        if (e.is_directory(ec) && f.ends_with(Actors) && (f.ends_with(Gone) || f.contains(To))) cut.push_back(f);
+    }
+    for (const auto& f: cut) {
+        std::string back;
+        if (f.ends_with(Gone)) {
+            const std::string name = f.substr(0, f.size() - Gone.size());
+            if (fs::exists(data / (name + ".mdb"), ec)) back = name;       // the DROP did not get to it
+        }
+        else {
+            const size_t to = f.find(To);
+            const std::string name = f.substr(0, to), target = f.substr(to + To.size(), f.size() - Actors.size() - to - To.size());
+            back = fs::exists(data / (name + ".mdb"), ec) ? name : target;
+        }
+        if (back.empty()) fs::remove_all(data / f, ec);
+        else fs::rename(data / f, data / (back + std::string(Actors)), ec);
+        std::fprintf(stderr, "msqld: %s: left by a crash, %s\n", (data / f).c_str(), ec ? ec.message().c_str() : back.empty() ? "removed" : ("now " + back + ".actors").c_str());
+    }
+}
+
 void Server::unhost(Hosted& h)
 {
+    end_actors(h);
     // Its branches' databases first (sessions of the store's: none left).
     std::map<std::string, std::shared_ptr<Hosted>> branches;
     {
@@ -2853,6 +2993,9 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
     if (std::filesystem::exists(path, ec)) {
         return sql_failure("58P02", std::format("file \"{}\" already exists", path));
     }
+    if (const auto dir = actors_dir(path); std::filesystem::exists(dir, ec)) {
+        return sql_failure("58P02", std::format("file \"{}\" already exists", dir));
+    }
     // L1: a copy keeps its template's locale (PostgreSQL's 22023 for another
     // one, but from template0); a new database the one asked, or the server's.
     std::string lc = locale.empty() ? options_.locale : locale;
@@ -2932,9 +3075,17 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
         dbs_.erase(name);
     }
     unhost(*h);
-    std::error_code ec;
+    // Its actors are out of the way first and gone last (recover_actors()).
+    std::error_code ec, aec;
+    const std::string actors = actors_dir(h->path), gone = actors.substr(0, actors.size() - Actors.size()) + std::string(Gone);
+    std::filesystem::rename(actors, gone, aec);
     std::filesystem::remove(h->path, ec);
     if (ec) std::fprintf(stderr, "msqld: %s not removed: %s\n", h->path.c_str(), ec.message().c_str());
+    if (!aec) {
+        if (ec) std::filesystem::rename(gone, actors, aec);
+        else std::filesystem::remove_all(gone, aec);
+        if (aec) std::fprintf(stderr, "msqld: %s: %s\n", gone.c_str(), aec.message().c_str());
+    }
     divide_caches();   // its part to the others
     return true;
 }
@@ -2980,16 +3131,27 @@ Expected<void> Server::rename_database(const Hosted& from, const std::string& na
     const auto path = file_of(target);
     std::error_code ec;
     std::string from_path = h->path;
-    if (std::filesystem::exists(path, ec)) {
+    const std::string actors = actors_dir(from_path), target_actors = actors_dir(path);
+    if (std::filesystem::exists(path, ec) || std::filesystem::exists(target_actors, ec)) {
         ec = std::make_error_code(std::errc::file_exists);
     }
     else {
-        std::filesystem::rename(from_path, path, ec);
+        // The actors' directory is between two names while the file gets its own (recover_actors()).
+        const std::string between = actors.substr(0, actors.size() - Actors.size()) + std::string(To) + encode_name(target) + std::string(Actors);
+        const bool has = std::filesystem::exists(actors, ec);
+        if (has) std::filesystem::rename(actors, between, ec);
+        if (!ec) {
+            std::filesystem::rename(from_path, path, ec);
+            std::error_code aec;
+            if (has) std::filesystem::rename(between, ec ? actors : target_actors, aec);
+            if (aec) std::fprintf(stderr, "msqld: %s: %s\n", between.c_str(), aec.message().c_str());
+        }
     }
     // The file renamed (or not: served again under its name).
     auto back = host(ec ? name : target, ec ? from_path : path, 0);
     if (back) {
         divide_caches(*back);
+        start_actors(*back);
         std::lock_guard lk(dbs_mutex_);
         dbs_[(*back)->name] = std::move(*back);
     }
@@ -3425,6 +3587,11 @@ void Server::checkpoint_now()
 void Server::stop()
 {
     stopping_ = true;
+    // Their actions first: they would go on while the sessions end.
+    for (const auto& h: hosts()) {
+        std::lock_guard lk(h->actors_mutex);
+        if (h->actors) h->actors->end_actions();
+    }
     // PostgreSQL's goodbye to a session idle or waiting (Q-R16: a bare EOF);
     // one running a statement is cancelled, its statement ends with the
     // FATAL (abort_all() cuts what does not end). Each thread's sessions on

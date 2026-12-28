@@ -130,6 +130,8 @@ constexpr uint64_t NamesCtr = 2;
 constexpr uint64_t DependsCtr = 3;
 // Clustered: what the incremental views' keeper has in the branch (V-e); made when it is needed, so not among the first.
 constexpr uint64_t ViewStateCtr = TempBase - 1;
+// The messages of its transactions to actors (docs/reeve-actors-design.md, 8).
+constexpr uint64_t OutboxCtr = TempBase - 2;
 
 // The system objects, made with the store (the bootstrap).
 constexpr uint64_t DatabaseOid = 1;
@@ -2598,16 +2600,18 @@ struct Storage::Impl {
     }
 
     // The views' keeper's container (V-e); null: there is none yet.
-    Expected<ICtrApi<Clustered, P>*> view_state(bool make)
+    Expected<ICtrApi<Clustered, P>*> view_state(bool make) { return kept(ViewStateCtr, make); }
+    // A container that no table has.
+    Expected<ICtrApi<Clustered, P>*> kept(uint64_t ctr, bool make)
     {
-        if (!clustereds.contains(ViewStateCtr)) {
-            LOGOS_TRY(const bool there, catch_as_error([&]{ return bool(reader()->ctr_type_name_for(ctr_id(ViewStateCtr))); }));
+        if (!clustereds.contains(ctr)) {
+            LOGOS_TRY(const bool there, catch_as_error([&]{ return bool(reader()->ctr_type_name_for(ctr_id(ctr))); }));
             if (!there && !make) return nullptr;
             if (!there) {
-                LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(wsnp(), Clustered(), ctr_id(ViewStateCtr)); }));
+                LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(wsnp(), Clustered(), ctr_id(ctr)); }));
             }
         }
-        return clustered(ViewStateCtr);
+        return clustered(ctr);
     }
 
     // The table clustered by its container `ctr`, or none.

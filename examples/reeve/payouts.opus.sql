@@ -1,6 +1,5 @@
 -- An actor for an account: a payment is never made twice.
 -- Written by Opus from docs/reeve-brief.md alone (docs/reeve-trial/d-opus.md).
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create module payouts as $reeve$
 module payouts;

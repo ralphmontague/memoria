@@ -1,6 +1,5 @@
 -- An actor that keeps the bookings of meeting rooms.
 -- Written by Sonnet from docs/reeve-brief.md alone (docs/reeve-trial/c-sonnet.md).
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create table staff (id int, email text);
 

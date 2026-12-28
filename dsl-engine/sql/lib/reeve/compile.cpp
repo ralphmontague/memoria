@@ -48,23 +48,17 @@ public:
             function(n, *t, std::format("test \"{}\"", t->name));
         }
         for (const auto& r: m_.rules) {
-            const int n = add();
-            p_.rules_codes.push_back(n);
-            static const Fn none{};
-            begin(n, none, r.name);
-            code().params = int(r.params.size());
-            code().slots = r.slots;
-            code().boxed_param.assign(r.params.size(), false);
-            Make k;
-            for (const auto& c: r.text.captures) {
-                expr(*c.expr);
-                k.one.push_back(1);
-            }
-            p_.makes.push_back(std::move(k));
-            emit(Op::array, r.pos, int(p_.makes.size() - 1));
-            emit(Op::ret, r.pos);
-            end();
+            p_.rules_codes.push_back(captures(r));
             p_.rules.push_back(*read_rules(r));   // read at the check
+        }
+        for (const auto& a: m_.actors) {
+            auto& hs = p_.handler_codes.emplace_back();
+            for (const auto& h: a.handlers) {
+                hs.push_back(add());
+                function(hs.back(), *h, std::format("{}.on {}{}{}", a.name, h->event, h->outcome.empty() ? "" : ".", h->outcome));
+            }
+            auto& rs = p_.actor_rules_codes.emplace_back();
+            for (const auto& r: a.rules) rs.push_back(captures(r));
         }
     }
 
@@ -133,6 +127,27 @@ private:
     {
         p_.consts.push_back(std::move(v));
         return int(p_.consts.size() - 1);
+    }
+
+    // Gives the captures of a set of rules.
+    int captures(const Rules& r)
+    {
+        const int n = add();
+        static const Fn none{};
+        begin(n, none, r.name);
+        code().params = int(r.params.size());
+        code().slots = r.slots;
+        code().boxed_param.assign(r.params.size(), false);
+        Make k;
+        for (const auto& c: r.text.captures) {
+            expr(*c.expr);
+            k.one.push_back(1);
+        }
+        p_.makes.push_back(std::move(k));
+        emit(Op::array, r.pos, int(p_.makes.size() - 1));
+        emit(Op::ret, r.pos);
+        end();
+        return n;
     }
 
     void function(int no, const Fn& f, std::string name)
@@ -210,14 +225,17 @@ private:
                     case NameKind::var: return load(*e.var, e.pos);
                     case NameKind::fn: emit(Op::closure, e.pos, e.index); return;
                     case NameKind::constant: emit(Op::module_const, e.pos, e.index); return;
-                    default: not_built(e.pos, "actors"); return;
+                    default: emit(Op::self, e.pos); return;
                 }
             case EK::field:
                 if (e.a->k == EK::name && e.a->is == NameKind::module) {
                     emit(Op::foreign_const, e.pos, string(m_.uses[size_t(e.a->index)].name), string(e.text));
                     return;
                 }
-                if (e.a->k == EK::name && e.a->is == NameKind::self) return not_built(e.pos, "actors");
+                if (e.a->k == EK::name && e.a->is == NameKind::self) {   // action.id
+                    emit(Op::action_id, e.pos);
+                    return;
+                }
                 expr(*e.a);
                 emit(Op::field, e.pos, string(e.text), e.b);
                 return;
@@ -254,8 +272,17 @@ private:
                     emit(Op::call_module, e.pos, string(e.text));
                     return;
                 }
-                if (e.a->k == EK::name && e.a->is == NameKind::service) return not_built(e.pos, "services");
-                if (e.a->k == EK::name && (e.a->is == NameKind::actor || e.a->is == NameKind::self)) return not_built(e.pos, "actors");
+                if (e.a->k == EK::name && e.a->is == NameKind::service) {
+                    args(e.args);
+                    emit(Op::service, e.pos, string(m_.uses[size_t(e.a->index)].name), int(e.args.size()));
+                    emit(Op::service, e.pos, string(e.text));
+                    return;
+                }
+                if (e.a->k == EK::name && e.a->is == NameKind::actor) {
+                    args(e.args);
+                    emit(e.text == "upgraded" ? Op::actor_upgraded : Op::actor_new, e.pos, e.a->index, int(e.args.size()));
+                    return;
+                }
                 if (e.text == "push") {
                     // The variable lets its value go first, so that an array of one holder is not copied.
                     expr(*e.args[0]);
@@ -339,14 +366,7 @@ private:
                 to_here(next);
                 return;
             }
-            case EK::fn: {
-                const int n = add();
-                function(n, *e.fn, ctx_.empty() ? std::string("fn") : code().name + ":fn");
-                auto& c = p_.codes[size_t(n)];
-                for (const Var* v: e.fn->outer) c.cells.push_back(v->fn == ctx_.back().fn ? v->slot : ~cell_of(*v));
-                emit(Op::closure, e.pos, n);
-                return;
-            }
+            case EK::fn: return closure(*e.fn, ctx_.empty() ? std::string("fn") : code().name + ":fn", e.pos);
             case EK::sql: return piece(e.sql[0]);
             case EK::sql_block:
                 for (size_t i = 0; i < e.sql.size(); i++) {
@@ -354,8 +374,23 @@ private:
                     piece(e.sql[i]);
                 }
                 return;
-            case EK::ask: case EK::call_actor: return not_built(e.pos, "actors");
+            case EK::ask: case EK::call_actor: return to_actor(*e.a, e.k == EK::ask ? Op::ask : Op::call_actor);
         }
+    }
+    void closure(const Fn& f, std::string name, Pos at)
+    {
+        const int n = add();
+        function(n, f, std::move(name));
+        auto& c = p_.codes[size_t(n)];
+        for (const Var* v: f.outer) c.cells.push_back(v->fn == ctx_.back().fn ? v->slot : ~cell_of(*v));
+        emit(Op::closure, at, n);
+    }
+    // actor.event(args), actor.f(args)
+    void to_actor(const Expr& m, Op op)
+    {
+        expr(*m.a);
+        args(m.args);
+        emit(op, m.pos, string(m.text), int(m.args.size()));
     }
     void piece(const SqlPiece& p)
     {
@@ -364,7 +399,6 @@ private:
         emit(Op::sql, p.begin, int(p_.pieces.size() - 1));
         if (!p.query) commit(p.begin);
     }
-    void not_built(Pos at, std::string_view what) { emit(Op::not_built, at, string(what)); }
     // A task's statement outside `transaction { .. }` is a transaction.
     void commit(Pos at)
     {
@@ -513,8 +547,30 @@ private:
                 ctx_.back().transaction = false;
                 emit(Op::end, s.pos);
                 return;
-            case SK_::send: case SK_::do_: case SK_::cancel: return not_built(s.pos, "actors");
-            case SK_::stub: return not_built(s.pos, "services");
+            case SK_::send:
+                to_actor(*s.e, Op::send);
+                return commit(s.pos);
+            case SK_::do_:
+                args(s.args);
+                emit(Op::do_, s.pos, s.index, int(s.args.size()));
+                return;
+            case SK_::cancel: {
+                Make k;
+                for (const auto& a: s.args) {
+                    if (a) expr(*a);
+                    k.one.push_back(a != nullptr);
+                }
+                p_.makes.push_back(std::move(k));
+                emit(Op::cancel, s.pos, s.index, int(p_.makes.size() - 1));
+                return;
+            }
+            case SK_::stub:
+                for (const auto& f: s.fns) {
+                    closure(*f, std::format("{}:{}.{}", code().name, s.name, f->name), f->pos);
+                    emit(Op::stub, f->pos, string(m_.uses[size_t(s.index)].name));
+                    emit(Op::stub, f->pos, string(f->name));
+                }
+                return;
             case SK_::block: return block(s.body);
         }
     }

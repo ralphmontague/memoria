@@ -1,6 +1,5 @@
 -- An actor: books lent, letters, fees, a waiting list.
 -- Written by Haiku from docs/reeve-brief.md alone (docs/reeve-trial/a-haiku.md).
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create table readers (id int, email text);
 

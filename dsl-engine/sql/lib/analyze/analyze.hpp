@@ -176,6 +176,9 @@ bool function_names_branches(const StoreAccess& st, const Function& f, int depth
 
 bool calls_writing_function(const StoreAccess& st, std::string_view text, int depth = 0);
 
+// A CALL's or a DO's text: whether what it runs may end its transaction, a task of Reeve always.
+bool ends_transactions(const StoreAccess& st, std::string_view text, int depth = 0);
+
 // The names a text calls (schema, name; lower case, strings skipped).
 std::vector<std::pair<std::string, std::string>> called_names(std::string_view text);
 

@@ -215,6 +215,10 @@ Expected<Val> Run::as_type(const Program& p, Val v, const Type& t, How how, cons
     }
     if (t.name == "actor") {
         if (v.is(VT::actor)) return v;
+        if (v.is(VT::scalar) && v.as<ScalarO>().type.id == TypeId::uuid) {   // as a table keeps it
+            LOGOS_TRY(auto id, show(v));
+            return actor_value(std::move(id));
+        }
         return fail("42804", std::format("{}{}, an actor expected", at(path), kind_of(v)));
     }
     LOGOS_TRY(auto s, schema_of(p, t.name));

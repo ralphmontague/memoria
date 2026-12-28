@@ -101,7 +101,9 @@ Expected<Value> from_datalog(TypeId t, const Value& v);
 
 // What the binder says of the .tables' columns. With that the program's use of SQL's types is looked at, and its constants of them
 // are made the words that the values have.
-std::optional<DatalogError> set_table_types(DatalogView& view, std::span<const std::vector<TypeId>> tables);
+// `texts`: `to_string` of a numeric or a uuid becomes `@text` (circuit/outside.hpp), whose function is datalog_text.
+std::optional<DatalogError> set_table_types(DatalogView& view, std::span<const std::vector<TypeId>> tables, bool texts = false);
+std::optional<std::string> datalog_text(std::string_view domain, std::string_view value);
 
 // What analyse() refuses, as parse_datalog_view says it: its place, its SQLSTATE.
 DatalogError datalog_error(const Error& analysis);

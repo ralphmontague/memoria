@@ -14,6 +14,7 @@
 
 #include "functions.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -43,12 +44,15 @@ const std::map<std::string_view, Fn>& functions()
         {"to_number", Fn::to_number}, {"to_string", Fn::to_string}, {"to_unsigned", Fn::to_unsigned},
         {"to_float", Fn::to_float}, {"match", Fn::match}, {"contains", Fn::contains},
         {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_},
-        {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range}, {"@outside", Fn::outside},
+        {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range}, {"@outside", Fn::outside}, {"@text", Fn::shown},
     };
     return all;
 }
 
 }
+
+static std::atomic<ValueText> value_text{};
+void set_value_text(ValueText fn) noexcept { value_text.store(fn, std::memory_order_release); }
 
 std::optional<Fn> function_of(std::string_view name) noexcept
 {
@@ -264,6 +268,15 @@ bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
             const int64_t from = int_of_word(a[1]), n = int_of_word(a[2]);
             const bool in = from >= 0 && uint64_t(from) <= t.size() && n >= 0;
             out = world.symbols.intern(in ? std::string(t.substr(size_t(from), size_t(n))) : std::string());
+            return true;
+        }
+        case Fn::shown: {
+            const auto fn = value_text.load(std::memory_order_acquire);
+            auto t = fn ? fn(text(1), text(0)) : std::nullopt;
+            if (!t) {
+                return false;
+            }
+            out = world.symbols.intern(*t);
             return true;
         }
         case Fn::to_string: out = k == Kind::symbol ? a[0] : world.symbols.intern(written(k, a[0])); return true;

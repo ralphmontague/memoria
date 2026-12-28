@@ -545,3 +545,246 @@ TEST_CASE("what is no shard is refused", "[shard]")
     bad.index = 1 << 16;
     CHECK_THAT(message_of(Shard::open(dir / "two", bad, ledgers(world))), ContainsSubstring("a shard's index is below 65536"));
 }
+
+// ---- Types that actors take (docs/reeve-actors-design.md, 9)
+
+namespace {
+
+// Of the type `v@N`. A message says which version is the least that may take it. Every fifth version does not go over, every seventh fails at it.
+struct Versioned final: Body {
+    struct World {
+        size_t broken{}, went{}, stayed{}, failed{};
+        int fail_writes{};
+        std::mt19937_64 chance{1};
+    };
+    World& world;
+    const uint64_t self, version;
+    uint64_t taken{};
+    std::vector<uint64_t> way;                          // the versions that it was
+
+    Versioned(World& w, uint64_t n, uint64_t v): world(w), self(n), version(v), way{v} {}
+    static bool goes(uint64_t v) { return v % 5 && v % 7; }
+
+    Expected<bool> open(circuit::Shelf& shelf) override
+    {
+        bool there = false;
+        LOGOS_TRY_VOID(shelf.each(0, 1000, [&](int64_t n, std::span<const uint8_t> v) -> Expected<bool> {
+            PackReader r(v);
+            if (r.number() != version) return make_error(ErrorCode::CORRUPT_DATA, "the state is another version's");
+            if (n > 0) return true;
+            there = true;
+            taken = r.number();
+            way.resize(r.number());
+            for (auto& w: way) w = r.number();
+            return true;
+        }));
+        return there;
+    }
+    Expected<void> take(const Entry& e, std::vector<Message>& out) override
+    {
+        PackReader r(e.bytes);
+        const uint64_t least = r.number(), to = r.number();
+        if (version < least) world.broken++;
+        taken++;
+        if (to) {
+            PackWriter w;
+            w.number(0);
+            w.number(0);
+            out.push_back({to, std::move(w.out)});
+        }
+        return {};
+    }
+    Expected<bool> follow(Body& before, const Entry&, std::vector<Message>& out) override
+    {
+        const auto& b = static_cast<const Versioned&>(before);
+        if (version % 7 == 0) {
+            world.failed++;
+            return make_error(ErrorCode::INVALID_ARGUMENT, "the version {} fails", version);
+        }
+        if (version % 5 == 0) {
+            world.stayed++;
+            out.push_back({LOST, {}});
+            return false;
+        }
+        if (b.version >= version) world.broken++;
+        taken = b.taken;
+        way = b.way;
+        way.push_back(version);
+        world.went++;
+        return true;
+    }
+    std::optional<int64_t> wake() const override { return {}; }
+    Expected<void> write(circuit::Shelf& shelf) override
+    {
+        if (world.fail_writes && world.chance() % uint64_t(world.fail_writes) == 0) return make_error(ErrorCode::IO, "no room for {}", self);
+        PackWriter w, own;
+        w.number(version);
+        w.number(taken);
+        w.number(way.size());
+        for (const auto v: way) w.number(v);
+        own.number(version);
+        LOGOS_TRY_VOID(shelf.put(int64_t(version) + 1, own.out));       // a part that no other version writes over
+        return shelf.put(0, w.out);
+    }
+    void done(bool) noexcept override {}
+};
+
+}
+
+TEST_CASE("actors take new types in their order, whatever crashes (S8)", "[shard][versions]")
+{
+    size_t crashes = 0, undone = 0, went = 0, stayed = 0, failed = 0, idle = 0, late = 0;
+    const Dir dir("versions");
+    for (const uint64_t seed: seeds(80)) {
+        INFO("seed " << seed);
+        std::mt19937_64 dice(seed);
+        const auto pick = [&](uint64_t n) { return dice() % n; };
+        Versioned::World world;
+        world.chance.seed(seed);
+        const Maker maker = [&world](std::string_view type, uint64_t actor) -> Expected<std::unique_ptr<Body>> {
+            if (type == "plain") return std::make_unique<Versioned>(world, actor, 0);
+            return std::make_unique<Versioned>(world, actor, std::stoull(std::string(type.substr(2))));
+        };
+        const auto type = [](uint64_t v) { return std::format("v@{}", v); };
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.keep_entries = 1 + pick(20);
+        settings.loaded = pick(8);
+        settings.turn = 1 + pick(seed % 3 ? 10 : 300);
+        settings.follow = 1 + pick(5);
+        settings.durable = false;
+        const std::string path = dir / std::format("shard{}", seed);
+        auto shard = must(Shard::open(path, settings, maker));
+        // `least`: the last version told that goes over; what has it, and what is newer and does not, are both right.
+        uint64_t told = 1, least = 1, next = 1;
+        std::vector<uint64_t> known{1};                                 // those that were told since the open, and the last then: nobody comes with an older one
+        std::map<uint64_t, uint64_t> sent;                              // by actor
+        // Made of a former type, when those in between are forgotten perhaps: they are given the last one told, and stay if it does not go over.
+        std::set<uint64_t> behind;
+        const auto wants = [&](uint64_t a) { return behind.contains(a) ? Versioned::goes(told) ? told : 0 : least; };
+        const uint64_t plain = must(shard->make("plain"));
+        for (int i = 0; i < 3; i++) sent[must(shard->make(type(1)))] = 0;
+        must(shard->turn(0));
+        for (int i = 0; i < 40; i++) {
+            const auto was = std::tuple(told, least, sent, known);
+            for (uint64_t n = pick(5); n > 0; n--) {
+                const uint64_t is = pick(8);
+                if (is == 0) {
+                    told = ++next;
+                    known.push_back(told);
+                    if (Versioned::goes(told)) least = told;
+                    shard->follow(type(told));
+                }
+                else if (is == 1) sent[must(shard->make(type(told)))] = 0;
+                else if (is == 2 && known.size() > 1) {                         // by one who has not heard of the last
+                    const uint64_t a = must(shard->make(type(known[pick(known.size() - 1)])));
+                    sent[a] = 0;
+                    behind.insert(a);
+                    late++;
+                }
+                else {
+                    auto to = std::next(sent.begin(), ptrdiff_t(pick(sent.size())));
+                    auto other = std::next(sent.begin(), ptrdiff_t(pick(sent.size())));
+                    const bool more = pick(3) == 0;
+                    PackWriter w;
+                    w.number(wants(to->first));
+                    w.number(more ? other->first : 0);
+                    must(shard->send(to->first, std::move(w.out)));
+                    to->second++;
+                    other->second += more;
+                }
+            }
+            world.fail_writes = pick(4) ? 0 : 6;
+            if (!shard->turn(i)) {
+                std::tie(told, least, sent, known) = was;
+                undone++;
+            }
+            world.fail_writes = 0;
+            if (pick(8) == 0) {
+                must(shard->turn(i));
+                shard.reset();
+                shard = must(Shard::open(path, settings, maker));
+                shard->follow(type(told));                              // as its host does, which knows what is the last
+                must(shard->turn(i));
+                known = {told};
+                crashes++;
+            }
+            if (pick(4) == 0) {                                         // as an `ask` does
+                const uint64_t a = std::next(sent.begin(), ptrdiff_t(pick(sent.size())))->first;
+                must(shard->bring(a));
+                while (shard->busy()) must(shard->turn(i));
+                must(shard->look(a, [&](Body& b) { CHECK(static_cast<Versioned&>(b).version >= wants(a)); }));
+            }
+        }
+        rest(*shard, 100);
+        CHECK_FALSE(shard->following());
+        const auto check = [&] {
+            std::map<std::string, uint64_t, std::less<>> types{{"plain", 1}};
+            for (const auto& [a, n]: sent) {
+                must(shard->look(a, [&](Body& b) {
+                    const auto& v = static_cast<const Versioned&>(b);
+                    CHECK(v.version >= wants(a));
+                    CHECK(v.taken == n);
+                    CHECK(std::ranges::is_sorted(v.way));
+                    idle += n == 0 && v.way.size() > 1;
+                    types[type(v.version)]++;
+                }));
+                CHECK(must(shard->type(a)) != "plain");
+            }
+            CHECK(shard->types() == types);
+            if (told > 1) CHECK(shard->told() == std::map<std::string, std::string, std::less<>>{{"v", type(told)}});
+        };
+        check();
+        CHECK(must(shard->type(plain)) == "plain");
+        must(shard->keep());
+        shard.reset();
+        shard = must(Shard::open(path, settings, maker));
+        CHECK_FALSE(shard->busy());
+        check();
+        CHECK(world.broken == 0);
+        went += world.went;
+        stayed += world.stayed;
+        failed += world.failed;
+        shard.reset();
+        fs::remove(path);
+    }
+    INFO(crashes << " crashes, " << undone << " undone, " << went << " went over, " << stayed << " stayed, " << failed << " failed, " << idle << " that nobody wrote to, " << late << " late");
+    CHECK(crashes > 100);
+    CHECK(undone > 50);
+    CHECK(went > 1000);
+    CHECK(stayed > 100);
+    CHECK(failed > 100);
+    CHECK(idle > 50);
+    CHECK(late > 50);
+}
+
+TEST_CASE("a type told once more is tried once more", "[shard][versions]")
+{
+    const Dir dir("again");
+    Versioned::World world;
+    bool good = false;
+    Shard::Settings settings;
+    auto shard = must(Shard::open(dir / "a", settings, [&](std::string_view type, uint64_t actor) -> Expected<std::unique_ptr<Body>> {
+        if (type == "v@2" && !good) return make_error(ErrorCode::IO, "the text of the version cannot be read");
+        return std::make_unique<Versioned>(world, actor, std::stoull(std::string(type.substr(2))));
+    }));
+    const uint64_t a = must(shard->make("v@1"));
+    must(shard->turn(1));
+    shard->follow("v@1");
+    CHECK_FALSE(shard->busy());                 // all have it
+    for (int i = 0; i < 3; i++) {
+        shard->follow("v@2");
+        CHECK(shard->busy());
+        rest(*shard, 2);
+        CHECK(must(shard->type(a)) == "v@1");
+    }
+    std::vector<std::string> why;
+    must(shard->refused([&](const Shard::Refused& r) { why.emplace_back(r.why); return true; }));
+    CHECK(why == std::vector<std::string>(3, "the text of the version cannot be read"));
+    good = true;
+    shard->follow("v@2");
+    rest(*shard, 3);
+    CHECK(must(shard->type(a)) == "v@2");
+    shard->follow("v@2");
+    CHECK_FALSE(shard->busy());
+}

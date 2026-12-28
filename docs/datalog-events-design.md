@@ -93,6 +93,7 @@ appearance. A program without the word has one phase; rules before the first wor
 | `declare`, `add`, `remove`, `check` | the program's, a rule with its phase; the rules above are among the checks |
 | `change(relation, row, weight)` | an event, a timer, a state's or an input's row from outside, for the next step |
 | `step(time)` | times do not go back |
+| `begin(time)` | the first step of a machine that goes on with another's rows: they are no news, nothing is handed out because of them, and what the rules wish of the states is done |
 | `actions(fn)` | of the last step |
 | `rows(relation, fn)` | a state's as the next step begins with it |
 | `wake()` | the nearest time a timer waits for, if any |

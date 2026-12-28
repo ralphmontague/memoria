@@ -2879,6 +2879,10 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_uses",
                        {{"module", CT::text}, {"function", CT::text}, {"line", CT::i4}, {"does", CT::text}, {"schema", CT::text}, {"relation", CT::text},
                         {"column", CT::text}, {"problem", CT::text}}, program(SessionRelation::uses)));
+    // Messages to actors that came to nothing (docs/reeve-actors-design.md, 8).
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_refused",
+                       {{"at", CT::tstz}, {"module", CT::text}, {"actor", CT::text}, {"event", CT::text}, {"arguments", CT::text}, {"why", CT::text}},
+                       program(SessionRelation::refused)));
     // What keeps the incremental views (docs/sql-datalog-views-design.md, 17), once something was written to a table that one reads.
     LOGOS_TRY_VOID(add(PgCatalogOid, "memoria_view_circuit",
                        {{"from_tables", CT::i8}, {"from_state", CT::i8}, {"unused", CT::text}, {"bytes", CT::i8}, {"stored", CT::i8}, {"journal", CT::i8}},

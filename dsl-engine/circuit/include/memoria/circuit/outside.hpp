@@ -26,6 +26,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace memoria::circuit {
@@ -38,6 +39,11 @@ struct OutsideFunction {
     std::function<Expected<bool>(std::span<const flow::Word> args, flow::Word& value)> call;
     std::string key{};                 // what it computes: two of one key are the same function, in whichever circuit
 };
+
+// The text of a symbol that is a value of a type of its holder's (a decimal's bytes), for the functor `@text(value, "type")`;
+// none: it is no such value, and the match gives nothing. One for the process, set before rules run.
+using ValueText = std::optional<std::string> (*)(std::string_view type, std::string_view value);
+void set_value_text(ValueText fn) noexcept;
 
 // A relation made of another's rows by groups. A group is asked what rows it has when one of its own came or went.
 struct Grouping {

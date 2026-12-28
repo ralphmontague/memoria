@@ -18,6 +18,7 @@
 #  - msqld.stress: mixed load with cancels and terminates (X-R3);
 #  - msqld.crash: SIGKILL under writers and DDL, recovery checked (X-R5);
 #  - msqld.views: incremental views under sessions, cancels, SIGKILL (R8 of docs/datalog-views-review.md);
+#  - msqld.actors: modules' actors in shards, over restarts, SIGKILL and DDL of databases;
 #  - msqld.fuzz: malformed clients, binary parameters of every type (X-R6);
 #  - msqld.resources: descriptors, max_connections, file size limits (X-R7);
 #  - msqld.session_store: sessions' stores' files, crash cleanup, no barriers;
@@ -84,6 +85,10 @@ if (MSQLD_PYTHON)
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/views_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/views_${store} 12 2 ${store})
     set_tests_properties(msqld.views_${store} PROPERTIES LABELS "msqld;views" TIMEOUT 600)
   endforeach()
+  # Actors (docs/reeve-actors-design.md, 8).
+  add_test(NAME msqld.actors
+    COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/actors_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/actors)
+  set_tests_properties(msqld.actors PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/fuzz 80)

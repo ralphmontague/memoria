@@ -1,6 +1,5 @@
 -- An actor that watches a machine and asks two services about an alarm.
 -- Written by Opus from docs/reeve-brief.md alone (docs/reeve-trial/b-opus.md).
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create table tickets (id bigint generated always as identity, machine text, cause text, parts boolean, at timestamptz);
 

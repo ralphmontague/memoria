@@ -399,6 +399,9 @@ Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
     Val r = Val::of(VT::bound, it);
     it->k = Iter::rows;
     auto placed = [&](Error&& e) -> Unexpected {
+        if (step_host && sqlstate(e) == "42P01") {
+            return Unexpected(with_query(sql_error_detail_hint("42P01", sql_message(e), sql_detail(e), "in a step names are the actor's own states and timers; an action reads and writes the database's tables").error(), t.text));
+        }
         if (sqlstate(e) == "22P02") {
             const std::string m = sql_message(e);
             if (const size_t k = m.find(NullMark); k != std::string::npos) {
@@ -417,6 +420,10 @@ Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
         stmt = std::move(*s);
         stmt->closed.at = t.closed;
     }
+    if (step_host && !stmt->writes.empty() && stmt->writes != "INSERT" && stmt->writes != "UPDATE" && stmt->writes != "DELETE" && stmt->writes != "MERGE") {
+        return fail("0A000", "a statement that defines something is not known in an actor's step", "a step changes the actor's states and timers; an action, `do name(..)`, works with the database");
+    }
+    if (!ran_) { LOGOS_TRY_VOID(transaction_begin(false, t.text)); }
     // A relation does not write: nobody could say how many times it runs (6).
     const bool was = reads && session_.set_relation_reads(true);
     const int64_t began = trace_ ? microseconds() : 0;
@@ -519,8 +526,11 @@ Expected<Val> Run::sql(Frame& f, const SqlPiece& p)
     if (p.query) return r;
     Text t;
     LOGOS_TRY_VOID(query_text(*o, t));
+    LOGOS_TRY_VOID(may_write());
+    wrote_ = true;
     LOGOS_TRY_VOID(before_write());
     LOGOS_TRY(auto it, run(t, 0, false));
+    LOGOS_TRY_VOID(wrote());
     return outcome(it.as<Iter>());
 }
 

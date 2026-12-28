@@ -22,7 +22,7 @@ A shard is a file, an OLTP store with one writer. It has three containers, for a
 
 | Container | Key | Value |
 |---|---|---|
-| actors | actor | its type; `done`, `said`; the time of the last entry done; when it wants to be woken |
+| actors | actor | its type, and the number of the last one that it was given; `done`, `said`; the time of the last entry done; when it wants to be woken |
 | queues | (actor, number) | an entry: its time, what it is, its bytes |
 | states | (actor, part) | a part of its state |
 
@@ -92,6 +92,21 @@ A thread sleeps when none of its shards has work, until something is sent or the
 A store is of the thread that opened it, so each thread opens its shards itself. Its memory is best a CPU heap of its own ([memory-design.md](memory-design.md)): from the global heap 24 threads were no faster than one, 43 % of their time in the counters that all share. The program starts the heaps and says so in the settings.
 
 An actor's address is then its shard and its number. A message to an actor of another shard goes out through queue 0 of the sender's, is taken by the receiver together with the last number taken from there, and is removed at the sender when that is durable. What was under way when the shards closed is handed on after the next open, without waiting for other work. So it comes once (actors' design, section 5, "From actors: the outbox").
+
+**For a host of a database** ([reeve-actors-design.md](reeve-actors-design.md), 8) the shards have, since RA4:
+
+- `give`: many messages in one turn, all or none, new actors among them. The first one's shard has the commit; what is for others goes out through its queue 0.
+- `carry`: messages from a store that keeps them until they are taken. It is a link as that of another shard, with the number 65535 among the links.
+- What goes out to nobody can be left in queue 0 until `taken`, so it comes again after a crash until then.
+- `Body::asks()`: an actor that wants an entry after an open. Its row says so, and the entry is in its queue like others. One that has entries to take again gets it after those.
+- `LOST`: what is sent there is a copy in queue 1. How many copies stay is a setting (`refused_kept`).
+- `room`: how many more messages `send` takes for an actor.
+
+And since RA5, for types that change (`kind@version`):
+
+- `follow(type)`: from now on this is the type of the kind's actors. The shard numbers what it is told and keeps the list, without such actors too, so that all shards say the same after a start; an actor's row has the number of the last one it was given. One that is behind gets an entry TYPE for each version in between, before the next message that it is sent; a turn goes over 64 others. When all have been asked, the list is cut down to the last type of each kind.
+- `Body::follow(before, ..)` makes the new body out of the old one, or says no, and the old one stays. Taken again after a crash the entry gives the same.
+- `bring` gives it to one actor now, `types` and `told` say what the shard has. The format of a shard is 2, and one of format 1 is refused.
 
 ## 9. Laws
 

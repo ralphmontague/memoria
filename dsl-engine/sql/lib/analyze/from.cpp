@@ -508,7 +508,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             // PB1 (docs/sql-pgboss-design.md): json[b]_to_record[set] (a column
             // definition list's columns), json[b]_populate_record[set] (its
             // base's type's): a project_set over one row, a column a SrfCall.
-            const SqlType jt{jr & 16 ? TypeId::int8 : jr & 1 ? TypeId::jsonb : TypeId::json};
+            const SqlType jt{jr & 32 ? TypeId::text : jr & 16 ? TypeId::int8 : jr & 1 ? TypeId::jsonb : TypeId::json};
             const bool populate = jr & 4;
             if (args.size() != (populate ? 2u : 1u) || !(is_unknown(args.back()) || args.back()->get_type().id == jt.id)) {
                 return missing_function(std::format("{}({})", t.name(), arg_types()), t.name(), args.size());

@@ -85,8 +85,8 @@ under = ["sql", "datalog"]
 
 # Reeve, the language of stored functions (docs/reeve-design.md).
 [area.reeve]
-src = ["dsl-engine/sql/lib/reeve/", "docs/reeve-brief.md", "scripts/reeve-costs.py", "examples/reeve/"]
-tests = ["unit:sql_reeve"]
+src = ["dsl-engine/sql/lib/reeve/", "docs/reeve-brief.md", "scripts/reeve-costs.py", "scripts/reeve-actors-load.py", "examples/reeve/"]
+tests = ["unit:sql_reeve", "unit:sql_reeve_*", "^msqld\\.actors$"]
 
 # The dataflow under Datalog's circuit and, later, SQL's views.
 [area.flow]
@@ -97,13 +97,13 @@ under = ["circuit"]
 [area.circuit]
 src = ["dsl-engine/circuit/", "dsl-engine/machine/", "tests/circuit/"]
 tests = ["label:circuit"]
-under = ["datalog"]
+under = ["datalog", "actors"]
 
 # Actors in a store (docs/actors-shard-design.md).
 [area.actors]
 src = ["dsl-engine/actors/", "tests/actors/"]
 tests = ["label:actors"]
-under = ["circuit"]
+under = ["reeve"]
 
 [area.datalog]
 src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/front/datalog.cpp",

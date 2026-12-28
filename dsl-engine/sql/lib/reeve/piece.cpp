@@ -15,6 +15,7 @@
 
 // Pieces of code run for a model or a person who tries (docs/reeve-design.md, 11.2, 11.3).
 
+#include "actor_world.hpp"
 #include "changes.hpp"
 #include "reeve.hpp"
 #include "vm.hpp"
@@ -225,6 +226,7 @@ Expected<std::string> try_piece(std::string_view code, Storage& st, Ctx& ctx)
     }
     const int64_t began = microseconds();
     LOGOS_TRY(const uint64_t sub, ctx.session->sub_begin());
+    const ActorsHere actors(*ctx.session, ctx);
     Watch w(state, st);
     auto o = run_piece(ctx, p, true);
     if (!o.error && !w.changes.empty()) {   // a commit would look at these
@@ -258,6 +260,7 @@ Expected<std::string> why_piece(std::string_view code, std::string_view row, Sto
     if (!row.empty()) { LOGOS_TRY(asked, from_json(row)); }
     LOGOS_TRY(const uint64_t sub, ctx.session->sub_begin());
     auto r = [&]() -> Expected<std::string> {
+        const ActorsHere actors(*ctx.session, ctx);
         Run run(ctx);
         run.testing = true;
         LOGOS_TRY(const auto of, run.call(p.program, p.program->module->piece, {}));

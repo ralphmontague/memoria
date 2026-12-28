@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,6 +45,8 @@ public:
         size_t loaded{10'000};          // actors in memory, about: one that has work is never put out
         size_t turn{4096};              // entries taken in one turn
         size_t longest{1'000'000};      // entries that wait for one actor, before send() refuses more
+        size_t follow{64};              // actors that a turn goes over to give them a new type
+        size_t refused_kept{};          // the last ones stay, about so many; 0: all, till they are forgotten
         bool durable{true};             // each turn is on the disk when it returns
     };
 
@@ -58,13 +61,35 @@ public:
     // The next three are done when the next turn returns, and not at all if it fails.
     // A new actor; its number is never given again. The maker is asked at once whether it knows the type.
     Expected<uint64_t> make(std::string_view type);
+    // `n` numbers that nobody else gets, the first of them; an actor is made under one of them later, or never.
+    uint64_t reserve(uint64_t n) noexcept;
+    Expected<void> make(std::string_view type, uint64_t actor);
     // The actor goes, with all it has and what waits for it.
     Expected<void> unmake(uint64_t actor);
-    // NOT_FOUND: there is no such actor here; OUT_OF_SPACE: too much waits for it.
-    Expected<void> send(uint64_t actor, Bytes message);
+    // NOT_FOUND: there is no such actor here; OUT_OF_SPACE: too much waits for it, unless this message is taken in any case.
+    Expected<void> send(uint64_t actor, Bytes message, bool in_any_case = false);
+    // From the next turn on actors of the type's kind are of this type. One that has another takes that as an entry (Body::follow) before the next
+    // message that it is sent, and those that nobody writes to are given it by and by, some in each turn.
+    void follow(std::string_view type);
+    // The same for one actor now, so that a look() after the next turn meets the new one. Nothing, if there is no such actor.
+    Expected<void> bring(uint64_t actor);
+    // Whether some may not have been given it yet, or have not taken it.
+    bool following() const noexcept;
+    // The types of its actors, and how many each has; and the last ones that follow() was told, by kinds.
+    const std::map<std::string, uint64_t, std::less<>>& types() const noexcept;
+    std::map<std::string, std::string, std::less<>> told() const;
+    // How many more send() takes for it. NOT_FOUND: there is no such actor here.
+    Expected<uint64_t> room(uint64_t actor);
+    Expected<std::string> type(uint64_t actor);
     // The same for a message that another shard sent, the `number`-th entry of what goes out of it. False: it was taken before. One that cannot be
-    // taken is among the refused ones.
-    Expected<bool> receive(uint64_t shard, uint64_t number, uint64_t actor, Bytes message);
+    // taken is among the refused ones. With a type the actor is made first.
+    Expected<bool> receive(uint64_t shard, uint64_t number, uint64_t actor, Bytes message, std::string_view type = {});
+    // The last number that receive() had from there, as the last turn left it.
+    uint64_t received(uint64_t shard) const noexcept;
+    // Not for an actor here: it goes out as if one had sent it; its number among what goes out, if the next turn does not fail.
+    uint64_t forward(uint64_t actor, Bytes message, std::string_view type = {});
+    // One more for the refused ones.
+    void lose(uint64_t actor, int64_t now, std::string_view why, std::span<const uint8_t> message);
 
     // Gives actors their entries, and writes what came of it, in one transaction. How many were taken. After an error nothing of this turn has been,
     // and the shard goes on from the last one: what was sent since then has to be sent again.
@@ -78,12 +103,15 @@ public:
     // An actor as it is after the entries it took; it is loaded for that, and takes those that the store had. NOT_FOUND: there is no such actor here.
     // After another error it is as after a turn's.
     Expected<void> look(uint64_t actor, const std::function<void(Body&)>& fn);
+    // All actors that the last turn left, their numbers and types, while `fn` says true.
+    Expected<void> actors(const std::function<bool(uint64_t actor, std::string_view type)>& fn);
 
     // What went out, `to` another shard's actor or OUTSIDE: durable, in its order, from the entry after `after` on, while `fn` says true. It
     // stays until it is said to be taken, which the next turn writes.
     struct Out {
         uint64_t number, from, to;
         std::span<const uint8_t> bytes;
+        std::string_view type;          // the receiver is to be made first; else empty
     };
     Expected<void> outgoing(uint64_t after, const std::function<bool(const Out&)>& fn);
     void taken(uint64_t up_to) noexcept;
@@ -104,6 +132,7 @@ public:
         uint64_t turns{}, commits{};
         uint64_t taken{}, again{};      // entries, and those of them that were made again after an open or a load
         uint64_t loads{}, states{};     // bodies made, states written
+        uint64_t followed{};            // that went over to a new type
         uint64_t refused{};
         size_t loaded{};
     };

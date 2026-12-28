@@ -129,9 +129,14 @@ Expected<void> EngineSession::pl_transaction(bool rollback, bool chain)
         r = fk_check_deferred(st, e.fk_defer, dctx, [](const ForeignKey&) { return true; });
     }
     e.fk_defer.clear();
-    if (!rollback && r) r = on_commit_actions(st);
+    bool wrote = !e.stmt_task || e.nested_wrote;
+    if (!rollback && r && wrote) r = on_commit_actions(st);
+    if (!rollback && r) {
+        if (auto rows = actors_before_commit(e); rows) wrote = wrote || *rows;
+        else r = Unexpected(std::move(rows.error()));
+    }
     const bool ok = !rollback && r;
-    auto end = st.end_statement(ok, true);
+    auto end = st.end_statement(ok, wrote);
     if (!ok || !end) forget_rolled_back(st);
     notify_at_end(e, ok && end);
     if (!in_local_scope(e)) restore_locals(e);
@@ -142,11 +147,40 @@ Expected<void> EngineSession::pl_transaction(bool rollback, bool chain)
         cursors_at_end(*e.cursors, ok && end);
     }
     e.nested_wrote = false;
-    auto b = st.begin_statement(e.stmt_write);
+    auto b = e.stmt_task ? Expected<void>{} : st.begin_statement(e.stmt_write);
     e.pl_txn_fresh = true;
     if (!r) return r;
     if (!end) return end;
     return b;
+}
+
+Expected<void> EngineSession::pl_begin(bool write, std::string_view text)
+{
+    if (!e_.stmt_task || !e_.pl_nonatomic) return {};
+    auto& st = *e_.st;
+    if (!write && !text.empty()) {
+        write = calls_writing_function(st, text) || std::ranges::any_of(called_names(text), [](const auto& n) {
+            return n.second == "nextval" || n.second == "setval" || n.second.contains("advisory_xact_lock");
+        });
+    }
+    if (write) set_writer_timeouts(e_);
+    return st.begin_statement(write);
+}
+
+// A CALL of a task of Reeve, or a DO of Reeve's, that may end its transactions.
+bool runs_task(const Prepared& p)
+{
+    Engine& e = *p.engine;
+    const SK k = p.stmt->kind;
+    if ((k != SK::call && k != SK::do_block) || e.st->in_transaction() || e.implicit_block) return false;
+    if (k == SK::do_block) return e.inner ? e.inner_task : RoutineRef(*p.stmt).fn().language == "reeve";
+    // One call: an argument that calls may write before the task begins.
+    const auto call = UtilRef(*p.stmt).call();
+    if (!call || call->kind() != EK::func || called_names(p.stmt->text.empty() ? p.text : p.stmt->text).size() != 1) return false;
+    const std::string_view name = call->op();
+    const size_t dot = name.rfind('.');
+    const auto all = e.st->catalog().functions(0, std::string(dot == std::string_view::npos ? name : name.substr(dot + 1)));
+    return !all.empty() && std::ranges::all_of(all, [](const auto& f) { return f->kind == 'p' && f->language == "reeve"; });
 }
 
 // The writer's waits bounded by the session's lock_timeout and statement_timeout.
@@ -1228,6 +1262,10 @@ Expected<void> control_commit(Prepared& p)
             ctx.session = &session;
             auto a = fk_check_deferred(st, p.engine->fk_defer, ctx, [](const ForeignKey&) { return true; });
             if (a) a = on_commit_actions(st);
+            if (a) {
+                if (auto rows = actors_before_commit(*p.engine); !rows) a = Unexpected(std::move(rows.error()));
+                else if (*rows) st.mark_written();
+            }
             if (!a) {
                 // PostgreSQL's: an error at the commit rolls it back.
                 end_transaction_modes(*p.engine, true);
@@ -1457,7 +1495,8 @@ Expected<void> execute_statement(Prepared& p)
     // CC4: a locking SELECT in a transaction block is its first write: the
     // branch's writer taken, the head read from here on. No row is locked.
     const bool locks = p.locks_rows && st.in_transaction() && !transaction_read_only(*p.engine);
-    const bool writes = may_write(s.kind) || p.writes_sequences || p.cte_writes || db_attrs || locks;
+    const bool task = p.engine->stmt_task = runs_task(p);
+    const bool writes = (may_write(s.kind) && !task) || p.writes_sequences || p.cte_writes || db_attrs || locks;
     p.engine->nested_wrote = false;
     p.engine->stmt_write = writes && (p.cte_writes || !temp_only(st, s, p.writes_sequences));
     // The branch's writer waited for (P0: one writer per branch).
@@ -1474,8 +1513,8 @@ Expected<void> execute_statement(Prepared& p)
     struct Polled {
         Storage* st;
         ~Polled() { if (st) st->set_poll({}); }
-    } polled{writes ? &st : nullptr};
-    if (writes) st.set_poll([&ctx] { return ctx.poll_interrupt(); });
+    } polled{writes || task ? &st : nullptr};
+    if (writes || task) st.set_poll([&ctx] { return ctx.poll_interrupt(); });
     if (st.in_transaction()) {
         if (p.engine->txn_now == INT64_MIN) p.engine->txn_now = wall_clock_tstz();
         ctx.now = p.engine->txn_now;
@@ -1509,7 +1548,7 @@ Expected<void> execute_statement(Prepared& p)
     // whose COMMIT then failed).
     // A function's statement may have written (a read's call of one: the binder
     // marks a writing function's call, this is the rest).
-    const bool wrote = writes || p.engine->nested_wrote;
+    bool wrote = writes || p.engine->nested_wrote;
     // A transaction block that wrote commits its branch; one that only read
     // drops it (P1 step 2c: committing it put back a master another
     // session's commit had replaced).
@@ -1527,6 +1566,10 @@ Expected<void> execute_statement(Prepared& p)
     }
     if (!st.in_transaction()) p.engine->fk_defer.clear();
     if (r && wrote && !st.in_transaction()) r = on_commit_actions(st);
+    if (r && !st.in_transaction()) {
+        if (auto rows = actors_before_commit(*p.engine); rows) wrote = wrote || *rows;
+        else r = Unexpected(std::move(rows.error()));
+    }
     auto e = st.end_statement(bool(r), wrote);
     if (!r && !st.in_transaction()) forget_rolled_back(st);
     if (!st.in_transaction()) notify_at_end(*p.engine, r && e);

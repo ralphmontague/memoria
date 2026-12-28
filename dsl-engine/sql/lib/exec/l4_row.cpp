@@ -812,6 +812,11 @@ private:
                         if (auto u = f.ufn()) { LOGOS_TRY(c.ufn, object(env_.functions, *u, "function")); }
                         q.srfs.push_back(std::move(c));
                     }
+                    // Rows of actors: of the one that is asked for (docs/reeve-actors-design.md, 8).
+                    if (q.srfs[0].kind == SrfCall::Kind::json_record && (q.srfs[0].jrec & 32)) {
+                        const auto w = std::ranges::find_if(wants, [](const Want& x) { return x.col == 0 && x.val->type.id == TypeId::uuid; });
+                        if (w != wants.end()) for (auto& c: q.srfs) c.args.push_back(w->val);
+                    }
                     return {};
                 }
                 q.kind = PK::range;

@@ -221,6 +221,7 @@ struct Rel {
     bool pub{};
     Pos pos{};
     std::vector<Param> cols;
+    bool is_event(std::string_view n) const noexcept { return kind == event && name == n; }
 };
 struct Actor {
     std::string name;

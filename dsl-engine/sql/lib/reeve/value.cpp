@@ -149,6 +149,7 @@ Expected<std::string> show(const Val& v)
     switch (v.type()) {
         case VT::null: return std::string("null");
         case VT::text: return v.text();
+        case VT::actor: return v.as<ActorO>().id;
         case VT::real: case VT::scalar: return scalar_text(v);
         case VT::fn: case VT::relation: case VT::ruleset: return "<" + kind_of(v) + ">";
         default: {
@@ -337,7 +338,8 @@ SqlType type_of(const Val& v) noexcept
         case VT::boolean: return SqlType{TypeId::boolean};
         case VT::integer: return SqlType{v.int_type()};
         case VT::real: return SqlType{TypeId::float8};
-        case VT::text: case VT::actor: return SqlType{TypeId::text};
+        case VT::text: return SqlType{TypeId::text};
+        case VT::actor: return SqlType{TypeId::uuid};
         case VT::scalar: return SqlType{v.as<ScalarO>().type.id};
         default: return SqlType{TypeId::jsonb};
     }
@@ -354,7 +356,10 @@ Expected<SqlArg> to_sql(const Val& v, TextPool& pool)
         case VT::real: return SqlArg{Value::of_float(TypeId::float8, v.d()), SqlType{TypeId::float8}};
         case VT::text: return SqlArg{Value::of_text(TypeId::text, v.text()), SqlType{TypeId::text}};
         case VT::scalar: return SqlArg{v.as<ScalarO>().v, v.as<ScalarO>().type};
-        case VT::actor: return SqlArg{Value::of_text(TypeId::text, v.as<ActorO>().id), SqlType{TypeId::text}};
+        case VT::actor: {
+            LOGOS_TRY(const auto id, parse_value(v.as<ActorO>().id, SqlType{TypeId::uuid}, pool));
+            return SqlArg{id, SqlType{TypeId::uuid}};
+        }
         case VT::array: {
             const auto& a = v.as<ArrayO>();
             SqlType e{};
@@ -459,6 +464,12 @@ Expected<bool> equal(const Val& a, const Val& b)
             }
             default: return a.obj() == b.obj();
         }
+    }
+    if (a.is(VT::actor) || b.is(VT::actor)) {     // the other one a uuid or a text
+        const Val& o = a.is(VT::actor) ? b : a;
+        if (!o.is(VT::text) && type_of(o).id != TypeId::uuid) return false;
+        LOGOS_TRY(const auto t, show(o));
+        return t == (a.is(VT::actor) ? a : b).as<ActorO>().id;
     }
     // Numbers of two types by their value, a scalar and a text by the scalar's type.
     TextPool pool;

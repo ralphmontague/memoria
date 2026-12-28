@@ -68,6 +68,9 @@ constexpr const char* DATA = "shards.data";
 // What each shard begins with, as a store of its own would.
 constexpr uint64_t FIRST_SIZE = 4 << 20;
 
+// The link that carry() is, among those of shards.
+constexpr uint64_t CARRIER = (uint64_t{1} << SHARD_BITS) - 1;
+
 // The file is these shards' alone while they are open.
 struct FileLock {
     int fd{-1};
@@ -102,15 +105,46 @@ struct Shards::Impl {
         std::string type;
         std::function<void(Expected<uint64_t>)> then;
     };
+    struct Reserve {
+        uint64_t n;
+        std::function<void(Expected<uint64_t>)> then;
+    };
+    struct MakeAs {
+        std::string type;
+        uint64_t actor;
+        Bytes first;
+        std::function<void(Expected<void>)> then;
+    };
     struct Send {
         uint64_t actor;
         Bytes bytes;
         std::function<void(Expected<void>)> then;
+        bool in_any_case;
     };
-    // From another shard, and that it was taken there.
+    struct Room {
+        uint64_t actor;
+        std::function<void(Expected<uint64_t>)> then;
+    };
+    struct Give {
+        std::vector<Given> all;
+        std::function<void(Expected<void>)> then;
+    };
+    struct Took {
+        uint64_t number;
+        std::function<void(Expected<void>)> then;
+    };
+    struct Lose {
+        uint64_t actor;
+        std::string why;
+        Bytes bytes;
+    };
+    // From another shard or carry(), and that it was taken there.
     struct Link {
         uint64_t from, number, actor;
         Bytes bytes;
+        std::string type;
+        std::function<void()> taken;
+        bool received{};                        // the shard has it, for the next turn
     };
     struct Taken {
         std::vector<uint64_t> numbers;
@@ -120,10 +154,25 @@ struct Shards::Impl {
         std::function<void(Body&)> fn;
         std::function<void(Expected<void>)> then;
     };
+    struct Inside {
+        std::function<void(Shard&)> fn;
+        std::function<void(Expected<void>)> then;
+        bool followed;
+    };
+    struct Follow {
+        std::string type;
+        std::function<void(Expected<void>)> then;
+    };
     struct Tell {
         std::function<void(Stats)> then;
     };
-    using Task = std::variant<Make, Send, Link, Taken, Look, Tell>;
+    using Task = std::variant<Make, Reserve, MakeAs, Send, Room, Give, Took, Lose, Link, Taken, Look, Inside, Follow, Tell>;
+
+    // What a give() handed on.
+    struct Handed {
+        size_t left;
+        std::function<void(Expected<void>)> then;
+    };
 
     struct Worker;
     struct Node {
@@ -135,7 +184,11 @@ struct Shards::Impl {
         // The thread's own.
         std::vector<Link> links;                // till a turn has them
         std::vector<std::function<void(const Error*)>> waiting;     // for the turn's end
-        std::set<uint64_t> away;                // what went to other shards and is not taken there
+        std::vector<std::variant<Look, Inside>> looks;              // likewise, and then done
+        std::set<uint64_t> away;                // what went out and is not taken there
+        uint64_t let_go{};                      // up to here the shard may forget what went out
+        std::map<uint64_t, std::shared_ptr<Handed>> handed;         // by the number of what went out
+        std::multimap<uint64_t, std::function<void(Expected<void>)>> took;      // to be told when it is forgotten
         uint64_t gone_out{};                    // up to here it was handed on
         bool hands{true};                       // more may have gone out: what the store had at the open, or handing it on failed
         std::chrono::steady_clock::time_point not_before{};         // after a turn that failed
@@ -158,7 +211,7 @@ struct Shards::Impl {
     bool fresh{};                               // the device has no stores yet
     std::vector<std::unique_ptr<Node>> nodes;
     std::vector<std::unique_ptr<Worker>> workers;
-    std::atomic<uint64_t> next{};
+    std::atomic<uint64_t> next{}, carried{};
     // Tasks on their way and nodes that have work: rest() waits for none.
     std::mutex rest_lock;
     std::condition_variable rested;
@@ -183,7 +236,9 @@ struct Shards::Impl {
                 x.then({});
             }
             else if constexpr (requires { x.then(closed()); }) {
-                x.then(closed());
+                if (x.then) {
+                    x.then(closed());
+                }
             }
         }, t);
     }
@@ -213,6 +268,36 @@ struct Shards::Impl {
 
     // ---- In a worker's thread
 
+    // What is said when the turn has ended.
+    static void wait_for(Node& n, std::function<void(Expected<uint64_t>)> then, uint64_t value)
+    {
+        n.waiting.push_back([then = std::move(then), value](const Error* e) {
+            then(e ? Expected<uint64_t>(make_error(error_code(*e), "{}", e->message())) : Expected<uint64_t>(value));
+        });
+    }
+    static void wait_for(Node& n, std::function<void(Expected<void>)> then, Expected<void> st)
+    {
+        if (!st) {
+            then(std::move(st));
+            return;
+        }
+        n.waiting.push_back([then = std::move(then)](const Error* e) {
+            then(e ? Expected<void>(make_error(error_code(*e), "{}", e->message())) : Expected<void>());
+        });
+    }
+
+    // The links' messages, in their order.
+    static Expected<void> receive(Node& n)
+    {
+        for (Link& l: n.links) {
+            if (!l.received) {
+                LOGOS_TRY_VOID(n.shard->receive(l.from, l.number, l.actor, l.bytes, l.type));
+                l.received = true;
+            }
+        }
+        return {};
+    }
+
     void take(Node& n, Task& t)
     {
         std::visit([&](auto& x) {
@@ -223,30 +308,64 @@ struct Shards::Impl {
                     x.then(std::unexpected(std::move(actor.error())));
                     return;
                 }
-                n.waiting.push_back([then = std::move(x.then), a = *actor](const Error* e) {
-                    then(e ? Expected<uint64_t>(make_error(error_code(*e), "{}", e->message())) : Expected<uint64_t>(a));
-                });
+                wait_for(n, std::move(x.then), *actor);
+            }
+            else if constexpr (std::is_same_v<T, Reserve>) {
+                const uint64_t first = n.shard->reserve(x.n);
+                wait_for(n, std::move(x.then), first);
+            }
+            else if constexpr (std::is_same_v<T, MakeAs>) {
+                auto st = n.shard->make(x.type, x.actor);
+                if (st) {
+                    st = n.shard->send(x.actor, std::move(x.first));
+                }
+                wait_for(n, std::move(x.then), std::move(st));
             }
             else if constexpr (std::is_same_v<T, Send>) {
-                if (auto st = n.shard->send(x.actor, std::move(x.bytes)); !st) {
-                    x.then(std::move(st));
-                    return;
+                wait_for(n, std::move(x.then), n.shard->send(x.actor, std::move(x.bytes), x.in_any_case));
+            }
+            else if constexpr (std::is_same_v<T, Room>) {
+                x.then(n.shard->room(x.actor));
+            }
+            else if constexpr (std::is_same_v<T, Give>) {
+                give(n, x);
+            }
+            else if constexpr (std::is_same_v<T, Took>) {
+                n.away.erase(x.number);
+                let_go(n);
+                if (x.then) {
+                    n.took.emplace(x.number, std::move(x.then));
                 }
-                n.waiting.push_back([then = std::move(x.then)](const Error* e) {
-                    then(e ? Expected<void>(make_error(error_code(*e), "{}", e->message())) : Expected<void>());
-                });
+            }
+            else if constexpr (std::is_same_v<T, Lose>) {
+                n.shard->lose(x.actor, now(), x.why, x.bytes);
             }
             else if constexpr (std::is_same_v<T, Link>) {
                 n.links.push_back(std::move(x));
+                (void)receive(n);               // what comes after it finds it there; an error comes again in the turn
             }
             else if constexpr (std::is_same_v<T, Taken>) {
                 for (const uint64_t i: x.numbers) {
                     n.away.erase(i);
+                    if (const auto it = n.handed.find(i); it != n.handed.end()) {
+                        if (--it->second->left == 0) {
+                            it->second->then({});
+                        }
+                        n.handed.erase(it);
+                    }
                 }
-                n.shard->taken(n.away.empty() ? n.gone_out : *n.away.begin() - 1);
+                let_go(n);
             }
             else if constexpr (std::is_same_v<T, Look>) {
-                x.then(n.shard->look(x.actor, x.fn));
+                (void)n.shard->bring(x.actor);  // an error comes again with the look
+                n.looks.push_back(std::move(x));
+            }
+            else if constexpr (std::is_same_v<T, Inside>) {
+                n.looks.push_back(std::move(x));
+            }
+            else if constexpr (std::is_same_v<T, Follow>) {
+                n.shard->follow(x.type);
+                wait_for(n, std::move(x.then), Expected<void>());
             }
             else {
                 x.then({n.shard->stats(), n.failed, n.why});
@@ -254,7 +373,91 @@ struct Shards::Impl {
         }, t);
     }
 
-    bool has_work(const Node& n) const { return n.hands || !n.links.empty() || !n.waiting.empty() || n.shard->busy(); }
+    static void let_go(Node& n)
+    {
+        n.let_go = n.away.empty() ? n.gone_out : *n.away.begin() - 1;
+        n.shard->taken(n.let_go);
+    }
+
+    // In one turn, whose commit has all of it.
+    void give(Node& n, Give& g)
+    {
+        std::vector<uint64_t> made;
+        auto st = [&]() -> Expected<void> {
+            for (const Given& x: g.all) {
+                if (shard_of(x.actor) != n.index) {
+                    continue;
+                }
+                if (!x.type.empty()) {
+                    LOGOS_TRY_VOID(n.shard->make(x.type, x.actor));
+                    made.push_back(x.actor);
+                }
+                else {
+                    LOGOS_TRY(const uint64_t room, n.shard->room(x.actor));
+                    if (!room) {
+                        return make_error(ErrorCode::OUT_OF_SPACE, "too many messages wait for the actor {}, and no more are taken", x.actor);
+                    }
+                }
+            }
+            return {};
+        }();
+        if (!st) {
+            for (const uint64_t a: made) {
+                (void)n.shard->unmake(a);
+            }
+            g.then(std::move(st));
+            return;
+        }
+        std::vector<uint64_t> out;
+        for (Given& x: g.all) {
+            if (shard_of(x.actor) != n.index) {
+                out.push_back(n.shard->forward(x.actor, std::move(x.message), x.type));
+            }
+            else if (auto sent = n.shard->send(x.actor, std::move(x.message), true); !sent) {      // it was there just now
+                st = std::move(sent);
+            }
+        }
+        if (!st || out.empty()) {
+            wait_for(n, std::move(g.then), std::move(st));
+            return;
+        }
+        n.waiting.push_back([&n, out = std::move(out), then = std::move(g.then)](const Error* e) {
+            if (e) {
+                then(make_error(error_code(*e), "{}", e->message()));
+                return;
+            }
+            const auto h = std::make_shared<Handed>(out.size(), then);
+            for (const uint64_t i: out) {
+                n.handed.emplace(i, h);
+            }
+        });
+    }
+
+    // After the turn, if there was something for one: they see what came before them.
+    void look(Node& n)
+    {
+        for (auto& l: std::exchange(n.looks, {})) {
+            std::visit([&](auto& x) {
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(x)>, Look>) {
+                    x.then(n.shard->look(x.actor, x.fn));
+                }
+                else if (x.followed && n.shard->following()) {
+                    n.looks.push_back(std::move(x));
+                }
+                else {
+                    x.fn(*n.shard);
+                    n.hands = true;             // a turn puts out those that it loaded
+                    x.then({});
+                }
+            }, l);
+        }
+    }
+
+    bool wants_turn(const Node& n) const
+    {
+        return n.hands || !n.links.empty() || !n.waiting.empty() || n.shard->busy() || (!n.took.empty() && n.took.begin()->first <= n.let_go);
+    }
+    bool has_work(const Node& n) const { return !n.looks.empty() || wants_turn(n); }        // a look that waits for actors to follow has turns to wait for
 
     static void failed(Node& n, const Error& e)
     {
@@ -265,13 +468,8 @@ struct Shards::Impl {
 
     void turn(Node& n, int64_t at)
     {
-        Expected<void> st{};
-        for (const Link& l: n.links) {
-            if (auto r = n.shard->receive(l.from, l.number, l.actor, l.bytes); !r) {
-                st = std::unexpected(std::move(r.error()));
-                break;
-            }
-        }
+        const uint64_t forgotten = n.let_go;    // if this turn is good
+        auto st = receive(n);
         if (st) {
             if (auto r = n.shard->turn(at); !r) {
                 st = std::unexpected(std::move(r.error()));
@@ -281,24 +479,40 @@ struct Shards::Impl {
             then(st ? nullptr : &st.error());
         }
         if (!st) {
-            // The links' messages are still here, and nobody was told that they were taken.
+            // The links' messages are still here, and nobody was told that they were taken. They are the first of the next turn.
+            for (Link& l: n.links) {
+                l.received = false;
+            }
+            (void)receive(n);
             failed(n, st.error());
             return;
         }
+        while (!n.took.empty() && n.took.begin()->first <= forgotten) {
+            const auto then = std::move(n.took.begin()->second);
+            n.took.erase(n.took.begin());
+            then({});
+        }
         std::map<uint64_t, std::vector<uint64_t>> took;
         for (const Link& l: std::exchange(n.links, {})) {
-            took[l.from].push_back(l.number);
+            if (l.from == CARRIER) {
+                l.taken();
+            }
+            else {
+                took[l.from].push_back(l.number);
+            }
         }
         for (auto& [from, numbers]: took) {
             post(from, Taken{std::move(numbers)});
         }
         const auto handed = n.shard->outgoing(n.gone_out, [&](const Shard::Out& o) {
             if (o.to == OUTSIDE) {
-                out(n.index, o);
+                if (!out(n.index, o)) {
+                    n.away.insert(o.number);
+                }
             }
             else {
                 n.away.insert(o.number);
-                post(shard_of(o.to), Link{n.index, o.number, o.to, Bytes(o.bytes.begin(), o.bytes.end())});
+                post(shard_of(o.to), Link{n.index, o.number, o.to, Bytes(o.bytes.begin(), o.bytes.end()), std::string(o.type), {}});
             }
             n.gone_out = o.number;
             return true;
@@ -307,7 +521,7 @@ struct Shards::Impl {
         if (!handed) {                          // the next turn goes on with it
             failed(n, handed.error());
         }
-        n.shard->taken(n.away.empty() ? n.gone_out : *n.away.begin() - 1);
+        let_go(n);
     }
 
     void run(Worker& w)
@@ -357,9 +571,10 @@ struct Shards::Impl {
                 if (!(stops && !keeps) && Clock::now() >= n->not_before) {
                     const int64_t time = now();
                     const auto wake = n->shard->wake();
-                    if (has_work(*n) || (wake && *wake <= time)) {
+                    if (wants_turn(*n) || (wake && *wake <= time)) {
                         turn(*n, time);
                     }
+                    look(*n);
                 }
                 // What a node has to do counts once, whatever it is.
                 more_work(int64_t(has_work(*n)) - int64_t(had) - int64_t(tasks.size()));
@@ -384,6 +599,8 @@ struct Shards::Impl {
             of.shards = nodes.size();
             LOGOS_TRY(auto part, fresh ? device->make_part(n->index, FIRST_SIZE) : Expected<store::BlockDevicePtr>(device->part(n->index)));
             LOGOS_TRY(n->shard, Shard::open(std::move(part), fresh, of, maker));
+            const uint64_t had = n->shard->received(CARRIER);
+            for (uint64_t was = carried; was < had && !carried.compare_exchange_weak(was, had);) {}
             more_work(has_work(*n));
         }
         return {};
@@ -404,6 +621,18 @@ struct Shards::Impl {
                 refuse(t);
             }
             tasks.clear();
+            for (auto& l: std::exchange(n->looks, {})) {
+                std::visit([](auto& x) { x.then(closed()); }, l);
+            }
+            for (const auto& [number, h]: std::exchange(n->handed, {})) {
+                if (h->left > 0) {              // it is written, and will be handed on
+                    h->left = 0;
+                    h->then({});
+                }
+            }
+            for (const auto& [number, then]: std::exchange(n->took, {})) {
+                then(closed());
+            }
             if (w.keeps && n->shard) {
                 if (auto st = n->shard->keep(); !st) {
                     const std::lock_guard guard(rest_lock);
@@ -458,7 +687,7 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
     if (ec) {
         return make_error(ErrorCode::IO, "{}: {}", directory, ec.message());
     }
-    const auto cpus = usable_cpus();
+    const auto cpus = settings.cpus.empty() ? usable_cpus() : settings.cpus;
     const fs::path file = fs::path(directory) / DATA;
     LOGOS_TRY_VOID(impl->lock.take(file));
     {
@@ -473,8 +702,8 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
     }
     impl->fresh = !impl->device;
     const size_t count = !impl->fresh ? impl->device->parts() : settings.shards ? settings.shards : cpus.size() * std::max<size_t>(settings.per_cpu, 1);
-    if (count > size_t{1} << SHARD_BITS) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{} shards are more than there can be, {}", count, size_t{1} << SHARD_BITS);
+    if (count > CARRIER) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} shards are more than there can be, {}", count, CARRIER);
     }
     for (size_t i = 0; i < count; i++) {
         impl->nodes.push_back(std::make_unique<Impl::Node>());
@@ -517,6 +746,9 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
             else {
                 of->end(w);
             }
+            if (of->settings.leaving) {
+                of->settings.leaving();
+            }
         });
         if (settings.pin) {
             cpu_set_t set;
@@ -546,13 +778,155 @@ void Shards::make(std::string_view type, std::function<void(Expected<uint64_t>)>
     impl_->post(impl_->next.fetch_add(1) % impl_->nodes.size(), Impl::Make{std::string(type), std::move(then)});
 }
 
-void Shards::send(uint64_t actor, Bytes message, std::function<void(Expected<void>)> then)
+void Shards::send(uint64_t actor, Bytes message, std::function<void(Expected<void>)> then, bool in_any_case)
 {
     if (shard_of(actor) >= impl_->nodes.size()) {
         then(make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor));
         return;
     }
-    impl_->post(shard_of(actor), Impl::Send{actor, std::move(message), std::move(then)});
+    impl_->post(shard_of(actor), Impl::Send{actor, std::move(message), std::move(then), in_any_case});
+}
+
+void Shards::room(uint64_t actor, std::function<void(Expected<uint64_t>)> then)
+{
+    if (shard_of(actor) >= impl_->nodes.size()) {
+        then(make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor));
+        return;
+    }
+    impl_->post(shard_of(actor), Impl::Room{actor, std::move(then)});
+}
+
+void Shards::give(std::vector<Given> all, std::function<void(Expected<void>)> then)
+{
+    if (all.empty()) {
+        then({});
+        return;
+    }
+    for (const Given& x: all) {
+        if (shard_of(x.actor) >= impl_->nodes.size()) {
+            then(make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", x.actor));
+            return;
+        }
+    }
+    const uint64_t shard = shard_of(all.front().actor);
+    impl_->post(shard, Impl::Give{std::move(all), std::move(then)});
+}
+
+void Shards::carry(uint64_t number, Given what, std::function<void()> then)
+{
+    if (shard_of(what.actor) >= impl_->nodes.size()) {
+        then();                                 // no shard will ever have it
+        return;
+    }
+    impl_->post(shard_of(what.actor), Impl::Link{CARRIER, number, what.actor, std::move(what.message), std::move(what.type), std::move(then)});
+}
+
+uint64_t Shards::carried() const noexcept { return impl_->carried; }
+
+void Shards::taken(uint64_t shard, uint64_t number, std::function<void(Expected<void>)> then)
+{
+    impl_->post(shard, Impl::Took{number, std::move(then)});
+}
+
+void Shards::lose(uint64_t actor, std::string why, Bytes message)
+{
+    if (shard_of(actor) < impl_->nodes.size()) {
+        impl_->post(shard_of(actor), Impl::Lose{actor, std::move(why), std::move(message)});
+    }
+}
+
+void Shards::reserve(uint64_t n, std::function<void(Expected<uint64_t>)> then)
+{
+    impl_->post(impl_->next.fetch_add(1) % impl_->nodes.size(), Impl::Reserve{n, std::move(then)});
+}
+
+void Shards::make(std::string_view type, uint64_t actor, Bytes first, std::function<void(Expected<void>)> then)
+{
+    if (shard_of(actor) >= impl_->nodes.size()) {
+        then(make_error(ErrorCode::INVALID_ARGUMENT, "the number {} was not reserved for an actor here", actor));
+        return;
+    }
+    impl_->post(shard_of(actor), Impl::MakeAs{std::string(type), actor, std::move(first), std::move(then)});
+}
+
+void Shards::follow(std::string_view type, std::function<void(Expected<void>)> then)
+{
+    struct All {
+        std::atomic<size_t> left;
+        std::mutex lock;
+        Expected<void> st{};
+        std::function<void(Expected<void>)> then;
+    };
+    const auto all = std::make_shared<All>();
+    all->left = size();
+    all->then = std::move(then);
+    for (uint64_t i = 0; i < size(); i++) {
+        impl_->post(i, Impl::Follow{std::string(type), [all](Expected<void> r) {
+            if (!r) {
+                const std::lock_guard guard(all->lock);
+                all->st = std::move(r);
+            }
+            if (--all->left == 0) {
+                all->then(std::move(all->st));
+            }
+        }});
+    }
+}
+
+void Shards::types(std::function<void(Expected<Types>)> then, bool followed)
+{
+    struct All {
+        std::mutex lock;
+        size_t left;
+        Expected<void> st{};
+        Types types;
+        std::map<std::string, size_t, std::less<>> agree;
+        std::function<void(Expected<Types>)> then;
+    };
+    const auto all = std::make_shared<All>();
+    all->left = size();
+    all->then = std::move(then);
+    const size_t shards = size();
+    for (uint64_t i = 0; i < shards; i++) {
+        inside(i, [all](Shard& s) {
+            const std::lock_guard guard(all->lock);
+            for (const auto& [type, n]: s.types()) {
+                all->types.actors[type] += n;
+            }
+            for (const auto& [kind, type]: s.told()) {
+                const auto [it, first] = all->types.told.emplace(kind, type);
+                if (!first && it->second != type) {
+                    it->second.clear();
+                }
+                all->agree[kind]++;
+            }
+        }, [all, shards](Expected<void> r) {
+            {
+                const std::lock_guard guard(all->lock);
+                if (!r) {
+                    all->st = std::move(r);
+                }
+                if (--all->left > 0) {
+                    return;
+                }
+            }
+            for (const auto& [kind, n]: all->agree) {
+                if (n < shards) {
+                    all->types.told[kind].clear();
+                }
+            }
+            all->then(all->st ? Expected<Types>(std::move(all->types)) : Expected<Types>(std::unexpected(std::move(all->st.error()))));
+        }, followed);
+    }
+}
+
+void Shards::inside(uint64_t shard, std::function<void(Shard&)> fn, std::function<void(Expected<void>)> then, bool followed)
+{
+    if (shard >= impl_->nodes.size()) {
+        then(make_error(ErrorCode::NOT_FOUND, "there is no shard {}", shard));
+        return;
+    }
+    impl_->post(shard, Impl::Inside{std::move(fn), std::move(then), followed});
 }
 
 Expected<uint64_t> Shards::make(std::string_view type)
@@ -565,12 +939,18 @@ Expected<void> Shards::send(uint64_t actor, Bytes message)
     return Impl::answer<void>([&](auto then) { send(actor, std::move(message), std::move(then)); });
 }
 
-Expected<void> Shards::look(uint64_t actor, std::function<void(Body&)> fn)
+void Shards::look(uint64_t actor, std::function<void(Body&)> fn, std::function<void(Expected<void>)> then)
 {
     if (shard_of(actor) >= impl_->nodes.size()) {
-        return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
+        then(make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor));
+        return;
     }
-    return Impl::answer<void>([&](auto then) { impl_->post(shard_of(actor), Impl::Look{actor, std::move(fn), std::move(then)}); });
+    impl_->post(shard_of(actor), Impl::Look{actor, std::move(fn), std::move(then)});
+}
+
+Expected<void> Shards::look(uint64_t actor, std::function<void(Body&)> fn)
+{
+    return Impl::answer<void>([&](auto then) { look(actor, std::move(fn), std::move(then)); });
 }
 
 void Shards::rest()

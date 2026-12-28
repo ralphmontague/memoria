@@ -13,7 +13,8 @@
 // limitations under the License.
 
 // What the incremental views' keeper has in the store (docs/sql-datalog-views-design.md, 17), and
-// the marks of tables, which say whether it is still true.
+// the marks of tables, which say whether it is still true. The outbox of messages to actors
+// (docs/reeve-actors-design.md, 8).
 
 #include "internal.hpp"
 
@@ -58,6 +59,46 @@ Expected<void> Storage::drop_view_state()
     if (!c) return {};
     impl_->clustereds.erase(ViewStateCtr);
     return catch_as_error([&]{ (void)impl_->wsnp()->drop_ctr(ctr_id(ViewStateCtr)); });
+}
+
+// ---- The outbox
+
+bool Storage::has_writer() const noexcept { return impl_->writing(); }
+
+Expected<uint64_t> Storage::outbox_last()
+{
+    LOGOS_TRY(auto* const c, impl_->kept(OutboxCtr, false));
+    if (!c) return 0;
+    return catch_as_error([&]() -> uint64_t {
+        const auto end = ctr::lower_bound(*c, std::numeric_limits<int64_t>::max()).position();
+        return end > 0 ? uint64_t(int64_t(ctr::cursor(*c, end - 1).key())) : 0;
+    });
+}
+
+Expected<void> Storage::outbox(const std::function<Expected<void>(uint64_t, std::span<const uint8_t>)>& fn)
+{
+    LOGOS_TRY(auto* const c, impl_->kept(OutboxCtr, false));
+    if (!c) return {};
+    Expected<void> status{};
+    std::vector<uint8_t> buf;
+    LOGOS_TRY_VOID(catch_as_error([&]{
+        for (auto cur = ctr::lower_bound(*c, 0); cur && status; cur.advance()) status = fn(uint64_t(int64_t(cur.key())), Impl::run_bytes(cur, buf));
+    }));
+    return status;
+}
+
+Expected<void> Storage::put_outbox(uint64_t number, std::span<const uint8_t> value)
+{
+    impl_->db_writes++;
+    LOGOS_TRY(auto* const c, impl_->kept(OutboxCtr, true));
+    return catch_as_error([&]{ Impl::clustered_put(*c, int64_t(number), value); });
+}
+
+Expected<void> Storage::forget_outbox(uint64_t up_to)
+{
+    LOGOS_TRY(auto* const c, impl_->kept(OutboxCtr, false));
+    if (!c) return {};
+    return catch_as_error([&]{ (void)c->remove_all(0, int64_t(up_to) + 1); });
 }
 
 Expected<std::optional<Hash128>> Storage::rows_mark(uint64_t table)

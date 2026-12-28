@@ -17,6 +17,8 @@
 
 #include "vm_impl.hpp"
 
+#include "../analyze/analyze.hpp"
+
 #include <memoria/sql/errors.hpp>
 
 #include <algorithm>
@@ -98,6 +100,27 @@ Expected<void> Run::poll()
     return {};
 }
 
+Expected<Val> Run::apply(const Val& fn, std::vector<Val> args)
+{
+    const Val held = fn;
+    const auto& o = held.as<FnO>();
+    return nested(hold(o.program), o.code, std::move(args), o.cells);
+}
+
+Expected<Val> Run::attempt(std::shared_ptr<const Program> p, int code, std::vector<Val> args, ActionRun& a)
+{
+    action = &a;
+    Handler h{frames_.size() + 1, stack_.size(), 0};
+    h.task = true;
+    h.sub = testing ? Handler::wanted : Handler::none;
+    h.sent = mark();
+    const size_t n = handlers_.size();
+    handlers_.push_back(h);
+    auto r = call(std::move(p), code, std::move(args));
+    if (handlers_.size() > n) handlers_.resize(n);   // it was not entered
+    return r;
+}
+
 // ---- Errors
 
 namespace {
@@ -120,6 +143,15 @@ Val doc_of(std::initializer_list<std::pair<const char*, Val>> fs)
 }
 Val text_or_null(std::string s) { return s.empty() ? Val() : Val::of_text(std::move(s)); }
 
+}
+
+std::string error_kind(const Error& e)
+{
+    const auto v = error_value(e);
+    if (!v) return {};
+    const auto& d = v->as<DocO>();
+    const int k = d.shape->find("kind");
+    return k >= 0 && d.v[size_t(k)].is(VT::text) ? d.v[size_t(k)].text() : std::string();
 }
 
 Unexpected raised(std::string_view kind, std::string message, const Val& data, std::string_view hint)
@@ -197,6 +229,7 @@ Expected<bool> Run::caught(Error& e, size_t down_to)
             frames_.pop_back();
         }
         LOGOS_TRY_VOID(leave(h, true));
+        back(h.sent);
         if (h.pc == 0 || !can) continue;
         line();
         told();
@@ -216,8 +249,9 @@ Expected<bool> Run::caught(Error& e, size_t down_to)
 }
 
 // A subtransaction for every open `try` that has none: what is written after it can be undone.
-Expected<void> Run::before_write()
+Expected<void> Run::before_write(bool write, std::string_view text)
 {
+    LOGOS_TRY_VOID(transaction_begin(write, text));
     ran_ = true;
     for (auto& h: handlers_) {
         if (h.sub != Handler::wanted) continue;
@@ -227,12 +261,22 @@ Expected<void> Run::before_write()
     return {};
 }
 
+// Before a statement. What a task runs by itself is a transaction of its own; in `transaction { }` and in a function the
+// writer is taken by the first statement, so that what is read stays so until it is written.
+Expected<void> Run::transaction_begin(bool write, std::string_view text)
+{
+    if (testing || step_host) return {};
+    return session_.pl_begin(write || !between_transactions(), text);
+}
+
 // A task's transaction ended, another begun. A test's: its `try`s let go what is "committed".
 Expected<void> Run::transaction_end(bool rollback)
 {
+    if (std::exchange(wrote_, false) && !rollback && action) action->wrote = true;
     if (testing) {
         for (size_t i = handlers_.size(); i-- > 0 && handlers_[i].task;) {
             auto& h = handlers_[i];
+            h.sent = mark();
             if (h.sub != Handler::begun) continue;
             LOGOS_TRY_VOID(session_.sub_end(h.number, false));
             h.sub = Handler::wanted;
@@ -452,8 +496,11 @@ Expected<void> Run::step(Frame& f, const Ins& i)
             const auto args = take(size_t(i.b));
             std::string text = "select " + p.strings[size_t(i.a)] + "(";
             for (size_t k = 0; k < args.size(); k++) text += std::format("{}${}", k ? ", " : "", k + 1);
-            LOGOS_TRY_VOID(before_write());   // nobody knows what it does
-            LOGOS_TRY(auto r, scalar_sql(text + ")", args, false));
+            const bool own = !pg_builtin_function_named(p.strings[size_t(i.a)]);   // nobody knows what it does
+            const bool reads = step_host && step_host->reading;
+            if (own) wrote_ = true;
+            LOGOS_TRY_VOID(before_write(own, text));
+            LOGOS_TRY(auto r, scalar_sql(text + ")", args, reads));
             push(std::move(r));
             return {};
         }
@@ -545,12 +592,15 @@ Expected<void> Run::step(Frame& f, const Ins& i)
             Handler h{frames_.size(), stack_.size(), size_t(i.a)};
             h.task = i.b != 0;
             if (!h.task || testing) h.sub = Handler::wanted;
+            h.sent = mark();
             handlers_.push_back(h);
             return {};
         }
         case Op::begin: {
             LOGOS_TRY_VOID(transaction_end(false));
-            handlers_.push_back({frames_.size(), stack_.size(), 0});
+            Handler h{frames_.size(), stack_.size(), 0};
+            h.sent = mark();
+            handlers_.push_back(h);
             return {};
         }
         case Op::end_try: case Op::end: {
@@ -631,10 +681,8 @@ Expected<void> Run::step(Frame& f, const Ins& i)
             }
             return fail("42704", std::format("the module `{}` has no constant `{}`", m, n));
         }
-        case Op::not_built:
-            return fail("0A000", std::format("{} are not built yet", p.strings[size_t(i.a)]), "docs/reeve-design.md, 14: functions, relations and rules are");
+        default: return actor_step(f, i);
     }
-    return {};
 }
 
 Expected<Val> Run::constant(const Program& p, int no)
@@ -1065,7 +1113,9 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
     };
     switch (b) {
         case BI::now: return scalar_sql("select now()", {});
-        case BI::random: return scalar_sql("select random()", {});
+        case BI::random:
+            if (step_host) return fail("0A000", "`random()` is not known in a step: a replay would go another way", "use `next_id()`, or an action");
+            return scalar_sql("select random()", {});
         case BI::interval: return scalar_sql("select cast($1 as interval)", a);
         case BI::len:
             if (a[0].is(VT::array)) return Val::of_int(int64_t(a[0].as<ArrayO>().v.size()));
@@ -1158,8 +1208,11 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
             for (char& c: first) c = char(std::tolower(uint8_t(c)));
             const bool query = !writes && (first == "select" || first.starts_with("with") || first == "values" || first.starts_with("table") || first.starts_with("("));
             if (query) return r;
+            LOGOS_TRY_VOID(may_write());
+            wrote_ = true;
             LOGOS_TRY_VOID(before_write());
             LOGOS_TRY(auto it, run(t, 0, false));
+            LOGOS_TRY_VOID(wrote());
             return outcome(it.as<Iter>());
         }
         case BI::fail: {
@@ -1194,10 +1247,11 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
         case BI::error_of: {
             if (!a[0].is(VT::fn)) return wrong("error_of", "a function", "`error_of(fn() { .. })`");
             LOGOS_TRY_VOID(before_write());
+            const uint64_t sent = mark();
             LOGOS_TRY(const uint64_t sub, session_.sub_begin());
-            const auto& o = a[0].as<FnO>();
-            auto r = nested(hold(o.program), o.code, {}, o.cells);
+            auto r = apply(a[0], {});
             LOGOS_TRY_VOID(session_.sub_end(sub, true));
+            back(sent);
             if (r) return Val();
             if (!has_sqlstate(r.error()) || sqlstate(r.error()) == "57014") return Unexpected(std::move(r.error()));
             if (trace_) trace_->caught();
@@ -1253,8 +1307,7 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
             else return fail("42804", "`get(d, \"name\", otherwise)` takes a document and a field's name, or an array and a number");
             return v.null() && a.size() > 2 ? a[2] : v;
         }
-        case BI::reject: case BI::reply: case BI::next_id: case BI::pass:
-            return fail("0A000", "actors are not built yet");
+        case BI::reject: case BI::reply: case BI::next_id: case BI::pass: return actor_builtin(b, std::move(a));
     }
     return Val();
 }

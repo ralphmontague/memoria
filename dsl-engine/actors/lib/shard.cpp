@@ -31,6 +31,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <ranges>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,7 +50,7 @@ using CtrID = ApiProfileCtrID<CoreApiProfile>;
 using Store = IOLTPStore<CoreApiProfile>;
 
 // Raised by hand when the values are others: such a store is refused.
-constexpr uint64_t FORMAT = 1;
+constexpr uint64_t FORMAT = 2;
 
 enum Of: uint64_t { ACTORS, QUEUES, STATES, CONTAINERS };
 
@@ -60,14 +61,17 @@ CtrID id_of(uint64_t which)
     return id;
 }
 
-// The numbers in a shard that are no actors: its two queues, itself, and what it took from other shards.
-constexpr uint64_t OUT = 0, REFUSED = 1, SELF = 2, LINKS = uint64_t{1} << SHARD_BITS, FIRST_ACTOR = 2 * LINKS;
+// The numbers in a shard that are no actors: its two queues, itself, the types that it was told, and what it took from other shards.
+constexpr uint64_t OUT = 0, REFUSED = 1, SELF = 2, TOLD = 3, LINKS = uint64_t{1} << SHARD_BITS, FIRST_ACTOR = 2 * LINKS;
 
 // Actors' entries by a few each, so that one with many does not hold up the others.
 constexpr size_t SLICE = 16;
 
 // What an entry of a queue is.
-constexpr uint8_t TICK = 1, FAILED = 2;
+constexpr uint8_t TICK = 1, FAILED = 2, OPENED = 4, TYPE = 8;
+
+// Who sent what goes out, if no actor did and the receiver is to be made: its type stands before the message.
+constexpr uint64_t MAKER = 1;
 
 void put_int(PackWriter& w, int64_t v) { w.number(uint64_t(v) << 1 ^ uint64_t(v >> 63)); }
 int64_t get_int(PackReader& r)
@@ -95,6 +99,8 @@ struct Row {
     uint64_t done{}, said{};
     int64_t time{};                     // of the last entry done
     std::optional<int64_t> wake;
+    bool asks{};                        // Body::asks()
+    uint64_t seen{};                    // the number of the last type told that it took or passed over
 
     Bytes bytes() const
     {
@@ -103,8 +109,9 @@ struct Row {
         w.number(done);
         w.number(said);
         put_int(w, time);
-        w.byte(wake.has_value());
+        w.byte(uint8_t(wake.has_value() | asks << 1));
         put_int(w, wake.value_or(0));
+        w.number(seen);
         return std::move(w.out);
     }
     static Expected<Row> of(std::span<const uint8_t> bytes, uint64_t number)
@@ -115,11 +122,14 @@ struct Row {
         row.done = r.number();
         row.said = r.number();
         row.time = get_int(r);
-        const bool wakes = r.byte();
+        const uint8_t flags = r.byte();
+        const bool wakes = flags & 1;
+        row.asks = flags & 2;
         const int64_t wake = get_int(r);
         if (wakes) {
             row.wake = wake;
         }
+        row.seen = r.number();
         if (!r.ok) {
             return damaged("row of the actor", number);
         }
@@ -155,6 +165,9 @@ struct Live {
     size_t ticks{};                     // among those that wait
     size_t coming{};                    // sent, and not yet an entry
     std::unique_ptr<Body> body;
+    std::string type;                   // the body's; row.type is that of the state in the store
+    uint64_t seen{}, met{};             // of the types told: the last that an entry was made of or needed none; the last such entry taken
+    bool crossed{}, went_over{};        // since the state was written: an entry of a type was taken; the body was made by it
     std::string stuck;
     std::optional<int64_t> wake;        // as it is in wakes_
     bool is_new{}, touched{}, keeps{}, leaves{};
@@ -229,6 +242,21 @@ struct Shard::Impl {
     std::unordered_set<uint64_t> is_ready;
     std::set<std::pair<int64_t, uint64_t>> wakes;
     std::set<uint64_t> gone;            // unmade since the last commit
+    std::vector<uint64_t> opening;      // they are to hear that the shard was opened
+
+    // The types that actors are to take, in the order in which they were told. Once every actor has had them the last of each kind stays.
+    struct Told {
+        uint64_t number;
+        std::string type;
+    };
+    std::map<std::string, std::vector<Told>, std::less<>> told;    // by kinds
+    std::map<std::string, uint64_t, std::less<>> types;            // the actors', and how many have each
+    std::set<std::string, std::less<>> former;                     // that some had, or were told, before the last of their kind
+    std::map<uint64_t, uint64_t> crossing;                         // actors with an entry of a type to take, and its number
+    std::vector<Told> new_told;                                    // by this turn
+    std::vector<uint64_t> old_told;                                // likewise, not needed any more
+    uint64_t last_told{}, walked{}, walked_written{};              // all actors have had those up to `walked`
+    std::optional<uint64_t> walk;                                  // the next actor to be given what it has not had
 
     struct Coming {
         uint64_t actor;
@@ -324,6 +352,14 @@ struct Shard::Impl {
         is_ready.clear();
         wakes.clear();
         gone.clear();
+        opening.clear();
+        told.clear();
+        types.clear();
+        crossing.clear();
+        new_told.clear();
+        old_told.clear();
+        last_told = walked = walked_written = 0;
+        walk.reset();
         coming.clear();
         links.clear();
         links_now.clear();
@@ -358,6 +394,16 @@ struct Shard::Impl {
                     q.done = r.number();
                     q.last = std::max(q.last, q.done);
                 }
+                else if (n == TOLD) {
+                    if (const uint64_t number = UUID(cur.key()).lo()) {
+                        std::string type(r.text());
+                        last_told = number;
+                        told[std::string(kind_of(type))].push_back({number, std::move(type)});
+                    }
+                    else {
+                        walked = walked_written = r.number();
+                    }
+                }
                 else if (n >= LINKS && n < FIRST_ACTOR) {
                     links[n - LINKS] = r.number();
                 }
@@ -370,6 +416,10 @@ struct Shard::Impl {
                     if (row->wake) {
                         wakes.emplace(*row->wake, n);
                     }
+                    if (row->asks) {
+                        opening.push_back(n);
+                    }
+                    types[row->type]++;
                 }
                 if (!r.ok) {
                     st = damaged("row", n);
@@ -386,6 +436,9 @@ struct Shard::Impl {
                 else {
                     q->last = q->done;
                 }
+            }
+            if (last_told > walked) {
+                walk = FIRST_ACTOR;
             }
             // One look for each actor with entries, however many it has.
             for (auto cur = ctr::lower_bound(*queues, key(FIRST_ACTOR, 0)); cur;) {
@@ -441,6 +494,204 @@ struct Shard::Impl {
         return a;
     }
 
+    Expected<void> make(std::string_view type, uint64_t actor)
+    {
+        LOGOS_TRY(auto body, maker(type, actor));
+        auto a = std::make_unique<Live>();
+        a->number = number_of(actor);
+        a->row.type = a->type = type;
+        a->seen = a->met = a->row.seen = seen_by(type);
+        a->is_new = true;
+        Live& in = enter(std::move(a));
+        types[in.type]++;
+        // What it is before any entry, which is nothing to keep: it is made anew each time until it has taken one.
+        in.body = std::move(body);
+        LOGOS_TRY(const Ctr* const states, read(STATES));
+        ActorShelf shelf(*states, in.number);
+        if (auto st = in.body->open(shelf); !st) {
+            count_less(in.type);
+            used.erase(in.used);
+            live.erase(in.number);
+            return std::unexpected(std::move(st.error()));
+        }
+        set_wake(in, in.body->wake());
+        touch(in);
+        bring(in);                                      // of a type that is not the last
+        return {};
+    }
+
+    // ---- Types that actors are to take
+
+    void count_less(const std::string& type)
+    {
+        if (const auto it = types.find(type); --it->second == 0) {
+            types.erase(it);
+        }
+    }
+    void set_type(Live& a, const std::string& type)
+    {
+        if (a.type != type) {
+            types[type]++;
+            count_less(a.type);
+            a.type = type;
+        }
+    }
+    // What an actor made with this type need not be given. One that nobody told of yet is taken for newer than all.
+    uint64_t seen_by(std::string_view type) const
+    {
+        const auto it = told.find(kind_of(type));
+        if (it == told.end()) {
+            return last_told;
+        }
+        for (const Told& t: it->second | std::views::reverse) {
+            if (t.type == type) {
+                return t.number;
+            }
+        }
+        return former.contains(type) ? 0 : last_told;
+    }
+    void follow(std::string_view type)
+    {
+        const std::string kind(kind_of(type));
+        const auto was = told.find(kind);
+        bool others = was == told.end() || was->second.back().type != type;     // kept without actors too: all shards say the same
+        for (auto it = types.lower_bound(kind); it != types.end() && it->first.starts_with(kind); ++it) {
+            if (kind_of(it->first) == kind && it->first != type) {
+                others = true;
+                former.insert(it->first);
+            }
+        }
+        if (!others) {
+            return;
+        }
+        auto& list = told[kind];
+        for (const Told& t: list) {
+            former.insert(t.type);
+        }
+        former.erase(std::string(type));
+        list.push_back({++last_told, std::string(type)});
+        new_told.push_back(list.back());
+        walk = FIRST_ACTOR;
+    }
+    // Entries for all that it has not had, before whatever comes to it next.
+    void bring(Live& a)
+    {
+        const auto it = told.find(kind_of(a.type));
+        if (it == told.end() || it->second.back().number <= a.seen) {
+            return;
+        }
+        std::string_view will_be = a.type;
+        for (const Held& e: a.entries | std::views::drop(a.took)) {
+            if (e.is & TYPE) {
+                will_be = type_in(e).second;
+            }
+        }
+        for (const Told& t: it->second) {
+            if (t.number <= a.seen) {
+                continue;
+            }
+            a.seen = t.number;
+            if (t.type != will_be) {
+                PackWriter w;
+                w.number(t.number);
+                put_rest(w, {reinterpret_cast<const uint8_t*>(t.type.data()), t.type.size()});
+                push(a, TYPE, std::move(w.out));
+                crossing[a.number] = a.last();
+                will_be = t.type;
+            }
+        }
+    }
+    static std::pair<uint64_t, std::string_view> type_in(const Held& e)
+    {
+        PackReader r(e.bytes);
+        const uint64_t number = r.number();
+        const auto rest = rest_of(r, e.bytes);
+        return {number, {reinterpret_cast<const char*>(rest.data()), rest.size()}};
+    }
+    // The actors that nobody writes to, some of them.
+    Expected<void> go_on_walking()
+    {
+        for (Live* const a: std::vector(touched)) {
+            if (a->is_new) {                            // the store does not have it yet
+                bring(*a);
+            }
+        }
+        size_t rows = 0, given = 0;
+        std::vector<uint64_t> behind;
+        uint64_t next = *walk;
+        bool over = false;
+        LOGOS_TRY(const Ctr* const ctr, read(ACTORS));
+        Expected<void> st{};
+        Bytes buf;
+        LOGOS_TRY_VOID(catch_as_error([&] {
+            auto cur = ctr::lower_bound(*ctr, key(next, 0));
+            for (; cur && given < settings.follow && rows < settings.follow * 64; cur.advance(), rows++) {
+                const uint64_t n = UUID(cur.key()).hi();
+                const auto row = Row::of(entry_bytes(cur, buf), n);
+                if (!row) {
+                    st = damaged("row of the actor", n);
+                    return;
+                }
+                next = n + 1;
+                if (const auto it = told.find(kind_of(row->type)); it != told.end() && it->second.back().number > row->seen) {
+                    behind.push_back(n);
+                    given++;
+                }
+            }
+            over = !cur;
+        }));
+        LOGOS_TRY_VOID(std::move(st));
+        for (const uint64_t n: behind) {
+            LOGOS_TRY(Live* const a, actor(n));
+            if (a) {
+                bring(*a);
+            }
+        }
+        walk = next;
+        if (over) {
+            walk.reset();
+            walked = last_told;
+            for (auto& [kind, list]: told) {
+                for (size_t i = 0; i + 1 < list.size(); i++) {
+                    old_told.push_back(list[i].number);
+                }
+                list.erase(list.begin(), list.end() - 1);
+            }
+        }
+        return {};
+    }
+    // An entry of a type. After a failure the actor goes on as it was.
+    Expected<void> cross(Live& a, const Held& e, uint64_t number, std::vector<Message>& sent)
+    {
+        const auto [told_as, type] = type_in(e);
+        a.met = std::max(a.met, told_as);
+        a.crossed = true;
+        touch(a);
+        if (type == a.type) {
+            return {};
+        }
+        auto next = [&]() -> Expected<std::unique_ptr<Body>> {
+            LOGOS_TRY(auto body, maker(type, actor_of(settings.index, a.number)));
+            LOGOS_TRY(const bool goes, body->follow(*a.body, {number, e.time, false, {}, false}, sent));
+            return goes ? std::move(body) : nullptr;
+        }();
+        if (!next) {
+            sent.clear();
+            if (number > a.said) {
+                refuse(actor_of(settings.index, a.number), number, e.time, next.error().message(), {});
+                a.said = number;
+            }
+            return {};
+        }
+        if (*next) {
+            a.body = std::move(*next);
+            a.went_over = true;
+            set_type(a, std::string(type));
+            stats.followed += number > a.behind;
+        }
+        return {};
+    }
+
     // Its row and its entries, without its body; none: there is no such actor.
     Expected<Live*> actor(uint64_t n)
     {
@@ -476,6 +727,14 @@ struct Shard::Impl {
         }));
         a->said = a->row.said;
         a->behind = a->last();
+        a->type = a->row.type;
+        a->seen = a->met = a->row.seen;
+        for (size_t i = 0; i < a->entries.size(); i++) {
+            if (a->entries[i].is & TYPE) {
+                a->seen = type_in(a->entries[i]).first;
+                crossing[n] = a->row.done + i + 1;
+            }
+        }
         a->wake = a->row.wake;
         Live& in = enter(std::move(a));
         if (in.waits()) {
@@ -489,7 +748,10 @@ struct Shard::Impl {
     Expected<void> load(Live& a)
     {
         const auto made = [&]() -> Expected<void> {
-            LOGOS_TRY(a.body, maker(a.row.type, actor_of(settings.index, a.number)));
+            set_type(a, a.row.type);
+            a.met = a.row.seen;
+            a.crossed = a.went_over = false;
+            LOGOS_TRY(a.body, maker(a.type, actor_of(settings.index, a.number)));
             LOGOS_TRY(const Ctr* const states, read(STATES));
             ActorShelf shelf(*states, a.number);
             LOGOS_TRY(const bool there, a.body->open(shelf));
@@ -505,6 +767,7 @@ struct Shard::Impl {
         if (auto st = made(); !st) {
             a.body.reset();
             a.stuck = std::string(st.error().message());
+            crossing.erase(a.number);
             set_wake(a, std::nullopt);
         }
         return {};
@@ -533,6 +796,10 @@ struct Shard::Impl {
 
     Expected<void> deliver(Live& from, Message m)
     {
+        if (m.to == LOST) {
+            refuse(actor_of(settings.index, from.number), 0, time, "", m.bytes);
+            return {};
+        }
         if (shard_of(m.to) >= settings.shards) {
             refuse(m.to, 0, time, "there is no such actor", m.bytes);
             return {};
@@ -550,6 +817,7 @@ struct Shard::Impl {
             refuse(m.to, 0, time, "there is no such actor", m.bytes);
             return {};
         }
+        bring(*to);
         push(*to, 0, std::move(m.bytes));
         return {};
     }
@@ -570,7 +838,10 @@ struct Shard::Impl {
             n++;
             if (!(e.is & FAILED)) {
                 sent.clear();
-                if (auto st = a.body->take({number, e.time, bool(e.is & TICK), e.bytes}, sent); !st) {
+                if (e.is & TYPE) {
+                    LOGOS_TRY_VOID(cross(a, e, number, sent));
+                }
+                else if (auto st = a.body->take({number, e.time, bool(e.is & TICK), e.bytes, bool(e.is & OPENED)}, sent); !st) {
                     e.is |= FAILED;
                     e.written = false;
                     refuse(actor_of(settings.index, a.number), number, e.time, st.error().message(), e.bytes);
@@ -598,11 +869,17 @@ struct Shard::Impl {
         if (a.took >= settings.keep_entries || a.took_bytes >= settings.keep_bytes) {
             touch(a);
         }
+        if (const auto it = crossing.find(a.number); it != crossing.end() && it->second <= a.reached()) {
+            crossing.erase(it);
+        }
         // Behind, it may tell of a time whose entry it has not had again.
         set_wake(a, a.body && !a.ticks && a.reached() >= a.behind ? a.body->wake() : std::nullopt);
         if (was_behind && a.wake <= time && a.wake) {   // this turn's ticks were given while nobody knew of it
             set_wake(a, std::nullopt);
             push(a, TICK, {});
+        }
+        if (was_behind && a.body && a.reached() >= a.behind && a.body->asks()) {
+            push(a, OPENED, {});
         }
         return n;
     }
@@ -617,7 +894,17 @@ struct Shard::Impl {
                 continue;
             }
             a->coming -= a->coming > 0;
+            bring(*a);
             push(*a, 0, std::move(c.bytes));
+        }
+        for (const uint64_t n: std::exchange(opening, {})) {
+            LOGOS_TRY(Live* const a, actor(n));
+            if (a && !a->waits()) {                     // else after what it finds waiting
+                push(*a, OPENED, {});
+            }
+        }
+        if (walk) {
+            LOGOS_TRY_VOID(go_on_walking());
         }
         while (!wakes.empty() && wakes.begin()->first <= time) {
             const uint64_t n = wakes.begin()->second;
@@ -673,23 +960,30 @@ struct Shard::Impl {
             }
         }
         std::vector<std::pair<Live*, Row>> rows;
-        bool writes = !gone.empty() || !links_now.empty() || last_actor != actors_written;
+        bool writes = !gone.empty() || !links_now.empty() || last_actor != actors_written || !new_told.empty() || walked != walked_written;
         for (Live* const a: touched) {
-            a->keeps = a->took > 0 && a->body && (all || a->leaves || a->took >= settings.keep_entries || a->took_bytes >= settings.keep_bytes);
+            a->keeps = a->took > 0 && a->body && (all || a->leaves || a->crossed || a->took >= settings.keep_entries || a->took_bytes >= settings.keep_bytes);
             if (a->keeps || a->is_new || a->said != a->row.said) {
                 Row row = a->row;
                 row.said = a->said;
                 row.wake = a->is_new ? a->wake : row.wake;
+                row.asks = a->is_new ? a->body && a->body->asks() : row.asks;
                 if (a->keeps) {
                     row.done = a->reached();
                     row.time = a->entries[a->took - 1].time;
                     row.wake = a->body->wake();
+                    row.asks = a->body->asks();
+                    row.type = a->type;
+                    row.seen = a->met;
                 }
                 rows.emplace_back(a, std::move(row));
                 writes = true;
             }
             const size_t from = a->keeps ? a->took : 0;
             writes = writes || std::ranges::any_of(a->entries.begin() + ptrdiff_t(from), a->entries.end(), [](const Held& e) { return !e.written; });
+        }
+        if (settings.refused_kept && !bad.add.empty() && bad.last + bad.add.size() > settings.refused_kept) {
+            bad.take = std::max(bad.take, bad.last + bad.add.size() - settings.refused_kept);
         }
         for (const Own* const q: {&out, &bad}) {
             writes = writes || !q->add.empty() || std::min(q->take, q->last) > q->done;
@@ -715,6 +1009,9 @@ struct Shard::Impl {
     {
         for (const auto& [a, row]: rows) {
             if (a->keeps) {
+                if (a->went_over) {             // the state is of the former type
+                    LOGOS_TRY_VOID(catch_as_error([&] { states.remove_all(key(a->number, 0), key(a->number + 1, 0)); }));
+                }
                 ActorShelf shelf(states, a->number);
                 LOGOS_TRY_VOID(a->body->write(shelf));
             }
@@ -761,6 +1058,19 @@ struct Shard::Impl {
             if (last_actor != actors_written) {
                 put(actors, key(SELF, 0), own_row(last_actor));
             }
+            for (const Told& t: new_told) {
+                PackWriter w;
+                w.text(t.type);
+                put(actors, key(TOLD, t.number), w.out);
+            }
+            for (const uint64_t n: old_told) {
+                actors.remove_all(key(TOLD, n), key(TOLD, n + 1));
+            }
+            if (walked != walked_written) {
+                PackWriter w;
+                w.number(walked);
+                put(actors, key(TOLD, 0), w.out);
+            }
         });
     }
     static Bytes own_row(uint64_t last_actor)
@@ -782,6 +1092,7 @@ struct Shard::Impl {
                 a->entries.erase(a->entries.begin(), a->entries.begin() + ptrdiff_t(a->took));
                 a->took = 0;
                 a->took_bytes = 0;
+                a->crossed = a->went_over = false;
                 stats.states++;
             }
         }
@@ -801,6 +1112,9 @@ struct Shard::Impl {
             links[shard] = number;
         }
         actors_written = last_actor;
+        new_told.clear();
+        old_told.clear();
+        walked_written = walked;
         for (Own* const q: {&out, &bad}) {
             q->done = std::max(q->done, std::min(q->take, q->last));
             q->last += q->add.size();
@@ -819,8 +1133,8 @@ Expected<void> begin(const Shard::Settings& settings)
     static std::once_flag init;
     std::call_once(init, [] { InitMemoriaExplicit(); });
 
-    if (settings.shards > uint64_t{1} << SHARD_BITS || settings.index >= settings.shards || !settings.turn || !settings.keep_entries) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "a shard's index is below {}, and its turn and keep_entries are not 0",
+    if (settings.shards > uint64_t{1} << SHARD_BITS || settings.index >= settings.shards || !settings.turn || !settings.keep_entries || !settings.follow) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "a shard's index is below {}, and its turn, keep_entries and follow are not 0",
                           std::min(settings.shards, uint64_t{1} << SHARD_BITS));
     }
     return {};
@@ -888,28 +1202,34 @@ Expected<std::unique_ptr<Shard>> Shard::start(std::unique_ptr<Impl> impl, const 
     return std::unique_ptr<Shard>(new Shard(std::move(impl)));
 }
 
+uint64_t Shard::reserve(uint64_t n) noexcept
+{
+    const uint64_t first = impl_->last_actor + 1;
+    impl_->last_actor += n;                 // the next commit writes it
+    return actor_of(impl_->settings.index, first);
+}
+
 Expected<uint64_t> Shard::make(std::string_view type)
 {
     Impl& s = *impl_;
     const uint64_t actor = actor_of(s.settings.index, s.last_actor + 1);
-    LOGOS_TRY(auto body, s.maker(type, actor));
-    auto a = std::make_unique<Live>();
-    a->number = ++s.last_actor;
-    a->row.type = type;
-    a->is_new = true;
-    Live& in = s.enter(std::move(a));
-    // What it is before any entry, which is nothing to keep: it is made anew each time until it has taken one.
-    in.body = std::move(body);
-    LOGOS_TRY(const Ctr* const states, s.read(STATES));
-    ActorShelf shelf(*states, in.number);
-    if (auto st = in.body->open(shelf); !st) {
-        s.used.erase(in.used);
-        s.live.erase(in.number);
-        return std::unexpected(std::move(st.error()));
-    }
-    s.set_wake(in, in.body->wake());
-    s.touch(in);
+    LOGOS_TRY_VOID(s.make(type, actor));
+    s.last_actor++;
     return actor;
+}
+
+Expected<void> Shard::make(std::string_view type, uint64_t actor)
+{
+    Impl& s = *impl_;
+    const uint64_t n = number_of(actor);
+    if (shard_of(actor) != s.settings.index || n < FIRST_ACTOR || n > s.last_actor) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the number {} was not reserved for an actor here", actor);
+    }
+    LOGOS_TRY(const Live* const there, s.actor(n));
+    if (there || s.gone.contains(n)) {
+        return make_error(ErrorCode::CONFLICT, "there is an actor {} already", actor);
+    }
+    return s.make(type, actor);
 }
 
 Expected<void> Shard::unmake(uint64_t actor)
@@ -921,6 +1241,8 @@ Expected<void> Shard::unmake(uint64_t actor)
         return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
     }
     s.set_wake(*a, std::nullopt);
+    s.count_less(a->type);
+    s.crossing.erase(n);
     std::erase(s.touched, a);
     s.used.erase(a->used);
     s.live.erase(n);
@@ -931,14 +1253,14 @@ Expected<void> Shard::unmake(uint64_t actor)
     return {};
 }
 
-Expected<void> Shard::send(uint64_t actor, Bytes message)
+Expected<void> Shard::send(uint64_t actor, Bytes message, bool in_any_case)
 {
     Impl& s = *impl_;
     LOGOS_TRY(Live* const a, shard_of(actor) == s.settings.index ? s.actor(number_of(actor)) : Expected<Live*>(nullptr));
     if (!a) {
         return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
     }
-    if (a->entries.size() - a->took + a->coming >= s.settings.longest) {
+    if (!in_any_case && a->entries.size() - a->took + a->coming >= s.settings.longest) {
         return make_error(ErrorCode::OUT_OF_SPACE, "{} messages wait for the actor {}, and no more are taken", s.settings.longest, actor);
     }
     a->coming++;
@@ -946,7 +1268,74 @@ Expected<void> Shard::send(uint64_t actor, Bytes message)
     return {};
 }
 
-Expected<bool> Shard::receive(uint64_t shard, uint64_t number, uint64_t actor, Bytes message)
+Expected<uint64_t> Shard::room(uint64_t actor)
+{
+    Impl& s = *impl_;
+    LOGOS_TRY(const Live* const a, shard_of(actor) == s.settings.index ? s.actor(number_of(actor)) : Expected<Live*>(nullptr));
+    if (!a) {
+        return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
+    }
+    const size_t waits = a->entries.size() - a->took + a->coming;
+    return waits < s.settings.longest ? s.settings.longest - waits : 0;
+}
+
+Expected<std::string> Shard::type(uint64_t actor)
+{
+    LOGOS_TRY(const Live* const a, shard_of(actor) == impl_->settings.index ? impl_->actor(number_of(actor)) : Expected<Live*>(nullptr));
+    if (!a) {
+        return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
+    }
+    return a->type;
+}
+
+void Shard::follow(std::string_view type) { impl_->follow(type); }
+
+Expected<void> Shard::bring(uint64_t actor)
+{
+    LOGOS_TRY(Live* const a, shard_of(actor) == impl_->settings.index ? impl_->actor(number_of(actor)) : Expected<Live*>(nullptr));
+    if (a) {
+        impl_->bring(*a);
+    }
+    return {};
+}
+
+bool Shard::following() const noexcept { return impl_->walk || !impl_->crossing.empty(); }
+
+const std::map<std::string, uint64_t, std::less<>>& Shard::types() const noexcept { return impl_->types; }
+
+std::map<std::string, std::string, std::less<>> Shard::told() const
+{
+    std::map<std::string, std::string, std::less<>> all;
+    for (const auto& [kind, list]: impl_->told) {
+        all.emplace(kind, list.back().type);
+    }
+    return all;
+}
+
+uint64_t Shard::received(uint64_t shard) const noexcept
+{
+    const auto it = impl_->links.find(shard);
+    return it == impl_->links.end() ? 0 : it->second;
+}
+
+uint64_t Shard::forward(uint64_t actor, Bytes message, std::string_view type)
+{
+    PackWriter w;
+    w.number(type.empty() ? OUTSIDE : MAKER);
+    w.number(actor);
+    if (!type.empty()) {
+        w.text(type);
+    }
+    put_rest(w, message);
+    return impl_->out.put(std::move(w.out));
+}
+
+void Shard::lose(uint64_t actor, int64_t now, std::string_view why, std::span<const uint8_t> message)
+{
+    impl_->refuse(actor, 0, std::max(impl_->time, now), why, message);
+}
+
+Expected<bool> Shard::receive(uint64_t shard, uint64_t number, uint64_t actor, Bytes message, std::string_view type)
 {
     Impl& s = *impl_;
     if (shard >> SHARD_BITS || shard_of(actor) != s.settings.index) {
@@ -956,6 +1345,13 @@ Expected<bool> Shard::receive(uint64_t shard, uint64_t number, uint64_t actor, B
     const auto was = s.links.find(shard);
     if (number <= (now != s.links_now.end() ? now->second : was != s.links.end() ? was->second : 0)) {
         return false;
+    }
+    if (!type.empty()) {
+        if (auto st = make(type, actor); !st) {
+            s.refuse(actor, 0, s.time, st.error().message(), message);
+            s.links_now[shard] = number;
+            return true;
+        }
     }
     s.links_now[shard] = number;
     s.coming.push_back({number_of(actor), std::move(message)});
@@ -971,7 +1367,8 @@ Expected<size_t> Shard::turn(int64_t now)
 bool Shard::busy() const noexcept
 {
     const Impl& s = *impl_;
-    return !s.ready.empty() || !s.coming.empty() || !s.touched.empty() || !s.gone.empty() || !s.links_now.empty();
+    return !s.ready.empty() || !s.coming.empty() || !s.touched.empty() || !s.gone.empty() || !s.links_now.empty() || s.last_actor != s.actors_written
+        || !s.opening.empty() || s.walk || !s.new_told.empty() || !s.out.add.empty() || !s.bad.add.empty();
 }
 
 std::optional<int64_t> Shard::wake() const noexcept
@@ -1012,15 +1409,40 @@ Expected<void> Shard::look(uint64_t actor, const std::function<void(Body&)>& fn)
     return {};
 }
 
+Expected<void> Shard::actors(const std::function<bool(uint64_t, std::string_view)>& fn)
+{
+    LOGOS_TRY(const Ctr* const rows, impl_->read(ACTORS));
+    Expected<void> st{};
+    Bytes buf;
+    LOGOS_TRY_VOID(catch_as_error([&] {
+        for (auto cur = ctr::lower_bound(*rows, key(FIRST_ACTOR, 0)); cur; cur.advance()) {
+            const uint64_t n = UUID(cur.key()).hi();
+            if (impl_->gone.contains(n)) {
+                continue;
+            }
+            const auto row = Row::of(entry_bytes(cur, buf), n);
+            if (!row) {
+                st = damaged("row of the actor", n);
+                return;
+            }
+            if (!fn(actor_of(impl_->settings.index, n), row->type)) {
+                return;
+            }
+        }
+    }));
+    return st;
+}
+
 Expected<void> Shard::outgoing(uint64_t after, const std::function<bool(const Out&)>& fn)
 {
     return impl_->each(QUEUES, OUT, std::max(after, impl_->out.done) + 1, [&](uint64_t number, std::span<const uint8_t> v) -> Expected<bool> {
         PackReader r(v);
         const uint64_t from = r.number(), to = r.number();
+        const std::string_view type = from == MAKER ? std::string_view(r.text()) : std::string_view();
         if (!r.ok) {
             return damaged("outgoing message", number);
         }
-        return fn({number, from, to, rest_of(r, v)});
+        return fn({number, from == MAKER ? OUTSIDE : from, to, rest_of(r, v), type});
     });
 }
 

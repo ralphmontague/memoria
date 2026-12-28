@@ -30,8 +30,10 @@
 #include <memoria/http/tls.hpp>
 #include <memoria/pgwire/hba.hpp>
 #include <memoria/pgwire/scram.hpp>
+#include <memoria/sql/actors.hpp>
 #include <memoria/sql/database.hpp>
 #include <memoria/fibers/condition_variable.hpp>
+#include <memoria/fibers/fiber.hpp>
 #include <memoria/fibers/mutex.hpp>
 #include <memoria/reactor/domains.hpp>
 #include <memoria/store/device/domain_cache.hpp>
@@ -84,6 +86,10 @@ struct ServerOptions {
     // superuser_for_unknown (the behaviour before CL4).
     std::string superuser{"postgres"};
     bool superuser_for_unknown{false};
+    // docs/reeve-actors-design.md, 8: actions at once and shards (0: one for each CPU) of a database.
+    int actor_actions{8};
+    int actor_shards{0};
+    bool actor_durable{true};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a
     // --data directory's DIR/pg_hba.conf when there is one. No file: the
     // implicit rules (role passwords and --passwords, else trust).
@@ -122,6 +128,13 @@ struct Hosted {
     bool pinned{};
     std::weak_ptr<Hosted> parent;
     std::map<std::string, std::shared_ptr<Hosted>> branches;
+    // Its actors (docs/reeve-actors-design.md, 8), opened when they are first asked for.
+    std::mutex actors_mutex;                           // for `actors`, which any thread reads
+    std::shared_ptr<sql::ActorHost> actors;
+    // On the home thread: opened and ended one at a time; those of their actions that run, and the fiber that starts them.
+    fibers::mutex actors_change;
+    bool actors_ended{};
+    fibers::fiber actions;
 };
 
 class Server {
@@ -212,6 +225,14 @@ private:
     void unhost(Hosted& h);
     void set_hooks(const std::shared_ptr<Hosted>& h);
     std::string file_of(std::string_view name) const;
+    // A database's actors; null: it has none yet, and none are to be made.
+    Expected<std::shared_ptr<sql::ActorHost>> actors_of(const std::shared_ptr<Hosted>& h, bool make);
+    // Those that are there go on: their timers and actions wait for no session.
+    void start_actors(const std::shared_ptr<Hosted>& h);
+    void run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host);
+    void end_actors(Hosted& h);
+    // What a DROP or a RENAME that a crash cut short left of the actors' directories.
+    void recover_actors();
     // CREATE, DROP, ALTER DATABASE (ServerHooks; D3), from a session of `from`.
     Expected<void> create_database(const Hosted& from, int32_t pid, const std::string& name, const std::string& templ,
                                    const std::string& locale);
@@ -237,6 +258,7 @@ private:
 
     ServerOptions options_;
     const std::shared_ptr<sql::PlanBudget> plan_budget_ = std::make_shared<sql::PlanBudget>(options_.plan_cache_budget);
+    const std::vector<int> cpus_allowed_;             // the process's, before its threads were bound
     const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
     const int main_;
     const int cpus_;

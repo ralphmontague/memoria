@@ -2973,9 +2973,21 @@ static Expected<bool> run_window(const Plan& p, Ctx& ctx, const Sink& sink,
         LOGOS_TRY(ja[j], eval(*c.args[j], r, ctx));
     }
     if (c.jrec & 16) {
-        auto held = ctx.session && !ja[0].null ? ctx.session->held_rows(ja[0].i) : SqlRows();
+        SqlRows held;
+        if (ctx.session && !ja[0].null) {
+            if (c.jrec & 32) {
+                std::optional<std::string> actor;
+                if (c.args.size() > 1) {      // what its reader compares the first column with (l4_row)
+                    if (ja[1].null) return std::make_shared<const std::vector<std::vector<Value>>>();
+                    actor = format(ja[1]);
+                }
+                LOGOS_TRY(held, ctx.session->state_rows(ja[0].s, actor, ctx));
+                if (!held.rows) return std::make_shared<const std::vector<std::vector<Value>>>();
+            }
+            else held = ctx.session->held_rows(ja[0].i);
+        }
         const bool fits = held.rows && std::ranges::equal(held.types, record_shape_fields(c.shape), [](const SqlType& t, const RecordField& f) { return t.id == f.type.id && t.elem == f.type.elem; });
-        if (!fits) return sql_error("22023", "reeve_rows is for the statements that Reeve makes");
+        if (!fits) return sql_error("22023", std::format("{} is for the statements that Reeve makes", json_record_fn_name(c.jrec)));
         return std::move(held.rows);
     }
     std::vector<Value> base;

@@ -1,7 +1,7 @@
 # Reeve, a scripting language for the database
 
 **Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. Actors and services are parsed and checked, and at run time say that they are not built. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
-questions are in section 15. Points marked *(trial)* came from [the first trial on paper](reeve-trial.md); the user has agreed to them, 2026-12-26. *(trial 2)* is from the second one, of the same day; the user has agreed to these too, 2026-12-26. Actors are written in this language: how they live is a design of its own, still a draft; this document says how they are written.
+questions are in section 15. Points marked *(trial)* came from [the first trial on paper](reeve-trial.md); the user has agreed to them, 2026-12-26. *(trial 2)* is from the second one, of the same day; the user has agreed to these too, 2026-12-26. Actors are written in this language: [reeve-actors-design.md](reeve-actors-design.md) says how they run, this document how they are written.
 
 ## 1. What it is for
 
@@ -299,7 +299,7 @@ There are two kinds of code in it, and the difference is what makes a replay pos
 - **What a `do` found out comes back as an event**, `send self.mailed(..)`, in the queue like the others.
 - **An action can be cancelled** from a rule, `-send_mail(b) :- ..`, or a handler, `cancel send_mail(b);`; `_` stands for any argument *(trial)*. (The machine knows no `-` of an action yet.) A `do` meets it as an error at its next wait, and it may clean up.
 - **`ask`** calls a function of an actor that only reads, between its steps, and waits for the answer. It is refused in a step.
-- **A new version** of the module comes to an actor through its queue. If the form of a state has changed, the module has to have a function from the old to the new one, or the version is refused at the definition.
+- **A new version** of the module comes to an actor through its queue. If the form of a state has changed, the module has to have a function from the old to the new one, or the version is refused at the definition. (Built, RA5: the function is a handler, `on upgrade(state) { .. }`.)
 
 ### An answer from an actor
 
@@ -568,7 +568,7 @@ The numbers move by 1 to 2% from run to run, Reeve's call by 8%. Most of a query
 2. **ML2. Functions**, built: values, control flow, statements with captures, errors, `try`; tasks; `CREATE MODULE`; calls from SQL. Bytecode and a machine with its frames on the heap (`lib/reeve/vm*.cpp`).
 3. **ML3. Relations as values**, built: rule sets with parameters, `keep`. R1, R2, G1. A module that uses a changed one is not checked again when that one changes, `reeve_calls` tells what does not fit (11.6); a query's tables are looked up when it runs.
 4. **ML4. For models**, built (section 11): relations of the program, `run` that is rolled back, traces, tests, MCP.
-5. **ML5. Actors**: the two hosts, `rules`, `on`, `do`. S1, S2. With AC2 and AC3 of the actors' design.
+5. **ML5. Actors**: the two hosts, `rules`, `on`, `do`. S1, S2. How they run: [reeve-actors-design.md](reeve-actors-design.md); its RA1 to RA5, actors in tests and in msqld, and new versions of a module for actors that live, are built.
 6. **ML6. Services**: descriptions read, calls, channels; a module as a service.
 
 ## 15. Questions

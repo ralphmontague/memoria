@@ -62,7 +62,18 @@ enum class Op : uint8_t {
     foreign_const,  // strings[a] "module.name"
     commit,         // a task's statement ended
     begin, end,     // transaction { .. }
-    not_built,      // strings[a]
+    // Actors (docs/reeve-actors-design.md). The actor is under the b arguments.
+    self,           // the one whose action or handler this is
+    actor_new,      // module's actors[a], b arguments
+    actor_upgraded, // likewise, one argument: the rows of its former states
+    send,           // strings[a] the event
+    call_actor,     // likewise, and its answer
+    ask,            // strings[a] a function
+    do_,            // codes[a], an action: ordered
+    cancel,         // codes[a]; makes[b]: 0 where any argument will do, and it is not on the stack
+    action_id,
+    service,        // strings[a] the service, strings of the next instruction's a its function; b arguments
+    stub,           // likewise; takes a function value
 };
 
 struct Ins {
@@ -113,6 +124,8 @@ struct Program: std::enable_shared_from_this<Program> {
     std::vector<int> test_codes;
     std::vector<int> rules_codes;     // give the captures of a set of rules, from its arguments
     std::vector<RulesRead> rules;
+    std::vector<std::vector<int>> handler_codes;       // by actors, in the order of their handlers
+    std::vector<std::vector<int>> actor_rules_codes;   // by actors: the captures of its sets of rules
     int schema(std::string_view name) const noexcept;
     int line(Pos at) const noexcept { return int(line_column(text, at).first); }
 };

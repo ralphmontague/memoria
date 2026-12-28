@@ -83,6 +83,11 @@ Expected<Database> Database::open()
         e->st->keys_hidden = keys_hook(*e);
         return Database(std::move(e));
     }
+    return DatabaseAccess::memory();
+}
+
+Expected<Database> DatabaseAccess::memory()
+{
     auto e = std::make_shared<Engine>(std::make_shared<Core>());
     LOGOS_TRY(e->st, Storage::create());
     e->st->set_settings_source(&e->settings);
@@ -289,6 +294,10 @@ bool Database::views_write_sequences() const
 bool Database::calls_writing_function(std::string_view text) const
 {
     return sql::calls_writing_function(*e_->st, text);
+}
+bool Database::ends_transactions(std::string_view text) const
+{
+    return sql::ends_transactions(*e_->st, text);
 }
 
 void Database::adopt() noexcept

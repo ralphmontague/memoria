@@ -65,6 +65,8 @@ const std::map<std::string, FunctorInfo, std::less<>>& functors()
         // The records' (docs/sql-engine-design.md, 5.2.1, V7.2): the reader's lowering makes them.
         {"@pack", {FClass::pack, 0, -1}},
         {"@rf", {FClass::rec_field, 2, 2}},
+        // @text(value, "type"): the text of a symbol that is a value of somebody's type (circuit/outside.hpp).
+        {"@text", {FClass::cat, 2, 2}},
     };
     return f;
 }

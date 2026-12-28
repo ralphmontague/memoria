@@ -1,6 +1,5 @@
 -- An actor: a model with a memory.
 -- From docs/reeve-brief.md.
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create module assistant as $reeve$
 module assistant;

@@ -26,6 +26,7 @@
 #include <cctype>
 #include <format>
 #include <map>
+#include <mutex>
 #include <regex>
 #include <set>
 
@@ -54,8 +55,24 @@ constexpr std::array DOMAINS{
     Domain{'u', "uuid", TypeId::uuid, Kind::symbol, "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"},
 };
 
-const Domain* domain_of(std::string_view name) noexcept
+// Those of a value that a program can only pass on and compare by `=`: `.decl` does not know them, and whoever has the program names
+// them "=type" (docs/reeve-actors-design.md, 4). One of each name, for good.
+const Domain* opaque_domain(std::string_view name)
 {
+    static std::mutex m;
+    static std::map<std::string, Domain, std::less<>> all;
+    const std::lock_guard lock(m);
+    auto at = all.find(name);
+    if (at == all.end()) {
+        at = all.emplace(std::string(name), Domain{}).first;
+        at->second = {'=', std::string_view(at->first).substr(1), TypeId::unknown, Kind::symbol, ""};
+    }
+    return &at->second;
+}
+
+const Domain* domain_of(std::string_view name)
+{
+    if (name.starts_with('=')) return opaque_domain(name);
     const auto at = std::ranges::find(DOMAINS, name, &Domain::name);
     return at == DOMAINS.end() ? nullptr : &*at;
 }
@@ -83,7 +100,7 @@ bool is_steady(TypeId t, const std::string& text)
 
 class Types {
 public:
-    explicit Types(Program& p): p_(p) {}
+    explicit Types(Program& p, bool texts): p_(p), texts_(texts) {}
 
     std::optional<DatalogError> run(Rule& r)
     {
@@ -126,6 +143,7 @@ public:
 
 private:
     Program& p_;
+    const bool texts_;
     std::map<std::string, const Domain*, std::less<>> vars_;
     std::set<const Expr*> done_;                 // constants that are words already: rules may share them
     std::optional<DatalogError> error_;
@@ -247,7 +265,21 @@ private:
             is(*e.args[0], t.value_or(nullptr));
             return;
         }
-        if (e.op != ExprOp::functor) return;
+        if (e.op != ExprOp::functor || e.name == "@text") return;
+        if (texts_ && e.name == "to_string" && e.args.size() == 1) {
+            const Domain* d = of(*e.args[0]).value_or(nullptr);
+            if (d && d->kind == Kind::symbol && d->letter != '=') {
+                is(*e.args[0], d);
+                auto type = std::make_shared<Expr>();
+                type->op = ExprOp::constant;
+                type->loc = e.loc;
+                type->text = d->name;
+                type->literal_string = true;
+                e.name = "@text";
+                e.args.push_back(std::move(type));
+                return;
+            }
+        }
         const bool sum = (e.name == "+" || e.name == "-") && e.args.size() == 2;
         if (sum) {
             const auto a = of(*e.args[0]), b = of(*e.args[1]);
@@ -283,6 +315,7 @@ private:
     void constant(Expr& e, const Domain* d)
     {
         if (!d || done_.contains(&e)) return;
+        if (d->letter == '=') return fail(e.loc, std::format("a constant is no {}", d->name), "42804", "A program passes such values on and compares them with one another by = and !=.");
         const std::string how = std::format("Write it as \"{}\".", d->like);
         if (!e.literal_string) return fail(e.loc, std::format("{} is a number, not a {}", e.text, d->name), "42804", how);
         if (!is_steady(d->type, e.text)) {
@@ -385,10 +418,20 @@ Expected<Value> from_datalog(TypeId t, const Value& v)
     }
 }
 
-std::optional<DatalogError> set_table_types(DatalogView& view, std::span<const std::vector<TypeId>> tables)
+std::optional<std::string> datalog_text(std::string_view domain, std::string_view value)
+{
+    const Domain* d = domain_of(domain);
+    if (!d) return std::nullopt;
+    const auto v = from_datalog(d->type, Value::of_text(TypeId::text, value));
+    if (!v) return std::nullopt;
+    const auto t = format(*v);
+    return t ? std::optional(std::string(*t)) : std::nullopt;
+}
+
+std::optional<DatalogError> set_table_types(DatalogView& view, std::span<const std::vector<TypeId>> tables, bool texts)
 {
     Program& p = view.program;
-    Types types(p);
+    Types types(p, texts);
     for (size_t t = 0; t < view.tables.size() && t < tables.size(); t++) {
         RelDecl& r = p.rels.change(size_t(p.find_rel(view.tables[t].rel)));
         for (size_t i = 0; i < r.attrs.size() && i < tables[t].size(); i++) {

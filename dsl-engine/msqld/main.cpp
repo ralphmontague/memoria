@@ -277,6 +277,14 @@ int serve()
     }
     sql::Database::set_server_parameter("max_connections", std::to_string(so.max_connections));
     so.rebalance = opts["rebalance"].as<bool>();
+    // docs/reeve-actors-design.md, 8.
+    so.actor_actions = opts["actor-actions"].as<int>();
+    so.actor_shards = opts["actor-shards"].as<int>();
+    so.actor_durable = !opts.count("no-sync");
+    if (so.actor_actions < 1 || so.actor_actions > 1000 || so.actor_shards < 0 || so.actor_shards > 1024) {
+        std::cerr << "msqld: --actor-actions " << so.actor_actions << ", --actor-shards " << so.actor_shards << ": 1 to 1000 and 0 to 1024\n";
+        return 2;
+    }
     if (const int64_t ms = opts["client-check-interval"].as<int64_t>(); ms >= 0) {
         so.client_check = std::chrono::milliseconds(ms);
     }
@@ -287,6 +295,7 @@ int serve()
     // P6: long statements let their thread's other sessions run.
     if (const int64_t us = opts["statement-slice"].as<int64_t>(); us >= 0) {
         sql::set_statement_slice(std::chrono::microseconds(us), [] {
+            if (!has_engine()) return;       // a shard of actors: its thread is no reactor's
             engine().poll_io_soon();
             fibers::this_fiber::yield();
         });
@@ -511,6 +520,10 @@ int main(int argc, char** argv)
          "a busy thread's sessions run their reads on the idlest thread (their sockets stay; a hop a message: measured slower for point reads)")
         ("max-connections", boost::program_options::value<int>()->default_value(100),
          "sessions at once (PostgreSQL's max_connections); one more is refused at its startup (53300)")
+        ("actor-actions", boost::program_options::value<int>()->default_value(8),
+         "actions of a database's actors that run at once (docs/reeve-actors-design.md)")
+        ("actor-shards", boost::program_options::value<int>()->default_value(0),
+         "shards of a database's actors, when it gets its first actor; 0: one for each CPU")
         ("max-active", boost::program_options::value<int>()->default_value(0),
          "statements a thread runs at once (the others wait for a place, in arrival order); 0: no cap")
         ("domains", boost::program_options::value<std::string>()->default_value("numa"),

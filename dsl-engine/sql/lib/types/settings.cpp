@@ -61,6 +61,7 @@ constexpr std::array<std::string_view, 3> PlanCacheModes{"auto", "force_generic_
 constexpr std::array<std::string_view, 3> VariableConflicts{"error", "use_variable", "use_column"};
 constexpr std::array<std::string_view, 2> Compressions{"pglz", "lz4"};
 constexpr std::array<std::string_view, 3> ReplicationRoles{"origin", "replica", "local"};
+constexpr std::array<std::string_view, 2> ActorSend{"transactional", "async"};
 constexpr std::array<std::string_view, 5> SyncCommit{"local", "remote_write", "remote_apply", "on", "off"};
 constexpr std::array<std::string_view, 1> TableAms{"heap"};
 constexpr std::array<std::string_view, 2> XmlOptions{"content", "document"};
@@ -75,6 +76,8 @@ using U = ParamDef::Unit;
 // The engine runs one transaction at a time (msqld's transaction lock): every
 // isolation level asked for is had, and it is shown as asked.
 constexpr std::array Params{
+    // How messages to actors go at the COMMIT (docs/reeve-actors-design.md, 8).
+    ParamDef{"actor_send", "transactional", K::enumeration, false, ActorSend},
     ParamDef{"application_name", "", K::any, true},
     // PB5: autovacuum's (PGC_SIGHUP, PostgreSQL 19's defaults; the engine keeps
     // no dead rows: none read). pg-boss reads the thresholds.

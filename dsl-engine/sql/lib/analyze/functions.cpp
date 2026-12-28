@@ -142,6 +142,19 @@ bool calls_writing_function(const StoreAccess& st, std::string_view text, int de
     });
 }
 
+bool ends_transactions(const StoreAccess& st, std::string_view text, int depth)
+{
+    return depth <= 16 && scan_calls(text, [&](const std::string& w, bool call) {
+        if (w == "commit" || w == "rollback" || (depth == 0 && w == "reeve")) return true;
+        if (!call) return false;
+        const auto dot = w.rfind('.');
+        for (const auto& f: st.catalog().functions(0, dot == std::string::npos ? w : w.substr(dot + 1))) {
+            if (f->kind == 'p' && (f->language == "reeve" || (f->language == "plpgsql" && ends_transactions(st, f->body, depth + 1)))) return true;
+        }
+        return false;
+    });
+}
+
 // A function that names a store of branches' functions or views
 // (memoria_...), itself or by the functions it calls: the store's thread's,
 // whatever its volatility (G-R1: one ran on another thread).
@@ -165,6 +178,8 @@ bool function_may_write(const StoreAccess& st, const Function& f, int depth)
     if (f.volatility != 'v') return false;
     // A C++ function: its registration says (sql::writes); none registered, it may.
     if (f.language == "c" || f.language == "internal") return !f.native || (f.native->options & uint8_t(FunctionOption::writes));
+    // An actor's (its body is "actor.event", reeve.hpp): the actor's thread does it, and here nothing is written.
+    if (f.language == "reeve" && f.body.contains('.')) return false;
     if ((f.language != "sql" && f.language != "plpgsql") || depth > 16) return true;
     const bool pl = f.language == "plpgsql";
     if (scan_calls(f.body, [pl](const std::string& w, bool) {

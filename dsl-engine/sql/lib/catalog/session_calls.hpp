@@ -41,6 +41,8 @@ struct Cursors;
 struct FkDeferred;
 struct ParamScope;
 struct SessionEntry;
+class Storage;
+class ActorHost;
 
 inline constexpr uint64_t PublicOid = 4;
 
@@ -135,7 +137,7 @@ struct AdvisoryLock {
 // What Reeve has for models (docs/reeve-design.md, 11): the functions' and the relations'
 // numbers, a relation's cell.
 enum class ReeveFn : uint8_t { try_, report, with, why };
-enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses };
+enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses, refused };
 struct SqlRows {
     std::shared_ptr<const std::vector<std::vector<Value>>> rows;   // null: none
     std::vector<SqlType> types;
@@ -154,9 +156,28 @@ struct SqlUses {
     std::optional<Error> error;       // it does not bind; `uses` then by the names in its text
 };
 
+// A database in memory where the statements of actors' handlers run (docs/reeve-actors-design.md, 2).
+struct Bench {
+    virtual ~Bench() = default;
+    // One transaction of it, at this time, `reeve.actor` being the actor's number there; an
+    // error of `fn` undoes it. What the thread does meanwhile elsewhere waits.
+    virtual Expected<void> run(int64_t now, int64_t actor, const std::function<Expected<void>(Ctx&, Storage&)>& fn) = 0;
+};
+
+struct ToActor {
+    uint64_t actor{};
+    std::string type;                 // it is made first; else empty
+    std::vector<uint8_t> message;
+};
+
 class Session {
 public:
     virtual ~Session() = default;
+    virtual Expected<std::unique_ptr<Bench>> bench(std::string_view setup)
+    {
+        (void)setup;
+        return sql_error("0A000", "a session is needed here");
+    }
     // `reeve_try(code)`, `reeve_report()`, `reeve_with(module, piece)`,
     // `reeve_why(code, row)`; none: a NULL.
     virtual Expected<std::optional<std::string>> reeve(ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx)
@@ -164,8 +185,30 @@ public:
         (void)f; (void)a; (void)b; (void)ctx;
         return sql_error("0A000", "a session is needed here");
     }
+    // The database's actors; null: it has none, and `make` does not say that it is to have.
+    virtual Expected<std::shared_ptr<ActorHost>> actor_host(bool make)
+    {
+        (void)make;
+        return sql_error("0A000", "a session is needed here");
+    }
+    // A message for one of these actors that goes when the transaction is committed, and not at all if it is rolled back, to a savepoint before it
+    // too. How surely, the setting `actor_send` says.
+    virtual Expected<void> at_commit(Ctx& ctx, std::shared_ptr<ActorHost> to, ToActor message)
+    {
+        (void)ctx; (void)to; (void)message;
+        return sql_error("0A000", "a session is needed here");
+    }
+    // A mark: what comes after it is forgotten by `forget_at_commit`.
+    virtual uint64_t at_commits() const { return 0; }
+    virtual void forget_at_commit(uint64_t mark) { (void)mark; }
     // An array of documents that a statement of Reeve's reads as a relation, `reeve_rows(number)`; null: none.
     virtual SqlRows held_rows(int64_t number) const { (void)number; return {}; }
+    // The rows that actors have in a `pub state`, `reeve_state("module.actor.state")`; `actor`: this one's alone.
+    virtual Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx)
+    {
+        (void)state, (void)actor, (void)ctx;
+        return sql_error("0A000", "a session is needed here");
+    }
     virtual std::vector<std::vector<SessionCell>> relation_rows(SessionRelation r) const { (void)r; return {}; }
     // `types`: the parameters' (unknown: not told). `unknown`: a name in FROM that stands for
     // a relation nobody knows yet; a statement with it is told of by its names alone.
@@ -257,6 +300,13 @@ public:
     {
         (void)rollback; (void)chain;
         return sql_error("2D000", "invalid transaction termination");
+    }
+    // Before a statement of a task of Reeve: its transaction is begun if none goes on, the writer taken if it
+    // writes, or if `text` calls what may. Nothing where a CALL took the writer at its start.
+    virtual Expected<void> pl_begin(bool write, std::string_view text)
+    {
+        (void)write; (void)text;
+        return {};
     }
     // The running procedure's transaction control set (EXECUTE's statements
     // are atomic); the previous setting.

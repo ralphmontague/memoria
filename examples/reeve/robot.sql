@@ -1,6 +1,5 @@
 -- An actor: a robot's head.
 -- From docs/reeve-brief.md.
--- Actors are not built yet: the definition is checked, and what needs one says so when it runs.
 
 create module robot as $reeve$
 module robot;
