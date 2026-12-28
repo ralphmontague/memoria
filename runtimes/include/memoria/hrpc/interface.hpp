@@ -48,7 +48,7 @@ struct CallerInfo {
     static CallerInfo of(const Request& rq);
 };
 
-// PARSE_ERROR when `command` is no image.
+// PARSE_ERROR when `command` is no image of a record.
 Expected<Request> interface_request(std::span<const uint8_t> command, const CallerInfo& from = {});
 // The reply in a response of StatusCode::OK.
 Expected<InterfaceImage> interface_reply(const Response& response);

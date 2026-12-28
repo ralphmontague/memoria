@@ -192,7 +192,9 @@ windows and does not replace them.
 
 ## Logos's interfaces
 
-`memoria/hrpc/interface.hpp` carries the interfaces of Logos's ADR 0064 over HRPC, as [reeve-services-design.md](reeve-services-design.md), section 4, has it: the endpoint is made of the interface's name, the command's document is the request's `parameters`, the reply's the response's `result`. `serve_interfaces()` serves them, each a description and a function from command to reply, and beside them `logos.idl.Describe`, which tells what there is. `interface_request()`, `interface_reply()`, `described()` are the caller's side; `CallerInfo` is what a caller tells of itself in `metadata`. Tests: `tests/hrpc/hrpc_interface_test.cpp`.
+`memoria/hrpc/interface.hpp` carries the interfaces of Logos's ADR 0064 over HRPC, as [reeve-services-design.md](reeve-services-design.md), section 4, has it: the endpoint is made of the interface's name, the command's document is the request's `parameters`, the reply's the response's `result`. `serve_interfaces()` serves them, each a description and a function from command to reply, and beside them `logos.idl.Describe`, which tells what there is. `interface_request()`, `interface_reply()`, `described()` are the caller's side; `CallerInfo` is what a caller tells of itself in `metadata`. A command is a record; `interface_request()` refuses anything else, since the peer would end the session for it. Tests: `tests/hrpc/hrpc_interface_test.cpp`.
+
+An interface's endpoint ID is a hash of its name and has any bits. As a value in a document such an ID is most often no UID256, whose reader refuses the whole document; so the answer to a call of an endpoint that is not there (`INVALID_ENDPOINT`) has the field `endpoint_id` only if the ID is a valid UID256, and the description names it always. Until 2026-12-28 it was put in any case, and the caller's side ended the session, with all its calls.
 
 ## HTTP/2 and HTTP/3
 

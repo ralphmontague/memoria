@@ -45,8 +45,8 @@ int uid_compare(const uint8_t* a, uint32_t, const uint8_t* b, uint32_t) {
     return x < y ? -1 : (y < x ? 1 : 0);
 }
 
-// A UID256 read from a document: a type it has (its text panics for
-// another), and an empty one (TYPE0) all zero.
+// A UID256 read from a document: a type it has, and an empty one (TYPE0)
+// all zero.
 const char* uid256_check(const uint8_t* v, uint32_t)
 {
     UID256 uid = load<UID256>(v);

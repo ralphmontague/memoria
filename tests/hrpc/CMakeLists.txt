@@ -14,8 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-file(GLOB LIB_SOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} hrpc_tests_common.cpp *.hpp)
-file(GLOB LIB_TEST_SOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *_test.cpp )
+file(GLOB LIB_SOURCES CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} hrpc_tests_common.cpp *.hpp)
+file(GLOB LIB_TEST_SOURCES CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *_test.cpp )
 
 # The transports the client and the server run over (hrpc_test_transport.hpp):
 # TCP, and with the HTTP library HTTP/2 over TLS, h2c and HTTP/3.

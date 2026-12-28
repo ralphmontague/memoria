@@ -1378,7 +1378,7 @@ protected:
                 HrpcError error = rs.set_hrpc_error(HrpcErrors::INVALID_ENDPOINT);
                 error.set_endpoint_id(endpoint_id);
                 error.set_description(
-                    format_u8("Invalid endpoin: {}", endpoint_id)
+                    format_u8("no such endpoint: {}", endpoint_id)
                 );
                 MEMORIA_TRY_VOID_CONTEXT(send_response(rs, header.call_id()),
                     "HRPC: answering call {} to a missing endpoint", header.call_id());

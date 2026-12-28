@@ -28,6 +28,7 @@
 #include <logos/writ/clone.hpp>
 
 #include <chrono>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,17 @@ InterfaceImage text_of(size_t n)
 {
     auto doc = *logos::writ::WritCtr::make(64);
     doc.set_root(*logos::writ::make_str_in(doc.arena(), std::string(n, 'x')));
+    auto packed = *logos::writ::compactify(doc);
+    return InterfaceImage(packed.blob_data(), packed.blob_data() + packed.blob_size());
+}
+
+// A command: a record with a text of `n` bytes.
+InterfaceImage command_of(size_t n)
+{
+    auto doc = *logos::writ::WritCtr::make(64);
+    auto map = *doc.make_tiny_map_view(2);
+    memoria::hrpc::detail::writ_must(map.put_str(1, std::string(n, 'x')), "put");
+    doc.set_root(map.to_anyval());
     auto packed = *logos::writ::compactify(doc);
     return InterfaceImage(packed.blob_data(), packed.blob_data() + packed.blob_size());
 }
@@ -77,11 +89,11 @@ struct Fixture {
         require_value(server->listen());
         loops.emplace_back([this] {
             while (auto s = server->new_session()) {
-                loops.emplace_back([s = *s] { (void)s->handle_messages(); });
+                loops.emplace_back([s = *s] { ended("server", s->handle_messages()); });
             }
         });
         client = require_value(open_test_session(st::EndpointRepository::make(), test_server_port(*server)));
-        loops.emplace_back([this] { (void)client->handle_messages(); });
+        loops.emplace_back([this] { ended("client", client->handle_messages()); });
     }
     ~Fixture()
     {
@@ -91,13 +103,20 @@ struct Fixture {
             (void)loops[i].join();
         }
     }
+    // No call of these tests may end the session, which others share.
+    static void ended(const char* side, const Expected<void>& r)
+    {
+        if (!r) {
+            std::fprintf(stderr, "Interface tests: the %s's session has ended: %s\n", side, describe(r.error()).c_str());
+        }
+    }
     Expected<InterfaceImage> call(std::string_view interface, std::span<const uint8_t> command, const CallerInfo& by = {})
     {
         LOGOS_TRY(auto rq, interface_request(command, by));
         LOGOS_TRY(auto c, client->call(endpoint_id_of_name(interface), rq));
         LOGOS_TRY(auto rs, c->wait());
         if (rs.status_code() != StatusCode::OK) {
-            return make_error(ErrorCode::OTHER, "{}", rs.error().description());
+            return make_error(ErrorCode::CONFLICT, "{}", rs.error().description());
         }
         return interface_reply(rs);
     }
@@ -143,23 +162,32 @@ TEST_CASE( "Interface: commands, replies, and who calls" ) {
     Fixture f;
     // Of any length: the request is made around the command, in its document, which grows for it.
     for (size_t n = 0; n < 700; n += n < 100 ? 1 : 37) {
-        const auto command = text_of(n);
+        const auto command = command_of(n);
         const auto r = require_value(f.call("test.Echo", command, {std::string(n % 90, 'k'), std::chrono::milliseconds(n)}));
         REQUIRE(r == command);
         REQUIRE(f.from.action == std::string(n % 90, 'k'));
         REQUIRE(f.from.left == std::chrono::milliseconds(n));
     }
-    require_value(f.call("test.Echo", text_of(5)));
+    require_value(f.call("test.Echo", command_of(5)));
     CHECK(f.from.action.empty());
     CHECK(!f.from.left);
-    const auto large = text_of(5 << 20);
+    const auto large = command_of(5 << 20);
     CHECK(require_value(f.call("test.Echo", large)) == large);
 
-    CHECK(describe(f.call("test.Echo", text_of(5), {"refuse", {}}).error()).contains("told so"));
-    CHECK(!f.call("test.Other", text_of(5)));
+    CHECK(describe(f.call("test.Echo", command_of(5), {"refuse", {}}).error()).contains("told so"));
+    // An interface that is not there: its ID is a hash, most often no UID256 that a document may have. Such an
+    // answer ended the session once.
+    for (int i = 0; i < 40; i++) {
+        const auto r = f.call("test.Other" + std::to_string(i), command_of(5));
+        REQUIRE(!r);
+        REQUIRE(describe(r.error()).contains("no such endpoint"));
+    }
     const std::vector<uint8_t> none(12, 7);
     CHECK(error_code(interface_request(none).error()) == ErrorCode::PARSE_ERROR);
     CHECK(error_code(interface_request({}).error()) == ErrorCode::PARSE_ERROR);
+    // A document that is no record is refused here: the server would end the session.
+    CHECK(error_code(f.call("test.Echo", text_of(5)).error()) == ErrorCode::PARSE_ERROR);
+    CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
 }
 
 TEST_CASE( "Interface: what a server tells of its interfaces" ) {
@@ -170,7 +198,7 @@ TEST_CASE( "Interface: what a server tells of its interfaces" ) {
     CHECK(ask(digest_command("test.Echo")) == InterfaceImage(digest.begin(), digest.end()));
     CHECK(!ask(describe_command("test.Other")));
     CHECK(!ask(digest_command("")));
-    CHECK(describe(f.call(DESCRIBE_INTERFACE, text_of(3)).error()).contains("has no such method"));
+    CHECK(describe(f.call(DESCRIBE_INTERFACE, command_of(3)).error()).contains("has no such method"));
     CHECK(error_code(described(text_of(3)).error()) == ErrorCode::PARSE_ERROR);
 }
 
@@ -178,14 +206,14 @@ TEST_CASE( "Session: ready() and a call given up before it goes" ) {
     Fixture f(1);
     require_value(f.client->ready());
     const auto id = endpoint_id_of_name("test.Echo");
-    const auto rq = require_value(interface_request(text_of(5)));
+    const auto rq = require_value(interface_request(command_of(5)));
     int asked = 0;
     auto r = f.client->call(id, rq, {}, {}, [&] { asked++; return false; });
     REQUIRE(!r);
     CHECK(error_code(r.error()) == ErrorCode::REFUSED);
     CHECK(asked == 1);
     // One waits for its place while another runs; it is asked when it has got it, not before.
-    auto first = require_value(f.client->call(id, require_value(interface_request(text_of(5), {"wait", {}}))));
+    auto first = require_value(f.client->call(id, require_value(interface_request(command_of(5), {"wait", {}}))));
     fibers::fiber second([&] { r = f.client->call(id, rq, {}, {}, [&] { asked++; return false; }); });
     fibers::this_fiber::sleep_for(50ms);
     if (!test_transport().is_quic()) {        // there a place is a stream, waited for after `go`
@@ -197,7 +225,7 @@ TEST_CASE( "Session: ready() and a call given up before it goes" ) {
     CHECK(asked == 2);
     CHECK(!r);
     // Neither has taken the place with it, and nothing of them has gone.
-    CHECK(require_value(f.call("test.Echo", text_of(5))) == text_of(5));
+    CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
     CHECK(f.answered == 2);
 }
 

@@ -547,7 +547,14 @@ public:
         put(CODE, (int32_t)code);
     }
 
+    // The ID of an interface is a hash of its name, of any bits: most such are
+    // no UID256 to Writ, and the peer would refuse the document and end the
+    // session. Such an ID is left out; the description has it.
     void set_endpoint_id(const EndpointID& endpoint_id) {
+        const auto* type = logos::writ::find_user_datatype(WRIT_UID256_CODE);
+        if (!type || writ_udt::run_check(*type, reinterpret_cast<const uint8_t*>(&endpoint_id), sizeof(endpoint_id))) {
+            return;
+        }
         put(ENDPOINT_ID, detail::writ_must(writ_uid256(detail::doc_of(object_).arena(), endpoint_id), "put endpoint id"));
     }
 };

@@ -133,6 +133,10 @@ Expected<Request> interface_request(std::span<const uint8_t> command, const Call
 {
     // The command's own document gets the request around it.
     LOGOS_TRY(auto doc, grown(command, "a command"));
+    if (!doc.root_object().is_tiny_map()) {
+        // The peer would end the session, and with it the calls of others.
+        return make_error(ErrorCode::PARSE_ERROR, "HRPC: a command is no record");
+    }
     auto map = writ_must(doc.make_tiny_map_view(Request::FIELDS), "make request");
     Request rq(map);
     rq.put(Request::PARAMETERS, doc.root_object());
