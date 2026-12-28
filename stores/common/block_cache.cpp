@@ -347,9 +347,10 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
         if (loaded && validator) {
             loaded = validator(pos, e->bytes.span());
         }
+        // Discarded while it was loaded (BC19): the bytes are this call's, not the cache's.
+        const bool detached = e->pins >= CacheEntry::ERASED;
         if (!loaded) {
-            erase(e);
-            e->pins += CacheEntry::ERASED;
+            if (!detached) detach_loading(e);
             e->state = CacheEntry::FAILED;
             e->waiters.notify_all();
             unpin(e);
@@ -362,13 +363,20 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
         }
         else {
             misses_++;
-            if (domain_) domain_->put(pos, e->bytes.span());
+            if (domain_ && !detached) domain_->put(pos, e->bytes.span());
         }
 
         CachePin pin(this, e);
         LOGOS_TRY_VOID(after_grow());
         return std::move(pin);
     }
+}
+
+void BlockCache::detach_loading(CacheEntry* entry) noexcept
+{
+    // Its loader's pin holds it, and the state stays: the bytes are not there yet.
+    erase(entry);
+    entry->pins += CacheEntry::ERASED;
 }
 
 CacheEntry* BlockCache::remove(CacheEntry* entry) noexcept
@@ -511,7 +519,11 @@ void BlockCache::discard(uint64_t pos) noexcept
     if (!e) {
         return;
     }
-    if (e->state == CacheEntry::LOADING || e->state == CacheEntry::FAILED) {
+    if (e->state == CacheEntry::LOADING) {
+        // BC19: a load in flight, readahead's mostly, may have read the bytes
+        // of the block that was here. It ends for its loader alone: who waits
+        // for it looks again, and what comes to the position is read anew.
+        detach_loading(e);
         return;
     }
     if (e->state == CacheEntry::WRITING) {
@@ -925,8 +937,7 @@ void BlockCache::prefetch_done(PrefetchRead* r, Expected<void>&& status) noexcep
     }
     else {
         // Failed, or refused under depth (a hint): nothing stays (C7).
-        erase(e);
-        e->pins += CacheEntry::ERASED;
+        if (e->pins < CacheEntry::ERASED) detach_loading(e);
         e->state = CacheEntry::FAILED;
     }
     e->waiters.notify_all();

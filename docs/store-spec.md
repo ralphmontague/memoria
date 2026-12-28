@@ -154,7 +154,7 @@ list), a wait list. `CachePin`: a move-only pin. Bound in bytes (`SWMRParams::ca
 256 MiB by default; `MEMORIA_SWMR_CACHE_BOUND` overrides; 0 is the zero-bound oracle).
 Write-back controller thresholds `dirty_background`, `dirty_limit` (0: off, the default).
 
-Invariants (C1-C7 of block_cache.hpp, and the store's use of them):
+Invariants (C1-C8 of block_cache.hpp, and the store's use of them):
 
 - **BC1 (C1)** A pinned block's bytes are the last its holders wrote, or the device's when
   it was loaded.
@@ -216,6 +216,10 @@ Invariants (C1-C7 of block_cache.hpp, and the store's use of them):
   first reference it is got through, by its seal (`CachePin::attested()`, review MR-1). A block the commit
   sealed (M1, `CachePin::mark_sealed()`) is not sealed again by its writes until it is marked
   dirty.
+- **BC19 a discard ends a load** A load in flight at a discarded position (readahead's, of a
+  snapshot that has ended) ends for its loader alone: it leaves the map at once, who waits for
+  it looks the position up again, and its bytes are not given to the domain's cache. So a read
+  context that follows a later head keeps nothing of the blocks freed before it.
 
 ## A4. Store layout
 
@@ -1268,6 +1272,7 @@ Cow IDs:
 | BC15 | B4 (writer reloads), B17 |
 | BC16 | B4, B2 |
 | BC18 | B4, B2 |
+| BC19 | B7, B4 |
 | LY1-LY4 | B6, B8, B2, B20 |
 | LY5 | B2 |
 | HS1-HS4 | B9, B1, B15, B19 |
@@ -1750,6 +1755,18 @@ Open: a root grown for properties makes every mutation reserve at its size (the 
 counts nodes at the root's size; a design consequence, to revisit with the reservation's
 estimate).
 
+## E-R13. A block freed while a read context loads it (2026-12-28)
+
+- BC19: `discard()` passed over an entry whose load was in flight. A read context of an OLTP
+  store read ahead for a snapshot, let the snapshot go, and followed a later head, whose writer
+  had freed one of the positions: the load ended after that, with the bytes of the block that
+  was there. A `get()` by the ID alone (a container's root, asked for its type) took them for
+  the new block and put them in the domain's cache, and from then on each context of the
+  domain failed with `CORRUPT_DATA`, "is not the block its parent sealed", until the position
+  was freed again. The file is whole all the time. Found by msqld's services test, that gave
+  this error once on a disk under load, its store sound; the sequence on the cache alone did
+  it 40 times of 40.
+
 ---
 
 # Part F. Conformance: law → tests (2026-12-08)
@@ -1792,6 +1809,7 @@ change of a law changes its row; a new test of a law adds itself here.
 | BC16 | block_cache_test.cpp: "block cache: a failed validation caches nothing"; block_cache_test.cpp: "block cache: a per-call validator" | partial: a waiter's retry |
 | BC17 | block_cache_test.cpp: "block cache: reader fibers while a writer fiber creates and evicts" | partial |
 | BC18 | block_seal_test.cpp: "S2: every node an SWMR store wrote is sealed"; block_seal_test.cpp: "S3: a node whose bytes do not hash to its seal is CORRUPT_DATA when read"; swmr_damaged_image_test.cpp: "damaged images: counter blocks" | partial: superblock copies, write-back before the flush |
+| BC19 | block_cache_test.cpp: "block cache: a block freed while it is being loaded" | |
 | LY1 | allocator_test.cpp: "AllocationPool: load() refuses a pool that breaks an invariant" | partial |
 | LY2 | block_relations_test.cpp: "block_relations.allocation_map_runs_partition_the_file" | partial |
 | LY3 | block_relations_test.cpp: "block_relations.allocation_map_runs_partition_the_file" | |

@@ -40,7 +40,8 @@
 //   those writes. A block stays WRITING
 //   while any write of it is in flight; changed (marked dirty) meanwhile, it
 //   is dirty again when the write ends.
-// - discard() forgets a freed block's bytes: it is never written back.
+// - discard() forgets a freed block's bytes: it is never written back. A load
+//   in flight there ends for its loader alone (C8).
 // - prefetch() starts a block's load that nobody waits for (readahead,
 //   docs/io-stack-design.md I3 R1): the block is LOADING, then CLEAN and
 //   referenced (a second chance in the CLOCK sweep); the first get()
@@ -64,7 +65,9 @@
 //   C6 after create() returns, dirty_bytes() <= dirty_limit, unless the
 //      blocks over it are pinned (or their writes failed);
 //   C7 a prefetched block, when got, has the device's bytes and is
-//      validated as a loaded one.
+//      validated as a loaded one;
+//   C8 after discard() of a position no get() of it gives, and no domain is
+//      given, bytes read from the device before: a load in flight too.
 //
 // A second level (set_domain(), docs/msqld-parallelism-design.md P3.3): a
 // read context's cache takes a missed block from its domain's cache when it
@@ -349,7 +352,8 @@ public:
     void mark_dirty(const CachePin& pin) noexcept;
 
     // A freed block: its bytes are forgotten, never written back. A pinned
-    // one stays readable to its holders, clean.
+    // one stays readable to its holders, clean; one being loaded is its
+    // loader's only (readahead's: nobody's).
     void discard(uint64_t pos) noexcept;
 
     // A block a prepared commit frees (R6, docs/raw-device-design.md):
@@ -492,6 +496,8 @@ private:
     void wait_background();
     Expected<void> throttle();
     void erase(detail::CacheEntry* entry) noexcept;
+    // A LOADING entry out of the map: its loader and its waiters hold it.
+    void detach_loading(detail::CacheEntry* entry) noexcept;
     // Erases an entry: returned to delete when unpinned, detached (and null
     // returned) otherwise.
     detail::CacheEntry* remove(detail::CacheEntry* entry) noexcept;

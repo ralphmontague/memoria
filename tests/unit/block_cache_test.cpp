@@ -1003,3 +1003,89 @@ TEST_CASE("block cache: a refused prefetched block create() replaced", "[cache]"
         CHECK(version_of(got->span(), 0) == 4);
     }
 }
+
+// BC19, C8: readahead of a walk whose snapshot has ended is in flight when
+// the position is freed (a read context follows a later head); the bytes it
+// read are of the block that was there. They stayed: a get() with nothing to
+// check them by gave them, and put them in the domain's cache, for all.
+TEST_CASE("block cache: a block freed while it is being loaded", "[cache]")
+{
+    auto write = [](RamDevice& dev, uint64_t version) {
+        AlignedBuffer b(B);
+        stamp(b.span(), 0, version);
+        REQUIRE(dev.write(0, b.span()));
+    };
+    for (uint64_t seed = 1; seed <= 40; seed++) {
+        INFO("seed " << seed);
+        RamDevice dev(256 * B);
+        write(dev, 1);
+        tests::FiberDeviceDriver driver(dev, seed);
+        DomainCache domain(1 << 20);
+        BlockCache cache(driver, 256 * B);
+        cache.set_domain(&domain);
+
+        int64_t loaded = 0, waited = 0;
+        std::vector<fibers::fiber> readers;
+        if (seed % 2) {
+            REQUIRE(cache.prefetch(0, B));
+        }
+        else {
+            // A get()'s own load: its bytes are its caller's.
+            readers.emplace_back([&] {
+                auto pin = cache.get(0, B);
+                loaded = pin ? version_of(pin->span(), 0) : -2;
+            });
+            while (!cache.resident(0)) {
+                fibers::this_fiber::yield();
+            }
+        }
+        REQUIRE(cache.resident(0));
+        // One that waits for that load looks again (one that had it before the
+        // discard, had the block of then).
+        readers.emplace_back([&] {
+            auto pin = cache.get(0, B);
+            waited = pin ? version_of(pin->span(), 0) : -2;
+        });
+        if (seed % 4 < 2) {
+            fibers::this_fiber::yield();
+        }
+
+        const int64_t before = waited;
+        cache.discard(0);
+        domain.drop(0, B);
+        CHECK_FALSE(cache.resident(0));
+        write(dev, 2);
+        for (auto& r: readers) {
+            CHECK(r.join());
+        }
+        while (cache.prefetches_in_flight()) {
+            fibers::this_fiber::yield();
+        }
+
+        CHECK((seed % 2 || loaded == 1 || loaded == 2));
+        CHECK(waited == (before ? before : 2));
+        {
+            auto pin = cache.get(0, B);
+            REQUIRE(pin);
+            CHECK(version_of(pin->span(), 0) == 2);
+        }
+        AlignedBuffer kept(B);
+        if (domain.get(0, kept.span())) {
+            CHECK(version_of(kept.span(), 0) == 2);
+        }
+        CHECK(cache.resident_bytes() == B);
+    }
+
+    // A load that fails after the block was discarded.
+    RamDevice dev(4 * B);
+    tests::FiberDeviceDriver driver(dev, 7);
+    BlockCache cache(driver, 256 * B);
+    REQUIRE(cache.prefetch(8 * B, B));      // past the device's end
+    cache.discard(8 * B);
+    while (cache.prefetches_in_flight()) {
+        fibers::this_fiber::yield();
+    }
+    CHECK(cache.resident_bytes() == 0);
+    CHECK_FALSE(cache.get(8 * B, B));
+    CHECK(cache.resident_bytes() == 0);
+}
