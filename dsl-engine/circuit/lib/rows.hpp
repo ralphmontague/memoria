@@ -99,11 +99,24 @@ public:
             std::fill_n(f.frame().weights(), f.rows(), 1);
         }
     }
-    // The other's rows too.
+    // The other's rows too. An operator puts out a whole frame, whatever is in it: a few rows go to where there is room, for a recursion takes
+    // some of them at each level, and 24 KB a level made 5 GB of 200,000.
     void take(Rows&& o)
     {
         for (auto& f: o.frames_) {
-            frames_.push_back(std::move(f));
+            const size_t n = f.rows(), have = frames_.empty() ? 0 : frames_.back().rows();
+            if (have && n <= f.frame().capacity() / 4 && have + n <= frames_.back().frame().capacity()) {
+                const flow::Frame to = frames_.back().frame();
+                for (size_t c = 0; c < columns_; c++) {
+                    std::copy_n(f.view().column(c), n, to.column(c) + have);
+                }
+                std::copy_n(f.view().weights(), n, to.weights() + have);
+                to.set_rows(have + n);
+                flow::give_frame(std::move(f));
+            }
+            else {
+                frames_.push_back(std::move(f));
+            }
         }
         o.frames_.clear();
     }

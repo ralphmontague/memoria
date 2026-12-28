@@ -520,11 +520,12 @@ Expected<void> check_branch_removable(Storage::Impl& m, std::string_view name, c
     if (name == m.sh->branch) {
         return sql_error("55006", std::format("{}: \"{}\" is the session's branch", fn, name));
     }
+    // First: one that is reset is not there for two of the reset's commits.
+    if (m.sh->host->deleting.contains(name)) return branch_goes(name);
     LOGOS_TRY(bool there, catch_as_error([&]{ return has_branch(*m.sh->swmr, name); }));
     if (!there) {
         return sql_error("22023", std::format("branch \"{}\" does not exist", name));
     }
-    if (m.sh->host->deleting.contains(name)) return branch_goes(name);
     return {};
 }
 

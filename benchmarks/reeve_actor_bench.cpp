@@ -15,7 +15,10 @@
 // What a step of an actor of Reeve costs (docs/reeve-actors-design.md, 10): entries given to bodies
 // on one thread, without a shard and a store around them. The shard's own part: actors_bench.
 //
-// usage: reeve_actor_bench [entries] [actors]
+// usage: reeve_actor_bench [entries] [actors] [event]
+//
+// With an event only that is given, 2 * entries times, and no actors but one: for `perf stat -e instructions:u`, two runs of
+// different lengths and their difference.
 
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/errors.hpp>
@@ -113,10 +116,11 @@ public:
 int main(int argc, char** argv)
 {
     const int entries = argc > 1 ? std::atoi(argv[1]) : 5000, many = argc > 2 ? std::atoi(argv[2]) : 2000;
+    const std::string_view only = argc > 3 ? argv[3] : "";
     auto outer = must(session_impl::make_bench(""));
     std::shared_ptr<reeve::ActorBench> bench;
     auto t = Clock::now();
-    must(outer->run(1, 0, [&](Ctx& ctx, Storage&) -> Expected<void> {
+    must(outer->run(1, 0, {}, [&](Ctx& ctx, Storage&) -> Expected<void> {
         const auto parsed = reeve::parse_module(Text);
         if (!parsed.module) return Unexpected(sql_error("42601", parsed.errors.at(0).what));
         reeve::Run run(ctx);
@@ -142,6 +146,7 @@ int main(int argc, char** argv)
     must(one.begin());
     for (const bool warm: {false, true}) {
         for (const char* event: {"nothing", "handled", "ruled", "both"}) {
+            if (!only.empty() && only != event) continue;
             t = Clock::now();
             for (int i = 0; i < entries; i++) {
                 std::vector<reeve::Val> args{whole(i % 100)};
@@ -152,6 +157,8 @@ int main(int argc, char** argv)
         }
     }
 
+    if (!only.empty()) return 0;
+
     // Many of them with ten rows each, kept and opened again.
     std::vector<std::unique_ptr<reeve::ActorBody>> all;
     std::vector<MapShelf> shelves(size_t(many), MapShelf{});
@@ -161,7 +168,9 @@ int main(int argc, char** argv)
         must(b.open(shelves[size_t(i)]));
         for (int n = 0; n < 10; n++) give(b, "both", {whole(n), whole(i)});
     }
-    std::println("an actor awake with 10 rows: {:.1f} KB", double(resident_kb() - before) / many);
+    size_t told = 0;
+    for (const auto& b: all) told += b->bytes();
+    std::println("an actor awake with 10 rows: {:.1f} KB, {:.1f} by what it tells", double(resident_kb() - before) / many, double(told) / 1024 / many);
     t = Clock::now();
     for (int i = 0; i < entries; i++) give(*all[size_t(i) * 7919 % size_t(many)], "both", {whole(i % 10), whole(i)});
     std::println("an entry, both, among {} actors: {:.1f} us", many, us(t) / entries);

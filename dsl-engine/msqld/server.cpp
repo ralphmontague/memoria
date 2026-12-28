@@ -2800,6 +2800,7 @@ Expected<std::shared_ptr<sql::ActorHost>> Server::actors_of(const std::shared_pt
         s.cpus = cpus_allowed_;
         s.durable = options_.actor_durable;
         s.step_limit = std::chrono::milliseconds(options_.actor_step_limit);
+        s.memory_mb = size_t(options_.actor_memory);
         // It reads and flushes files, and waits for the threads that it starts.
         auto host = reactor::engine().run_in_thread_pool([&] { return sql::ActorHost::open(dir, s); });
         if (!host) return sql_failure("58030", std::format("the actors in {} cannot be opened: {}", dir, to_string(host.error())));

@@ -40,6 +40,7 @@ public:
         std::vector<int> cpus;              // none: those that the calling thread may use
         bool durable{true};
         uint64_t cache_mb{16};              // a shard's
+        size_t memory_mb{1024};             // of all actors that are awake, about; those idle longest sleep. 0: any
         uint64_t longest{1'000'000};        // messages that wait for one actor
         std::function<int64_t()> clock;     // none: the system's, in milliseconds since 1970
         std::chrono::milliseconds step_limit{10'000};       // how long a step may take before it is refused; 0: as long as it wants

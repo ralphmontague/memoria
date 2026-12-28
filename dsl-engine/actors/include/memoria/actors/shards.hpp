@@ -47,6 +47,7 @@ public:
         // global heap, whose counters all threads share, and many shards are no faster than a few.
         int heaps{-1};
         Shard::Settings shard{};        // of each; `index` and `shards` are given to them
+        size_t memory{};                // what the actors of all of them may take together (Shard::Settings::memory, together); 0: as `shard` says
         std::function<int64_t()> clock; // none: the system's, in milliseconds
         // In each of the threads when its shards are closed and no body is left: what the maker keeps for a thread goes here. Its thread_local
         // destructors would run after those of what it uses.

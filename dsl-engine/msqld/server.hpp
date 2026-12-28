@@ -90,6 +90,7 @@ struct ServerOptions {
     int actor_actions{8};
     // ActorHost::Settings::step_limit, ms.
     int64_t actor_step_limit{10'000};
+    int64_t actor_memory{1024};             // MB, of a database's
     int actor_shards{0};
     bool actor_durable{true};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a

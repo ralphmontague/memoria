@@ -51,7 +51,8 @@ All actors of a thread wait while one of them is in a step, and nothing else in 
 
 - An entry that is taken again gets ten times as long, since it ended once and is to end again.
 - `ask` and `on upgrade` have the same time. Bringing the rows to the bench has none: it is as long as the state is large.
-- The rules of an entry may put out 10,000,000 rows. A recursion that has no end is refused by that, in the program's terms, before it takes the memory.
+- The rules of an entry may put out 10,000,000 rows, and the machine may grow by 1 GB. A recursion that has no end is refused by that, in the program's terms, before it takes the memory.
+- What a handler makes in the language itself, a list that grows in a loop, is bounded by the step's time only, as in a task. One text or array has 1 GB at most.
 - When the server stops, a step that still runs one second after the stop began is ended. The sessions that wait for it end with it. Its entry is not refused: the turn comes to nothing, and what the store had waits for the next start.
 - In a test a step ends when the test's statement does.
 - A message is there when its entry's transaction is, and that has the step in it. So whoever sends to an actor in a long step waits for that, a cancel or not: the COMMIT has been given.
@@ -104,7 +105,12 @@ Modules belong to a database, so actors do too: beside `NAME.mdb` is a directory
 
 DROP DATABASE takes the directory away, RENAME renames it. While they do, it is called `NAME%gone.actors` or `NAME%to%TARGET.actors`, which no database's name gives, and after a crash the database's file decides which way it goes: the file is still there, or it is not. A directory whose database is not there is nobody's: CREATE DATABASE of that name is refused (58P02), and so is the start of `--db FILE` with a new file.
 
-`--actor-shards N` is the number of shards of a new directory (0, one for each CPU), `--actor-actions N` how many actions of a database run at once. Each database with actors has threads of its own, one for each shard up to the number of CPUs.
+`--actor-shards N` is the number of shards of a new directory (0, one for each CPU), `--actor-actions N` how many actions of a database run at once, `--actor-step-limit MS` the time of a step (section 3). Each database with actors has threads of its own, one for each shard up to the number of CPUs.
+
+**The memory** of a database's actors has two parts.
+
+- **Those that are awake**: `--actor-memory` MiB (1024; 0: any), of all shards together. A body tells what it takes, about: its machine's tables and texts, and 600 bytes a row for the bench. When they take more, each shard that is over its equal part puts the actors to sleep that were idle longest. One does not go before it was idle for 64 us for each of its KB, ten times what it costs to bring it back: 2 ms for a small one, 20 s for one of 200,000 rows. So the bound is not a strict one. And no shard has more than 10,000 awake.
+- **Benches**: 1.6 MB for each version of a module in each thread. A thread keeps those that its awake actors are on, and of the others the eight that were used last. A module defined a thousand times took 1.7 GB before that.
 
 **ActorHost** (`actor_server`) is what stands between a database's sessions and its `actors::Shards`. It knows nothing of the reactor: msqld gives it fibers to run actions on, and a test runs them itself.
 

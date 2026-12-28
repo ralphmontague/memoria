@@ -396,6 +396,7 @@ Expected<void> ActorBody::on_bench(int64_t now, const std::function<Expected<voi
 void ActorBody::limit(bool again)
 {
     rows_ = 0;
+    took_ = machine_.circuit().bytes();
     if (!on_->step_limit.count()) return;
     limited_ = on_->step_limit * (again ? StepsAgain : 1);
     ctx_->deadline = std::min(ctx_->deadline, std::chrono::steady_clock::now() + limited_);
@@ -407,8 +408,9 @@ Expected<void> ActorBody::poll(size_t rows)
     if (!ctx_) return {};             // what is made again at an open has ended before
     if (stops_) return sql_error("57014", "canceling statement due to user request");
     rows_ += rows;
-    if (rows_ > MostRows) {
-        return fail("54000", std::format("the rules of `{}.{}` have made more than {} rows in one entry", kind_->module(), kind_->actor().name, MostRows),
+    const bool large = rows > 0 && machine_.circuit().bytes() > took_ + MostBytes;
+    if (large || rows_ > MostRows) {
+        return fail("54000", std::format("the rules of `{}.{}` have made more than {} in one entry", kind_->module(), kind_->actor().name, large ? std::format("{} MB", MostBytes >> 20) : std::format("{} rows", MostRows)),
                     "does a rule derive from its own rows without an end, as `n(x + 1) :- n(x)`? Or do two relations meet in a body without a common variable?");
     }
     auto r = ctx_->poll_interrupt();
@@ -1056,6 +1058,16 @@ std::optional<int64_t> ActorBody::wake() const
         if (!o.runs) at(o.at);
     }
     return r;
+}
+
+// The machine's tables and texts, and what its rows take on the bench: the row with its texts, its places in two trees and in `sets_`.
+size_t ActorBody::bytes() const
+{
+    constexpr size_t Least = 24 << 10, OnBench = 600;      // measured: benchmarks/reeve_actor_bench, `memory`
+    size_t rows = 0;
+    for (const auto& s: sets_) rows += s.size();
+    const auto& circuit = machine_.circuit();
+    return Least + circuit.bytes() + circuit.symbols().text_bytes() + rows * OnBench;
 }
 
 bool ActorBody::asks() const { return std::ranges::any_of(ledger_, [](const auto& x) { return x.second.runs; }); }

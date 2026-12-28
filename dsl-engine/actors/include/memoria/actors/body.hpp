@@ -76,6 +76,8 @@ public:
     }
     // When it wants an entry without a message.
     virtual std::optional<int64_t> wake() const = 0;
+    // The memory that it takes, about: asked after each piece of its queue, so it is not to be counted row by row (Shard::Settings::memory).
+    virtual size_t bytes() const { return 0; }
     // Whether it wants an entry after the shard is opened again: it waits for something that the end of the process may have taken.
     virtual bool asks() const { return false; }
     // Its state as it is now, in the transaction that is about to be, and how that ended.

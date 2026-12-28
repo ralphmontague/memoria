@@ -57,7 +57,7 @@ An entry that is taken and covered by a state in the same turn is not written at
 
 ## 5. In memory
 
-An actor is loaded when it has an entry to take, and stays while there is room (`loaded`, a number of actors). The one that has been idle longest goes, its state written first if there are entries behind it. An idle actor that is not loaded has no memory at all, but for its timer.
+An actor is loaded when it has an entry to take, and stays while there is room (`loaded`, a number of actors, and `memory`, the bytes that their bodies say they take). The one that has been idle longest goes, its state written first if there are entries behind it. An idle actor that is not loaded has no memory at all, but for its timer.
 
 In memory are its body and the entries behind `done`: with them it can be made again at any moment from the last commit, which a refused entry needs.
 

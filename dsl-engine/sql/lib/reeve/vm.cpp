@@ -1023,14 +1023,16 @@ Expected<Val> Run::binary(BinOp op, const Val& a, const Val& b)
         if (a.is(VT::array) && b.is(VT::array)) {
             auto* o = new ArrayO;
             Val r = Val::of(VT::array, o);
-            o->v = a.as<ArrayO>().v;
             const auto& y = b.as<ArrayO>().v;
+            if ((a.as<ArrayO>().v.size() + y.size()) * sizeof(Val) > MaxValueBytes) return too_long();
+            o->v = a.as<ArrayO>().v;
             o->v.insert(o->v.end(), y.begin(), y.end());
             return r;
         }
         if (a.is(VT::text) || b.is(VT::text)) {
             LOGOS_TRY(auto x, show(a));
             LOGOS_TRY(auto y, show(b));
+            if (x.size() + y.size() > MaxValueBytes) return too_long();
             return Val::of_text(x + y);
         }
         return fail("42883", std::format("`||` joins texts or arrays, and here are {} and {}", kind_of(a), kind_of(b)), a.is(VT::doc) ? "documents are joined by `@{..$a, ..$b}`" : "");

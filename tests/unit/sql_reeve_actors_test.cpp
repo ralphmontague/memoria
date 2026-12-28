@@ -33,6 +33,8 @@
 #include <random>
 #include <string>
 
+#include <sys/resource.h>
+
 namespace memoria::sql::session_impl {
 Expected<std::unique_ptr<Bench>> make_bench(std::string_view setup);
 }
@@ -1056,7 +1058,15 @@ TEST_CASE("reeve actors: a step without an end", "[reeve]")
     on spin() { while true { } }
     on cross(n) { sql insert into big select generate_series(1, $n); }
 })";
+    // Each level of the recursion has one row, and takes the memory of some, not of a frame of them (5 GB for 200,000 levels).
+    const auto most_mb = [] {
+        rusage u{};
+        ::getrusage(RUSAGE_SELF, &u);
+        return u.ru_maxrss >> 10;
+    };
+    const long before = most_mb();
     CHECK_THAT(error_in(db, a, "let x = a.new(); call x.grow(1);"), Catch::Matchers::StartsWith("the rules of `m.a` have made more than 10000000 rows in one entry"));
+    CHECK(most_mb() < before + 2000);
     CHECK_THAT(error_in(db, a, "let x = a.new(); call x.cross(1000);"), Catch::Matchers::StartsWith("the rules of `m.a` have made more than 10000000 rows in one entry"));
     // It ends with the statement that runs the test.
     module(db, "module m;\n" + a + "\ntest \"spin\" { let x = a.new(); call x.spin(); }");

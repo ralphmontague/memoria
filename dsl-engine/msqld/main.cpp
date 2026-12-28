@@ -282,6 +282,11 @@ int serve()
     so.actor_shards = opts["actor-shards"].as<int>();
     so.actor_durable = !opts.count("no-sync");
     so.actor_step_limit = opts["actor-step-limit"].as<int64_t>();
+    so.actor_memory = opts["actor-memory"].as<int64_t>();
+    if (so.actor_memory < 0) {
+        std::cerr << "msqld: --actor-memory " << so.actor_memory << ": MiB, or 0\n";
+        return 2;
+    }
     if (so.actor_step_limit < 0) {
         std::cerr << "msqld: --actor-step-limit " << so.actor_step_limit << ": milliseconds, or 0\n";
         return 2;
@@ -527,6 +532,8 @@ int main(int argc, char** argv)
          "sessions at once (PostgreSQL's max_connections); one more is refused at its startup (53300)")
         ("actor-actions", boost::program_options::value<int>()->default_value(8),
          "actions of a database's actors that run at once (docs/reeve-actors-design.md)")
+        ("actor-memory", boost::program_options::value<int64_t>()->default_value(1024),
+         "MiB that the actors of a database take while they are awake, about; those idle longest sleep on the disk; 0: any")
         ("actor-step-limit", boost::program_options::value<int64_t>()->default_value(10'000),
          "ms that a step of an actor may take before it is refused; 0: as long as it wants")
         ("actor-shards", boost::program_options::value<int>()->default_value(0),

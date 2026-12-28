@@ -70,6 +70,7 @@ struct World {
     size_t broken{};                    // laws
     bool closes{};                      // whoever has the shard ends: a step says CLOSED
     size_t again{};                     // entries that a body may have had
+    size_t weight{};                    // of each body
 };
 
 enum: uint8_t { SEND, BAD, SLEEP };
@@ -167,6 +168,7 @@ struct Ledger final: Body {
     void send(std::vector<Message>& out, uint64_t to, uint64_t hops) { out.push_back({to, note(self, ++sent[to], hops, SEND)}); }
 
     std::optional<int64_t> wake() const override { return alarm; }
+    size_t bytes() const override { return world.weight; }
     Expected<void> write(circuit::Shelf& shelf) override
     {
         if (dead) world.broken++;
@@ -422,6 +424,54 @@ TEST_CASE("a step that was stopped is no failure of its entry", "[shard]")
     must(shard->look(a, [&](Body& b) { CHECK(static_cast<const Ledger&>(b).got.at(OUTSIDE) == 3); }));
     CHECK(shard->stats().refused == 0);
     CHECK(world.broken == 0);
+}
+
+TEST_CASE("actors that take too much memory go to sleep", "[shard]")
+{
+    const Dir dir("heavy");
+    World world;
+    Shard::Settings settings;
+    settings.memory = 1000;
+    settings.stays = {};
+    auto shard = must(Shard::open(dir / "a", settings, ledgers(world)));
+    for (int i = 0; i < 20; i++) world.actors.push_back(must(shard->make("ledger")));
+    std::map<uint64_t, uint64_t> sent;
+    const auto all = [&](int64_t now) {
+        for (const uint64_t a: world.actors) {
+            must(shard->send(a, note(OUTSIDE, ++sent[a], 0, SEND)));
+            must(shard->turn(now));
+        }
+    };
+    all(1);
+    CHECK(shard->stats().loaded == 20);
+    world.weight = 100;
+    all(2);
+    CHECK(shard->stats().loaded <= 11);
+    CHECK(shard->stats().bytes <= 1100);
+    check_ledgers(*shard, world, sent, 0);
+    // Those that were not idle for long stay, whatever they take, and so do all while the shards together take less.
+    for (const bool together: {false, true}) {
+        if (together) {
+            settings.together = std::make_shared<Shard::Memory>(size_t{1} << 30);
+            settings.together->bytes = 77;
+        }
+        else {
+            settings.stays = std::chrono::hours(1);
+        }
+        must(shard->keep());
+        shard.reset();
+        world.weight = 5000;
+        shard = must(Shard::open(dir / "a", settings, ledgers(world)));
+        all(3 + together);
+        CHECK(shard->stats().loaded == 20);
+        CHECK(shard->stats().bytes == 100'000);
+        if (together) {
+            CHECK(settings.together->bytes == 100'077);
+            shard.reset();
+            CHECK(settings.together->bytes == 77);
+        }
+        settings.stays = {};
+    }
 }
 
 TEST_CASE("actors come and go", "[shard]")

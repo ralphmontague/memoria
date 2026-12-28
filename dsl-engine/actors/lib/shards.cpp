@@ -712,6 +712,10 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
         impl->nodes.push_back(std::make_unique<Impl::Node>());
         impl->nodes.back()->index = i;
     }
+    if (settings.memory) {
+        impl->settings.shard.memory = std::max<size_t>(settings.memory / count, 1);
+        impl->settings.shard.together = std::make_shared<Shard::Memory>(settings.memory);
+    }
     const size_t threads = std::clamp<size_t>(settings.threads ? settings.threads : cpus.size(), 1, count);
     if (settings.heaps >= 0 && size_t(settings.heaps) + threads > memory::heap_cpus()) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} threads want a heap each from {} on, and the process has {}", threads, settings.heaps, memory::heap_cpus());

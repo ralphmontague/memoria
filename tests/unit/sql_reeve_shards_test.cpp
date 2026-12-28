@@ -778,6 +778,36 @@ TEST_CASE("reeve shards: versions that the shards were not told come with the ne
     CHECK(p.lost() == "");
 }
 
+namespace {
+size_t resident_mb()
+{
+    std::ifstream in("/proc/self/statm");
+    size_t all = 0, resident = 0;
+    in >> all >> resident;
+    return resident * size_t(::sysconf(_SC_PAGESIZE)) >> 20;
+}
+}
+
+// A version that no actor has is not kept in memory: 80 of them took 400 MB.
+TEST_CASE("reeve shards: many versions of a module", "[reeve][versions]")
+{
+    Place p("many");
+    const auto version = [&](int n) { p.module(std::format("module m; pub actor a {{ pub event add(n: int); pub state s(n: int, v: int); on add(n) {{ sql insert into s values ($n, {}); }} }}", n)); };
+    version(0);
+    std::vector<std::string> all;
+    for (int i = 0; i < 6; i++) all.push_back(p.rows("select m.a_new()"));
+    size_t was = 0;
+    for (int n = 1; n <= 100; n++) {
+        version(n);
+        for (const auto& a: all) p.exec(std::format("select m.a_add('{}', {})", a, n));
+        p.settle();
+        if (n == 20) was = resident_mb();
+    }
+    CHECK(resident_mb() < was + 150);
+    CHECK(p.rows("select count(*), count(distinct v) from m.a_s") == "600|100");
+    CHECK(p.lost() == "");
+}
+
 // The session of an action is its module's owner's, and no statement makes it another's.
 TEST_CASE("reeve shards: an action is no way to other rights", "[reeve]")
 {

@@ -23,6 +23,8 @@
 #include <memoria/actors/body.hpp>
 #include <memoria/store/device/block_device.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -35,6 +37,11 @@ namespace memoria::actors {
 
 class Shard {
 public:
+    // What the actors of several shards may take together.
+    struct Memory {
+        size_t most{};
+        std::atomic<size_t> bytes{};
+    };
     struct Settings {
         uint64_t index{};               // among the shards that send to one another
         uint64_t shards{1 << SHARD_BITS};   // how many those are: a message to one past them is refused
@@ -43,6 +50,11 @@ public:
         uint64_t keep_entries{256};
         uint64_t keep_bytes{64 << 10};
         size_t loaded{10'000};          // actors in memory, about: one that has work is never put out
+        size_t memory{};                // what they may take, by Body::bytes(), about; 0: any
+        std::shared_ptr<Memory> together;   // with others: while all of them take less than that, this one may take more than `memory`
+        // One that was idle for a shorter time than this does not go for its size, by its bytes: to put it away and to bring it back is work for each
+        // of its rows, and is to be a small part of the time. It is about 6 us a KB; 64 us a KB make that a tenth.
+        std::chrono::nanoseconds stays{64};
         size_t turn{4096};              // entries taken in one turn
         size_t longest{1'000'000};      // entries that wait for one actor, before send() refuses more
         size_t follow{64};              // actors that a turn goes over to give them a new type
@@ -135,6 +147,7 @@ public:
         uint64_t followed{};            // that went over to a new type
         uint64_t refused{};
         size_t loaded{};
+        size_t bytes{};                 // of the bodies, as they tell it
     };
     Stats stats() const noexcept;
 

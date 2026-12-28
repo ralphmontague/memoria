@@ -171,6 +171,8 @@ struct Live {
     std::string stuck;
     std::optional<int64_t> wake;        // as it is in wakes_
     bool is_new{}, touched{}, keeps{}, leaves{};
+    size_t weighs{};                    // of the body, as Impl::held has it
+    std::chrono::steady_clock::time_point busy;    // when it last took something
     std::list<Live*>::iterator used;
 
     uint64_t last() const noexcept { return row.done + entries.size(); }
@@ -237,6 +239,7 @@ struct Shard::Impl {
 
     std::unordered_map<uint64_t, std::unique_ptr<Live>> live;
     std::list<Live*> used;              // the longest idle first
+    size_t held{};                      // all that their bodies weigh
     std::vector<Live*> touched;         // to be looked at by the commit
     std::deque<uint64_t> ready;         // with entries that wait
     std::unordered_set<uint64_t> is_ready;
@@ -297,6 +300,9 @@ struct Shard::Impl {
 
     ~Impl() noexcept
     {
+        if (settings.together) {
+            settings.together->bytes.fetch_sub(held, std::memory_order_relaxed);
+        }
         live.clear();
         last_commit.reset();
         if (store) {
@@ -472,6 +478,17 @@ struct Shard::Impl {
         if (!a.touched) {
             a.touched = true;
             touched.push_back(&a);
+        }
+    }
+    void weigh(Live& a, size_t now)
+    {
+        held += now - a.weighs;
+        if (settings.together) {
+            settings.together->bytes.fetch_add(now - a.weighs, std::memory_order_relaxed);
+        }
+        a.weighs = now;
+        if (settings.memory) {
+            a.busy = std::chrono::steady_clock::now();
         }
     }
     void set_wake(Live& a, std::optional<int64_t> at)
@@ -780,6 +797,7 @@ struct Shard::Impl {
             crossing.erase(a.number);
             set_wake(a, std::nullopt);
         }
+        weigh(a, a.body ? a.body->bytes() : 0);
         return {};
     }
 
@@ -882,6 +900,7 @@ struct Shard::Impl {
         if (a.took >= settings.keep_entries || a.took_bytes >= settings.keep_bytes) {
             touch(a);
         }
+        weigh(a, a.body ? a.body->bytes() : 0);
         if (const auto it = crossing.find(a.number); it != crossing.end() && it->second <= a.reached()) {
             crossing.erase(it);
         }
@@ -964,12 +983,22 @@ struct Shard::Impl {
             }
         }
         size_t over = live.size() > settings.loaded ? live.size() - settings.loaded : 0;
-        for (auto it = used.begin(); over > 0 && it != used.end(); ++it) {
+        size_t heavy = 0;
+        std::chrono::steady_clock::time_point now;
+        if (settings.memory && held > settings.memory && (!settings.together || settings.together->bytes.load(std::memory_order_relaxed) > settings.together->most)) {
+            heavy = held - settings.memory;
+            now = std::chrono::steady_clock::now();
+        }
+        for (auto it = used.begin(); (over > 0 || heavy > 0) && it != used.end(); ++it) {
             Live& a = **it;
+            if (over == 0 && now - a.busy < settings.stays * int64_t(a.weighs)) {
+                continue;
+            }
             if (!a.waits() && a.stuck.empty()) {
                 a.leaves = true;
                 touch(a);
-                over--;
+                over -= over > 0;
+                heavy -= std::min(heavy, a.weighs);
             }
         }
         std::vector<std::pair<Live*, Row>> rows;
@@ -1116,6 +1145,7 @@ struct Shard::Impl {
             }
             if (a->leaves) {
                 a->leaves = false;
+                weigh(*a, 0);
                 used.erase(a->used);
                 live.erase(a->number);                  // its time in wakes stays
             }
@@ -1257,6 +1287,7 @@ Expected<void> Shard::unmake(uint64_t actor)
     s.count_less(a->type);
     s.crossing.erase(n);
     std::erase(s.touched, a);
+    s.weigh(*a, 0);
     s.used.erase(a->used);
     s.live.erase(n);
     if (s.is_ready.erase(n)) {
@@ -1493,6 +1524,7 @@ Shard::Stats Shard::stats() const noexcept
 {
     Stats st = impl_->stats;
     st.loaded = impl_->live.size();
+    st.bytes = impl_->held;
     return st;
 }
 

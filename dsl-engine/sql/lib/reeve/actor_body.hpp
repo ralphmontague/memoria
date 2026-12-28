@@ -76,6 +76,7 @@ public:
     // After an error of `take` it is as it was before the entry, unless this says no.
     bool usable() const noexcept { return usable_ && machine_.usable(); }
     std::optional<int64_t> wake() const override;
+    size_t bytes() const override;
     bool asks() const override;       // a try is under way
     Expected<void> write(circuit::Shelf& shelf) override { return state_.write(shelf, machine_); }
     void done(bool committed) noexcept override { state_.done(machine_, committed); }
@@ -92,6 +93,7 @@ public:
 
     static constexpr size_t MostSteps = 1000;
     static constexpr uint64_t MostRows = 10'000'000;            // that the rules of an entry's steps put out
+    static constexpr size_t MostBytes = size_t{1} << 30;        // that the machine grows by in an entry
 
 private:
     using Word = flow::Word;
@@ -162,6 +164,7 @@ private:
     std::chrono::milliseconds limited_{};     // it has a deadline of a step's
     bool stops_{};                    // the step that the machine makes is to end
     uint64_t rows_{};                 // the rules' rows
+    size_t took_{};                   // the machine's bytes where the entry began
     std::vector<std::shared_ptr<Table>> tables_;    // likewise, by relations
     std::vector<Told> told_;
     size_t settled_{};

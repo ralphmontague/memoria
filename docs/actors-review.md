@@ -1,6 +1,6 @@
 # Series 15: adversarial testing of actors
 
-Status: 2026-12-28, R1-R3 done, R4 and R5 to come (the user: «потестируй состязательно, 5 раундов»), after the actors came: `44cb4db4d` (Reeve: types of what is written), `db090c4b8` (the shard, the shared device), `aee2b9050` (actors of Reeve, msqld's shards, the outbox, versions).
+Status: done 2026-12-28 (the user: «потестируй состязательно, 5 раундов»), after the actors came: `44cb4db4d` (Reeve: types of what is written), `db090c4b8` (the shard, the shared device), `aee2b9050` (actors of Reeve, msqld's shards, the outbox, versions).
 
 What is tried: hostile programs, rights, transactions, crashes and damaged files, sizes, and a second way to the same answer. Each round fixes what breaks, with a test, and logs what held. A commit a round.
 
@@ -54,3 +54,50 @@ The laws B1-B5 are in [actors-shard-design.md](actors-shard-design.md), SD1-SD7 
 - Databases made and dropped 488 times while others send, act and define: no hang, 175 MB.
 
 **Known**: an INSERT .. SELECT of 100,000 messages holds the database's writer all that time, like any long write. MERGE into a state is refused as "MERGE into view .. is not supported", which says nothing of actors.
+
+## R4. Crashes and the disk
+
+**Broken and fixed** (these came with the commit of R1-R3)
+
+- **With `shards.data` gone or empty the server began anew.** Actors that were there, with all their states, were there no more, and nobody was told; the next `new` gave numbers that had been given before. It is an error now, by the `key` beside it.
+- **A damaged `key` made all actors nobody's.** Each identifier was refused as a wrong one. The key has a seal.
+- **A module's text was believed as it was read.** Changed bytes gave another program under the same version. The file's name is a hash of the text, and is compared.
+
+**Held**
+
+- SIGKILL 58 times under messages, calls, transactions, timers and actions at once: of 22,000 that were answered none was lost, came twice or out of order. A `once` never began twice.
+- Some hundreds of tries with bytes changed, zeroed or cut off, in every file: an error of what is damaged, and the other actors go on. The numbers in these errors are the actors' own, not their identifiers.
+- A disk that is full (a limit on the file's size): what was answered is there, what was not has an error, and with room again it goes on, also after a SIGKILL in between.
+- ASan and UBSan: the shard's tests, the circuit's, msqld's actors test and random programs with kills; TSan: the shard's tests and those of Reeve's actors in shards (`sql_reeve_shards_test.cpp`). No finding.
+
+## R5. Sizes, time, and a second way
+
+**Broken and fixed**
+
+- **A recursion took 24 KB for each level.** An operator puts out a whole frame, whatever is in it, and the rows that a level gave were kept in theirs to the step's end: 5 GB for 200,000 levels of one row each. Few rows are put to the others now. That is in the circuit, so it was so for every rule machine. The endless rule of R1 ends at its 10,000,000 rows with 380 MB. `recursion_bench` and `machine_bench` take the same instructions as before, or 0.5 % less.
+- **Each version of a module stayed in memory, 1.6 MB in each thread**: 1.7 GB after a thousand. Eight stay beyond those that awake actors are on.
+- **Actors that are awake had a bound in number only**, 10,000 for each shard, 28 KB each and 1.1 KB a row: a server of 24 shards could come to 7 GB with small ones, and to anything with large ones. `--actor-memory` bounds them together, 1 GB. The first form gave each shard its own part, and an actor of 200,000 rows went to sleep and woke for each message of a neighbour, 4 s each. Now the parts matter only when all together are over, and an actor does not go before it was idle for ten times as long as its coming back takes.
+- **`t || t` in a loop** made a text of any size. 1 GB is the largest, as in SQL.
+
+**The same by a second way** (S2): some 550 programs made at random, states of several types, handlers with SQL, `try`, loops, rules and timers, each run by a module's test and by a shard, 200 of the shards killed in the middle. No difference but the known one: an error of a message that was only sent ends a test, and in a shard nobody hears of it. Programs with actions are compared by their replies only, since when an action ends is not the same.
+
+**Held**
+
+- One actor with 200,000 rows: a step of an UPDATE by the key 0.5 to 1.3 ms, 330 MB; a message that is refused, by `reject` or by an error of SQL, costs no more. Its first reading takes 2.1 s, a stop in order 4.2 s.
+- 40,000 actors: a `select` from the view of all of them 8 s if they sleep.
+- Everything at once, with modules defined anew and databases made and dropped: no hang, 175 MB.
+
+**What it costs**: `reeve_actor_bench`, instructions of an entry before and after all of the series: without a handler 111,300 and 112,700; two statements 775,500 and 816,200; by rules 363,800 and 372,000; four statements over ten rows 2,113,000 and 2,100,000.
+
+**Beside it**: in the full run, on a busy machine, `msqld.branches` met a reset of a branch that another session was resetting, and was told that there is no such branch (22023) for the moment in which there is none. It is told that the branch is in use (55006) now, as at any other moment.
+
+## Known, and left
+
+- A step that is ended for its time makes the shard read its actor again: 5 s for one of 200,000 rows, and the thread's others wait. It is one refused message, not each.
+- A sender waits for the step that its message begins, up to the limit, and a cancel does not end that: the COMMIT has been given.
+- What a handler builds in the language, a list that grows in a loop, is bounded by the step's time only: some gigabytes in 10 s, as in a task or in a function of PL/pgSQL.
+- 100,000 messages of one statement take 23 to 29 s.
+- Texts of versions that no actor has stay in `NAME.actors/modules`.
+- `reeve_refused` is empty, not an error, when the actors cannot be opened. "The actor 131074 cannot be read" has the number, not the identifier.
+- An action that fails for good, of an actor that has no `on x.failed`, tells nobody.
+- MERGE into a state says "MERGE into view .. is not supported".

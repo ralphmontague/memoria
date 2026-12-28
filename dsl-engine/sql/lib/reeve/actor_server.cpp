@@ -368,13 +368,23 @@ private:
 // One thread's, for one host.
 struct Workshop {
     std::unique_ptr<Bench> room;      // a session to make kinds in
-    std::map<std::string, std::shared_ptr<ActorBench>, std::less<>> benches;    // by types
+    // By types. A bench takes 1.6 MB; of those that no actor in memory is on, the last few stay: theirs may only sleep.
+    struct Kept {
+        std::shared_ptr<ActorBench> bench;
+        uint64_t used;
+    };
+    static constexpr size_t Idle = 8;
+    std::map<std::string, Kept, std::less<>> benches;
+    uint64_t uses{};
     Interrupt* ends{};
     std::chrono::milliseconds step_limit{};
 
     Expected<std::shared_ptr<ActorBench>> bench(const fs::path& directory, const Rooms& rooms, std::string_view type)
     {
-        if (const auto it = benches.find(type); it != benches.end()) return it->second;
+        if (const auto it = benches.find(type); it != benches.end()) {
+            it->second.used = ++uses;
+            return it->second.bench;
+        }
         const auto t = TypeName::of(type);
         if (!t) return make_error(ErrorCode::INVALID_ARGUMENT, "`{}` is no type of an actor", type);
         LOGOS_TRY(const auto programs, programs_in(directory / "modules" / t->version));
@@ -390,7 +400,10 @@ struct Workshop {
         }));
         made->within.interrupt = ends;
         made->step_limit = step_limit;
-        benches.emplace(type, made);
+        std::vector<std::pair<uint64_t, std::string_view>> idle;
+        for (const auto& [name, k]: benches) if (k.bench.use_count() == 1) idle.emplace_back(k.used, name);
+        if (idle.size() >= Idle) benches.erase(benches.find(std::ranges::min(idle).second));
+        benches.emplace(type, Kept{made, ++uses});
         return made;
     }
 };
@@ -422,6 +435,7 @@ public:
         return t ? ms_of(*t) : std::nullopt;
     }
     bool asks() const override { return body.asks(); }
+    size_t bytes() const override { return body.bytes(); }
     Expected<void> take(const actors::Entry& entry, std::vector<actors::Message>& out) override;
     Expected<bool> follow(actors::Body& before, const actors::Entry& entry, std::vector<actors::Message>& out) override;
 
@@ -484,6 +498,8 @@ public:
         s.shard.cache_mb = settings.cache_mb;
         s.shard.longest = settings.longest;
         s.shard.refused_kept = KeptRefused;
+        // Each of the shards has its part. A directory that is there may have another number of them.
+        s.memory = settings.memory_mb << 20;
         LOGOS_TRY(shards_, actors::Shards::open(directory_.string(), s,
             [this](std::string_view type, uint64_t actor) { return body(type, actor); },
             [this](uint64_t shard, const actors::Shard::Out& o) { return went_out(shard, o); }));
