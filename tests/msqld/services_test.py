@@ -12,11 +12,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 
-# Calls of services over HRPC (docs/reeve-services-design.md, "SV3 in detail"), with msqld_test_service as the
-# service (service.cpp says what it can be told). The transports and their certificates; V2: a line that breaks
-# after any number of bytes, and `failed` only when the service has done nothing; V3: a hundred actions wait and
-# others work; V5: services that answer wrong, never or without end; V7: a cancel. The parts run side by side,
-# each with a database of its own.
+# Calls of services over HRPC (docs/reeve-services-design.md, "SV3 in detail", "SV4 in detail"), with
+# msqld_test_service as the service (service.cpp says what it can be told). The transports and their certificates;
+# V2: a line that breaks after any number of bytes, and `failed` only when the service has done nothing; V3: a
+# hundred actions wait and others work; V5: services that answer wrong, never or without end; V7: a cancel; and
+# the same with streams, for which V8 is there: what is read is a beginning of what was sent, and all of it when
+# there is no error. The parts run side by side, each with a database of its own.
 #
 #   services_test.py MSQLD SERVICE WORKDIR [PART ..]
 
@@ -469,7 +470,7 @@ pub actor works {
         q(c, "select m_bank.payer_ask('%s', '!sleep:90000/w%d')" % (w, i))
     soon("all hundred wait", lambda: number(c, "bank", "!sleeping") == 100)
     beside = speed()
-    told["beside"] = "%.0f a second, %.0f alone" % (beside, alone)
+    told["actions beside those that wait"] = "%.0f a second, %.0f alone" % (beside, alone)
     check(beside > alone / 3, "actions a second: %.0f alone, %.0f beside a hundred that wait" % (alone, beside))
     w = connect(s)
     t = time.time()
@@ -486,7 +487,7 @@ pub actor works {
     t = time.time()
     number(c, "bank", "!wake")
     soon("all are answered", lambda: answered(102), 60)
-    told["beside"] += ", a hundred answers at once taken in %.1f s" % (time.time() - t)
+    told["actions beside those that wait"] += ", a hundred answers at once taken in %.1f s" % (time.time() - t)
     s.stop()
 
 
@@ -636,7 +637,7 @@ def cancels():
         check(got[0][0] and got[0][0][0] == "57014", "a cancel's error: %s" % (got[0][0],))
         took.append((got[0][1] - at) * 1000)
     took.sort()
-    told["cancel"] = "%.0f ms, the slowest %.0f" % (took[5], took[-1])
+    told["a cancel"] = "%.0f ms, the slowest %.0f" % (took[5], took[-1])
     check(took[5] < 50, "a cancel ends a wait in 50 ms: %s" % ", ".join("%.0f" % t for t in took))
     soon("and the service is told", lambda: number(c, "bank", "!cancels") == 10, 2)
     # The statement's own time.
@@ -664,7 +665,331 @@ pub actor hurried {
     s.stop()
 
 
-ALL = {"transports": transports, "values": values, "breaks": breaks, "waiting": waiting, "bad": bad, "cancels": cancels}
+# ---- Streams (SV4)
+
+# A module over `acme.Talk`: tasks that read and give streams, and an actor whose `once` actions do.
+TALK = """create or replace module as $reeve$module t_NAME;
+use service NAME;
+fn told(e) { return "${e.kind}: ${e.message}"; }
+fn items(n: int, size: int) { return sql select repeat('a', $size) as sku, g as qty, 1 as parts from generate_series(0, $n - 1) g; }
+pub task tell(k: text, how: text, n: int) {
+    let r = 0; let end = "";
+    try {
+        let s = NAME.tell(@{how: $how, n: $n});
+        for i, p in s { if p.n != i { fail("order", "${p.n} is number ${i}"); } r = r + 1; }
+        end = "= ${s.result().parts}";
+    }
+    catch e { end = told(e); }
+    sql insert into out values ($k, ${"${r} ${end}"});
+}
+pub task whole(k: text, how: text, n: int) {
+    let r = "";
+    try { r = "${len(rows(NAME.tell(@{how: $how, n: $n})))}"; } catch e { r = told(e); }
+    sql insert into out values ($k, $r);
+}
+pub task some(k: text, how: text, n: int, way: text) {
+    let r = 0;
+    let read = fn(s) { for p in s { r = r + 1; if r == n { return r; } } };
+    let s = NAME.tell(@{how: $how, n: ${n + 1000}});
+    if way == "return" { read(s); }
+    else if way == "error" { try { for p in s { r = r + 1; if r == n { fail("x", "enough"); } } } catch e { } }
+    else { for p in s { r = r + 1; if r == n { break; } } }
+    if way == "end" { return; }
+    sql insert into out values ($k, $r);
+}
+pub task pause(k: text, how: text, n: int, after: int, seconds: numeric) {
+    let r = 0; let end = "";
+    try { for p in NAME.tell(@{how: $how, n: $n}) { r = r + 1; if r == after { let slept = row(sql select pg_sleep($seconds)); } } }
+    catch e { end = told(e); }
+    sql insert into out values ($k, ${"${r}${end}"});
+}
+pub task add(k: text, how: text, n: int, size: int) {
+    let r = "";
+    try { r = "${NAME.add(@{how: $how, items: ${items(n, size)}})}"; } catch e { r = told(e); }
+    sql insert into out values ($k, $r);
+}
+pub task each(k: text, n: int) {
+    let sum = 0;
+    for x in NAME.each(@{by: 3, xs: ${sql select g from generate_series(1, $n) g}}) { sum = sum + x; }
+    sql insert into out values ($k, $sum);
+}
+pub task pairs(k: text, n: int) {
+    let r = 0;
+    for p in NAME.tell(@{how: "a", n: $n}) { for q in NAME.tell(@{how: "b", n: 3}) { r = r + q.n; } r = r + NAME.add(@{how: "", items: @[@{sku: "a", qty: 1}]}); }
+    sql insert into out values ($k, $r);
+}
+pub task raw(how: text, n: int) { for p in NAME.tell(@{how: $how, n: $n}) { } }
+pub actor reader {
+    pub event ask(what: text, how: text, n: int);
+    event done(what: text, n: int);
+    pub state said(what: text, how: text);
+    on ask(what, how, n) { if how == "add" { do give(what, n); } else { do read(what, how, n); } }
+    on done(what, n) { sql insert into said values ($what, ${"done ${n}"}); }
+    on read.failed(what, how, n, why) { sql insert into said values ($what, 'failed: ' || $why); }
+    on read.unknown(what, how, n) { sql insert into said values ($what, 'unknown'); }
+    on give.failed(what, n, why) { sql insert into said values ($what, 'failed: ' || $why); }
+    on give.unknown(what, n) { sql insert into said values ($what, 'unknown'); }
+    do read(what: text, how: text, n: int) once within "30 seconds" {
+        let r = 0;
+        for p in NAME.tell(@{how: $how, n: $n}) { r = r + 1; }
+        send self.done(what, r);
+    }
+    do give(what: text, n: int) once {
+        let r = NAME.add(@{how: ${"!${what}"}, items: ${items(n, 1)}});
+        send self.done(what, r);
+    }
+}
+$reeve$"""
+
+
+def talk(c, name, address, more=""):
+    service(c, name, address, more, "acme.Talk")
+    define(c, TALK.replace("NAME", name))
+
+
+def tell(c, name, how, n):
+    return value(c, "t_%s.tell('%s', %d)" % (name, how, n))
+
+
+def add(c, name, how, n, size=1):
+    return value(c, "t_%s.add('%s', %d, %d)" % (name, how, n, size))
+
+
+def outcome(c, name, actor, what, how, n, seconds=20):
+    """How an action ended that read a stream or, with `how` "add", gave one."""
+    q(c, "select t_%s.reader_ask('%s', '%s', '%s', %d)" % (name, actor, what, how, n))
+    soon("%s ends" % what, lambda: one(c, "select count(*) from t_%s.reader_said where what = '%s'" % (name, what)) == "1", seconds)
+    return str(one(c, "select how from t_%s.reader_said where what = '%s'" % (name, what)))
+
+
+# Over every transport, both ways, more than a window of both at once.
+def streams():
+    pki = os.path.join(WORK, "pki_s")
+    a = Service("--pki", pki, "--calls", "4", ports=("port", "h2c", "h2", "h3", "quic"))
+    keys = os.path.join(WORK, "keys_s")
+    os.makedirs(keys)
+    shutil.copy(pki + "/ca.pem", keys + "/lab.crt")
+    s = Server("streams", "--service-keys", keys)
+    c = connect(s)
+    bank(c, "bank", "tcp://127.0.0.1:%d" % a.port)
+
+    def over(scheme):
+        x = connect(s)
+        talk(x, scheme, "%s://127.0.0.1:%d" % (scheme, a.ports["port" if scheme == "tcp" else scheme]), ", ca 'lab'" if scheme in ("h2", "h3", "quic") else "")
+        for n in (0, 1, 3000):
+            check(tell(x, scheme, "x", n) == "%d = %d" % (n, n), "%d messages over %s: %s" % (n, scheme, tell(x, scheme, "x", n)))
+        was = tell(x, scheme, "poor", 5)
+        check(was == "5 NoMoney: %s.tell: no more money" % scheme, "an Err after five over %s: %s" % (scheme, was))
+        was = tell(x, scheme, "!fat:300", 20)
+        check(was == "20 = 20", "messages larger than a window over %s: %s" % (scheme, was))
+        for n in (0, 1, 20000):
+            was = add(x, scheme, "!%s%d" % (scheme, n), n)
+            check(was == str(n) and number(x, "bank", "!whole:%s%d" % (scheme, n)) == 1, "%d given over %s: %s" % (n, scheme, was))
+        was = add(x, scheme, "!%s_fat" % scheme, 20, 300000)
+        check(was == "20", "items larger than a window over %s: %s" % (scheme, was))
+        check(add(x, scheme, "none", 5) == "service_error: %s.add: nothing is added" % scheme, "an Err to a stream over %s" % scheme)
+        # It answers before it has taken all: the rest is not sent, and its answer counts.
+        was = add(x, scheme, "!early:7/%s_e" % scheme, 5000, 1000)
+        check(was == "7", "an answer before the end of what is given over %s: %s" % (scheme, was))
+        was = value(x, "t_%s.each(20000)" % scheme)
+        check(was == str(3 * 20000 * 20001 // 2), "both at once over %s: %s" % (scheme, was))
+        check(value(x, "t_%s.pairs(10)" % scheme) == "40", "streams and calls in a loop over %s" % scheme)
+        x.terminate()
+
+    side_by_side([lambda k=k: over(k) for k in ("tcp", "h2c", "h2", "h3", "quic")])
+    # More of them than the service takes at once: each waits for its turn.
+    got = []
+    side_by_side([lambda i=i: got.append(tell(connect(s), "tcp", "!slow:10", 10 + i)) for i in range(24)])
+    check(sorted(got) == sorted("%d = %d" % (10 + i, 10 + i) for i in range(24)), "24 streams of a service that takes 4: %s" % got)
+    s.stop()
+
+
+# V8: the line breaks after any number of bytes. What is read is a beginning of what was sent, and all of it if there
+# is no error; so for the service; and `failed` only when it has done nothing.
+def torn():
+    a = Service()
+    s = Server("torn")
+    c = connect(s)
+    bank(c, "direct", "tcp://127.0.0.1:%d" % a.port)
+    N, met, lock = 30, {}, threading.Lock()
+
+    def runs(lane):
+        p = Breaks(a.port)
+        x = connect(s)
+        name = "s%d" % lane
+        talk(x, name, "tcp://127.0.0.1:%d" % p.port)
+        actor = one(x, "select t_%s.reader_new()" % name)
+        p.begin(None)
+        check(tell(x, name, "x", N) == "%d = %d" % (N, N), "nothing is cut")
+
+        def met_one(k):
+            with lock:
+                met[k] = met.get(k, 0) + 1
+
+        for k in range(1 + lane * 32, 9000, 8 * 32):
+            for fresh in (False, True):
+                if fresh:                        # from the connection's first byte
+                    p.begin(1)
+                    tell(x, name, "x", 1)
+                what = "l%dk%d%s" % (lane, k, "n" if fresh else "")
+                p.begin(k)
+                was = tell(x, name, "x", N)
+                n, _, end = was.partition(" ")
+                check((n == str(N) and end == "= %d" % N) or (int(n) <= N and end.startswith(("no_answer: ", "unavailable: "))), "%s: %s" % (what, was))
+                met_one("read all" if end.startswith("=") else "read some" if 0 < int(n) < N else "read none" if n == "0" else "read all, no answer")
+                p.begin(k)
+                was = add(x, name, "!t" + what, N)
+                taken, whole = number(x, "direct", "!taken:t" + what), number(x, "direct", "!whole:t" + what)
+                check(was == str(N) or was.startswith(("no_answer: ", "unavailable: ")), "%s: %s" % (what, was))
+                check(taken == N if whole or was == str(N) else taken <= N, "%s: %s, and the service has taken %d, whole: %d" % (what, was, taken, whole))
+                check(taken == 0 or not was.startswith("unavailable: "), "%s: %s, and the service has taken %d" % (what, was, taken))
+                met_one("given all" if whole else "given some" if taken else "given none")
+                if k % 3 == lane % 3:
+                    p.begin(k)
+                    was = outcome(x, name, actor, "a" + what, "add", N)
+                    taken, whole = number(x, "direct", "!taken:a" + what), number(x, "direct", "!whole:a" + what)
+                    check(was == "done %d" % N and whole or was == "unknown" or was.startswith("failed: ") and not taken, "%s: %s, and the service has taken %d, whole: %d" % (what, was, taken, whole))
+                    met_one("action " + was.split()[0].rstrip(":"))
+            p.begin(None)
+            check(tell(x, name, "x", 2) == "2 = 2", "and then all is well")
+        x.terminate()
+
+    side_by_side([lambda i=i: runs(i) for i in range(8)])
+    print(sorted(met.items()))
+    check(all(met.get(k) for k in ("read all", "read some", "read none", "given all", "given some", "given none", "action done", "action failed", "action unknown")),
+          "all ends have been met: %s" % met)
+    s.stop()
+
+
+# Who reads slowly holds the service back; `timeout` counts from what has moved last.
+def paces():
+    a = Service("--calls", "1000")
+    s = Server("paces", "--actor-actions", "2")
+    c = connect(s)
+    bank(c, "bank", "tcp://127.0.0.1:%d" % a.port)
+    talk(c, "talk", "tcp://127.0.0.1:%d" % a.port, ", timeout '1 s'")
+
+    def held():
+        b = Service()
+        x, y = connect(s), connect(s)
+        bank(x, "bank2", "tcp://127.0.0.1:%d" % b.port)
+        talk(x, "fat", "tcp://127.0.0.1:%d" % b.port, ", timeout '1 s'")
+        got = []
+        t = threading.Thread(target=lambda: got.append(value(x, "t_fat.pause('!fat:32', 400, 3, 1.5)")))
+        t.start()
+        soon("it has begun", lambda: number(y, "bank2", "!told") >= 3)
+        time.sleep(0.7)
+        n = number(y, "bank2", "!told")
+        check(n <= 12, "the reader has 3 of 400 and sleeps, and %d have been sent" % n)
+        t.join()
+        check(got == ["400"], "and then it reads on: %s" % got)
+
+    def longer(what, call, want, least, most):
+        x = connect(s)
+        t = time.time()
+        was = value(x, call)
+        t = time.time() - t
+        check(was == want if isinstance(want, str) else was.startswith(want[0]), "%s: %s" % (what, was))
+        check(least < t < most, "%s took %.1f s" % (what, t))
+        x.terminate()
+
+    def places():
+        # Two actions run at once, and twenty wait for messages.
+        x = connect(s)
+        t = time.time()
+        actors = [one(x, "select t_talk.reader_new()") for _ in range(20)]
+        for i, w in enumerate(actors):
+            q(x, "select t_talk.reader_ask('%s', 'p%d', '!slow:300', 5)" % (w, i))
+        soon("all have read", lambda: one(x, "select count(*) from t_talk.reader_said where how = 'done 5'") == "20", 12)
+        check(time.time() - t < 6, "twenty streams of 1.5 s, two places: %.1f s" % (time.time() - t))
+
+    side_by_side([
+        held, places,
+        lambda: longer("a stream of 2.4 s", "t_talk.tell('!slow:300', 8)", "8 = 8", 2.3, 6),
+        lambda: longer("a stream that stalls", "t_talk.tell('!stall:3', 8)", ["3 no_answer: "], 0.9, 3),
+        lambda: longer("one that never begins", "t_talk.tell('!stall:0', 8)", ["0 no_answer: "], 0.9, 3),
+        lambda: longer("what is given for 3 s", "t_talk.add('!slow:50/up', 60, 8000)", "60", 2.9, 7),
+        lambda: longer("a program that sleeps longer than `timeout`", "t_talk.pause('!slow:100', 25, 1, 1.8)", "25", 1.7, 6),
+        lambda: longer("and then waits for what comes no more", "t_talk.pause('!stall:2', 25, 2, 1.8)", ["2no_answer: "], 2.7, 5),
+    ])
+    s.stop()
+
+
+# V5 and V7 with streams.
+def ends():
+    a = Service()
+    s = Server("ends")
+    c = connect(s)
+    bank(c, "bank", "tcp://127.0.0.1:%d" % a.port)
+    talk(c, "talk", "tcp://127.0.0.1:%d" % a.port, ", timeout '20 s'")
+    for how, want in (("!bad:3", "3 bad_answer: "), ("!nothing:3", "3 bad_answer: "), ("!fail:3", "3 service_error: told so"), ("!fail:0", "0 service_error: told so")):
+        was = tell(c, "talk", how, 5)
+        check(was.startswith(want), "%s: %s" % (how, was))
+    was = tell(c, "talk", "!cut:3", 5)
+    check(int(was.split()[0]) <= 3 and was.split()[1] == "no_answer:", "!cut: %s" % was)
+    check(tell(c, "talk", "x", 5) == "5 = 5", "and the next one is well")
+    was = value(c, "t_talk.whole('!fat:1024', 100)")
+    check(was.startswith("54000: ") and "64 MiB" in was, "rows() of 100 MiB: %s" % was)
+    check(value(c, "t_talk.whole('!fat:1024', 40)") == "40", "rows() of 40 MiB")
+    actor = one(c, "select t_talk.reader_new()")
+    for what, how, want in (("a", "!fail:3", "failed: "), ("b", "!cut:3", "unknown"), ("c", "poor", "failed: "), ("d", "!bad:3", "unknown"), ("e", "x", "done 4")):
+        was = outcome(c, "talk", actor, what, how, 4)
+        check(was.startswith(want), "an action that reads %s: %s" % (how, was))
+    # Who leaves tells the service.
+    parted = lambda: number(c, "bank", "!parted")
+    before = parted()
+    for i, way in enumerate(("break", "return", "error", "end")):
+        if way == "end":
+            q(c, "call t_talk.some('no', '!endless:0', 5, 'end')")
+        else:
+            check(value(c, "t_talk.some('!endless:0', 5, '%s')" % way) == "5", "it leaves by " + way)
+        soon("by %s: the service is told" % way, lambda: parted() == before + i + 1, 3)
+    # A cancel, while it waits and while messages come.
+    x = connect(s)
+    pid = one(x, "select pg_backend_pid()")
+    took = []
+    for i in range(10):
+        got, was = [], number(c, "bank", "!cancels") + parted()
+        t = threading.Thread(target=lambda: got.append((error(x, "call t_talk.raw('%s', 5)" % ("!endless:0" if i % 2 else "!stall:2")), time.time())))
+        told_before = number(c, "bank", "!told")
+        t.start()
+        soon("it reads", lambda: number(c, "bank", "!told") >= told_before + 2 and (i % 2 or number(c, "bank", "!sleeping") == 1))
+        at = time.time()
+        q(c, "select pg_cancel_backend(%s)" % pid)
+        t.join()
+        check(got[0][0] and got[0][0][0] == "57014", "a cancel's error: %s" % (got[0][0],))
+        took.append((got[0][1] - at) * 1000)
+        soon("the service is told of a cancel", lambda: number(c, "bank", "!cancels") + parted() == was + 1, 3)
+    took.sort()
+    told["a cancel of a stream"] = "%.0f ms, the slowest %.0f" % (took[5], took[-1])
+    check(took[5] < 50, "a cancel ends a stream in 50 ms: %s" % ", ".join("%.0f" % t for t in took))
+    q(x, "set statement_timeout = '300ms'")
+    for how in ("!stall:2", "!endless:0"):
+        t = time.time()
+        was = error(x, "call t_talk.raw('%s', 5)" % how)
+        check(was and was[0] == "57014" and time.time() - t < 1.5, "statement_timeout and %s: %s in %.2f s" % (how, was, time.time() - t))
+    # An action's `within`; a client that goes; a stop.
+    define(c, """create module as $reeve$module w; use service talk;
+pub actor hurried {
+    pub event go(); pub state said(how: text);
+    on go() { do hear(); }
+    on hear.failed(why) { sql insert into said values ('failed: ' || $why); }
+    on hear.unknown() { sql insert into said values ('unknown'); }
+    do hear() once within "300 milliseconds" { for p in talk.tell(@{how: "!endless:0", n: 1}) { } }
+}$reeve$""")
+    q(c, "select w.hurried_go('%s')" % one(c, "select w.hurried_new()"))
+    soon("`within` ends a stream", lambda: q(c, "select how from w.hurried_said") == [["unknown"]], 5)
+    before = parted()
+    y = connect(s)
+    y.send(b"Q", b"call t_talk.raw('!endless:0', 5)\0")
+    soon("it is there", lambda: one(c, "select count(*) from pg_stat_activity where query like 'call t_talk.raw%'") >= "1", 5)
+    time.sleep(0.2)
+    check(parted() == before, "it reads")
+    s.stop()
+
+
+ALL = {"transports": transports, "values": values, "breaks": breaks, "waiting": waiting, "bad": bad, "cancels": cancels,
+       "streams": streams, "torn": torn, "paces": paces, "ends": ends}
 
 
 def main():
@@ -682,7 +1007,7 @@ def main():
         if p.poll() is None:
             p.kill()
             p.wait()
-    print("actions beside those that wait: %s; a cancel: %s" % (told.get("beside"), told.get("cancel"))) if told else None
+    print("; ".join("%s: %s" % x for x in told.items()))
     print("ok" if not failures else "%d checks failed" % len(failures), flush=True)
     sys.stderr.flush()
     os._exit(1 if failures else 0)               # threads that wait for a connection do not hold it

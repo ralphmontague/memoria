@@ -119,6 +119,18 @@ struct Job {
     LinkP link;                       // where it was sent
     PoolSharedPtr<st::Call> call;
     bool answered{};                  // by the service, to a cancel too
+    bool awaits{}, uses{};            // counted in the link's `awaited`, in its `used`
+
+    // Of a method with streams.
+    bool streams{};
+    size_t outs{};                    // it sends one: 0 or 1
+    std::vector<sql::ServiceMessages> given;     // for the streams to it
+    milliseconds pace{};              // how long it waits for something to move
+    Clock::time_point moved{};
+    int running{};                    // run()s of it
+    bool went{};                      // a request of it was sent
+    PoolSharedPtr<st::InputChannel> reads;       // a fiber waits there for a message
+    bool ended{};                     // it is at its end, or was left
 
     // What it came to, one of these; none of them: the service has another description.
     std::optional<hrpc::Response> response;
@@ -204,22 +216,81 @@ public:
             job->failure = Failure{Bad::unavailable, "the call was given up before it was made"};
             return;
         }
-        start([this, job] { run(job); });
-        waiting_.insert(job.get());
-        look();
-        std::unique_lock lk(job->mutex);
-        job->cv.wait(lk, [&] { return job->at == Job::At::done || job->over; });
-        waiting_.erase(job.get());
-        if (job->at == Job::At::done) return;
-        job->left = true;
-        const char* why = job->interrupt && job->interrupt->requested() ? "it was cancelled" : "the time is over";
-        if (job->at == Job::At::before) {
-            job->failure = Failure{Bad::unavailable, std::format("{} before the request could go to {}", why, job->key.shown())};
+        start_run(job);
+        if (!waits(*job, [&] { return job->at == Job::At::done; })) give_up(job);
+    }
+
+    // ---- Calls with streams
+
+    // The request of `job` goes, and what is given to its streams after it. With `failure` and not `went` nothing
+    // has gone; without `failure`, `response` and `call` the service has another description. All else next() says.
+    void open(const JobP& job)
+    {
+        if (closed_ || (job->interrupt && job->interrupt->requested())) {
+            job->failure = Failure{Bad::unavailable, "the call was given up before it was made"};
             return;
         }
-        job->failure = Failure{Bad::no_answer, std::format("{}, and {} has not answered", why, job->key.shown())};
-        forsake(*job->link);
-        if (job->call) start([this, job] { cancel(job); });      // else run() does, when the request is out
+        start_run(job);
+        if (!waits(*job, [&] { return job->call || !job->running; })) give_up(job);
+    }
+
+    // The next message. None: `failure`, or the end, and `response` is there; neither: as open().
+    std::optional<hrpc::Message> next(const JobP& job)
+    {
+        for (;;) {
+            if (!waits(*job, [&] { return job->call || !job->running; })) return give_up(job);
+            const auto call = job->call;
+            std::string torn;
+            if (call && job->outs) {
+                const auto from = call->input_channel(0);
+                const bool here = from->ready();
+                if (!here) {
+                    job->moved = Clock::now();
+                    job->reads = from;
+                    waiting_.insert(job.get());
+                    look();
+                }
+                hrpc::Message m;
+                const auto got = from->pop(m);
+                if (!here) {
+                    waiting_.erase(job.get());
+                    job->reads.reset();
+                    if (job->over) return give_up(job);
+                }
+                if (got && *got) return m;
+                if (!got) torn = said(got.error());
+            }
+            // The answer; or the service has refused the request, and it goes once more.
+            if (!waits(*job, [&] { return job->at == Job::At::done || job->call != call; })) return give_up(job);
+            if (job->at != Job::At::done) continue;
+            job->ended = true;
+            unwait(*job);
+            unuse(*job);
+            job->call.reset();
+            if (!torn.empty() && !job->failure) job->failure = Failure{Bad::no_answer, std::format("the stream of {} broke off: {}", job->key.shown(), torn)};
+            return std::nullopt;
+        }
+    }
+
+    // next() has something without a wait.
+    static bool ready(const Job& job)
+    {
+        if (!job.call || !job.outs) return job.at == Job::At::done;
+        const auto from = job.call->input_channel(0);
+        return from->is_closed() ? job.at == Job::At::done : from->ready();
+    }
+
+    // Nobody waits for the rest, or wants it. A destructor calls this: what may take time a fiber does.
+    void leave(const JobP& job)
+    {
+        if (std::exchange(job->ended, true)) return;
+        job->left = true;
+        if (job->at == Job::At::before) return;                  // run() sees it
+        start([this, job, out = bool(job->call)] {
+            unwait(*job);
+            if (job->answered) unuse(*job);
+            if (out) cancel(job);                                // else run() does, when the request is out
+        });
     }
 
     void close()
@@ -244,6 +315,39 @@ private:
         }).detach();
     }
 
+    // The program's fiber waits: for `ends`, or till it has to give up, false.
+    template <class F>
+    bool waits(Job& job, F&& ends)
+    {
+        if (ends()) return true;
+        job.moved = Clock::now();
+        waiting_.insert(&job);
+        look();
+        {
+            std::unique_lock lk(job.mutex);
+            job.cv.wait(lk, [&] { return ends() || job.over; });
+        }
+        waiting_.erase(&job);
+        return ends();
+    }
+    std::nullopt_t give_up(const JobP& job)
+    {
+        const char* why = job->interrupt && job->interrupt->requested() ? "it was cancelled" : "the time is over";
+        if (job->at == Job::At::before) job->failure = Failure{Bad::unavailable, std::format("{} before the request could go to {}", why, job->key.shown())};
+        else job->failure = Failure{Bad::no_answer, std::format("{}, and {} has not {}", why, job->key.shown(), job->outs ? "sent all" : "answered")};
+        leave(job);
+        return std::nullopt;
+    }
+    void start_run(const JobP& job)
+    {
+        job->running++;
+        start([this, job] {
+            run(job);
+            job->running--;
+            if (job->streams) job->cv.notify_all();         // who waits for an answer alone is not to be woken before it
+        });
+    }
+
     // ---- Cancels and deadlines
 
     void look()
@@ -255,9 +359,11 @@ private:
                 fibers::this_fiber::sleep_for(Look);
                 const auto now = Clock::now();
                 for (auto* j: waiting_) {
-                    if (j->over || (!(j->interrupt && j->interrupt->requested()) && now < j->until)) continue;
+                    const bool late = now >= j->until || (j->pace.count() && now >= j->moved + j->pace);
+                    if (j->over || (!(j->interrupt && j->interrupt->requested()) && !late)) continue;
                     j->over = true;
                     j->cv.notify_all();
+                    if (j->reads) start([from = j->reads] { (void)from->close(); });      // wakes it, then tells the service
                 }
             }
             looks_ = false;
@@ -427,11 +533,19 @@ private:
         });
     }
 
-    // Nobody waits for one of its answers any more.
-    void forsake(Link& l)
+    // Nobody waits for its answer any more.
+    static void unwait(Job& job)
     {
-        l.awaited--;
-        cut(l);
+        if (!std::exchange(job.awaits, false)) return;
+        job.link->awaited--;
+        cut(*job.link);
+    }
+    // Nothing of it goes over the link any more.
+    static void unuse(Job& job)
+    {
+        if (!std::exchange(job.uses, false)) return;
+        job.link->used--;
+        job.link->last = Clock::now();
     }
     static void cut(Link& l)
     {
@@ -575,56 +689,69 @@ private:
             [&] {
                 if (job->left) return false;
                 job->at = Job::At::sent;
+                job->went = true;
                 job->link = link;
+                job->awaits = job->uses = true;
                 link->awaited++;
                 link->used++;
                 return true;
             });
         if (call) {
-            if (job->answered || job->sent != sent) return true;      // by now
+            if (job->sent != sent || (job->answered && !job->streams)) return true;      // by now
             job->call = std::move(*call);
+            if (job->streams) job->cv.notify_all();
             if (job->left) cancel(job);
+            else for (size_t k = 0; k < job->given.size(); k++) start([this, job, c = job->call, k] { give(*job, c, k); });
             return true;
         }
         if (job->at == Job::At::before) {
             why = link->over ? link->why() : said(call.error());
             return job->left;
         }
-        if (!job->left) link->awaited--;
-        release(*link);
-        cut(*link);
+        unwait(*job);
+        unuse(*job);
         job->answered = true;
         fail(job, Bad::no_answer, std::format("the connection to {} broke while the request was sent: {}", link->at, said(call.error())));
         return true;
     }
 
-    static void release(Link& l)
+    // The messages for its stream number k, one after another. If the service has answered, or the connection
+    // has ended, or the program has left, the rest does not go, and the stream gets no end: its reader is not to
+    // take it for the whole.
+    static void give(Job& job, const PoolSharedPtr<st::Call>& call, size_t k)
     {
-        l.used--;
-        l.last = Clock::now();
+        const auto to = call->output_channel(k);
+        const auto& all = job.given[k];
+        for (size_t i = 0; i < all.size(); i++) {
+            if (job.left) return;
+            const auto m = hrpc::interface_message(all[i]);
+            if (!m || !to->push(*m)) return;
+            job.moved = Clock::now();
+        }
+        if (!job.left) (void)to->close();
     }
 
     // In a fiber of its own.
     void answered(const JobP& job, Expected<hrpc::Response> r)
     {
         auto& link = *job->link;
+        const bool refused = !r && error_code(r.error()) == ErrorCode::REFUSED;
         job->answered = true;
-        job->call.reset();
-        release(link);
+        if (!job->streams || refused) job->call.reset();
+        if (!job->streams || refused || job->left) unuse(*job);      // else its messages may still come
         if (job->left) {
             job->cv.notify_all();     // cancel() waits for it
             return;
         }
-        link.awaited--;
-        cut(link);
+        if (!job->streams || refused) unwait(*job);
         if (!r) {
-            if (error_code(r.error()) == ErrorCode::REFUSED) {
+            if (refused) {
                 // It closes, and has not run this one: once more, over a new session.
                 if (job->tries >= 2) return fail(job, Bad::unavailable, std::format("{} cannot be called: {}", link.at, said(r.error())));
                 job->at = Job::At::before;
                 job->answered = false;
                 job->sent++;
-                return start([this, job] { run(job); });
+                return start_run(job);
             }
             const bool ended = error_code(r.error()) == ErrorCode::CLOSED;
             return fail(job, Bad::no_answer, std::format("{} has not answered: {}", link.at, ended && !link.ended.empty() ? link.ended : said(r.error())));
@@ -646,9 +773,11 @@ private:
     // Who waited for it has left; its request has gone.
     void cancel(const JobP& job)
     {
-        if (job->answered) return;
         const auto link = job->link;
-        if (const auto call = job->call) (void)call->cancel();
+        const auto call = job->call;
+        if (call && job->outs && !call->input_channel(0)->is_closed()) (void)call->input_channel(0)->close();
+        if (job->answered) return;
+        if (call) (void)call->cancel();
         std::unique_lock lk(job->mutex);
         if (job->cv.wait_for(lk, settings_.cancelled, [&] { return job->answered || closed_; })) return;
         link->distrusted = true;
@@ -668,6 +797,46 @@ private:
 };
 
 namespace {
+
+// A job's failure as the errors of a ServicePeer.
+Unexpected failed(Failure& f)
+{
+    switch (f.bad) {
+        case Bad::unavailable: return sql::service_unavailable(std::move(f.what));
+        case Bad::failed:      return sql::service_failed(std::move(f.what));
+        default:               return sql::service_no_answer(std::move(f.what));
+    }
+}
+
+class HrpcStream: public sql::ServiceStream {
+public:
+    HrpcStream(ServiceThread& at, JobP job): at_(at), job_(std::move(job)) {}
+    ~HrpcStream() override { at_.leave(job_); }
+
+    Expected<std::optional<Bytes>> next(const sql::ServiceCaller& by) override
+    {
+        job_->interrupt = by.interrupt;
+        job_->until = by.until;
+        const auto m = at_.next(job_);
+        job_->interrupt = nullptr;
+        if (job_->failure) return failed(*job_->failure);
+        if (m) {
+            LOGOS_TRY(auto image, hrpc::interface_image(*m));
+            return std::optional(std::move(image));
+        }
+        if (!job_->response) return sql::service_unavailable("the service has closed its connection, and says something else of itself by now");
+        LOGOS_TRY(reply_, hrpc::interface_reply(*job_->response));
+        job_->response.reset();
+        return std::optional<Bytes>();
+    }
+    bool ready() const override { return ServiceThread::ready(*job_); }
+    Bytes reply() override { return std::move(reply_); }
+
+private:
+    ServiceThread& at_;
+    JobP job_;
+    Bytes reply_;
+};
 
 class HrpcPeer: public sql::ServicePeer {
 public:
@@ -689,17 +858,31 @@ public:
         job->digest = digest;
         LOGOS_TRY(job->request, hrpc::interface_request(command, {by.action, std::chrono::duration_cast<milliseconds>(job->until - Clock::now())}));
         at_.wait(job);
-        if (job->failure) {
-            auto& what = job->failure->what;
-            switch (job->failure->bad) {
-                case Bad::unavailable: return sql::service_unavailable(std::move(what));
-                case Bad::failed:      return sql::service_failed(std::move(what));
-                case Bad::no_answer:   return sql::service_no_answer(std::move(what));
-            }
-        }
+        if (job->failure) return failed(*job->failure);
         if (!job->response) return std::optional<Bytes>();
         LOGOS_TRY(auto reply, hrpc::interface_reply(*job->response));     // here: a reply is as deep as the service likes, and this stack is large
         return std::optional(std::move(reply));
+    }
+
+    Expected<std::shared_ptr<sql::ServiceStream>> open(std::string_view interface, const Digest& digest, std::span<const uint8_t> command,
+                                                       std::vector<sql::ServiceMessages> inputs, size_t outputs, const sql::ServiceCaller& by) override
+    {
+        const auto job = make(interface, by);
+        job->digest = digest;
+        job->streams = true;
+        job->outs = outputs;
+        job->pace = timeout_;
+        job->until = by.until;
+        // Its own `timeout` is no bound of the call, and nothing is said of it.
+        hrpc::CallerInfo from{by.action, {}};
+        if (by.until != Clock::time_point::max()) from.left = std::chrono::duration_cast<milliseconds>(by.until - Clock::now());
+        LOGOS_TRY(job->request, hrpc::interface_request(command, from, {hrpc::ChannelCode(outputs), hrpc::ChannelCode(inputs.size())}));
+        job->given = std::move(inputs);
+        at_.open(job);
+        job->interrupt = nullptr;
+        if (job->failure && (!job->went || job->over)) return failed(*job->failure);
+        if (job->at == Job::At::done && !job->failure && !job->response) return std::shared_ptr<sql::ServiceStream>();
+        return std::make_shared<HrpcStream>(at_, job);
     }
 
 private:

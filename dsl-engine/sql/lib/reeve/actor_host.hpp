@@ -61,6 +61,8 @@ struct ActionRun {
     bool wrote{};                     // a statement of it was committed
     bool answered{};                  // a service gave it a result
     bool unsure{};                    // one may have, and nobody knows
+    size_t open{};                    // streams that have not ended: likewise
+    bool nothing_done() const noexcept { return !wrote && !answered && !unsure && !open; }
 };
 
 // For who is outside of a step.
@@ -76,6 +78,8 @@ public:
     virtual Expected<void> pass(Run& by, int64_t until) = 0;
     virtual void stub(const std::string& service, const std::string& fn, Val with) = 0;
     virtual Expected<Val> service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args) = 0;
+    // A stub has done what its service cannot: the test's error, though an action takes it for one of its own.
+    virtual void wrong(const Error&) {}
     // The rows of a `pub state`, the actor's identifier first; `id`: of this one alone.
     virtual Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) = 0;
 };

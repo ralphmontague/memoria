@@ -114,16 +114,23 @@ public:
             default: wrong(t, e, path);
         }
     }
-    void document(const WireSchema& s, const Expr& e, const std::string& path)
+    // `beside`: the streams that it takes with it.
+    void document(const WireSchema& s, const Expr& e, const std::string& path, std::span<const service::Channel> beside = {})
     {
         bool open = false;
         for (const auto& i: e.items) {
             open |= i.key.empty();
             if (i.key.empty()) continue;
             if (const auto* f = s.field(i.key)) value(f->type, *i.value, field(path, i.key), f->presence == Presence::by_default);
-            else put(i.pos, std::format("{}: there is no such field", at(field(path, i.key))), near(i.key, s));
+            else if (const auto c = std::ranges::find(beside, i.key, &service::Channel::name); c != beside.end()) stream(*c, *i.value);
+            else put(i.pos, std::format("{}: there is no such field", at(field(path, i.key))), near(i.key, s, beside));
         }
         if (open) return;
+        for (const auto& c: beside) {
+            if (std::ranges::none_of(e.items, [&](const auto& i) { return i.key == c.name; })) {
+                put(e.pos, std::format("{}: missing, a stream of {} expected", at(c.name), d_.shown(c.type)), "an empty array, `@[]`, is an empty stream");
+            }
+        }
         for (const auto& f: s.fields) {
             if (f.needed() && std::ranges::none_of(e.items, [&](const auto& i) { return i.key == f.name; })) {
                 put(e.pos, std::format("{}: missing, {} expected", at(field(path, f.name)), d_.shown(f.type)));
@@ -142,14 +149,22 @@ private:
     {
         put(e.pos, std::format("{}: {}, {} expected", at(path), *written(e), d_.shown(t)), std::move(hint));
     }
-    static std::string near(const std::string& name, const WireSchema& s)
+    void stream(const service::Channel& c, const Expr& e)
+    {
+        const auto is = written(e);
+        if (!is) return;
+        if (*is != "an array") return put(e.pos, std::format("{}: {}, a stream of {} expected", at(c.name), *is, d_.shown(c.type)), "it is an array or a query");
+        for (size_t i = 0; e.k == EK::array && i < e.items.size(); i++) {
+            if (e.items[i].key.empty()) value(c.type, *e.items[i].value, std::format("{}[{}]", c.name, i));
+        }
+    }
+    static std::string near(const std::string& name, const WireSchema& s, std::span<const service::Channel> beside)
     {
         std::vector<std::string> all;
+        for (const auto& f: s.fields) all.push_back(f.name);
+        for (const auto& c: beside) all.push_back(c.name);
         std::string list;
-        for (const auto& f: s.fields) {
-            all.push_back(f.name);
-            list += (list.empty() ? "`" : ", `") + f.name + "`";
-        }
+        for (const auto& n: all) list += (list.empty() ? "`" : ", `") + n + "`";
         const auto n = nearest(name, all);
         return !n.empty() ? std::format("is `{}` meant?", n) : list.empty() ? std::string("it has no fields") : "its fields: " + list;
     }
@@ -326,10 +341,12 @@ std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call)
         const bool nothing = !a || a->k == EK::null_;
         if (nothing || a->k == EK::doc) {
             const size_t before = c.found.size();
-            c.document((*m)->command, nothing ? none : *a, "");
+            c.document((*m)->command, nothing ? none : *a, "", (*m)->inputs);
             if (nothing) for (size_t k = before; k < c.found.size(); k++) c.found[k].pos = call.pos;
         }
         else if (const auto is = written(*a)) c.put(a->pos, std::format("{}: {}, a document expected", who, *is));
+        if (const size_t n = (*m)->outputs.size(); n > 1) c.put(call.pos, std::format("`{}` sends {} streams at once, and a program reads one", who, n));
+        else if (n && call.alone) c.put(call.pos, std::format("`{}` gives a stream, and nobody reads it here", who), std::format("`for x in {}(..) {{ .. }}` goes through it, `rows({}(..))` takes it whole", who, who));
     }
     return std::move(c.found);
 }

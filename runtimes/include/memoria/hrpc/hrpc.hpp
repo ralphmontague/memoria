@@ -155,6 +155,9 @@ public:
     // channel and every message is read; ErrorCode::CLOSED when the session
     // ended before the peer closed the channel.
     [[nodiscard]] virtual Expected<bool> pop(Message& msg) = 0;
+
+    // pop() would return at once: a message is here, or none will come.
+    virtual bool ready() = 0;
 };
 
 

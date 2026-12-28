@@ -35,14 +35,16 @@ Expected<Val> argument_of(const std::string& service, const std::string& fn, std
 // run another session.
 class Outside {
 public:
-    Outside(Session& session, std::string_view what): session_(session) { session_.waits_for(what); }
-    ~Outside() { session_.waits_for({}); }
+    // `waits`: else it will not take long, and the place is kept.
+    Outside(Session& session, std::string_view what, bool waits = true): session_(session), waits_(waits) { if (waits_) session_.waits_for(what); }
+    ~Outside() { if (waits_) session_.waits_for({}); }
     Outside(const Outside&) = delete;
     Outside& operator=(const Outside&) = delete;
 
 private:
     StackSuspend suspend_;            // first made, last ended: the place is waited for without it too
     Session& session_;
+    const bool waits_;
 };
 
 // What the service says of itself, asked now: the calling fiber waits, and no transaction is to be held meanwhile.
@@ -52,7 +54,8 @@ std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call);
 // `reeve_methods`: of the services that the session may use.
 std::vector<std::vector<SessionCell>> method_rows(const SessionCatalog& cat, const Session& session);
 
-// The database's service called by a task, or by an action's try, between its transactions.
+// The database's service called by a task, or by an action's try, between its transactions. A method with an `Out<T>`
+// gives a stream.
 Expected<Val> call_service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args);
 // A stub in its place: what it is given and what it gives goes through the interface's types, if they are known.
 struct Stubbed {

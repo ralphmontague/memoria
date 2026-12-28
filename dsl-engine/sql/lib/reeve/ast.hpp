@@ -257,6 +257,7 @@ struct Reference {
     std::string kind;                 // fn, task, rules, const, schema, action, sql, service (`module` the service's name); another module's function: fn
     int args{-1};                     // of a call
     const Expr* argument{};           // a service's: its document
+    bool alone{};                     // likewise: a statement of its own, and nobody takes what it gives
 };
 
 struct Module {
@@ -287,7 +288,7 @@ struct Module {
 // The functions the language has of its own.
 enum class BI : uint8_t {
     now, interval, len, coalesce, rows, row, value, exists, count, keep, table, sql_text, fail, assert_, error_of, draft, sum, min, max,
-    log, keys, has, get, random, reject, reply, next_id, pass
+    log, keys, has, get, random, reject, reply, next_id, pass, stream
 };
 struct Builtin {
     std::string_view name;

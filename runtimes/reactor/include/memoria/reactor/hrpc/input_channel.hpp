@@ -92,6 +92,8 @@ protected:
 
         bool is_closed() const {return closed_ && messages_.empty();}
 
+        bool ready() const {return !should_wait();}
+
         void close() {
             closed_ = true;
             waiter_.notify_all();
@@ -158,6 +160,10 @@ public:
     }
 
     Expected<bool> pop(Message& msg) override;
+
+    bool ready() override {
+        return channel_.ready();
+    }
 
     Expected<void> close() override;
 

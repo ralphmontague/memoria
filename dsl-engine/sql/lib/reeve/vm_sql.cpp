@@ -164,7 +164,7 @@ Expected<void> Run::relation_text(const Val& v, Text& out, bool target)
         return {};
     }
     if (!v.is(VT::relation)) {
-        return fail("42809", std::format("a relation is wanted here, and this is {}", kind_of(v)), v.is(VT::text) ? "`table(name)` is the table of a name" : v.is(VT::doc) ? "an array of documents is one: `@[$d]`" : "");
+        return fail("42809", std::format("a relation is wanted here, and this is {}", kind_of(v)), v.is(VT::text) ? "`table(name)` is the table of a name" : v.is(VT::doc) ? "an array of documents is one: `@[$d]`" : v.is(VT::stream) ? StreamHint : "");
     }
     const auto& r = v.as<RelationO>();
     const auto begin = uint32_t(out.text.size());
@@ -483,6 +483,7 @@ Expected<Val> Run::gathered(Iter& it)
 Expected<Val> Run::rows(const Val& v, size_t most)
 {
     if (v.is(VT::array)) return v;
+    if (v.is(VT::stream)) return gathered(v.as<StreamO>());
     if (!v.is(VT::relation)) {
         return fail("42804", std::format("a query is wanted, and here is {}", kind_of(v)), v.is(VT::ruleset) ? "take one of its relations: `routes(q).reach`" : v.is(VT::integer) ? "a statement that writes has rows with RETURNING" : "");
     }

@@ -1,6 +1,6 @@
 # Services for Reeve
 
-**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1, SV2 and SV3 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
+**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 to SV4 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
 
 ## 1. What is decided, and what there is
 
@@ -129,7 +129,7 @@ The endpoint of the root is the ADR's own rule (D5). The rest is decided nowhere
 | `&str`, `String` | a text; a `numeric`, a time or a `uuid` as its text | a text |
 | `&[u8]` | `bytes`; a `uuid`, its 16 bytes | `bytes` |
 | `Option<T>` | null, or the field is left out | null |
-| `WSeq<T>`, `WDict<T>` | an array, a relation's rows; a document | the same |
+| `WSeq<T>`, `WDict<T>` | an array, a relation's rows (if `T` is a plain value, a relation of one column gives its values); a document | the same |
 | a schema | a document with its fields, no others | a document |
 | a `schema enum` | `@{Paid: @{ref: ..}}`, one field with the variant's name | the same, for `match` |
 | `Result<T, E>` | | the `T`; an `E` is an error, below |
@@ -252,6 +252,64 @@ let used = s.result();
 - **An `In<T>`** is given in the document as a field of its name, an array or a relation: `speech.recognize(@{language: "de", audio: $pieces})`. Its rows go out while the answer is waited for, by a fiber of the runtime.
 - A method with two outputs, or a talk in which what is sent depends on what came, cannot be written. For the second the service sends events to an actor.
 
+### SV4 in detail
+
+*Written 2026-12-28, before the code; what came out otherwise is put in.*
+
+**The end of a stream is the service's answer, not its last message.** HRPC closes a call's streams when the handler ends, however it ends, so a closed stream alone says nothing. A loop is over when the stream is closed *and* the answer is there and is a good one. If the answer is an `Err` or an error, or if there is none, the loop ends with that error, after all the messages that came before it. So a program without `s.result()` learns of it too, and a part of an answer is never taken for the whole.
+
+| | |
+|---|---|
+| `for x in s`, `for i, x in s`, `@[.. for x in s]` | the messages, as they come |
+| `rows(s)` | all of them. 64 MiB at most, as much as one answer can have; `54000` above it |
+| `s.result()` | after the end: the result. Before it `55000`: read the stream first. After an error: that error again |
+| a second `for` over `s`, or one after `break` | `55000`: a stream is read once |
+| `s` to SQL, to an actor, to a service, into a document that goes there | an error; `rows(s)` is an array, and can go |
+
+**When the call begins, and when it ends.** The request goes when the method is called, before the first message is asked for: `unavailable`, and a document that does not fit, are errors of that place. Whoever leaves the loop, by `break`, `return` or an error, ends the call; so does the last variable that has the stream, and the end of the run. The service is told by HRPC's cancel, and nobody waits for that. A call that stands alone, `llm.stream(..);`, would end at once: where the description is known this is an error of the definition.
+
+**What is held.** Before a message is waited for, the program's transaction ends, and an action gives its place back, as with any call; so a stream is read where a service can be called: in a task or an action, not in `transaction { .. }`, and not in a function, whose caller may have a transaction. Whatever way leads there, the error is `25001`: a function without a name that a task made and calls inside `transaction { .. }`, a task called so, `error_of` outside of tests. (Before SV4 a call of a service by such a function ended the transaction in its middle, and what was written before it stayed.) If a message is there already, the place is kept. Other services may be called in the loop, and a second stream opened; the program still waits for one thing at a time.
+
+**How long it waits.** The server's `timeout` counts from the last thing that has moved: the request, a message that came, a message of an `In<T>` that the service has taken. So a long upload is not cut while it goes on, and a stream may last for hours. What a service has taken is known by HRPC's credit, which comes for each half of the window of 64 KiB: a service that takes small items slowly has to take 32 KiB of them within `timeout`, and after the last of them it has `timeout` for its answer. A program that does something else longer than `timeout` loses nothing: the time counts while it waits. `statement_timeout` and `within` bound the whole. In the request's `metadata` a call with streams has `timeout_ms` only if one of these two is set, since the server's own is not a bound of the call.
+
+**An `In<T>`** has to be given; an empty array is an empty stream. All its rows are read, checked and made into messages before the request goes, so what does not fit is found while nothing has happened. Together they have 1 GiB at most. If the service answers before it has taken all, the rest is not sent, and its answer counts. If the program leaves, the service sees a cancel, not the end of its input.
+
+**What is known of a call that went wrong** is as in section 6: `Err` and the service's error say that nothing was done, however many messages came before. A stream that was left, or that broke off, is a call without an answer: a `once` that fails after it ends as `unknown`.
+
+**A request that is refused** because the service closes goes once more over a new session, if no message has come; HRPC says of a refused call that it was not run.
+
+**A stub** of such a method gives a stream too, made by `stream(rows, result)`, which only a test has:
+
+```
+stub llm { fn stream(p) { return stream(@[@{text: "a"}, @{text: "b"}], @{tokens: 2}); } }
+```
+
+`result` may be left out, and may be a function: it is called at the end, and its error is the stream's, so a test can break a stream in the middle: `stream(@[..], fn() { fail("no_answer", "the line is dead"); })`. An `In<T>` comes to a stub as an array in its document. If the description is known, both sides go through the interface's types, as with other stubs.
+
+**A `ServicePeer` gets one method more**, `open(interface, digest, command, inputs, outputs, by)`, which gives a `ServiceStream`: `next(by)` waits for a message, `ready()` says whether it would wait, `reply()` is the answer after the last one, and its destructor leaves the call. A peer that does not have `open` says that it knows no streams.
+
+**HRPC gets** `InputChannel::ready()`. In `memoria/hrpc/interface.hpp`: the number of streams in `interface_request`, a message as an image and back, and for services `put_out` and `take_in`.
+
+**`reeve_steps`** has a row for the call and one for the end of its stream, with the number of messages, the result or the error, and the time from the call on. A stream that was left has no second row. `reeve_methods` has had the streams since SV2.
+
+**Laws in tests:** V8 with the proxy that cuts the connection after any number of bytes, both ways; V1 with programs that read a stub's stream and the service's; V5 with a service that sends messages that are none, never ends, ends without an answer, or stalls; V7 in the middle of a stream. (One that answers and does not end cannot be: HRPC closes the streams with the answer.)
+
+**Where it is.** `lib/reeve/streams.{hpp,cpp}`, the language's side; `lib/reeve/services.cpp`, a stream of a service and of a stub; `lib/reeve/wire.cpp`, the messages' values; `ServiceThread::open` and `next` in `msqld/services.cpp`. Tests: `tests/unit/sql_reeve_services_test.cpp`, the parts `streams`, `torn`, `paces` and `ends` of `tests/msqld/services_test.py`, "Interface: streams" of `tests/hrpc/hrpc_interface_test.cpp`; `examples/reeve/assistant.sql`.
+
+**Costs**, release build, 2026-12-28, over TCP on one machine, the service beside:
+
+| | |
+|---|---|
+| a small message read, `for p in talk.tell(..)` | 6 to 6.5 us, 160 thousand a second; 16 to 21 thousand instructions, 7 to 10 thousand of the kernel's: each message is a write and a read of its own |
+| `rows(s)` of the same | 5.5 to 6.5 us a message |
+| a message of 64 KiB | 35 to 42 us, 1.6 to 1.9 GB a second |
+| a row of a query given to an `In<T>` | 6 to 7.5 us, 0.25 of it the query |
+| a call with a stream of one message | 50 to 53 us; one without a stream 25 to 31 |
+| an open stream that waits, in an action | 112 KB; a call that waits, of the same module, 111 KB |
+| a cancel of a stream that waits | 18 ms at most, as a call's; 1 ms while messages come |
+| a call without a stream | as before SV4: 28.2 us, and 27.4 (the means of 16 runs each, spread 25 to 31), 121 and 117 thousand instructions of msqld's own code, spread 101 to 130 |
+| what calls nobody | as before: a turn of `for i in 0..n` 351 instructions, one over the rows of a query 1535 |
+
 ## 8. A module as a service
 
 `msqld --hrpc-listen quic://0.0.0.0:4433` (or `tcp://..`) serves what the database's modules have open. Without it nobody listens.
@@ -303,6 +361,7 @@ A store, a snapshot and a container are to be objects of the same kind (user, 20
 - **V5.** Whatever a service answers, too much, too little, damaged, never or for ever, its caller gets an error or waits to its limit, and nobody else notices.
 - **V6.** A module's function gives by HRPC what it gives by SQL: the result, the rights, the errors, and what is committed.
 - **V7.** A cancel ends a wait at once (within 50 ms), and the service is told.
+- **V8.** What a loop gets is the beginning of what the service sent, in its order, and a loop that ends without an error got all of it. The same holds for a service that reads an `In<T>`.
 
 **Costs to be stated:** a call from a task to a service on the same machine (HRPC's own round trip is 7.5 us over TCP); the memory of an action that waits, and 1000 of them; statements that call no service have to cost what they did, as the call's path is apart.
 
@@ -313,7 +372,7 @@ Each leaves the suite green and brings its part of the documents and of `example
 1. **SV1. The catalog**, built. `CREATE`, `ALTER`, `DROP SERVER` and `USER MAPPING`, `GRANT .. ON FOREIGN SERVER` and on the wrapper, the relations, pg_dump and back.
 2. **SV2. Descriptions and values**, built. The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process; `explain(about: "mail")` of `msql --mcp`. V1, V4.
 3. **SV3. Calls**, built. Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; the kind `service` of `reeve_steps`; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
-4. **SV4. Streams**, out and in.
+4. **SV4. Streams**, out and in, built. V8, and V1, V5, V7 with streams.
 5. **SV5. A module as a service.** `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
 6. **SV6. Objects**: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.
 

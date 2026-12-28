@@ -28,6 +28,8 @@ pub schema Options : code(0x0005000000000505) {
     #[default("gu\"est")] who: &str = 3,
     more: WAny = 4,
 }
+pub schema Part : code(0x0005000000000506) { n: i64 = 0, text: &str = 1 }
+pub schema Used : code(0x0005000000000507) { parts: i64 = 0, cents: i64 = 1 }
 
 #[interface]
 pub trait Bank {
@@ -47,5 +49,16 @@ pub trait Kinds {
     fn big(&self) -> u64;
 }
 
+// Streams (SV4).
+#[interface]
+pub trait Talk {
+    fn tell(&self, how: &str, n: i64, parts: Out<Part>) -> Result<Used, Refusal>;
+    fn add(&self, how: &str, items: In<Item>) -> Result<i64, &str>;
+    fn each(&self, by: i64, xs: In<i64>, out: Out<Option<i64>>);
+    fn mix(&self, a: In<&str>, b: In<&str>) -> String;
+    fn two(&self, a: Out<i64>, b: Out<i64>);
+}
+
 export Bank;
 export Kinds;
+export Talk;

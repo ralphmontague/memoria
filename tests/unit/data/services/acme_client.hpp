@@ -13,6 +13,11 @@ namespace acme {
     struct Kinds__options;
     struct Kinds__echo;
     struct Kinds__big;
+    struct Talk__tell;
+    struct Talk__add;
+    struct Talk__each;
+    struct Talk__mix;
+    struct Talk__two;
     struct Paid;
     struct Later;
     struct NoMoney;
@@ -20,10 +25,13 @@ namespace acme {
     struct Order;
     struct Item;
     struct Options;
+    struct Part;
+    struct Used;
     struct Outcome;
     struct Refusal;
     class Bank;
     class Kinds;
+    class Talk;
 }  // namespace acme
 
 namespace acme {
@@ -256,6 +264,98 @@ struct Kinds__big {
 }  // namespace acme
 
 namespace acme {
+/// The schema `acme.Talk__tell`.
+struct Talk__tell {
+    static constexpr uint64_t idl_code = 0x99e031a9027eaull;
+    static constexpr uint64_t idl_required = 0x3ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Talk__tell> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Talk__tell> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `how: &str` (key 0, required).
+    std::string_view how() const noexcept;
+    ::logos::expected<void> set_how(const std::string_view& v) noexcept;
+    /// `n: i64` (key 1, required).
+    int64_t n() const noexcept;
+    ::logos::expected<void> set_n(const int64_t& v) noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__add`.
+struct Talk__add {
+    static constexpr uint64_t idl_code = 0x93b48bb7ddb0cull;
+    static constexpr uint64_t idl_required = 0x1ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Talk__add> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Talk__add> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `how: &str` (key 0, required).
+    std::string_view how() const noexcept;
+    ::logos::expected<void> set_how(const std::string_view& v) noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__each`.
+struct Talk__each {
+    static constexpr uint64_t idl_code = 0x94d741c78f120ull;
+    static constexpr uint64_t idl_required = 0x1ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Talk__each> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Talk__each> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `by: i64` (key 0, required).
+    int64_t by() const noexcept;
+    ::logos::expected<void> set_by(const int64_t& v) noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__mix`.
+struct Talk__mix {
+    static constexpr uint64_t idl_code = 0x96948800b1d69ull;
+    static constexpr uint64_t idl_required = 0x0ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Talk__mix> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Talk__mix> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__two`.
+struct Talk__two {
+    static constexpr uint64_t idl_code = 0x95b48fb2678d1ull;
+    static constexpr uint64_t idl_required = 0x0ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Talk__two> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Talk__two> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
 /// The schema `acme.Paid`.
 struct Paid {
     static constexpr uint64_t idl_code = 0x5000000000502ull;
@@ -421,6 +521,50 @@ struct Options {
     /// `more: logos.lang.writ.anyval.WAny` (key 4).
     ::logos::writ::Object more() const noexcept;
     ::logos::expected<void> set_more(const ::logos::writ::Object& v) noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Part`.
+struct Part {
+    static constexpr uint64_t idl_code = 0x5000000000506ull;
+    static constexpr uint64_t idl_required = 0x3ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Part> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Part> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `n: i64` (key 0, required).
+    int64_t n() const noexcept;
+    ::logos::expected<void> set_n(const int64_t& v) noexcept;
+    /// `text: &str` (key 1, required).
+    std::string_view text() const noexcept;
+    ::logos::expected<void> set_text(const std::string_view& v) noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Used`.
+struct Used {
+    static constexpr uint64_t idl_code = 0x5000000000507ull;
+    static constexpr uint64_t idl_required = 0x3ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::acme::Used> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::acme::Used> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `parts: i64` (key 0, required).
+    int64_t parts() const noexcept;
+    ::logos::expected<void> set_parts(const int64_t& v) noexcept;
+    /// `cents: i64` (key 1, required).
+    int64_t cents() const noexcept;
+    ::logos::expected<void> set_cents(const int64_t& v) noexcept;
 };
 }  // namespace acme
 
@@ -759,6 +903,114 @@ struct Kinds__big::Ref {
 }  // namespace acme
 
 namespace acme {
+/// The schema `acme.Talk__tell` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Talk__tell::Ref {
+    static constexpr uint64_t idl_code = 0x99e031a9027eaull;
+    static constexpr uint64_t idl_required = 0x3ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Talk__tell idl_own() const noexcept;
+    /// `how: &str` (key 0), borrowed.
+    ::logos::idl::WireRef<std::string_view>::type how() const noexcept;
+    /// `n: i64` (key 1), borrowed.
+    ::logos::idl::WireRef<int64_t>::type n() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__add` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Talk__add::Ref {
+    static constexpr uint64_t idl_code = 0x93b48bb7ddb0cull;
+    static constexpr uint64_t idl_required = 0x1ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Talk__add idl_own() const noexcept;
+    /// `how: &str` (key 0), borrowed.
+    ::logos::idl::WireRef<std::string_view>::type how() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__each` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Talk__each::Ref {
+    static constexpr uint64_t idl_code = 0x94d741c78f120ull;
+    static constexpr uint64_t idl_required = 0x1ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Talk__each idl_own() const noexcept;
+    /// `by: i64` (key 0), borrowed.
+    ::logos::idl::WireRef<int64_t>::type by() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__mix` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Talk__mix::Ref {
+    static constexpr uint64_t idl_code = 0x96948800b1d69ull;
+    static constexpr uint64_t idl_required = 0x0ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Talk__mix idl_own() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Talk__two` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Talk__two::Ref {
+    static constexpr uint64_t idl_code = 0x95b48fb2678d1ull;
+    static constexpr uint64_t idl_required = 0x0ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Talk__two idl_own() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
 /// The schema `acme.Paid` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
 /// document (which must outlive the view); a child it reads is borrowed too.
 struct Paid::Ref {
@@ -937,6 +1189,54 @@ struct Options::Ref {
 }  // namespace acme
 
 namespace acme {
+/// The schema `acme.Part` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Part::Ref {
+    static constexpr uint64_t idl_code = 0x5000000000506ull;
+    static constexpr uint64_t idl_required = 0x3ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Part idl_own() const noexcept;
+    /// `n: i64` (key 0), borrowed.
+    ::logos::idl::WireRef<int64_t>::type n() const noexcept;
+    /// `text: &str` (key 1), borrowed.
+    ::logos::idl::WireRef<std::string_view>::type text() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
+/// The schema `acme.Used` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Used::Ref {
+    static constexpr uint64_t idl_code = 0x5000000000507ull;
+    static constexpr uint64_t idl_required = 0x3ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::acme::Used idl_own() const noexcept;
+    /// `parts: i64` (key 0), borrowed.
+    ::logos::idl::WireRef<int64_t>::type parts() const noexcept;
+    /// `cents: i64` (key 1), borrowed.
+    ::logos::idl::WireRef<int64_t>::type cents() const noexcept;
+};
+}  // namespace acme
+
+namespace acme {
 /// The schema enum `acme.Outcome` borrowed (LOGOS_IDL_BORROWED_VIEWS): one of its variants' borrowed
 /// views, no ref on the document (which must outlive it).
 struct Outcome::Ref {
@@ -1098,6 +1398,49 @@ public:
         ::logos::expected<::logos::idl::Promise<::logos::writ::Object>> echo(const ::logos::idl::Arg<::logos::writ::Object>& any) noexcept;
         /// `big` as a step of the pipeline.
         ::logos::expected<::logos::idl::Promise<uint64_t>> big() noexcept;
+    private:
+        ::logos::idl::Pipeline* idl_p_;
+        ::logos::idl::Target idl_t_;
+    };
+private:
+    ::logos::idl::Channel* idl_ch_;
+    ::logos::idl::ObjectId idl_id_;
+};
+}  // namespace acme
+
+namespace acme {
+/// A client of an object implementing `acme.Talk`.
+class Talk {
+public:
+    Talk(::logos::idl::Channel& ch, const ::logos::idl::ObjectId& id) noexcept : idl_ch_(&ch), idl_id_(id) {}
+    Talk(::logos::idl::Channel& ch, const ::logos::idl::Ref<::acme::Talk>& r) noexcept : idl_ch_(&ch), idl_id_(r.id) {}
+    const ::logos::idl::ObjectId& id() const noexcept { return idl_id_; }
+    /// `tell`: the command `acme.Talk__tell` (0 input, 1 output channel(s), carried by the session, not here).
+    ::logos::expected<::logos::idl::Reply<std::expected<::acme::Used, ::acme::Refusal>>> tell(const std::string_view& how, const int64_t& n) noexcept;
+    /// `add`: the command `acme.Talk__add` (1 input, 0 output channel(s), carried by the session, not here).
+    ::logos::expected<::logos::idl::Reply<std::expected<int64_t, std::string_view>>> add(const std::string_view& how) noexcept;
+    /// `each`: the command `acme.Talk__each` (1 input, 1 output channel(s), carried by the session, not here).
+    ::logos::expected<::logos::idl::Reply<void>> each(const int64_t& by) noexcept;
+    /// `mix`: the command `acme.Talk__mix` (2 input, 0 output channel(s), carried by the session, not here).
+    ::logos::expected<::logos::idl::Reply<std::string_view>> mix() noexcept;
+    /// `two`: the command `acme.Talk__two` (0 input, 2 output channel(s), carried by the session, not here).
+    ::logos::expected<::logos::idl::Reply<void>> two() noexcept;
+    /// The same methods as steps of a pipeline (ADR 0064 I7): each appends its
+    /// command and answers the step's Promise.
+    class Pipe {
+    public:
+        Pipe(::logos::idl::Pipeline& p, const ::logos::idl::ObjectId& id) noexcept : idl_p_(&p), idl_t_(id) {}
+        Pipe(::logos::idl::Pipeline& p, ::logos::idl::Promise<::logos::idl::Ref<::acme::Talk>> r) noexcept : idl_p_(&p), idl_t_(r.step) {}
+        /// `tell` as a step of the pipeline.
+        ::logos::expected<::logos::idl::Promise<std::expected<::acme::Used, ::acme::Refusal>>> tell(const ::logos::idl::Arg<std::string_view>& how, const ::logos::idl::Arg<int64_t>& n) noexcept;
+        /// `add` as a step of the pipeline.
+        ::logos::expected<::logos::idl::Promise<std::expected<int64_t, std::string_view>>> add(const ::logos::idl::Arg<std::string_view>& how) noexcept;
+        /// `each` as a step of the pipeline.
+        ::logos::expected<::logos::idl::Promise<void>> each(const ::logos::idl::Arg<int64_t>& by) noexcept;
+        /// `mix` as a step of the pipeline.
+        ::logos::expected<::logos::idl::Promise<std::string_view>> mix() noexcept;
+        /// `two` as a step of the pipeline.
+        ::logos::expected<::logos::idl::Promise<void>> two() noexcept;
     private:
         ::logos::idl::Pipeline* idl_p_;
         ::logos::idl::Target idl_t_;
@@ -1495,6 +1838,132 @@ inline auto ::acme::Kinds__big::Ref::view(const ::logos::writ::Object& o) noexce
     if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
     return ::acme::Kinds__big::Ref{m};
 }
+inline auto ::acme::Talk__tell::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Talk__tell> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Talk__tell{std::move(m)};
+}
+inline auto ::acme::Talk__tell::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__tell> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__tell{*m};
+}
+inline auto ::acme::Talk__tell::idl_borrow() const noexcept -> ::acme::Talk__tell::Ref { return ::acme::Talk__tell::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Talk__tell::Ref::idl_own() const noexcept -> ::acme::Talk__tell { return ::acme::Talk__tell{idl_map_.own()}; }
+inline auto ::acme::Talk__tell::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__tell::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__tell::Ref{m};
+}
+inline auto ::acme::Talk__tell::how() const noexcept -> std::string_view {
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Talk__tell::Ref::how() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Talk__tell::set_how(const std::string_view& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 0, v);
+}
+inline auto ::acme::Talk__tell::n() const noexcept -> int64_t {
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::acme::Talk__tell::Ref::n() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::acme::Talk__tell::set_n(const int64_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<int64_t>(idl_map_, 1, v);
+}
+inline auto ::acme::Talk__add::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Talk__add> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Talk__add{std::move(m)};
+}
+inline auto ::acme::Talk__add::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__add> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__add{*m};
+}
+inline auto ::acme::Talk__add::idl_borrow() const noexcept -> ::acme::Talk__add::Ref { return ::acme::Talk__add::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Talk__add::Ref::idl_own() const noexcept -> ::acme::Talk__add { return ::acme::Talk__add{idl_map_.own()}; }
+inline auto ::acme::Talk__add::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__add::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__add::Ref{m};
+}
+inline auto ::acme::Talk__add::how() const noexcept -> std::string_view {
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Talk__add::Ref::how() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Talk__add::set_how(const std::string_view& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 0, v);
+}
+inline auto ::acme::Talk__each::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Talk__each> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Talk__each{std::move(m)};
+}
+inline auto ::acme::Talk__each::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__each> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__each{*m};
+}
+inline auto ::acme::Talk__each::idl_borrow() const noexcept -> ::acme::Talk__each::Ref { return ::acme::Talk__each::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Talk__each::Ref::idl_own() const noexcept -> ::acme::Talk__each { return ::acme::Talk__each{idl_map_.own()}; }
+inline auto ::acme::Talk__each::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__each::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__each::Ref{m};
+}
+inline auto ::acme::Talk__each::by() const noexcept -> int64_t {
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Talk__each::Ref::by() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Talk__each::set_by(const int64_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<int64_t>(idl_map_, 0, v);
+}
+inline auto ::acme::Talk__mix::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Talk__mix> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Talk__mix{std::move(m)};
+}
+inline auto ::acme::Talk__mix::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__mix> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__mix{*m};
+}
+inline auto ::acme::Talk__mix::idl_borrow() const noexcept -> ::acme::Talk__mix::Ref { return ::acme::Talk__mix::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Talk__mix::Ref::idl_own() const noexcept -> ::acme::Talk__mix { return ::acme::Talk__mix{idl_map_.own()}; }
+inline auto ::acme::Talk__mix::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__mix::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__mix::Ref{m};
+}
+inline auto ::acme::Talk__two::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Talk__two> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Talk__two{std::move(m)};
+}
+inline auto ::acme::Talk__two::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__two> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__two{*m};
+}
+inline auto ::acme::Talk__two::idl_borrow() const noexcept -> ::acme::Talk__two::Ref { return ::acme::Talk__two::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Talk__two::Ref::idl_own() const noexcept -> ::acme::Talk__two { return ::acme::Talk__two{idl_map_.own()}; }
+inline auto ::acme::Talk__two::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Talk__two::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Talk__two::Ref{m};
+}
 inline auto ::acme::Paid::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Paid> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
     m.set_schema_type_code(idl_code);
@@ -1801,6 +2270,78 @@ inline auto ::acme::Options::Ref::more() const noexcept -> ::logos::idl::WireRef
 }
 inline auto ::acme::Options::set_more(const ::logos::writ::Object& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<::logos::writ::Object>(idl_map_, 4, v);
+}
+inline auto ::acme::Part::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Part> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Part{std::move(m)};
+}
+inline auto ::acme::Part::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Part> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Part{*m};
+}
+inline auto ::acme::Part::idl_borrow() const noexcept -> ::acme::Part::Ref { return ::acme::Part::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Part::Ref::idl_own() const noexcept -> ::acme::Part { return ::acme::Part{idl_map_.own()}; }
+inline auto ::acme::Part::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Part::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Part::Ref{m};
+}
+inline auto ::acme::Part::n() const noexcept -> int64_t {
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Part::Ref::n() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Part::set_n(const int64_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<int64_t>(idl_map_, 0, v);
+}
+inline auto ::acme::Part::text() const noexcept -> std::string_view {
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::acme::Part::Ref::text() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::acme::Part::set_text(const std::string_view& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 1, v);
+}
+inline auto ::acme::Used::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::acme::Used> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
+    m.set_schema_type_code(idl_code);
+    return ::acme::Used{std::move(m)};
+}
+inline auto ::acme::Used::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Used> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Used{*m};
+}
+inline auto ::acme::Used::idl_borrow() const noexcept -> ::acme::Used::Ref { return ::acme::Used::Ref{idl_map_.borrow()}; }
+inline auto ::acme::Used::Ref::idl_own() const noexcept -> ::acme::Used { return ::acme::Used{idl_map_.own()}; }
+inline auto ::acme::Used::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::acme::Used::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::acme::Used::Ref{m};
+}
+inline auto ::acme::Used::parts() const noexcept -> int64_t {
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Used::Ref::parts() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(0), idl_map_.holder());
+}
+inline auto ::acme::Used::set_parts(const int64_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<int64_t>(idl_map_, 0, v);
+}
+inline auto ::acme::Used::cents() const noexcept -> int64_t {
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::acme::Used::Ref::cents() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::acme::Used::set_cents(const int64_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<int64_t>(idl_map_, 1, v);
 }
 inline auto ::acme::Outcome::kind() const noexcept -> std::optional<Kind> {
     switch (idl_v_.index()) {
@@ -2140,4 +2681,76 @@ inline auto ::acme::Kinds::big() noexcept -> ::logos::expected<::logos::idl::Rep
     LOGOS_TRY(auto idl_c, ::acme::Kinds__big::make(idl_doc));
     idl_doc.set_root(idl_c.idl_map_.to_anyval());
     return ::logos::idl::invoke<uint64_t>(*idl_ch_, idl_id_, idl_doc);
+}
+inline auto ::acme::Talk::Pipe::tell(const ::logos::idl::Arg<std::string_view>& how, const ::logos::idl::Arg<int64_t>& n) noexcept -> ::logos::expected<::logos::idl::Promise<std::expected<::acme::Used, ::acme::Refusal>>> {
+    LOGOS_TRY(auto idl_c, ::acme::Talk__tell::make(idl_p_->doc()));
+    std::vector<std::pair<uint8_t, uint64_t>> idl_pr;
+    if (how.step()) { idl_pr.emplace_back(uint8_t(0), *how.step()); }
+    else { LOGOS_TRY_VOID(idl_c.set_how(*how.value())); }
+    if (n.step()) { idl_pr.emplace_back(uint8_t(1), *n.step()); }
+    else { LOGOS_TRY_VOID(idl_c.set_n(*n.value())); }
+    LOGOS_TRY(auto idl_s, idl_p_->add(idl_t_, idl_c.idl_map_, idl_pr));
+    return ::logos::idl::Promise<std::expected<::acme::Used, ::acme::Refusal>>{idl_s};
+}
+inline auto ::acme::Talk::tell(const std::string_view& how, const int64_t& n) noexcept -> ::logos::expected<::logos::idl::Reply<std::expected<::acme::Used, ::acme::Refusal>>> {
+    LOGOS_TRY(auto idl_doc, ::logos::writ::WritCtr::make(1024));
+    LOGOS_TRY(auto idl_c, ::acme::Talk__tell::make(idl_doc));
+    LOGOS_TRY_VOID(idl_c.set_how(how));
+    LOGOS_TRY_VOID(idl_c.set_n(n));
+    idl_doc.set_root(idl_c.idl_map_.to_anyval());
+    return ::logos::idl::invoke<std::expected<::acme::Used, ::acme::Refusal>>(*idl_ch_, idl_id_, idl_doc);
+}
+inline auto ::acme::Talk::Pipe::add(const ::logos::idl::Arg<std::string_view>& how) noexcept -> ::logos::expected<::logos::idl::Promise<std::expected<int64_t, std::string_view>>> {
+    LOGOS_TRY(auto idl_c, ::acme::Talk__add::make(idl_p_->doc()));
+    std::vector<std::pair<uint8_t, uint64_t>> idl_pr;
+    if (how.step()) { idl_pr.emplace_back(uint8_t(0), *how.step()); }
+    else { LOGOS_TRY_VOID(idl_c.set_how(*how.value())); }
+    LOGOS_TRY(auto idl_s, idl_p_->add(idl_t_, idl_c.idl_map_, idl_pr));
+    return ::logos::idl::Promise<std::expected<int64_t, std::string_view>>{idl_s};
+}
+inline auto ::acme::Talk::add(const std::string_view& how) noexcept -> ::logos::expected<::logos::idl::Reply<std::expected<int64_t, std::string_view>>> {
+    LOGOS_TRY(auto idl_doc, ::logos::writ::WritCtr::make(1024));
+    LOGOS_TRY(auto idl_c, ::acme::Talk__add::make(idl_doc));
+    LOGOS_TRY_VOID(idl_c.set_how(how));
+    idl_doc.set_root(idl_c.idl_map_.to_anyval());
+    return ::logos::idl::invoke<std::expected<int64_t, std::string_view>>(*idl_ch_, idl_id_, idl_doc);
+}
+inline auto ::acme::Talk::Pipe::each(const ::logos::idl::Arg<int64_t>& by) noexcept -> ::logos::expected<::logos::idl::Promise<void>> {
+    LOGOS_TRY(auto idl_c, ::acme::Talk__each::make(idl_p_->doc()));
+    std::vector<std::pair<uint8_t, uint64_t>> idl_pr;
+    if (by.step()) { idl_pr.emplace_back(uint8_t(0), *by.step()); }
+    else { LOGOS_TRY_VOID(idl_c.set_by(*by.value())); }
+    LOGOS_TRY(auto idl_s, idl_p_->add(idl_t_, idl_c.idl_map_, idl_pr));
+    return ::logos::idl::Promise<void>{idl_s};
+}
+inline auto ::acme::Talk::each(const int64_t& by) noexcept -> ::logos::expected<::logos::idl::Reply<void>> {
+    LOGOS_TRY(auto idl_doc, ::logos::writ::WritCtr::make(1024));
+    LOGOS_TRY(auto idl_c, ::acme::Talk__each::make(idl_doc));
+    LOGOS_TRY_VOID(idl_c.set_by(by));
+    idl_doc.set_root(idl_c.idl_map_.to_anyval());
+    return ::logos::idl::invoke<void>(*idl_ch_, idl_id_, idl_doc);
+}
+inline auto ::acme::Talk::Pipe::mix() noexcept -> ::logos::expected<::logos::idl::Promise<std::string_view>> {
+    LOGOS_TRY(auto idl_c, ::acme::Talk__mix::make(idl_p_->doc()));
+    std::vector<std::pair<uint8_t, uint64_t>> idl_pr;
+    LOGOS_TRY(auto idl_s, idl_p_->add(idl_t_, idl_c.idl_map_, idl_pr));
+    return ::logos::idl::Promise<std::string_view>{idl_s};
+}
+inline auto ::acme::Talk::mix() noexcept -> ::logos::expected<::logos::idl::Reply<std::string_view>> {
+    LOGOS_TRY(auto idl_doc, ::logos::writ::WritCtr::make(1024));
+    LOGOS_TRY(auto idl_c, ::acme::Talk__mix::make(idl_doc));
+    idl_doc.set_root(idl_c.idl_map_.to_anyval());
+    return ::logos::idl::invoke<std::string_view>(*idl_ch_, idl_id_, idl_doc);
+}
+inline auto ::acme::Talk::Pipe::two() noexcept -> ::logos::expected<::logos::idl::Promise<void>> {
+    LOGOS_TRY(auto idl_c, ::acme::Talk__two::make(idl_p_->doc()));
+    std::vector<std::pair<uint8_t, uint64_t>> idl_pr;
+    LOGOS_TRY(auto idl_s, idl_p_->add(idl_t_, idl_c.idl_map_, idl_pr));
+    return ::logos::idl::Promise<void>{idl_s};
+}
+inline auto ::acme::Talk::two() noexcept -> ::logos::expected<::logos::idl::Reply<void>> {
+    LOGOS_TRY(auto idl_doc, ::logos::writ::WritCtr::make(1024));
+    LOGOS_TRY(auto idl_c, ::acme::Talk__two::make(idl_doc));
+    idl_doc.set_root(idl_c.idl_map_.to_anyval());
+    return ::logos::idl::invoke<void>(*idl_ch_, idl_id_, idl_doc);
 }

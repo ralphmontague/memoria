@@ -27,7 +27,7 @@
 
 namespace memoria::sql::reeve {
 
-Run::Run(Ctx& ctx): ctx_(ctx), session_(*ctx.session), state_(state_of(*ctx.session)), trace_(state_.trace), depth_(trace_ ? trace_->depth : 0) {}
+Run::Run(Ctx& ctx, Run* within): ctx_(ctx), session_(*ctx.session), state_(state_of(*ctx.session)), within_(within), trace_(state_.trace), depth_(trace_ ? trace_->depth : 0) {}
 
 const Program& Run::hold(std::shared_ptr<const Program> p)
 {
@@ -66,6 +66,7 @@ Expected<Val> Run::nested(const Program& p, int code, std::vector<Val> args, std
 Expected<void> Run::enter(const Program& p, int code, size_t args, std::vector<Val> cells, size_t below)
 {
     const Code& c = p.codes[size_t(code)];
+    if (c.fn && c.fn->kind == FnKind::task && !frames_.empty() && !may_wait()) [[unlikely]] return cannot_wait(std::format("the task `{}` cannot be called", c.name));
     if (frames_.size() >= MaxFrames) return fail("54001", std::format("more than {} calls inside one another", MaxFrames), "does a function call itself without an end?");
     LOGOS_TRY_VOID(poll());
     if (args != size_t(c.params)) {
@@ -83,7 +84,7 @@ Expected<void> Run::enter(const Program& p, int code, size_t args, std::vector<V
             }
         }
         if (c.boxed_param[i]) {
-            auto* cell = new Cell;
+            auto* cell = this->cell();
             cell->v = std::move(stack_[base + i]);
             stack_[base + i] = Val::of(VT::bound, cell);
         }
@@ -379,8 +380,8 @@ Expected<void> Run::step(Frame& f, const Ins& i)
 {
     const Program& p = *f.program;
     auto cell = [&](int slot) -> Val& { return stack_[f.base + size_t(slot)].as<Cell>().v; };
-    auto boxed = [](Val v) {
-        auto* c = new Cell;
+    auto boxed = [this](Val v) {
+        auto* c = this->cell();
         c->v = std::move(v);
         return Val::of(VT::bound, c);
     };
@@ -517,6 +518,12 @@ Expected<void> Run::step(Frame& f, const Ins& i)
         case Op::method: {   // a function in a document's field
             const Val of = stack_[stack_.size() - size_t(i.b) - 1];
             const auto& name = p.strings[size_t(i.a)];
+            if (of.is(VT::stream)) {
+                LOGOS_TRY(auto r, result_of(of.as<StreamO>(), name, size_t(i.b)));
+                stack_.pop_back();
+                push(std::move(r));
+                return {};
+            }
             Val fn;
             if (of.is(VT::doc) || of.is(VT::draft)) { LOGOS_TRY(fn, field(of, name, true)); }
             if (!fn.is(VT::fn)) {
@@ -579,7 +586,7 @@ Expected<void> Run::step(Frame& f, const Ins& i)
             LOGOS_TRY(const bool more, next(it.as<Iter>(), i.b != 0));
             if (!more) {
                 stack_.pop_back();
-                f.pc = size_t(i.a);
+                frames_.back().pc = size_t(i.a);      // `f` may have moved: a stub's stream ran
             }
             return {};
         }
@@ -727,7 +734,7 @@ Expected<void> Run::call_module(const std::string& module, const std::string& na
 void Run::bind(const Var& v, Val x, Frame& f)
 {
     if (v.boxed) {
-        auto* c = new Cell;
+        auto* c = this->cell();
         c->v = std::move(x);
         x = Val::of(VT::bound, c);
     }
@@ -935,9 +942,11 @@ Expected<Val> Run::make(const Make& m, bool doc)
 Expected<Val> Run::iterator(Val of)
 {
     if (of.is(VT::relation)) return open(of, 0);
+    if (of.is(VT::stream)) { LOGOS_TRY_VOID(read(of.as<StreamO>())); }
     auto* it = new Iter(state_);
     Val r = Val::of(VT::bound, it);
     if (of.is(VT::array)) it->k = Iter::list;
+    else if (of.is(VT::stream)) it->k = Iter::stream;
     else if (of.is(VT::doc) || of.is(VT::draft)) it->k = Iter::doc;
     else {
         return fail("42809", std::format("`for` goes through an array, a query or a document, and here is {}", kind_of(of)),
@@ -976,6 +985,13 @@ Expected<bool> Run::next(Iter& it, bool two)
             LOGOS_TRY(auto row, it.row(size_t(i)));
             if (two) push(Val::of_int(i));
             push(std::move(row));
+            break;
+        }
+        case Iter::stream: {
+            LOGOS_TRY(auto x, next_of(it.of.as<StreamO>()));
+            if (!x) return false;
+            if (two) push(Val::of_int(i));
+            push(std::move(*x));
             break;
         }
     }
@@ -1123,7 +1139,7 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
             if (a[0].is(VT::array)) return Val::of_int(int64_t(a[0].as<ArrayO>().v.size()));
             if (a[0].is(VT::doc) || a[0].is(VT::draft)) return Val::of_int(int64_t(a[0].as<DocO>().v.size()));
             if (a[0].is(VT::text)) return Val::of_int(std::ranges::count_if(a[0].text(), [](char c) { return (c & 0xC0) != 0x80; }));
-            return wrong("len", "an array, a text or a document", a[0].is(VT::relation) ? "a query's rows are counted by `count(q)`" : "");
+            return wrong("len", "an array, a text or a document", a[0].is(VT::relation) ? "a query's rows are counted by `count(q)`" : a[0].is(VT::stream) ? StreamHint : "");
         case BI::coalesce:
             for (auto& x: a) if (!x.null()) return std::move(x);
             return Val();
@@ -1157,7 +1173,7 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
                 const int64_t n = int64_t(a[0].as<ArrayO>().v.size());
                 return b == BI::count ? Val::of_literal(n) : Val::of(n > 0);
             }
-            if (!a[0].is(VT::relation)) return wrong(b == BI::count ? "count" : "exists", "a query", a[0].is(VT::integer) ? "a statement that writes gives the number of rows already" : "");
+            if (!a[0].is(VT::relation)) return wrong(b == BI::count ? "count" : "exists", "a query", a[0].is(VT::integer) ? "a statement that writes gives the number of rows already" : a[0].is(VT::stream) ? StreamHint : "");
             if (b == BI::exists) {
                 LOGOS_TRY(auto it, open(a[0], 1));
                 return Val::of(!it.as<Iter>().r.rows.empty());
@@ -1251,7 +1267,9 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
             LOGOS_TRY_VOID(before_write());
             const uint64_t sent = mark();
             LOGOS_TRY(const uint64_t sub, session_.sub_begin());
+            if (!testing) undoes_++;
             auto r = apply(a[0], {});
+            if (!testing) undoes_--;
             LOGOS_TRY_VOID(session_.sub_end(sub, true));
             back(sent);
             if (r) return Val();
@@ -1308,6 +1326,11 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
             }
             else return fail("42804", "`get(d, \"name\", otherwise)` takes a document and a field's name, or an array and a number");
             return v.null() && a.size() > 2 ? a[2] : v;
+        }
+        case BI::stream: {
+            if (a[0].is(VT::relation)) { LOGOS_TRY(a[0], rows(a[0])); }
+            if (!a[0].is(VT::array)) return wrong("stream", "an array of its messages", "`stream(@[@{text: \"a\"}], @{tokens: 1})`");
+            return stream("stream", made_stream(std::move(a[0]), a.size() > 1 ? std::move(a[1]) : Val()));
         }
         case BI::reject: case BI::reply: case BI::next_id: case BI::pass: return actor_builtin(b, std::move(a));
     }

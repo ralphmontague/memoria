@@ -201,7 +201,7 @@ Expected<void> pack(const Val& v, PackWriter& to)
         case VT::actor: to.text(v.as<ActorO>().id); return {};
         default: break;
     }
-    return fail("42804", std::format("{} cannot be sent", kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : "");
+    return fail("42804", std::format("{} cannot be sent", kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : v.is(VT::stream) ? StreamHint : "");
 }
 
 Expected<Val> unpack(PackReader& from)

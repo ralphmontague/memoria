@@ -79,7 +79,7 @@ struct Brief {
                 return text("<" + (r.piece ? "sql " + sql_text_of(*r.piece).text : !r.table.empty() ? "table " + r.table : !r.raw.empty() ? "sql " + r.raw : std::string("a relation of rules")) + ">");
             }
             case VT::bound: return text("<a value>");
-            case VT::fn: case VT::ruleset: return text("<" + kind_of(v) + ">");
+            case VT::fn: case VT::ruleset: case VT::stream: return text("<" + kind_of(v) + ">");
             default: {
                 std::string s;
                 if (to_json(v, s)) out += s;

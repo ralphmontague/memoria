@@ -96,6 +96,13 @@ void HRPCCallImpl::set_response(Response rs)
     for (auto& ch: output_channels_) {
         ch->do_close_channel();
     }
+    // An error of HRPC's own: no handler ran, so nobody closes the channels
+    // that it would have written to, and pop() would wait for ever.
+    if (response_.status_code() == StatusCode::ERROR && response_.error().type() == ErrorType::HRPC) {
+        for (auto& ch: input_channels_) {
+            ch->do_close_channel();
+        }
+    }
 
     complete();
 }

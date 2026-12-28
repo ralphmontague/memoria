@@ -65,6 +65,7 @@ std::string kind_of(const Val& v)
         case VT::relation: return "a relation";
         case VT::ruleset: return "a set of rules";
         case VT::actor: return "an actor";
+        case VT::stream: return "a stream";
         case VT::bound: return "a value";
     }
     return "a value";
@@ -140,7 +141,7 @@ Expected<void> to_json(const Val& v, std::string& out, int depth)
             return {};
         }
         default:
-            return fail("0A000", std::format("{} cannot be stored or sent", kind_of(v)), v.is(VT::relation) ? "its rows can: `rows(q)`" : "");
+            return fail("0A000", std::format("{} cannot be stored or sent", kind_of(v)), v.is(VT::relation) ? "its rows can: `rows(q)`" : v.is(VT::stream) ? StreamHint : "");
     }
 }
 
@@ -151,7 +152,7 @@ Expected<std::string> show(const Val& v)
         case VT::text: return v.text();
         case VT::actor: return v.as<ActorO>().id;
         case VT::real: case VT::scalar: return scalar_text(v);
-        case VT::fn: case VT::relation: case VT::ruleset: return "<" + kind_of(v) + ">";
+        case VT::fn: case VT::relation: case VT::ruleset: case VT::stream: return "<" + kind_of(v) + ">";
         default: {
             std::string r;
             LOGOS_TRY_VOID(to_json(v, r));
@@ -387,7 +388,7 @@ Expected<SqlArg> to_sql(const Val& v, TextPool& pool)
             break;
         }
         case VT::doc: case VT::draft: break;
-        default: return fail("42804", std::format("{} is no value of SQL", kind_of(v)), v.is(VT::relation) ? "it can stand in FROM; its one value is `value(q)`" : "");
+        default: return fail("42804", std::format("{} is no value of SQL", kind_of(v)), v.is(VT::relation) ? "it can stand in FROM; its one value is `value(q)`" : v.is(VT::stream) ? StreamHint : "");
     }
     LOGOS_TRY(auto j, to_jsonb(v, pool));
     return SqlArg{j, SqlType{TypeId::jsonb}};

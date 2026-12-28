@@ -37,7 +37,7 @@ constexpr Builtin Builtins[] = {
     {"assert", BI::assert_, 1, 2}, {"error_of", BI::error_of, 1, 1}, {"draft", BI::draft, 0, 1}, {"sum", BI::sum, 1, 1},
     {"min", BI::min, 1, -1}, {"max", BI::max, 1, -1}, {"log", BI::log, 1, 1}, {"keys", BI::keys, 1, 1}, {"has", BI::has, 2, 2},
     {"get", BI::get, 2, 3}, {"random", BI::random, 0, 0}, {"reject", BI::reject, 1, 1}, {"reply", BI::reply, 1, 1},
-    {"next_id", BI::next_id, 0, 0}, {"pass", BI::pass, 1, 1}};
+    {"next_id", BI::next_id, 0, 0}, {"pass", BI::pass, 1, 1}, {"stream", BI::stream, 1, 2}};
 
 // The types of the language; SQL's others are known by their names.
 constexpr std::string_view Types[] = {"any", "bool", "int", "bigint", "float", "numeric", "text", "bytes", "uuid", "date", "time", "timestamp",
@@ -367,6 +367,7 @@ private:
                 break;
             case BI::reply: if (!in_step()) error(e.pos, "`reply` belongs to an actor's handler"); break;
             case BI::pass: if (fr_->kind != FnKind::test) error(e.pos, "`pass` moves the clock of a test"); break;
+            case BI::stream: if (fr_->kind != FnKind::test) error(e.pos, "`stream` makes what a stub gives, in a test", "elsewhere a stream is what a service's method gives"); break;
             default: break;
         }
     }
@@ -643,6 +644,7 @@ private:
                 if (errors_.size() == before && e.k != EK::call && e.k != EK::method && e.k != EK::sql_block && e.k != EK::ask && e.k != EK::call_actor) {
                     error(e.pos, "this value goes nowhere", e.k == EK::bin && e.op == BinOp::eq ? "`=` changes a variable, `==` compares" : "");
                 }
+                if (e.k == EK::method && e.a->k == EK::name && e.a->is == NameKind::service && !m_.references.empty()) m_.references.back().alone = true;
                 if (e.k == EK::call && e.a->is == NameKind::builtin && Builtins[e.a->index].is == BI::fail) {
                     // `fail` does not come back: nothing more to say
                 }

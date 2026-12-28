@@ -20,12 +20,14 @@
 
 #include "actor_host.hpp"
 #include "program.hpp"
+#include "streams.hpp"
 #include "trace.hpp"
 
 #include "../exec/exec.hpp"
 
 #include <deque>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace memoria::sql::reeve {
@@ -91,7 +93,11 @@ std::string near_hint(const SessionCatalog& cat, const Error& e, std::string_vie
 
 class Run {
 public:
-    explicit Run(Ctx& ctx);
+    // `within`: the run that this one is a part of, whose variables it may give functions to (a test and its actors).
+    explicit Run(Ctx& ctx, Run* within = nullptr);
+    ~Run();
+    Run(const Run&) = delete;
+    Run& operator=(const Run&) = delete;
 
     // A function of a program, by its number in `codes`.
     Expected<Val> call(std::shared_ptr<const Program> p, int code, std::vector<Val> args);
@@ -113,10 +119,18 @@ public:
     Expected<Val> from_sql_to(const Program& p, int actor, const std::string& what, std::vector<Val> args);
     // In a task or an action, and in none of its transactions.
     bool between_transactions() const noexcept;
+    // Something may be waited for that is not to be held a transaction for: there, in a test, and in the functions without a name that they
+    // call. A test's own transaction does not count.
+    bool may_wait() const noexcept;
+    Unexpected cannot_wait(std::string_view what) const;      // 25001; `what`: "`x` cannot be called"
     // What was done and sent so far, as at the end of a task's statement; an error where a transaction goes on.
     Expected<void> end_transaction();
     // SV2: what a service said of itself kept in the catalog, in a transaction of its own; if it cannot be, it is asked again.
     Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d);
+    // A stream that ends with this run at the latest.
+    Val stream(std::string name, std::unique_ptr<StreamSource> from);
+    void ended(StreamO& s) noexcept;
+    Expected<void> poll();
     Ctx& ctx() noexcept { return ctx_; }
     Session& session() noexcept { return session_; }
 
@@ -169,6 +183,11 @@ private:
     bool ran_{};                      // the task's transaction has something in it
     bool wrote_{};                    // it may have changed something
     uint32_t ticks_{};
+    int undoes_{};                    // `error_of`s around, whose work is undone
+    std::set<StreamO*> streams_;      // that have not ended
+    Cell* cells_{};                   // that are there
+    Run* const within_;
+    Cell* cell() { auto* c = new Cell; c->link(cells_); return c; }
     Trace* const trace_;
     const int depth_;                 // of its first call in the watched run
 
@@ -177,7 +196,6 @@ private:
     Expected<void> step(Frame& f, const Ins& i);
     Expected<bool> caught(Error& e, size_t down_to);
     Expected<void> leave(Handler h, bool rollback);
-    Expected<void> poll();
 
     Val take()
     {
@@ -208,6 +226,11 @@ private:
     Expected<Val> make(const Make& m, bool doc);
     Expected<Val> iterator(Val of);
     Expected<bool> next(Iter& it, bool two);   // pushes the key (two) and the value
+    // ---- streams (streams.cpp)
+    Expected<void> read(StreamO& s);           // it is read from here on; an error if it was
+    Expected<std::optional<Val>> next_of(StreamO& s);
+    Expected<Val> gathered(StreamO& s);
+    Expected<Val> result_of(StreamO& s, const std::string& what, size_t args);
     Expected<bool> matches(const Pattern& p, const Val& v, Frame& f);
     void bind(const Var& v, Val x, Frame& f);
     Expected<Val> builtin(BI b, std::vector<Val> a);

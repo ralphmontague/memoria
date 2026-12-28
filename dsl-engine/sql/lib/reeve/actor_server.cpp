@@ -940,7 +940,7 @@ public:
         m.tries = a->what.tries;
         m.ok = bool(r);
         if (!r) {
-            m.sure = !action.wrote && !action.answered && !action.unsure;
+            m.sure = action.nothing_done();
             m.why = stops() && has_sqlstate(r.error()) && sqlstate(r.error()) == "57014" ? "the server stopped while it ran"
                 : has_sqlstate(r.error()) ? sql_message(r.error()) : std::string(r.error().message());
         }

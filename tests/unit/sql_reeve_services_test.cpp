@@ -90,6 +90,68 @@ public:
         return r;
     }
 
+
+    // A call with streams. It has all that it sends at once, and gives it one after another.
+    struct Stream: ServiceStream {
+        std::vector<Bytes> messages;
+        Bytes answer;
+        size_t at{};
+        bool over{};
+        ~Stream() override
+        {
+            open_now--;
+            if (!over) left++;
+        }
+        Expected<std::optional<Bytes>> next(const ServiceCaller& from) override
+        {
+            REQUIRE(!over);
+            nexts++;
+            caller = from;
+            if (waiting) waiting();
+            if (at == breaks_at) {
+                over = true;
+                return breaks();
+            }
+            if (at < messages.size()) return std::optional(messages[at++]);
+            over = true;
+            return std::optional<Bytes>();
+        }
+        bool ready() const override { return at < messages.size() && at % 3 == 1; }
+        Bytes reply() override { return std::move(answer); }
+    };
+    static inline int opened = 0, open_now = 0, left = 0, nexts = 0;
+    static inline size_t breaks_at = SIZE_MAX;                  // after so many messages
+    static inline std::function<Unexpected()> breaks;
+    static inline std::function<void(std::vector<Bytes>&, Bytes&)> spoils;
+    static inline std::vector<ServiceMessages> given;
+
+    Expected<std::shared_ptr<ServiceStream>> open(std::string_view, const Digest& digest, std::span<const uint8_t> command, std::vector<ServiceMessages> inputs,
+                                                  size_t outputs, const ServiceCaller& from) override
+    {
+        calls++;
+        opened++;
+        caller = from;
+        last.assign(command.begin(), command.end());
+        if (waiting) waiting();
+        if (strict && digest != Sha256::hash(std::span<const uint8_t>(description.empty() ? file("acme.desc") : description))) return std::shared_ptr<ServiceStream>();
+        auto s = std::make_shared<Stream>();
+        open_now++;
+        std::vector<size_t> taken(inputs.size());
+        auto answer = acme::service::talk(command, [&](Bytes b) { return s->messages.push_back(std::move(b)), true; },
+            [&](size_t k) -> std::expected<std::optional<Bytes>, int> {
+                if (taken[k] == inputs[k].size()) return std::optional<Bytes>();
+                const auto m = inputs[k][taken[k]++];
+                CHECK(reinterpret_cast<uintptr_t>(m.data()) % 8 == 0);
+                return std::optional(Bytes(m.begin(), m.end()));
+            });
+        REQUIRE(answer);
+        CHECK((outputs == 1 || s->messages.empty()));
+        s->answer = std::move(*answer);
+        if (spoils) spoils(s->messages, s->answer);
+        given = std::move(inputs);
+        return s;
+    }
+
 private:
     const std::string* option(std::string_view name) const
     {
@@ -107,9 +169,15 @@ struct Reset {
         Acme::waiting = {};
         Acme::description.clear();
         Acme::strict = false;
+        Acme::opened = Acme::open_now = Acme::left = Acme::nexts = 0;
+        Acme::breaks_at = SIZE_MAX;
+        Acme::breaks = [] { return service_no_answer("the line broke"); };
+        Acme::spoils = {};
+        Acme::given.clear();
     }
     ~Reset()
     {
+        Acme::spoils = {};
         Acme::instead = {};
         Acme::waiting = {};
     }
@@ -157,7 +225,8 @@ std::string wrong(Database& db, std::string_view sql)
 }
 
 const std::string Servers = "create server bank foreign data wrapper hrpc options (interface 'acme.Bank', address 'h2://bank.example:443');"
-                            "create server kinds foreign data wrapper hrpc options (interface 'acme.Kinds', address 'h2://bank.example:443');";
+                            "create server kinds foreign data wrapper hrpc options (interface 'acme.Kinds', address 'h2://bank.example:443');"
+                            "create server talk foreign data wrapper hrpc options (interface 'acme.Talk', address 'h2://bank.example:443');";
 
 void module(Database& db, const std::string& text) { exec(db, "create or replace module as $reeve$" + text + "$reeve$"); }
 
@@ -165,7 +234,7 @@ void module(Database& db, const std::string& text) { exec(db, "create or replace
 std::string value(Database& db, const std::string& expr)
 {
     exec(db, "create table if not exists kept(v jsonb); delete from kept");
-    const auto said = wrong(db, "do $reeve$ use service bank; use service kinds; let w = " + expr + "; let v = @{v: $w}; sql insert into kept values ($v); $reeve$ language reeve");
+    const auto said = wrong(db, "do $reeve$ use service bank; use service kinds; use service talk; let w = " + expr + "; let v = @{v: $w}; sql insert into kept values ($v); $reeve$ language reeve");
     return said == "no error" ? rows(db, "select v->'v' from kept") : said;
 }
 
@@ -560,7 +629,7 @@ TEST_CASE("sql reeve services: a description is asked for once and kept", "[sql]
             CHECK(wrote == 3);
             Acme::waiting = {};
             CHECK(Acme::described == 2);
-            CHECK(rows(*db, "select srvname, srvoptions from pg_foreign_server order by 1") == "bank|{interface=acme.Bank,address=h2://bank.example:443}\nkinds|{interface=acme.Kinds,address=h2://bank.example:443}");
+            CHECK(rows(*db, "select srvname, srvoptions from pg_foreign_server order by 1") == "bank|{interface=acme.Bank,address=h2://bank.example:443}\nkinds|{interface=acme.Kinds,address=h2://bank.example:443}\ntalk|{interface=acme.Talk,address=h2://bank.example:443}");
         }
         auto db = Database::open(path.string(), kind);
         REQUIRE(db);
@@ -852,4 +921,321 @@ test "outcomes" {
         CHECK(host->stop());
     }
     std::filesystem::remove_all(dir);
+}
+
+// ---- SV4: streams
+
+namespace {
+
+// The steps of a program, each what it says or its error.
+const std::string Told = R"(
+        fn told(e) { return "${e.kind}: ${e.message}"; }
+)";
+std::string run(Database& db, const std::string& body)
+{
+    exec(db, "create table if not exists kept(v jsonb); delete from kept");
+    module(db, "module s; use service bank; use service talk;" + Told + "pub task go() { let said = @[]; " + body + " let v = @{v: $said}; sql insert into kept values ($v); }");
+    const auto r = wrong(db, "call s.go()");
+    CHECK(Acme::open_now == 0);           // a run holds no stream of its own after its end
+    return r == "no error" ? rows(db, "select v->'v' from kept") : r;
+}
+
+}
+
+TEST_CASE("sql reeve services: a stream is read", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    CHECK(run(db, R"(for p in talk.tell(@{how: "x", n: 3}) { said.push(p); })") == R"([{"n": 0, "text": "x"}, {"n": 1, "text": "x"}, {"n": 2, "text": "x"}])");
+    CHECK(run(db, R"(let s = talk.tell(@{how: "x", n: 3}); for i, p in s { said.push(i * 10 + p.n); } said.push(s.result());)") == R"([0, 11, 22, {"cents": 6, "parts": 3}])");
+    CHECK(run(db, R"(let s = talk.tell(@{how: "x", n: 0}); said.push(rows(s)); said.push(s.result());)") == R"([[], {"cents": 0, "parts": 0}])");
+    CHECK(run(db, R"(let s = talk.tell(@{how: "x", n: 2}); said.push(@[$p.n for p in s if p.n > 0]); said.push(s.result().parts); said.push(s.result().cents);)") == "[[1], 2, 4]");
+    CHECK(run(db, R"(said.push(len(rows(talk.tell(@{how: "x", n: 5000})))); said.push("${talk.tell(@{how: "x", n: 1})}");)") == R"([5000, "<a stream>"])");
+    CHECK(Acme::left == 1);
+    // Both ways, with nulls; and a stream in alone is a call as any other.
+    CHECK(run(db, R"(for x in talk.each(@{by: 3, xs: @[1, 0, 2]}) { said.push(x); })") == "[3, null, 6]");
+    CHECK(run(db, R"(said.push(talk.add(@{how: "", items: @[@{sku: "a", qty: 2}, @{sku: "b", qty: 3, parts: 10}]}));)") == "[32]");
+    CHECK(run(db, R"(said.push(talk.add(@{how: "", items: ${sql select 's' || g as sku, g as qty from generate_series(1, 1000) g}}));)") == "[500500]");
+    CHECK(Acme::given[0].size() == 1000);
+    CHECK(run(db, R"(said.push(talk.mix(@{b: @["x"], a: @["ü", "", "z"]})); said.push(talk.mix(@{a: @[], b: @[]}));)") == R"(["ü,,z|x", "|"])");
+    // Of one program two at a time, and calls of others in between.
+    CHECK(run(db, R"(let a = talk.tell(@{how: "a", n: 2}); for x in a { for y in talk.tell(@{how: "b", n: 2}) { said.push("${x.text}${x.n}${y.text}${y.n} ${bank.balance(@{account: "q"})}"); } })")
+          == R"(["a0b0 10000000000", "a0b1 10000000000", "a1b0 10000000000", "a1b1 10000000000"])");
+    // Its rows go where an array goes.
+    CHECK(run(db, R"(let q = rows(talk.tell(@{how: "x", n: 4})); said.push(value(sql select sum(n)::int from $q));)") == "[6]");
+    CHECK(run(db, R"(said.push(talk.add(@{how: "", items: @[@{sku: $p.text, qty: ${p.n}} for p in talk.tell(@{how: "x", n: 4})]}));)") == "[6]");
+}
+
+TEST_CASE("sql reeve services: a stream's end", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    // What the service says after the last message is the loop's error, after all the messages; and result()'s.
+    const std::string Loop = R"(let s = talk.tell(@{how: "poor", n: 2}); try { for p in s { said.push(p.n); } said.push("whole"); } catch e { said.push(told(e)); } try { said.push(s.result()); } catch e { said.push(e.data); })";
+    CHECK(run(db, Loop) == R"([0, 1, "NoMoney: talk.tell: no more money", {"message": "no more money", "short_of": 2}])");
+    CHECK(wrong(db, "do $$ use service talk; for p in talk.tell(@{how: \"poor\", n: 1}) { } $$ language reeve") == R"(P0001 talk.tell: no more money {"kind": "NoMoney", "data": {"message": "no more money", "short_of": 1}})");
+    CHECK(run(db, R"(try { said.push(rows(talk.tell(@{how: "poor", n: 2}))); } catch e { said.push(told(e)); })") == R"(["NoMoney: talk.tell: no more money"])");
+    Acme::breaks_at = 1;
+    CHECK(run(db, Loop) == R"([0, "no_answer: the line broke", null])");
+    Acme::breaks = [] { return Unexpected(make_error(ErrorCode::CLOSED, "gone")); };
+    CHECK(run(db, Loop).starts_with(R"([0, "no_answer: talk.tell: )"));
+    Acme::breaks_at = SIZE_MAX;
+    CHECK(Acme::left == 0);
+    // A message that is none ends it, and the call with it.
+    Acme::spoils = [](std::vector<Bytes>& all, Bytes&) {
+        auto doc = document();
+        all[1] = image(doc, must(lw::make_str_in(doc.arena(), "x")));
+    };
+    CHECK(run(db, Loop) == R"([0, "bad_answer: talk.tell: the answer is not what the interface says: parts[1]: a text, acme.Part expected", null])");
+    CHECK(Acme::left == 1);
+    Acme::spoils = [](std::vector<Bytes>& all, Bytes&) { all[0].assign(24, 0xEE); };
+    CHECK(run(db, Loop).starts_with(R"(["bad_answer: )"));
+    Acme::spoils = [](std::vector<Bytes>&, Bytes& answer) { answer = acme::service::part(1, "x"); };
+    CHECK(run(db, Loop).starts_with(R"([0, 1, "bad_answer: talk.tell: the answer is not what the interface says: )"));
+    Acme::spoils = {};
+    // Left early, each way, and never begun; the service is told each time.
+    Acme::left = 0;
+    CHECK(run(db, R"(let s = talk.tell(@{how: "x", n: 9}); for p in s { if p.n == 2 { break; } said.push(p.n); } try { s.result(); } catch e { said.push(told(e)); } try { for p in s { } } catch e { said.push(told(e)); })")
+          == R"([0, 1, "55000: the stream of `talk.tell` was left before its end, and the call was given up: it has no result", "55000: the stream of `talk.tell` was left before its end: it is read once"])");
+    CHECK(Acme::left == 1);
+    CHECK(run(db, R"(try { for p in talk.tell(@{how: "x", n: 9}) { fail("mine", "enough"); } } catch e { said.push(told(e)); })") == R"(["mine: enough"])");
+    CHECK(Acme::left == 2);
+    module(db, "module u; use service talk; pub task first(n: int) -> int { for p in talk.tell(@{how: \"x\", n: $n}) { return p.n; } return -1; } pub task whole() { let s = talk.tell(@{how: \"x\", n: 2}); return; }");
+    CHECK(run(db, "") == "[]");
+    exec(db, "call u.first(5); call u.whole()");
+    CHECK(Acme::left == 4);
+    CHECK(Acme::open_now == 0);
+    CHECK(run(db, R"(let s = talk.tell(@{how: "x", n: 2}); try { s.result(); } catch e { said.push(told(e)); } for p in s { try { s.result(); } catch e { said.push(p.n); } try { rows(s); } catch e { said.push(told(e)); } } try { rows(s); } catch e { said.push(told(e)); } said.push(s.result().parts);)")
+          == R"(["55000: the stream of `talk.tell` has not been read to its end", 0, "55000: the stream of `talk.tell` is being read already: it is read once", 1, "55000: the stream of `talk.tell` is being read already: it is read once", "55000: the stream of `talk.tell` has been read: it is read once", 2])");
+    // One that a function without a name holds, itself held by it: it ends with the run.
+    Acme::left = 0;
+    CHECK(run(db, R"(let f = null; let s = talk.tell(@{how: "x", n: 2}); f = fn() { let g = f; return rows(s); }; said.push(1);)") == "[1]");
+    CHECK(Acme::left == 1);
+}
+
+TEST_CASE("sql reeve services: where a stream cannot be", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    exec(db, "create table t(x jsonb)");
+    const auto says = [&](const std::string& body) { return run(db, "let s = talk.tell(@{how: \"x\", n: 2}); try { " + body + " } catch e { said.push(told(e)); }"); };
+    CHECK(says("sql insert into t values ($s);") == R"(["42804: a stream is no value of SQL"])");
+    CHECK(says("let d = @{a: $s}; sql insert into t values ($d);") == R"(["0A000: a stream cannot be stored or sent"])");
+    CHECK(says("let q = rows(sql select * from $s);").contains("a stream"));
+    CHECK(says("said.push(len(s));") == R"(["42804: `len` takes an array, a text or a document, and here is a stream"])");
+    CHECK(says("said.push(s.text);").contains("a stream"));
+    CHECK(says("s.rest();") == R"(["42883: a stream has no function `rest`"])");
+    CHECK(says("talk.add(@{how: \"\", items: $s});") == R"(["42804: talk.add: items: a stream, a stream of acme.Item expected"])");
+    CHECK(says("bank.balance(@{account: $s});") == R"(["42804: bank.balance: account: a stream, text expected"])");
+    CHECK(Acme::left == 8);
+    // The arguments: nothing goes when something does not fit.
+    Acme::calls = 0;
+    const auto call = [&](const std::string& c) { return value(db, c); };
+    CHECK(call("talk.add(@{how: \"\", items: ${@[@{sku: \"a\", qty: 1}, @{sku: \"b\"}]}})") == "42703 talk.add: items[1].qty: missing, i32 expected");
+    CHECK(call("talk.add(@{how: \"\", items: 5})") == "42804 talk.add: items: an int, a stream of acme.Item expected (it is an array or a query)");
+    CHECK(call("talk.add(@{how: \"\", item: @[]})").starts_with("42703 talk.add: "));
+    CHECK(call("talk.add(@{how: \"\"})") == "42703 talk.add: items: missing, a stream of acme.Item expected (an empty array, `@[]`, is an empty stream)");
+    CHECK(call("talk.each(@{by: 1, xs: @[1, \"2\"]})") == "42804 talk.each: xs[1]: a text (\"2\"), i64 expected");
+    // A query of one column gives its values where plain ones are wanted, and one of two does not.
+    CHECK(call("rows(talk.each(@{by: 2, xs: ${sql select g from generate_series(1, 3) g}}))") == "[2, 4, 6]");
+    CHECK(call("rows(talk.each(@{by: 2, xs: ${rows(sql select 5)}}))") == "[10]");
+    CHECK(call("rows(talk.each(@{by: 2, xs: ${sql select 1, 2}}))") == "42804 talk.each: xs[0]: a document, i64 expected");
+    CHECK(call("rows(talk.each(@{by: 2, xs: ${sql select null::int}}))") == "42804 talk.each: xs[0]: null, i64 expected");
+    CHECK(call("rows(talk.each(@{by: 2, xs: @[@{g: 1}]}))") == "42804 talk.each: xs[0]: a document, i64 expected");
+    Acme::calls = 0;
+    CHECK(call("talk.two()") == "0A000 `talk.two` sends 2 streams at once, and a program reads one (an interface whose method sends one, of an enum, says the same)");
+    CHECK(Acme::calls == 0);
+    // In a transaction of the program's: neither called nor read there, by whatever way.
+    const std::string Not = "25001: ";
+    CHECK(says("transaction { for p in s { } }").starts_with("[\"25001: the stream of `talk.tell` cannot be read here"));
+    CHECK(says("let f = fn() { return rows(s); }; transaction { f(); }").starts_with("[\"25001: "));
+    CHECK(run(db, "let f = fn() { return bank.close(); }; try { transaction { sql insert into t values ('1'); f(); } } catch e { said.push(told(e)); } said.push(value(sql select count(*) from t));")
+          == R"(["25001: `bank.close` cannot be called here: a transaction goes on, and it would end", 0])");
+    CHECK(run(db, "said.push(error_of(fn() { bank.close(); }).message);").contains("a transaction goes on"));
+    exec(db, "create or replace module as $$module h; pub fn twice(f) { f(); f(); } $$");
+    CHECK(run(db, "").starts_with("[]"));
+    CHECK(wrong(db, "do $$ use h; use service bank; h.twice(fn() { bank.close(); }); $$ language reeve").starts_with("25001 `bank.close` cannot be called here: a transaction goes on, and it would end (a function runs in the transaction of its caller"));
+    module(db, "module k; pub task small() { sql insert into t values ('2'); } pub task large() { let f = fn() { small(); }; transaction { sql insert into t values ('1'); f(); } }");
+    CHECK(wrong(db, "call k.large()").starts_with("25001 the task `small` cannot be called here"));
+    CHECK(rows(db, "select count(*) from t") == "0");
+    // The text says it where it can be seen.
+    const auto made = [&](const std::string& body) { return wrong(db, "create or replace module as $reeve$module x; use service talk; pub task go() { " + body + " }$reeve$"); };
+    exec(db, "select reeve_service('talk', true)");
+    CHECK(made("talk.tell(@{how: \"x\", n: 1});").contains("`talk.tell` gives a stream, and nobody reads it here"));
+    CHECK(made("talk.add(@{how: \"x\"});").contains("talk.add: items: missing, a stream of acme.Item expected"));
+    CHECK(made("talk.add(@{how: \"x\", items: 5});").contains("talk.add: items: a number, a stream of acme.Item expected"));
+    CHECK(made("talk.add(@{how: \"x\", items: @[@{sku: 5, qty: 1}]});").contains("talk.add: items[0].sku: a number, text expected"));
+    CHECK(made("talk.add(@{how: \"x\", items: @[], itemz: @[]});").contains("itemz: there is no such field"));
+    CHECK(made("let x = talk.two();").contains("`talk.two` sends 2 streams at once"));
+    CHECK(made("let x = stream(@[]);").contains("`stream` makes what a stub gives, in a test"));
+    CHECK(made("for p in talk.tell(@{how: \"x\", n: 1}) { } let y = talk.add(@{how: \"x\", items: ${sql select 1}}); talk.add(@{how: \"x\", items: @[]});") == "no error");
+}
+
+// Nothing of the database is held while the program waits, and what it did before is there for others.
+TEST_CASE("sql reeve services: a stream and transactions", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    exec(db, "create table t(n int); create table seen(n int)");
+    auto other = db.session();
+    int waits = 0;
+    std::string sums;
+    Acme::waiting = [&] {
+        if (!Acme::opened) return;
+        exec(other, "insert into seen values (1)");
+        sums += rows(other, "select count(*) from t") + " ";
+        waits++;
+    };
+    CHECK(run(db, R"(sql insert into t values (0); for p in talk.tell(@{how: "x", n: 3}) { sql insert into t values (${p.n}); said.push(value(sql select count(*) from seen)); })") == "[2, 3, 4]");
+    CHECK(sums == "1 1 2 3 4 ");
+    CHECK(waits == 5);
+    // The deadline and the interrupt are those of the statement.
+    exec(db, "set statement_timeout = '70s'");
+    CHECK(run(db, R"(said.push(len(rows(talk.tell(@{how: "x", n: 1}))));)") == "[1]");
+    CHECK(Acme::caller.until < std::chrono::steady_clock::now() + std::chrono::seconds(71));
+    CHECK(Acme::caller.interrupt);
+    Acme::waiting = [&] { if (Acme::nexts == 1) db.interrupt()->request(); };
+    Acme::nexts = 0;
+    Acme::breaks_at = 0;
+    Acme::left = 0;
+    CHECK(run(db, R"(try { for p in talk.tell(@{how: "x", n: 5}) { } } catch e { })").starts_with("57014 "));
+}
+
+TEST_CASE("sql reeve services: a service with streams that has become another one", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    Acme::strict = true;
+    CHECK(run(db, R"(said.push(len(rows(talk.tell(@{how: "x", n: 2}))));)") == "[2]");
+    CHECK(Acme::described == 1);
+    Acme::description = file("acme.desc");
+    Acme::description.resize(Acme::description.size() + 8);
+    CHECK(run(db, R"(said.push(len(rows(talk.tell(@{how: "x", n: 2})))); said.push(talk.add(@{how: "", items: @[@{sku: "a", qty: 2}]}));)") == "[2, 2]");
+    CHECK(Acme::described == 2);
+}
+
+// A run empties the variables of functions that hold themselves (ASan says whether it does); what a stub gives to
+// the test is the test's, though it was made while an action ran.
+TEST_CASE("sql reeve services: a stub's function outlives the action", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    module(db, R"(module m; use service bank;
+        pub actor a { pub event go(); on go() { do shut(); } do shut() once { bank.close(); } }
+        test "kept" {
+            let kept = null; let calls = 0;
+            stub bank { fn close() { let n = 5; let again = null; again = fn(k) { if k == 0 { return n; } n = n + 1; return again(k - 1); }; kept = again; calls = calls + 1; return null; } }
+            let x = a.new();
+            send x.go();
+            pass(interval("1 second"));
+            assert(calls == 1);
+            assert(kept(2) == 7, "${kept(0)}");
+            assert(kept(0) == 7);
+        })");
+    CHECK(rows(db, "select ok, error->>'message' from m.test()") == "t|NULL");
+}
+
+// V1, with streams: the same with a stub.
+TEST_CASE("sql reeve services: a stub's stream is as the service's", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    exec(db, "create table got(n serial, v jsonb)");
+    const std::string Calls = R"(
+        fn told(e) { return @{kind: ${e.kind}, message: ${e.message}, data: ${e.data}}; }
+        pub task all() -> any {
+            let r = @[];
+            for how in @["x", "poor", "lost"] {
+                let s = talk.tell(@{how: $how, n: 3});
+                try { for i, p in s { r.push(@[$i, $p]); } r.push(s.result()); } catch e { r.push(told(e)); }
+                try { r.push(s.result()); } catch e { r.push(told(e)); }
+            }
+            r.push(rows(talk.each(@{by: 2, xs: ${sql select g from generate_series(1, 0) g}})));
+            r.push(rows(talk.each(@{by: 2, xs: ${sql select g from generate_series(1, 3) g}})));
+            r.push(rows(talk.each(@{by: 2, xs: @[1, 0, 5]})));
+            for how in @["", "none"] {
+                try { r.push(talk.add(@{how: $how, items: @[@{sku: 1.5, qty: 2}, @{sku: "b", qty: 3, parts: 10}]})); } catch e { r.push(told(e)); }
+            }
+            r.push(talk.mix(@{a: @["a"], b: @["b", "c"]}));
+            for a in @[@{how: "x"}, @{how: "x", n: 1, z: 1}] { try { r.push(rows(talk.tell(a))); } catch e { r.push(told(e)); } }
+            let bad = @[@{sku: "a"}];
+            try { talk.add(@{how: "", items: $bad}); } catch e { r.push(told(e)); }
+            for p in talk.tell(@{how: "x", n: 3}) { if p.n == 1 { break; } r.push(p.n); }
+            let f = fn() { return rows(talk.tell(@{how: "x", n: 1})); };
+            try { transaction { f(); } } catch e { r.push(told(e)); }
+            return r;
+        }
+)";
+    const std::string Stubs = R"(
+        stub talk {
+            fn tell(p) {
+                let parts = @[@{n: $i, text: $p.how} for i in 0..p.n];
+                if p.how == "poor" { return stream(parts, fn() { fail("NoMoney", "is not told", @{message: "no more money", short_of: $p.n}); }); }
+                if p.how == "lost" { return stream(parts, fn() { fail("no_answer", "the line broke"); }); }
+                return stream(parts, @{parts: $p.n, cents: ${p.n * 2}});
+            }
+            fn each(p) { return stream(@[${if_null(x * p.by)} for x in p.xs]); }
+            fn add(p) { if p.how == "none" { fail("service_error", "is not told", "nothing is added"); } return sum(@[${i.qty * i.parts} for i in p.items]); }
+            fn mix(p) { return "a|b,c"; }
+        }
+)";
+    // What a loop that is cut has got is the same: the service breaks where the stub does.
+    Acme::breaks_at = SIZE_MAX;
+    Acme::spoils = {};
+    const std::string Zero = "fn if_null(x) { if x == 0 { return null; } return x; }\n";
+    const std::string keep = "pub task keep() { let v = all(); sql insert into got(v) values ($v); }\n";
+    const std::string test = "test \"as the service\" { " + Stubs + " let v = all(); let w = value(sql select v from got order by n limit 1); assert(v == w, \"${v}\"); }";
+    // The service of the test has no "lost": it breaks off there.
+    int tells = 0;
+    Acme::waiting = [&] {
+        if (Acme::last.empty()) return;          // it is asked for the description
+        auto cmd = must(logos::idl::document_of(std::span<const uint8_t>(Acme::last)));
+        const auto c = acme::Talk__tell::view(cmd.root_object());
+        Acme::breaks_at = c && c->how() == "lost" ? 3 : SIZE_MAX;
+        tells++;
+    };
+    exec(db, "select reeve_service('talk', true)");
+    module(db, "module m; use service talk;" + Zero + Calls + keep + test);
+    exec(db, "call m.keep()");
+    CHECK(tells > 10);
+    CHECK(rows(db, "select v from got").starts_with(
+        R"([[0, {"n": 0, "text": "x"}], [1, {"n": 1, "text": "x"}], [2, {"n": 2, "text": "x"}], {"cents": 6, "parts": 3}, {"cents": 6, "parts": 3}, [0, {"n": 0, "text": "poor"}], )"));
+    CHECK(rows(db, "select ok, error->>'message' from m.test()") == "t|NULL");
+    // What the service cannot do is the test's error; without a description a stub is taken as it is.
+    const auto told = [&](const std::string& stub, const std::string& call) {
+        module(db, "module m2; use service talk; test \"t\" { stub talk { " + stub + " } " + call + " }");
+        return rows(db, "select ok, error->>'message', error->>'hint' from m2.test()");
+    };
+    const std::string Tell = "let all = rows(talk.tell(@{how: \"x\", n: 1}));";
+    CHECK(told("fn tell(p) { return @[1]; }", Tell) == "f|`talk.tell` gives a stream, and its stub gives an array|`return stream(@[..], result);` in the stub");
+    CHECK(told("fn tell(p) { return stream(@[@{n: 1}], @{parts: 1, cents: 1}); }", Tell) == "f|talk.tell: parts[0].text: missing, text expected|NULL");
+    CHECK(told("fn tell(p) { return stream(@[]); }", Tell).starts_with("f|talk.tell: null, acme.Used expected"));
+    CHECK(told("fn tell(p) { return stream(@[], fn() { fail(\"Shut\", \"\"); }); }", Tell).starts_with("f|talk.tell: `acme.Refusal` has no variant `Shut`"));
+    CHECK(told("fn tell(p) { return stream(5); }", Tell).starts_with("f|`stream` takes an array of its messages, and here is an int"));
+    CHECK(told("fn add(p) { return stream(@[]); }", "talk.add(@{how: \"\", items: @[]});").starts_with("f|talk.add: a stream, i64 expected"));
+    exec(db, "drop server talk");
+    CHECK(told("fn tell(p) { return stream(@[1, @{q: $p.how}], 7); }", "let s = talk.tell(@{how: \"x\"}); assert(rows(s) == @[1, @{q: \"x\"}]); assert(s.result() == 7);") == "t|NULL|NULL");
+}
+
+TEST_CASE("sql reeve services: streams in reeve_steps", "[sql][reeve][services]")
+{
+    Reset r;
+    auto db = open_db();
+    exec(db, Servers);
+    const std::string Steps = "select line, name, value, rows from reeve_steps where kind = 'service' and run = (select max(run) from reeve_runs) order by step";
+    exec(db, R"(do $$ use service talk;
+let s = talk.tell(@{how: "a", n: 2});
+for p in s { let x = 1; }
+try { let q = rows(talk.tell(@{how: "poor", n: 1})); } catch e { let x = 1; } $$ language reeve)");
+    CHECK(rows(db, Steps) == R"(2|talk.tell|{"given": {"how": "a", "n": 2}, "stream": true}|NULL
+3|talk.tell|{"messages": 2, "result": {"parts": 2, "cents": 4}}|2
+4|talk.tell|{"given": {"how": "poor", "n": 1}, "stream": true}|NULL
+4|talk.tell|{"messages": 1, "error": "talk.tell: no more money"}|1)");
 }

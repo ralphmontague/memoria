@@ -32,7 +32,7 @@ namespace memoria::sql::reeve {
 
 struct Program;   // a module compiled (program.hpp)
 
-enum class VT : uint8_t { null, boolean, integer, real, text, scalar, array, doc, draft, fn, relation, ruleset, actor, bound };
+enum class VT : uint8_t { null, boolean, integer, real, text, scalar, array, doc, draft, fn, relation, ruleset, actor, stream, bound };
 
 struct Obj {
     uint32_t refs{};
@@ -46,6 +46,7 @@ struct FnO;
 struct RelationO;
 struct RulesetO;
 struct ActorO;
+struct StreamO;                       // streams.hpp
 
 class Val {
 public:
@@ -119,7 +120,28 @@ struct DocO: Obj {                    // a draft too
     ShapeP shape;
     std::vector<Val> v;
 };
-struct Cell: Obj { Val v; };          // a boxed variable
+// A boxed variable. A function that is in a variable that it uses itself holds itself: all objects that do so go
+// through a cell, so the run knows its cells and empties those that are left (Run::cell()).
+struct Cell: Obj {
+    Val v;
+    Cell** at{};
+    Cell* next{};
+    ~Cell() override { unlink(); }
+    void link(Cell*& first) noexcept
+    {
+        next = first;
+        if (next) next->at = &next;
+        at = &first;
+        first = this;
+    }
+    void unlink() noexcept
+    {
+        if (!at) return;
+        *at = next;
+        if (next) next->at = at;
+        at = nullptr;
+    }
+};
 struct FnO: Obj {
     std::shared_ptr<const Program> program;
     int code{};                       // its number there
@@ -147,6 +169,8 @@ struct ActorO: Obj {
 
 inline const std::string& Val::text() const noexcept { return static_cast<TextO*>(o_)->s; }
 
+// Where a stream stands and cannot.
+inline constexpr std::string_view StreamHint = "`rows(s)` is an array of all that comes, `for x in s { .. }` goes through it";
 // What a value is, for messages: "a text", "a document".
 std::string kind_of(const Val& v);
 // A value's text, `"${x}"`'s and fail()'s: SQL's text of a scalar, JSON of a document.

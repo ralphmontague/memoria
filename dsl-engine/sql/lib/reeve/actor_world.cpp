@@ -225,7 +225,7 @@ Expected<void> ActorWorld::act(Run& by, Try t)
     ActionRun action{t.actor, t.what.key};
     clock(by);
     auto r = [&] {
-        Run run(by.ctx());
+        Run run(by.ctx(), &by);
         run.testing = true;
         return run.attempt(kind->program, kind->actions[size_t(k)].fn, std::move(t.what.args), action);
     }();
@@ -236,7 +236,7 @@ Expected<void> ActorWorld::act(Run& by, Try t)
     m.ok = bool(r);
     if (!r) {
         if (stops_all(r.error()) || error_kind(r.error()) == "assert") return Unexpected(std::move(r.error()));
-        m.sure = !action.wrote && !action.answered && !action.unsure;
+        m.sure = action.nothing_done();
         m.why = sql_message(r.error());
     }
     return post(t.actor, std::move(m));
@@ -286,13 +286,12 @@ Expected<Val> ActorWorld::service(Run& by, const std::string& service, const std
     if (by.action) {
         const auto kind = r.value ? std::string() : error_kind(r.value.error());
         if (kind == "no_answer" || kind == "bad_answer") by.action->unsure = true;
-        if (r.wrong) {
-            const Error& e = r.value.error();
-            wrong_ = std::move(sql_error_detail_hint(sqlstate(e), sql_message(e), sql_detail(e), sql_hint(e)).error());
-        }
+        if (r.wrong) wrong(r.value.error());
     }
     return std::move(r.value);
 }
+
+void ActorWorld::wrong(const Error& e) { wrong_ = std::move(sql_error_detail_hint(sqlstate(e), sql_message(e), sql_detail(e), sql_hint(e)).error()); }
 
 Expected<SqlRows> ActorWorld::rows(Ctx&, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& only)
 {

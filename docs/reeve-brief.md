@@ -1,6 +1,6 @@
 # Reeve in brief
 
-**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services, in the same process and over HRPC. Not built: a service's sequences, a module as a service. The design and its reasons are in [reeve-design.md](reeve-design.md).
+**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services and their streams, in the same process and over HRPC. Not built: a module as a service. The design and its reasons are in [reeve-design.md](reeve-design.md).
 
 Reeve is a small dynamic language inside a database. It joins control flow, SQL (PostgreSQL's dialect) and Datalog (Soufflé's dialect). A program is a **module**.
 
@@ -56,13 +56,14 @@ An actor is an instance with a state and one queue of messages. It takes them on
 
 ## Services
 
-`use service mail;` names a service that an administrator has set up. A call is `mail.send(@{to: $a, body: $b})`: one document in, one document out. Some give a sequence: `for part in llm.stream(@{prompt: $p}) { .. }`. `select * from reeve_methods` tells what each takes and gives.
+`use service mail;` names a service that an administrator has set up. A call is `mail.send(@{to: $a, body: $b})`: one document in, one document out. `select * from reeve_methods` tells what each takes and gives.
+Some methods give a stream: `let s = llm.stream(@{prompt: $p}); for part in s { .. } let used = s.result();`. It is read once, by `for` or by `rows(s)`; `s.result()` is the method's answer, after the end. An error of the service comes in the loop, after the messages before it. Leaving the loop ends the call. A field that is a stream to the service takes an array or a query: `speech.hear(@{language: "de", audio: ${sql select piece from pieces order by n}})`. A stream cannot be stored or sent, `rows(s)` can.
 One of several kinds is a document with one field: `@{Paid: @{receipt: "r1", cents: 5}}`. What a service refuses is an error with `e.kind` (the name of its error, else `service_error`) and `e.data`; `unavailable`: it was not reached; `no_answer`, `bad_answer`: it is not known what it did.
 Services are called in actions and tasks only, and not inside `transaction { .. }`.
 
 ## Tests
 
-`test "name" { .. }` runs and is rolled back. `assert(cond, "message")`. `error_of(fn() { .. })` gives the error or null and undoes what was written. For actors: `stub mail { fn send(m) { return @{ok: true}; } }` in place of the service, and `pass(interval("3 days"));` delivers what was sent (a `call` does so too), moves the clock and makes all that is due on the way. In a test `call` and tasks are allowed.
+`test "name" { .. }` runs and is rolled back. `assert(cond, "message")`. `error_of(fn() { .. })` gives the error or null and undoes what was written. For actors: `stub mail { fn send(m) { return @{ok: true}; } }` in place of the service (a method that gives a stream: `return stream(@[..], result);`), and `pass(interval("3 days"));` delivers what was sent (a `call` does so too), moves the clock and makes all that is due on the way. In a test `call` and tasks are allowed.
 
 # Six programs
 
@@ -299,7 +300,10 @@ pub actor talk {
         do reply(n, words);
     }
     on part(n, piece) { sql update answer set words = words || $piece where n = $n; }
-    on done(n, words) { sql delete from busy where n = $n; }
+    on done(n, words) {
+        sql delete from busy where n = $n;
+        sql update answer set words = $words where n = $n;    // the parts of a try that broke off are in it
+    }
 
     rules {
         -reply(n, w) :- stopped(), busy(n, w).
@@ -317,5 +321,23 @@ pub actor talk {
         sql insert into talks (question, answer) values ($words, $all);
         send self.done(n, all);
     }
+}
+
+test "an answer comes in parts, and once, though the line breaks" {
+    sql create extension if not exists pg_trgm;
+    sql { create table facts (fact text); create table talks (question text, answer text); }
+    let tries = 0;
+    stub llm {
+        fn stream(p) {
+            tries = tries + 1;
+            if tries == 1 { return stream(@[@{text: "It is "}], fn() { fail("no_answer", "the line is dead"); }); }
+            return stream(@[@{text: "It is "}, @{text: "noon."}]);
+        }
+    }
+    let t = talk.new();
+    send t.asked(1, "What is the time?");
+    pass(interval("1 hour"));
+    assert(value(sql select answer from talks) == "It is noon.");
+    assert(value(sql select words from assistant.talk_answer where actor = $t) == "It is noon.");
 }
 ```

@@ -42,6 +42,7 @@ public:
     Expected<void> pass(Run& by, int64_t until) override;
     void stub(const std::string& service, const std::string& fn, Val with) override { stubs_[{service, fn}] = std::move(with); }
     Expected<Val> service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args) override;
+    void wrong(const Error& e) override;
     uint64_t sent() override { return last_mail_; }
     void take_back(uint64_t mark) override;
     Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) override;

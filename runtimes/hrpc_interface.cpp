@@ -129,7 +129,7 @@ CallerInfo CallerInfo::of(const Request& rq)
     return r;
 }
 
-Expected<Request> interface_request(std::span<const uint8_t> command, const CallerInfo& from)
+Expected<Request> interface_request(std::span<const uint8_t> command, const CallerInfo& from, InterfaceStreams streams)
 {
     // The command's own document gets the request around it.
     LOGOS_TRY(auto doc, grown(command, "a command"));
@@ -150,8 +150,57 @@ Expected<Request> interface_request(std::span<const uint8_t> command, const Call
         }
         rq.put(Request::METADATA, data.to_anyval());
     }
+    if (streams.out) {
+        rq.set_input_channels(streams.out);      // the caller's side of them
+    }
+    if (streams.in) {
+        rq.set_output_channels(streams.in);
+    }
     doc.set_root(map.to_anyval());
     return rq;
+}
+
+Expected<Message> interface_message(std::span<const uint8_t> image)
+{
+    LOGOS_TRY(auto doc, grown(image, "a message"));
+    auto map = writ_must(doc.make_tiny_map_view(Message::FIELDS), "make message");
+    Message m(map);
+    m.put(Message::DATA, doc.root_object());
+    doc.set_root(map.to_anyval());
+    return m;
+}
+
+Expected<InterfaceImage> interface_image(const Message& message)
+{
+    const auto data = message.data();
+    auto packed = logos::writ::compactify_root(data ? data->tagged() : logos::writ::AnyVal{});
+    if (!packed) {
+        return make_error(ErrorCode::PARSE_ERROR, "HRPC: a message cannot be read");
+    }
+    return bytes_of(*packed);
+}
+
+Expected<void> put_out(st::Context& ctx, size_t k, std::span<const uint8_t> image)
+{
+    if (k >= ctx.output_channels()) {
+        return make_error(ErrorCode::UNSUPPORTED, "the caller takes no stream {}", k);
+    }
+    LOGOS_TRY(const auto m, interface_message(image));
+    return ctx.output_channel(k)->push(m);
+}
+
+Expected<std::optional<InterfaceImage>> take_in(st::Context& ctx, size_t k)
+{
+    if (k >= ctx.input_channels()) {
+        return make_error(ErrorCode::UNSUPPORTED, "the caller gives no stream {}", k);
+    }
+    Message m;
+    LOGOS_TRY(const bool more, ctx.input_channel(k)->pop(m));
+    if (!more) {
+        return std::optional<InterfaceImage>();
+    }
+    LOGOS_TRY(auto image, interface_image(m));
+    return std::optional(std::move(image));
 }
 
 Expected<InterfaceImage> interface_reply(const Response& response)

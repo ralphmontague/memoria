@@ -539,7 +539,7 @@ TEST_CASE("reeve: the examples", "[reeve]")
         exec(db, s.substr(end));   // the calls after the module
     }
     CHECK(n == 30);
-    CHECK(tests == 33);
+    CHECK(tests == 34);
 }
 
 TEST_CASE("reeve: rows taken stand in FROM as they were", "[reeve]")

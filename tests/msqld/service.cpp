@@ -29,6 +29,16 @@
 //   pay                     is counted under its account, and with "!SOMETHING/NAME" does SOMETHING after it;
 //                           after "!sleep:MS/NAME" it is answered as any other
 //
+// Of Talk, `how` has more words:
+//
+//   tell "!fail:N"          the handler fails after N messages; "!cut:N", "!stall:N" (till it is cancelled),
+//                           "!bad:N" (a text for a part), "!nothing:N" (then no result), "!endless:0"
+//   tell "!slow:MS"         so long before each message; "!fat:KIB": a text so long in each
+//   add "!NAME"             the items, whose qty are 0, 1, .., are counted for NAME: "!taken:NAME" of balance,
+//                           "!whole:NAME" 1 when their end came
+//   add "!slow:MS/NAME"     so long before each item; "!early:N/NAME" answers after N items
+//   balance "!told"         messages of `tell` that went out; "!parted" its calls that ended before their end
+//
 //   msqld_test_service --port PORT [--h2c PORT] [--h2 PORT] [--h3 PORT] [--quic PORT] [--pki DIR]
 //       [--clients] [--describe no|other|never|undigested|lies|cut] [--calls N]
 //
@@ -72,7 +82,8 @@ struct Options {
 } options;
 
 std::map<std::string, int64_t, std::less<>> paid;
-int64_t calls = 0, cancels = 0, sessions = 0, sleeping = 0, wakes = 0;
+int64_t calls = 0, cancels = 0, sessions = 0, sleeping = 0, wakes = 0, told = 0, parted = 0;
+std::map<std::string, int64_t, std::less<>> taken, whole;
 std::atomic<bool> stopping{false};
 
 int64_t number(std::string_view s)
@@ -145,7 +156,111 @@ std::optional<Expected<Bytes>> special(std::string_view what, const ContextP& ct
     if (name == "cancels") return count(cancels);
     if (name == "sessions") return count(sessions);
     if (name == "sleeping") return count(sleeping);
+    if (name == "told") return count(told);
+    if (name == "parted") return count(parted);
+    for (const auto& [word, of]: {std::pair("taken", &taken), std::pair("whole", &whole)}) {
+        if (name != word) continue;
+        const auto it = of->find(with);
+        return count(it == of->end() ? 0 : it->second);
+    }
     return make_error(ErrorCode::INVALID_ARGUMENT, "\"!{}\" is not known", what);
+}
+
+void nap(int64_t ms) { if (ms) fibers::this_fiber::sleep_for(std::chrono::milliseconds(ms)); }
+
+Expected<Bytes> talk(std::span<const uint8_t> command, const ContextP& ctx)
+{
+    calls++;
+    const auto cmd = acme::service::must(logos::idl::document_of(command));
+    const auto t = acme::Talk__tell::view(cmd.root_object());
+    const auto a = acme::Talk__add::view(cmd.root_object());
+    std::string how(t ? t->how() : a ? a->how() : std::string_view());
+    std::string_view what = how;
+    std::string name;
+    int64_t n = 0;
+    if (what.starts_with('!')) {
+        what.remove_prefix(1);
+        if (const auto i = what.find('/'); i != what.npos) {
+            name = what.substr(i + 1);
+            what = what.substr(0, i);
+        }
+        if (const auto i = what.find(':'); i != what.npos) {
+            n = number(what.substr(i + 1));
+            what = what.substr(0, i);
+        }
+        else if (a) name = what;
+    }
+    else what = {};
+    std::optional<Error> left;
+    const auto put = [&](const Bytes& m) {
+        if (auto r = hrpc::put_out(*ctx, 0, m); !r) {
+            left = std::move(r.error());
+            parted++;
+            return false;
+        }
+        return true;
+    };
+    const auto gone = [&]() -> Expected<Bytes> { return left ? Expected<Bytes>(std::unexpected(std::move(*left))) : make_error(ErrorCode::CLOSED, "the caller has left"); };
+    if (t && !what.empty()) {
+        const std::string text = what == "fat" ? std::string(size_t(n) << 10, 'x') : "x";
+        for (int64_t i = 0; i < t->n() || what == "endless"; i++) {
+            if (what != "slow" && what != "fat" && what != "endless" && i == n) {
+                if (what == "fail") return make_error(ErrorCode::CONFLICT, "told so");
+                if (what == "cut") {
+                    ctx->session()->terminate("told so");
+                    return gone();
+                }
+                if (what == "nothing") {
+                    auto doc = acme::service::document();
+                    return acme::service::image(doc, {});
+                }
+                if (what == "stall") {
+                    sleeping++;
+                    while (!stopping && !ctx->is_cancelled()) nap(2);
+                    sleeping--;
+                    cancels++;
+                    return gone();
+                }
+                if (what == "bad") {
+                    auto doc = acme::service::document();
+                    if (!put(acme::service::reply(doc, std::string_view("a text")))) return gone();
+                    continue;
+                }
+            }
+            if (what == "slow") nap(n);
+            if (!put(acme::service::part(i, text))) return gone();
+            told++;
+        }
+        return acme::service::used(t->n());
+    }
+    if (a && !what.empty()) {
+        for (int64_t i = 0;; i++) {
+            if (what == "slow") nap(n);
+            if (what == "early" && i == n) break;
+            auto m = hrpc::take_in(*ctx, 0);
+            if (!m) {
+                cancels++;
+                return std::unexpected(std::move(m.error()));
+            }
+            if (!*m) {
+                whole[name]++;
+                break;
+            }
+            const auto one = acme::service::must(logos::idl::document_of(std::span<const uint8_t>(**m)));
+            const auto item = acme::Item::view(one.root_object());
+            if (!item || item->qty() != i) return make_error(ErrorCode::CONFLICT, "not in their order");
+            taken[name]++;
+        }
+        auto doc = acme::service::document();
+        using R = std::expected<int64_t, std::string_view>;
+        return acme::service::reply<R>(doc, R(taken[name]));
+    }
+    auto r = acme::service::talk(command, [&](const Bytes& m) {
+        const bool out = put(m);
+        told += out;
+        return out;
+    }, [&](size_t k) { return hrpc::take_in(*ctx, k); });
+    return r ? Expected<Bytes>(std::move(*r)) : gone();
 }
 
 Expected<Bytes> answer(std::span<const uint8_t> command, const ContextP& ctx)
@@ -222,7 +337,7 @@ int run()
     std::ifstream in(std::string(ACME_DIR) + "/acme.desc", std::ios::binary);
     const Bytes description(std::istreambuf_iterator<char>(in), {});
     auto endpoints = st::EndpointRepository::make();
-    hrpc::serve_interfaces(*endpoints, {{"acme.Bank", description, answer}, {"acme.Kinds", description, answer}});
+    hrpc::serve_interfaces(*endpoints, {{"acme.Bank", description, answer}, {"acme.Kinds", description, answer}, {"acme.Talk", description, talk}});
     if (!options.describe.empty()) faulty(*endpoints);
 
     std::vector<PoolSharedPtr<st::Server>> servers;

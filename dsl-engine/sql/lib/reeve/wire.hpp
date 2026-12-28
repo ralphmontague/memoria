@@ -21,7 +21,11 @@
 
 #include "../catalog/interface.hpp"
 
+#include <memoria/sql/service_peer.hpp>
+
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,6 +34,7 @@
 namespace memoria::sql::reeve {
 
 using Image = std::vector<uint8_t>;       // a document of Writ
+using WireShapes = std::map<const service::Schema*, ShapeP>;     // one for all messages of a stream
 
 class Wire {
 public:
@@ -37,12 +42,18 @@ public:
     Wire(const service::Description& d, std::string_view service, const service::Method& m): d_(d), m_(m), who_(std::string(service) + "." + m.name) {}
 
     // The command that the argument is; an error of the program's (42804, 42703, 22003) if it does not fit.
+    // The method's `In<T>`s are fields of it too, arrays, and are not in the command: inputs() has them.
     Expected<Image> command(const Val& argument) const;
+    // `poll` is asked now and then whether to go on.
+    Expected<std::vector<ServiceMessages>> inputs(const Val& argument, const std::function<Expected<void>()>& poll) const;
     // An answer read: `bad_answer` if it is not what the description says, `Err(e)` raised.
     Expected<Val> answer(std::span<const uint8_t> image) const;
+    // Message `n` of the method's `Out<T>`, likewise.
+    Expected<Val> message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const;
 
-    // A stub's side: the argument as the service sees it, and the answer that it gives.
-    Expected<Val> argument(std::span<const uint8_t> image) const;
+    // A stub's side: the argument as the service sees it, and the messages and the answer that it gives.
+    Expected<Val> argument(std::span<const uint8_t> image, const std::vector<ServiceMessages>& inputs) const;
+    Expected<Image> message(const Val& v, size_t n) const;
     Expected<Image> reply(const Val& v) const;
     // An error that a stub has raised, `fail("Variant", .., data)`: as the service's `Err`, if it can be one.
     Expected<Image> refusal(const std::string& kind, const Val& data) const;

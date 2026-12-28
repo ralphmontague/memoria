@@ -22,7 +22,7 @@ namespace memoria::sql::reeve {
 
 // A `for`'s place in its sequence, on the machine's stack; a statement's rows.
 struct Run::Iter: Obj {
-    enum K : uint8_t { list, range, rows, doc } k{};
+    enum K : uint8_t { list, range, rows, doc, stream } k{};
     TypeId t{TypeId::int4};
     Val of;
     int64_t i{}, lo{}, hi{};
@@ -33,7 +33,11 @@ struct Run::Iter: Obj {
     ShapeP shape;
 
     explicit Iter(SessionState& s): state(s) {}
-    ~Iter() override { if (stmt) state.put(std::move(key), std::move(stmt)); }
+    ~Iter() override
+    {
+        if (stmt) state.put(std::move(key), std::move(stmt));
+        if (k == stream) of.as<StreamO>().leave();       // `break`, `return`, an error
+    }
     Expected<Val> row(size_t i) const;
 };
 

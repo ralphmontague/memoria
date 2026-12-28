@@ -14,6 +14,7 @@
 
 #include "wire.hpp"
 
+#include "streams.hpp"
 #include "vm.hpp"
 
 #include <memoria/core/tools/writ_documents.hpp>
@@ -47,6 +48,8 @@ namespace {
 constexpr std::string_view Ok = "Ok", Err = "Err";
 // Bytes, about: a message of HRPC has 64 MiB at most, and one that is larger ends the session, with all calls on it.
 constexpr size_t MostCommand = 63 << 20;
+// What goes into a call's streams is made before the call.
+constexpr size_t MostInputs = 1 << 30;
 
 // Where a value stands in its document, "order.items[2].sku": a chain on the stack, made a text only
 // for an error.
@@ -89,6 +92,10 @@ std::vector<std::string> names_of(const Sum& s)
     for (const auto& v: s.variants) r.push_back(v.name);
     return r;
 }
+void add_names(std::vector<std::string>& to, std::span<const service::Channel> all)
+{
+    for (const auto& c: all) to.push_back(c.name);
+}
 std::string listed(const std::vector<std::string>& all)
 {
     std::string r;
@@ -101,11 +108,26 @@ std::string meant(std::string_view name, const std::vector<std::string>& all, st
     return all.empty() ? std::format("it has no {}", what) : std::format("its {}: {}", what, listed(all));
 }
 
+// Element `i` for a `t`: where a plain value is wanted, a row of one column is that column's.
+const Val& element(const ArrayO& a, size_t i, const WireType& t)
+{
+    const Val& v = a.v[i];
+    if (!a.rows || a.rows->names.size() != 1 || !(v.is(VT::doc) || v.is(VT::draft))) return v;
+    const auto kind = t.kind == WireType::option ? t.args[0].kind : t.kind;
+    switch (kind) {
+        case WireType::boolean: case WireType::integer: case WireType::real: case WireType::text: case WireType::bytes: break;
+        default: return v;
+    }
+    const auto& d = v.as<DocO>();
+    return d.v.size() == 1 ? d.v[0] : v;
+}
+
 // ---- A program's values into a document
 
 class Writer {
 public:
-    Writer(const Description& d, const std::string& who): d_(d), who_(who) {}
+    // `beside`: what the outermost document may have, and is not in it.
+    Writer(const Description& d, const std::string& who, std::span<const service::Channel> beside = {}): d_(d), who_(who), beside_(beside) {}
 
     Expected<Image> image(Expected<lw::AnyVal> root)
     {
@@ -143,11 +165,11 @@ public:
             case WireType::option: return put(t.args[0], v, path);
             case WireType::result: return result(t, v, path);
             case WireType::seq: {
-                if (!v.is(VT::array)) return wrong(t, v, path, v.is(VT::relation) ? "`rows(q)` makes an array of a query" : "");
-                const auto& a = v.as<ArrayO>().v;
-                LOGOS_TRY(auto to, doc_.make_array(std::max<size_t>(a.size(), 1)));
-                for (size_t i = 0; i < a.size(); i++) {
-                    LOGOS_TRY(const auto x, put(t.args[0], a[i], item_path(path, i)));
+                if (!v.is(VT::array)) return wrong(t, v, path, v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : "");
+                const auto& a = v.as<ArrayO>();
+                LOGOS_TRY(auto to, doc_.make_array(std::max<size_t>(a.v.size(), 1)));
+                for (size_t i = 0; i < a.v.size(); i++) {
+                    LOGOS_TRY(const auto x, put(t.args[0], element(a, i, t.args[0]), item_path(path, i)));
                     LOGOS_TRY_VOID(to.push_back(x));
                 }
                 return to.to_anyval();
@@ -209,9 +231,12 @@ public:
             if (!x.is_null()) { LOGOS_TRY_VOID(to.put(f.key, x)); }
         }
         if (d.shape && seen != d.v.size()) {
+            const auto beside = path.empty() ? beside_ : std::span<const service::Channel>();
             for (const auto& n: d.shape->names) {
-                if (s.field(n)) continue;
-                return fail("42703", std::format("{}: there is no such field", at(field_path(path, n))), meant(n, names_of(s), "fields"));
+                if (s.field(n) || std::ranges::contains(beside, n, &service::Channel::name)) continue;
+                auto all = names_of(s);
+                add_names(all, beside);
+                return fail("42703", std::format("{}: there is no such field", at(field_path(path, n))), meant(n, all, "fields"));
             }
         }
         return to.to_anyval();
@@ -220,6 +245,7 @@ public:
 private:
     const Description& d_;
     const std::string& who_;
+    std::span<const service::Channel> beside_;
     lw::WritCtr doc_;
     size_t left_{MostCommand};
 
@@ -382,7 +408,7 @@ private:
                 }
                 return to.to_anyval();
             }
-            default: return fail("42804", std::format("{}: {} cannot be sent", at(path), kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : "");
+            default: return fail("42804", std::format("{}: {} cannot be sent", at(path), kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : v.is(VT::stream) ? StreamHint : "");
         }
     }
 };
@@ -391,7 +417,9 @@ private:
 
 class Reader {
 public:
-    Reader(const Description& d, const std::string& who, std::span<const uint8_t> image): d_(d), who_(who), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8)
+    // `shapes`: those of its schemas, kept for the next one.
+    Reader(const Description& d, const std::string& who, std::span<const uint8_t> image, WireShapes* shapes = nullptr):
+        d_(d), who_(who), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
     {
         std::ranges::copy(image, reinterpret_cast<uint8_t*>(words_.data()));
     }
@@ -512,7 +540,8 @@ private:
     const std::string& who_;
     size_t left_;                          // what may still be made of it: a node that many refer to is read by each
     std::vector<uint64_t> words_;
-    std::map<const WireSchema*, ShapeP> shapes_;
+    WireShapes own_;
+    WireShapes& shapes_;
 
     Expected<void> spend(size_t n, const Path& path)
     {
@@ -645,22 +674,98 @@ private:
 
 Expected<Image> Wire::command(const Val& argument) const
 {
-    Writer w(d_, who_);
+    Writer w(d_, who_, m_.inputs);
     LOGOS_TRY_VOID(w.begin());
     if (argument.null()) return w.image(w.schema(m_.command, DocO{}, {}));
     if (!argument.is(VT::doc) && !argument.is(VT::draft)) {
-        return fail("42804", std::format("{}: {}, a document expected", who_, kind_of(argument)), std::format("`{}(@{{{}}})`", who_, m_.command.fields.empty() ? "" : m_.command.fields[0].name + ": .."));
+        const std::string first = !m_.command.fields.empty() ? m_.command.fields[0].name : !m_.inputs.empty() ? m_.inputs[0].name : std::string();
+        return fail("42804", std::format("{}: {}, a document expected", who_, kind_of(argument)), std::format("`{}(@{{{}}})`", who_, first.empty() ? "" : first + ": .."));
     }
     return w.image(w.schema(m_.command, argument.as<DocO>(), {}));
 }
 
-Expected<Val> Wire::argument(std::span<const uint8_t> image) const
+Expected<std::vector<ServiceMessages>> Wire::inputs(const Val& argument, const std::function<Expected<void>()>& poll) const
+{
+    std::vector<ServiceMessages> all;
+    const DocO none{};
+    const auto& d = argument.null() ? none : argument.as<DocO>();     // command() has seen it
+    size_t bytes = 0;
+    for (const auto& c: m_.inputs) {
+        const int k = d.shape ? d.shape->find(c.name) : -1;
+        const auto expected = [&] { return std::format("a stream of {} expected", d_.shown(c.type)); };
+        if (k < 0) {
+            const auto near = d.shape ? nearest(c.name, d.shape->names) : std::string();
+            return fail("42703", std::format("{}: {}: missing, {}", who_, c.name, expected()),
+                        near.empty() || m_.command.field(near) || std::ranges::contains(m_.inputs, near, &service::Channel::name) ? "an empty array, `@[]`, is an empty stream" : std::format("the document has `{}`", near));
+        }
+        const Val& v = d.v[size_t(k)];
+        if (!v.is(VT::array)) {
+            return fail("42804", std::format("{}: {}: {}, {}", who_, c.name, kind_of(v), expected()), v.is(VT::stream) ? "`rows(s)` is an array of all that comes" : "it is an array or a query");
+        }
+        auto& to = all.emplace_back();
+        const auto& from = v.as<ArrayO>();
+        const Path root;
+        const Path here = field_path(root, c.name);
+        for (size_t i = 0; i < from.v.size(); i++) {
+            if ((i & 255) == 255) { LOGOS_TRY_VOID(poll()); }
+            Writer w(d_, who_);
+            LOGOS_TRY_VOID(w.begin());
+            LOGOS_TRY(const auto image, w.image(w.put(c.type, element(from, i, c.type), item_path(here, i))));
+            if ((bytes += image.size()) > MostInputs) return fail("54000", std::format("{}: more than {} MiB for its streams", who_, MostInputs >> 20), "give it a part at a time, in calls of their own");
+            to.add(image);
+        }
+    }
+    return all;
+}
+
+Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const
+{
+    const auto& c = m_.outputs.at(0);
+    Reader r(d_, who_, image, &shapes);
+    const Path root;
+    const Path here = field_path(root, c.name);
+    LOGOS_TRY(const auto is, r.root());
+    return r.get(c.type, is, item_path(here, n));
+}
+
+Expected<Image> Wire::message(const Val& v, size_t n) const
+{
+    const auto& c = m_.outputs.at(0);
+    Writer w(d_, who_);
+    LOGOS_TRY_VOID(w.begin());
+    const Path root;
+    const Path here = field_path(root, c.name);
+    return w.image(w.put(c.type, v, item_path(here, n)));
+}
+
+Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<ServiceMessages>& inputs) const
 {
     Reader r(d_, who_, image);
     LOGOS_TRY(const auto root, r.root());
     const auto m = lw::as_tinymap_ref(root, nullptr);
     if (m.is_null() || m.schema_type_code() != m_.command.code) return r.bad({}, "another command");
-    return r.document(m_.command, m, {});
+    LOGOS_TRY(auto v, r.document(m_.command, m, {}));
+    if (inputs.empty()) return v;
+    auto& d = v.as<DocO>();
+    auto shape = std::make_shared<Shape>(*d.shape);
+    WireShapes shapes;
+    for (size_t k = 0; k < inputs.size(); k++) {
+        const auto& c = m_.inputs[k];
+        auto* a = new ArrayO;
+        Val all = Val::of(VT::array, a);
+        const Path top;
+        const Path here = field_path(top, c.name);
+        for (size_t i = 0; i < inputs[k].size(); i++) {
+            Reader x(d_, who_, inputs[k][i], &shapes);
+            LOGOS_TRY(const auto is, x.root());
+            LOGOS_TRY(auto one, x.get(c.type, is, item_path(here, i)));
+            a->v.push_back(std::move(one));
+        }
+        shape->names.push_back(c.name);
+        d.v.push_back(std::move(all));
+    }
+    d.shape = std::move(shape);
+    return v;
 }
 
 Expected<Image> Wire::reply(const Val& v) const

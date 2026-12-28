@@ -119,4 +119,90 @@ inline std::optional<Bytes> answer(std::span<const uint8_t> command)
     return std::nullopt;
 }
 
+// Message `n` of `Talk.tell`.
+inline Bytes part(int64_t n, std::string_view text)
+{
+    auto doc = document();
+    auto p = must(acme::Part::make(doc));
+    must(p.set_n(n));
+    must(p.set_text(text));
+    return reply(doc, p);
+}
+inline Bytes used(int64_t parts)
+{
+    auto doc = document();
+    auto u = must(acme::Used::make(doc));
+    must(u.set_parts(parts));
+    must(u.set_cents(parts * 2));
+    return reply(doc, std::expected<acme::Used, acme::Refusal>(u));
+}
+inline Bytes no_money(std::string_view message, int64_t short_of)
+{
+    auto doc = document();
+    auto no = must(acme::NoMoney::make(doc));
+    must(no.set_message(message));
+    must(no.set_short_of(short_of));
+    return reply(doc, std::expected<acme::Used, acme::Refusal>(std::unexpected(acme::Refusal(no))));
+}
+
+// The interface Talk. `put(image)`: a message out, false when nobody takes it any more; `take(k)`: the next one of its
+// `In<T>` number k, an optional in an expected. None: no command of it, or one of the two has ended the call.
+template <class Put, class Take>
+std::optional<Bytes> talk(std::span<const uint8_t> command, Put&& put, Take&& take)
+{
+    const auto cmd = must(logos::idl::document_of(command));
+    const auto root = cmd.root_object();
+    auto doc = document();
+    bool broken = false;
+    const auto each = [&](size_t k, auto&& f) {
+        for (;;) {
+            auto m = take(k);
+            if (!m) {
+                broken = true;
+                return;
+            }
+            if (!*m) return;
+            const auto one = must(logos::idl::document_of(std::span<const uint8_t>(**m)));
+            if (!f(one.root_object())) return;
+        }
+    };
+    if (const auto c = acme::Talk__tell::view(root)) {
+        for (int64_t i = 0; i < c->n(); i++) if (!put(part(i, c->how()))) return std::nullopt;
+        return c->how() == "poor" ? no_money("no more money", c->n()) : used(c->n());
+    }
+    if (const auto c = acme::Talk__add::view(root)) {
+        using R = std::expected<int64_t, std::string_view>;
+        int64_t sum = 0;
+        each(0, [&](const lw::Object& o) {
+            const auto i = acme::Item::view(o);
+            if (i) sum += int64_t(i->qty()) * i->parts();
+            return bool(i);
+        });
+        if (broken) return std::nullopt;
+        return reply<R>(doc, c->how() == "none" ? R(std::unexpected(std::string_view("nothing is added"))) : R(sum));
+    }
+    if (const auto c = acme::Talk__each::view(root)) {
+        bool left = false;
+        each(0, [&](const lw::Object& o) {
+            auto to = document();
+            const int64_t x = o.as_i64().value_or(-1);
+            return !(left = !put(x ? image(to, must(lw::make_i64_in(to.arena(), x * c->by()))) : image(to, {})));
+        });
+        if (broken || left) return std::nullopt;
+        return image(doc, {});
+    }
+    if (acme::Talk__mix::view(root)) {
+        std::string all[2];
+        for (size_t k = 0; k < 2; k++) {
+            each(k, [&](const lw::Object& o) {
+                all[k] += (all[k].empty() ? "" : ",") + std::string(o.as_str().value_or("?"));
+                return true;
+            });
+        }
+        if (broken) return std::nullopt;
+        return reply(doc, std::string_view(all[0] + "|" + all[1]));
+    }
+    return std::nullopt;
+}
+
 }

@@ -62,6 +62,47 @@ struct ServiceCaller {
     std::string action;                            // its `action.id`; empty: no action calls
 };
 
+// The messages of an `In<T>`: images, one after another.
+class ServiceMessages {
+public:
+    size_t size() const noexcept { return ends_.size(); }
+    size_t bytes() const noexcept { return all_.size(); }
+    // 8-aligned, as the length of an image is a multiple of 8.
+    std::span<const uint8_t> operator[](size_t i) const noexcept
+    {
+        const size_t from = i ? ends_[i - 1] : 0;
+        return std::span<const uint8_t>(all_).subspan(from, ends_[i] - from);
+    }
+    void add(std::span<const uint8_t> image)
+    {
+        all_.insert(all_.end(), image.begin(), image.end());
+        ends_.push_back(all_.size());
+    }
+
+private:
+    std::vector<uint8_t> all_;
+    std::vector<size_t> ends_;
+};
+
+Unexpected service_unavailable(std::string message);
+Unexpected service_failed(std::string message);
+Unexpected service_no_answer(std::string message);
+
+// A call with streams that goes on (docs/reeve-services-design.md, "SV4 in detail"). Its errors are a ServicePeer's.
+class ServiceStream {
+public:
+    using Bytes = std::vector<uint8_t>;
+    // Before the end, the service is told that nobody wants the rest; it does not wait for that.
+    virtual ~ServiceStream() = default;
+    // The next message of the `Out<T>`. None: the service has sent all, and its answer is there. After none, and
+    // after an error, it is not called again.
+    virtual Expected<std::optional<Bytes>> next(const ServiceCaller& by) = 0;
+    // next() will not wait.
+    virtual bool ready() const = 0;
+    // The answer, after the end; once.
+    virtual Bytes reply() = 0;
+};
+
 // Its errors: those that service_unavailable() makes say that the service has not begun to work,
 // service_failed() that it answered with an error and did nothing; after any other error nobody knows. The
 // messages may be what the service says, any bytes: they are made UTF-8 and cut to 2000 bytes.
@@ -76,11 +117,15 @@ public:
     // this SHA-256. None: the service has another one by now, and was asked for nothing.
     virtual Expected<std::optional<Bytes>> call(std::string_view interface, const Digest& digest, std::span<const uint8_t> command,
                                                 const ServiceCaller& by) = 0;
+    // A method with streams: `inputs` for its `In<T>`s, `outputs` the number of its `Out<T>`s, one at most. It is
+    // back when the request has gone; an error says that it has not. None: as call()'s.
+    virtual Expected<std::shared_ptr<ServiceStream>> open(std::string_view interface, const Digest& digest, std::span<const uint8_t> command,
+                                                          std::vector<ServiceMessages> inputs, size_t outputs, const ServiceCaller& by)
+    {
+        (void)interface, (void)digest, (void)command, (void)inputs, (void)outputs, (void)by;
+        return service_unavailable("this program's services have no streams");
+    }
 };
 using ServicePeers = std::function<Expected<std::shared_ptr<ServicePeer>>(const ServiceTarget& to)>;
-
-Unexpected service_unavailable(std::string message);
-Unexpected service_failed(std::string message);
-Unexpected service_no_answer(std::string message);
 
 }

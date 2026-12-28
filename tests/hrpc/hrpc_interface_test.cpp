@@ -53,6 +53,12 @@ InterfaceImage text_of(size_t n)
     return InterfaceImage(packed.blob_data(), packed.blob_data() + packed.blob_size());
 }
 
+InterfaceImage logos_null()
+{
+    const auto packed = *logos::writ::compactify_root(logos::writ::AnyVal{});
+    return InterfaceImage(packed.blob_data(), packed.blob_data() + packed.blob_size());
+}
+
 // A command: a record with a text of `n` bytes.
 InterfaceImage command_of(size_t n)
 {
@@ -84,7 +90,7 @@ struct Fixture {
                 fibers::this_fiber::sleep_for(2ms);
             }
             return InterfaceImage(command.begin(), command.end());
-        }}});
+        }}, {"test.Streams", text_of(100), [this](std::span<const uint8_t> command, const ContextPtr& ctx) { return streams(command, ctx); }}});
         server = require_value(make_test_server(endpoints, 0, {.max_concurrent_calls = calls}));
         require_value(server->listen());
         loops.emplace_back([this] {
@@ -102,6 +108,37 @@ struct Fixture {
         for (size_t i = 0; i < loops.size(); i++) {
             (void)loops[i].join();
         }
+    }
+    // Everything of its one `In<T>` back by its one `Out<T>`, as the action says.
+    std::optional<ErrorCode> broken;          // of the last call: how its input ended, if not well
+    size_t taken = 0;
+    Expected<InterfaceImage> streams(std::span<const uint8_t> command, const ContextPtr& ctx)
+    {
+        const auto how = CallerInfo::of(ctx->request()).action;
+        broken.reset();
+        taken = 0;
+        if (how == "none") {
+            if (put_out(*ctx, 0, command)) {
+                return make_error(ErrorCode::CONFLICT, "there is a stream that nobody has opened");
+            }
+            LOGOS_TRY_VOID(take_in(*ctx, 0));
+        }
+        for (;;) {
+            auto m = take_in(*ctx, 0);
+            if (!m) {
+                broken = error_code(m.error());
+                return std::unexpected(std::move(m.error()));
+            }
+            if (!*m) {
+                break;
+            }
+            taken++;
+            LOGOS_TRY_VOID(put_out(*ctx, 0, **m));
+            if (how == "three" && taken == 3) {
+                return make_error(ErrorCode::CONFLICT, "enough");
+            }
+        }
+        return InterfaceImage(command.begin(), command.end());
     }
     // No call of these tests may end the session, which others share.
     static void ended(const char* side, const Expected<void>& r)
@@ -200,6 +237,94 @@ TEST_CASE( "Interface: what a server tells of its interfaces" ) {
     CHECK(!ask(digest_command("")));
     CHECK(describe(f.call(DESCRIBE_INTERFACE, command_of(3)).error()).contains("has no such method"));
     CHECK(error_code(described(text_of(3)).error()) == ErrorCode::PARSE_ERROR);
+}
+
+TEST_CASE( "Interface: streams" ) {
+    Fixture f;
+    const auto id = endpoint_id_of_name("test.Streams");
+    const auto begin = [&](std::string_view how, InterfaceStreams s = {1, 1}) {
+        return require_value(f.client->call(id, require_value(interface_request(command_of(9), {std::string(how), {}}, s))));
+    };
+    // Of any length and number, in their order, and the answer after them.
+    {
+        auto c = begin("");
+        fibers::fiber gives([&] {
+            for (size_t i = 0; i < 500; i++) {
+                require_value(c->output_channel(0)->push(require_value(interface_message(text_of(i * 7)))));
+            }
+            require_value(c->output_channel(0)->push(require_value(interface_message(logos_null()))));
+            require_value(c->output_channel(0)->close());
+        });
+        const auto from = c->input_channel(0);
+        Message m;
+        for (size_t i = 0; i < 500; i++) {
+            REQUIRE(require_value(from->pop(m)));
+            REQUIRE(require_value(interface_image(m)) == text_of(i * 7));
+        }
+        REQUIRE(require_value(from->pop(m)));
+        CHECK(require_value(interface_image(m)) == logos_null());
+        CHECK(!require_value(from->pop(m)));
+        CHECK(from->ready());
+        CHECK(require_value(interface_reply(require_value(c->wait()))) == command_of(9));
+        CHECK(!f.broken.has_value());
+        gives.join().get();
+    }
+    // ready(): a message, or the end.
+    {
+        auto c = begin("");
+        const auto from = c->input_channel(0);
+        CHECK(!from->ready());
+        require_value(c->output_channel(0)->push(require_value(interface_message(text_of(3)))));
+        for (int i = 0; i < 1000 && !from->ready(); i++) {
+            fibers::this_fiber::sleep_for(2ms);
+        }
+        CHECK(from->ready());
+        Message m;
+        REQUIRE(require_value(from->pop(m)));
+        CHECK(!from->ready());
+        require_value(c->output_channel(0)->close());
+        CHECK(!require_value(from->pop(m)));
+        CHECK(from->ready());
+        require_value(c->wait());
+    }
+    // A handler that fails closes its stream as one that does not: only the answer tells.
+    {
+        auto c = begin("three");
+        const auto from = c->input_channel(0);
+        for (int i = 0; i < 3; i++) {
+            require_value(c->output_channel(0)->push(require_value(interface_message(text_of(3)))));
+        }
+        Message m;
+        for (int i = 0; i < 3; i++) {
+            REQUIRE(require_value(from->pop(m)));
+        }
+        CHECK(!require_value(from->pop(m)));
+        const auto rs = require_value(c->wait());
+        CHECK(rs.status_code() != StatusCode::OK);
+        CHECK(rs.error().description().contains("enough"));
+    }
+    // A caller that leaves: the service's input breaks off, and does not end well.
+    {
+        auto c = begin("");
+        require_value(c->output_channel(0)->push(require_value(interface_message(text_of(3)))));
+        Message m;
+        REQUIRE(require_value(c->input_channel(0)->pop(m)));
+        require_value(c->input_channel(0)->close());
+        require_value(c->cancel());
+        (void)c->wait();
+        REQUIRE(f.broken.has_value());
+        CHECK((*f.broken == ErrorCode::CLOSED));
+        CHECK(f.taken == 1);
+    }
+    // Streams that the caller has not opened, and an interface that is not there.
+    CHECK(describe(f.call("test.Streams", command_of(5), {"none", {}}).error()).contains("the caller gives no stream 0"));
+    {
+        auto c = require_value(f.client->call(endpoint_id_of_name("test.Nothing"), require_value(interface_request(command_of(9), {}, {1, 1}))));
+        Message m;
+        CHECK(!require_value(c->input_channel(0)->pop(m)));
+        CHECK(require_value(c->wait()).status_code() != StatusCode::OK);
+    }
+    CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
 }
 
 TEST_CASE( "Session: ready() and a call given up before it goes" ) {

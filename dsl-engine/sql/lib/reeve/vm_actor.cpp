@@ -228,6 +228,7 @@ Expected<void> Run::actor_step(Frame& f, const Ins& i)
             const auto& name = p.strings[size_t(f.code->code[f.pc++].a)];
             auto args = take(size_t(i.b));
             if (step_host) return fail("0A000", "a step does not call a service", "order an action: `do name(..);`");
+            if (!may_wait()) return cannot_wait(std::format("`{}.{}` cannot be called", text, name));
             std::vector<Val> given;
             std::unordered_map<const Obj*, Val> read;      // of what `args` holds
             for (const auto& a: args) {
@@ -239,13 +240,22 @@ Expected<void> Run::actor_step(Frame& f, const Ins& i)
             const auto began = seen ? microseconds() : 0;
             const auto with = seen && !given.empty() ? brief(given[0]) : std::string("null");
             auto v = to->service(*this, text, name, std::move(given));
+            auto* s = v && v->is(VT::stream) ? &v->as<StreamO>() : nullptr;
+            if (s) {
+                s->name = std::format("{}.{}", text, name);
+                s->began = began;
+                if (action) {
+                    s->acts = true;
+                    action->open++;
+                }
+            }
             if (seen) {
                 step(frames_.back(), i.pos, "service", std::format("{}.{}", text, name),      // `f` may have moved: a stub runs
-                     v ? std::format("{{\"given\": {}, \"got\": {}}}", with, brief(*v)) : std::format("{{\"given\": {}, \"error\": {}}}", with, json_text(sql_message(v.error()))),
+                     s ? std::format("{{\"given\": {}, \"stream\": true}}", with) : v ? std::format("{{\"given\": {}, \"got\": {}}}", with, brief(*v)) : std::format("{{\"given\": {}, \"error\": {}}}", with, json_text(sql_message(v.error()))),
                      -1, microseconds() - began);
             }
             if (!v) return Unexpected(std::move(v.error()));
-            if (action) action->answered = true;
+            if (action && !s) action->answered = true;
             push(std::move(*v));
             return {};
         }
