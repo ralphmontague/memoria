@@ -156,12 +156,19 @@ struct SqlUses {
     std::optional<Error> error;       // it does not bind; `uses` then by the names in its text
 };
 
-// A database in memory where the statements of actors' handlers run (docs/reeve-actors-design.md, 2).
+// A database in memory where the statements of actors' handlers run (docs/reeve-actors-design.md, 2). Its schema of tables that no
+// statement names: a handler sees them by views.
+constexpr std::string_view BenchSchema = "reeve_own";
 struct Bench {
+    // Who may end what runs there, and when it ends anyway.
+    struct Within {
+        Interrupt* interrupt{};
+        std::chrono::steady_clock::time_point deadline{std::chrono::steady_clock::time_point::max()};
+    };
     virtual ~Bench() = default;
     // One transaction of it, at this time, `reeve.actor` being the actor's number there; an
     // error of `fn` undoes it. What the thread does meanwhile elsewhere waits.
-    virtual Expected<void> run(int64_t now, int64_t actor, const std::function<Expected<void>(Ctx&, Storage&)>& fn) = 0;
+    virtual Expected<void> run(int64_t now, int64_t actor, const Within& within, const std::function<Expected<void>(Ctx&, Storage&)>& fn) = 0;
 };
 
 struct ToActor {

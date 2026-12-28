@@ -701,6 +701,9 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
         }
     }
     impl->fresh = !impl->device;
+    if (impl->fresh && !settings.make) {
+        return make_error(ErrorCode::CORRUPT_DATA, "{} is gone or empty, and there were actors in it", file.string());
+    }
     const size_t count = !impl->fresh ? impl->device->parts() : settings.shards ? settings.shards : cpus.size() * std::max<size_t>(settings.per_cpu, 1);
     if (count > CARRIER) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} shards are more than there can be, {}", count, CARRIER);

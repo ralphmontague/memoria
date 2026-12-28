@@ -18,6 +18,7 @@
 # cut them short; a stop does not wait for a long action. SIGKILL under load: messages go with their
 # transactions, once, and an action that may not be done twice is not. SIGKILL while modules are defined anew:
 # their actors have the version that the catalog has, and a message is taken by no older one than it was sent to.
+# A step without an end is ended by --actor-step-limit, and a stop does not wait for one.
 #
 #   actors_test.py MSQLD WORKDIR
 
@@ -556,6 +557,47 @@ def refused():
     check(s.port == 0 and "has the actors of another database" in s.err, "a new file beside old actors: %s" % s.err)
 
 
+# A step without an end ends by the server's limit, and the shard's other actors go on; a stop does not wait for one.
+def limits():
+    where = ("--data", os.path.join(WORK, "limits"))
+    text = """create module as $reeve$module e;
+pub actor a {
+    pub event ends(); pub event add();
+    pub state had(n: int);
+    on ends() { sql insert into had values (-1); let n = 0; while true { n = n + 1; } }
+    on add() { sql insert into had select count(*) + 1 from had; reply(value(sql select count(*) from had)); }
+}
+pub task ends(x: actor) { call x.ends(); }
+pub task add(x: actor) { call x.add(); }
+$reeve$"""
+    s = Server("--actor-step-limit", "400", where=where)
+    c = connect(s)
+    define(c, text)
+    all = [one(c, "select e.a_new()") for _ in range(6)]      # two of each shard
+    a = all[0]
+    t = time.time()
+    was = error(c, "call e.ends('%s')" % a)
+    check(was == ("57014", "the step took longer than 400 ms, and was ended") and time.time() - t < 20, "a step without an end: %s, %.1f s" % (was, time.time() - t))
+    for x in reversed(all):
+        q(c, "call e.add('%s')" % x)
+    check(q(c, "select n from e.a_had") == [["1"]] * 6, "all go on, and nothing is left of the step: %s" % q(c, "select n from e.a_had"))
+    s.stop()
+    s = Server("--actor-step-limit", "0", where=where)
+    c = connect(s)
+    def waits():                                               # its message is there with the step's transaction
+        try:
+            c.query("select e.a_ends('%s')" % a)
+        except (EOFError, OSError):
+            pass
+    sender = threading.Thread(target=waits)
+    sender.start()
+    time.sleep(0.5)
+    t = time.time()
+    s.stop()
+    sender.join()
+    check(time.time() - t < 10, "a stop waits for a step without an end: %.1f s" % (time.time() - t))
+
+
 def main():
     s = Server()
     a = basics(s)
@@ -566,6 +608,7 @@ def main():
     s = databases(s)
     s.stop()
     refused()
+    limits()
     if failures:
         sys.exit(1)
     print("ok")

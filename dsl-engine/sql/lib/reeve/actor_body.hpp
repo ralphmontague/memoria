@@ -26,6 +26,7 @@
 #include <memoria/circuit/machine_state.hpp>
 #include <memoria/core/tools/block_hash.hpp>
 
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
@@ -40,7 +41,18 @@ namespace memoria::sql::reeve {
 struct ActorBench {
     std::shared_ptr<const ActorKind> kind;
     std::unique_ptr<Bench> bench;
-    int64_t actors{};                 // the last one's number there
+    Bench::Within within;             // who runs it
+    // How long a step may take; one that is made again ten times as long, so that what has ended once ends again. 0: as long as it wants.
+    std::chrono::milliseconds step_limit{};
+
+    // An actor's number there. One that has gone and left nothing gives its number back.
+    int64_t enter();
+    void leave(int64_t number) { free_.push_back(number); }
+    static constexpr int SlotBits = 20;
+
+private:
+    int64_t last_{};
+    std::vector<int64_t> free_;
 };
 Expected<std::shared_ptr<ActorBench>> make_bench(Session& s, std::shared_ptr<const ActorKind> kind);
 
@@ -57,7 +69,7 @@ public:
     Expected<bool> follow(actors::Body& before, const actors::Entry& entry, std::vector<actors::Message>& out) override;
     // The same of rows that a test gives, by the names of the former states that `on upgrade` has: arrays of documents.
     using Former = std::map<std::string, Val, std::less<>>;
-    Expected<void> upgraded(Former had, int64_t now, std::vector<actors::Message>& out) { return go_on(nullptr, std::move(had), now, out); }
+    Expected<void> upgraded(Former had, int64_t now, std::vector<actors::Message>& out) { return go_on(nullptr, std::move(had), now, false, out); }
     Expected<void> take(const actors::Entry& entry, std::vector<actors::Message>& out) override;
     // Instead of one whose timers' step fails: they go, and nobody hears of them.
     Expected<void> skip(const actors::Entry& entry, std::vector<actors::Message>& out);
@@ -79,6 +91,7 @@ public:
     bool replied() const noexcept { return replied_; }        // the last entry's
 
     static constexpr size_t MostSteps = 1000;
+    static constexpr uint64_t MostRows = 10'000'000;            // that the rules of an entry's steps put out
 
 private:
     using Word = flow::Word;
@@ -144,7 +157,11 @@ private:
     uint64_t call_{};
     bool replied_{};
     std::vector<actors::Message>* out_{};
-    Storage* st_{};                   // the bench's, while it runs
+    Ctx* ctx_{};                      // the bench's, while it runs, and its storage
+    Storage* st_{};
+    std::chrono::milliseconds limited_{};     // it has a deadline of a step's
+    bool stops_{};                    // the step that the machine makes is to end
+    uint64_t rows_{};                 // the rules' rows
     std::vector<std::shared_ptr<Table>> tables_;    // likewise, by relations
     std::vector<Told> told_;
     size_t settled_{};
@@ -174,12 +191,14 @@ private:
     Expected<Words> words_of(const std::vector<ActorKind::Column>& cols, std::span<const Val> vs);
 
     Expected<void> load();
-    Expected<void> go_on(const ActorBody* before, Former had, int64_t now, std::vector<actors::Message>& out);
+    Expected<void> go_on(const ActorBody* before, Former had, int64_t now, bool again, std::vector<actors::Message>& out);
     Expected<void> take_over(const ActorBody& before, Former& had);
     Expected<void> begin_rules();     // the machine's first step, with rows that are no news
     Expected<void> give_late();
     Expected<void> rest(Run& run, std::vector<Event> given);     // steps, till there is nothing more to do now
     Expected<void> on_bench(int64_t now, const std::function<Expected<void>(Ctx&)>& fn);
+    void limit(bool again);           // what runs there from here on is a step of a program
+    Expected<void> poll(size_t rows); // the machine's
     Expected<void> entry(Ctx& ctx, const std::optional<ToBody>& m);
     Expected<void> event_of(Run& run, const EventMessage& m, std::vector<Event>& to);
     Expected<void> ended(const EndedMessage& m, std::vector<Event>& to);
@@ -215,6 +234,8 @@ private:
 
     // ChangeListener
     void changed(const Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) override;
+    bool keys(const Table&) const noexcept override { return true; }
+    Expected<int64_t> key(Storage& st, const Table& t, const Row& row, std::optional<int64_t> rid) override;
     size_t mark() const noexcept override { return told_.size(); }
     void back(size_t mark) noexcept override;
     void finish(bool) noexcept override {}

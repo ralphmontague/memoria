@@ -63,8 +63,12 @@ ActorWorld::One* ActorWorld::find(const std::string& id)
     return it == actors_.end() ? nullptr : &it->second;
 }
 
+// What runs there ends with the test's statement.
+static void of_statement(Run& by, ActorBench& b) { b.within = {by.ctx().interrupt, by.ctx().deadline}; }
+
 Expected<void> ActorWorld::entry(Run& by, const std::string& id, One& a, std::span<const uint8_t> bytes, bool tick)
 {
+    of_statement(by, *a.bench);
     std::vector<actors::Message> out;
     LOGOS_TRY_VOID(a.body->take({++a.entries, clock(by), tick, bytes}, out));
     return went_out(id, out);
@@ -122,6 +126,7 @@ Expected<std::pair<std::string, ActorWorld::One>> ActorWorld::one(Run& by, const
         LOGOS_TRY(auto kind, make_kind(by, p, actor));
         LOGOS_TRY(bench, make_bench(by.session(), std::move(kind)));
     }
+    of_statement(by, *bench);
     static thread_local std::mt19937_64 random{(uint64_t(std::random_device{}()) << 32) | std::random_device{}()};
     const uint64_t secret = random(), number = ++made_;
     const std::string id = std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", number >> 32, (number >> 16) & 0xffff, number & 0xffff, secret >> 48, secret & 0xffffffffffff);
@@ -204,6 +209,7 @@ Expected<Val> ActorWorld::ask(Run& by, const std::string& actor, const std::stri
     LOGOS_TRY_VOID(deliver(by));
     One* a = find(actor);
     if (!a) return nobody();
+    of_statement(by, *a->bench);
     return a->body->ask(from, fn, std::move(args), clock(by));
 }
 

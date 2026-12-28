@@ -17,6 +17,8 @@
 
 #include "ast.hpp"
 
+#include "../analyze/analyze.hpp"
+
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/parser.hpp>
 
@@ -535,6 +537,11 @@ private:
                     return;
                 }
                 kind(p, *(*r)[0]);
+                if (in_step()) {
+                    for (const auto& [schema, name]: called_names(t.text)) {
+                        if (auto no = allowed_in_step(name); !no) error(p.begin, sql_message(no.error()), sql_hint(no.error()));
+                    }
+                }
                 for (auto& c: p.captures) c.target = c.relation && !p.query && before_target(p.parts[c.part]);
                 m_.statements.push_back(&p);
                 return;

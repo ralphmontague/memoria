@@ -88,6 +88,8 @@ struct ServerOptions {
     bool superuser_for_unknown{false};
     // docs/reeve-actors-design.md, 8: actions at once and shards (0: one for each CPU) of a database.
     int actor_actions{8};
+    // ActorHost::Settings::step_limit, ms.
+    int64_t actor_step_limit{10'000};
     int actor_shards{0};
     bool actor_durable{true};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a

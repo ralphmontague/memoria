@@ -402,6 +402,9 @@ Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
         if (step_host && sqlstate(e) == "42P01") {
             return Unexpected(with_query(sql_error_detail_hint("42P01", sql_message(e), sql_detail(e), "in a step names are the actor's own states and timers; an action reads and writes the database's tables").error(), t.text));
         }
+        if (sqlstate(e) == "42804" && sql_message(e).contains("is of type jsonb but expression is of type")) {
+            return Unexpected(with_query(sql_error_detail_hint("42804", sql_message(e), sql_detail(e), "a value of any kind is made a document by `to_jsonb($x)`").error(), t.text));
+        }
         if (sqlstate(e) == "22P02") {
             const std::string m = sql_message(e);
             if (const size_t k = m.find(NullMark); k != std::string::npos) {

@@ -39,6 +39,11 @@ bool preferred_type(TypeId t) noexcept;
 std::vector<RecordField> aclexplode_columns();
 std::vector<RecordField> options_table_columns();
 
+// A function that a step of an actor may not call: it gives another value when the step is made again, or does something outside of the
+// step's transaction (docs/reeve-actors-design.md, 3). Its name in lower case, without a schema.
+enum class InStep: uint8_t { fine, chance, outside };
+InStep in_step(std::string_view name) noexcept;
+
 // PB1: json_to_record 0, jsonb_ +1, _recordset +2, json_populate_ +4; -1: another name.
 int json_record_fn(std::string_view name) noexcept;
 std::string_view json_record_fn_name(int code) noexcept;

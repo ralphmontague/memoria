@@ -20,6 +20,7 @@
 
 #include <memoria/core/error.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -41,6 +42,7 @@ public:
         uint64_t cache_mb{16};              // a shard's
         uint64_t longest{1'000'000};        // messages that wait for one actor
         std::function<int64_t()> clock;     // none: the system's, in milliseconds since 1970
+        std::chrono::milliseconds step_limit{10'000};       // how long a step may take before it is refused; 0: as long as it wants
     };
     // Whether there are actors in the directory.
     static bool there(const std::string& directory);
@@ -69,7 +71,7 @@ public:
 
     // Waits till the actors have nothing to do but wait for the time, or for their actions.
     virtual void rest() = 0;
-    // No more actions; those that run meet an error at their next statement.
+    // The end begins: no more actions, those that run meet an error at their next statement, and a step that runs yet a second later is ended.
     virtual void end_actions() = 0;
     // The actors' states written, their threads ended. Nobody may be in run() then.
     virtual Expected<void> stop() = 0;

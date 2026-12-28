@@ -101,6 +101,19 @@ bool scan_calls(std::string_view b, Fn&& fn)
             i++;
             continue;
         }
+        if (b.substr(i, 2) == "--") {
+            i = std::min(b.find('\n', i), b.size());
+            continue;
+        }
+        if (b.substr(i, 2) == "/*") {   // they nest
+            int depth = 0;
+            do {
+                const auto two = b.substr(i, 2);
+                depth += two == "/*" ? 1 : two == "*/" ? -1 : 0;
+                i += two == "/*" || two == "*/" ? 2 : 1;
+            } while (depth && i < b.size());
+            continue;
+        }
         if (std::isalpha(uint8_t(c)) || c == '_' || uint8_t(c) >= 0x80) {
             size_t end = i;
             while (end < b.size() && (std::isalnum(uint8_t(b[end])) || b[end] == '_' || b[end] == '.' || uint8_t(b[end]) >= 0x80)) end++;
@@ -823,6 +836,19 @@ Expected<std::optional<SExpr>> Binder::agg_around(ExprRef e, const AggArgs& of, 
     return from_around(r, s);
 }
 
+Expected<void> allowed_in_step(std::string_view name)
+{
+    if (const auto dot = name.rfind('.'); dot != std::string_view::npos) name.remove_prefix(dot + 1);
+    switch (in_step(name)) {
+        case InStep::fine: return {};
+        case InStep::chance:
+            return sql_error_detail_hint("0A000", std::format("`{}()` is not known in an actor's step: a replay would go another way", name), {}, "use `next_id()`, or an action");
+        case InStep::outside:
+            return sql_error_detail_hint("0A000", std::format("`{}()` is not known in an actor's step", name), {}, "a step changes the actor's states and timers; an action, `do name(..);`, works with the database");
+    }
+    return {};
+}
+
 Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
 {
     if (!e.arg_names().empty() || e.variadic() >= 0) {
@@ -839,6 +865,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         return window(e, s);
     }
     std::string name(e.op());   // pg_listening_channels() binds as unnest
+    if (st_.in_step) [[unlikely]] { LOGOS_TRY_VOID(allowed_in_step(name)); }
     if (const auto dot = name.find('.'); dot != std::string::npos && !st_.catalog().schema_oid(name.substr(0, dot))) {
         // A schema-qualified name (the parser's pg_catalog's dropped): PostgreSQL's
         // check of the schema first.

@@ -181,6 +181,8 @@ bool ends_transactions(const StoreAccess& st, std::string_view text, int depth =
 
 // The names a text calls (schema, name; lower case, strings skipped).
 std::vector<std::pair<std::string, std::string>> called_names(std::string_view text);
+// What core/signatures.hpp's in_step() says, as the error.
+Expected<void> allowed_in_step(std::string_view name);
 
 // G15: an expression's collation's strength (PostgreSQL's CollateStrength;
 // BExpr::coll_how). 0: as its type says (implicit when collatable, else none).
@@ -437,6 +439,8 @@ public:
     void need_relation(uint64_t rid, char kind, std::string_view what, std::string_view name, std::shared_ptr<const Table> t,
                        std::shared_ptr<std::vector<uint8_t>> read);
     void need_function(const Function& f);
+    // `reeve_state`'s: whoever may read the module's view of the state.
+    Expected<void> need_state(const SExpr& name);
     void need_schema(uint64_t schema, uint32_t pos);
     // H-R5: a reg type's literal name's schema (its USAGE, at the literal).
     void need_literal_schema(const SExpr& lit);

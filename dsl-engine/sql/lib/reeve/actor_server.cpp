@@ -30,14 +30,17 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <format>
 #include <future>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <random>
 #include <set>
+#include <thread>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -67,10 +70,19 @@ using circuit::PackWriter;
 namespace {
 
 constexpr const char* SHARDS = "shards.data";
+constexpr const char* KEY = "key";
+constexpr size_t KeyBytes = 32;
 constexpr int64_t Epoch = UNIX_EPOCH_DAYS * USECS_PER_DAY;
 
 int64_t time_of(int64_t ms) noexcept { return ms * 1000 + Epoch; }                       // a timestamptz
-int64_t ms_of(int64_t t) noexcept { return (t - Epoch + 999) / 1000; }                   // not before it
+// Not before it; nothing: `infinity`, which does not come.
+std::optional<int64_t> ms_of(int64_t t) noexcept
+{
+    if (t == std::numeric_limits<int64_t>::max()) return std::nullopt;
+    int64_t since;
+    if (__builtin_sub_overflow(t, Epoch - 999, &since)) since = t < 0 ? std::numeric_limits<int64_t>::min() : std::numeric_limits<int64_t>::max();
+    return since / 1000;
+}
 int64_t clock_now() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
 Unexpected nobody() { return fail("02000", "there is no such actor", "an actor's identifier is what `new` gave"); }
@@ -116,6 +128,16 @@ Expected<std::string> read_file(const fs::path& p)
     ::close(fd);
     return all;
 }
+// What was renamed to this name is there after a crash.
+Expected<void> flush_directory(const fs::path& p)
+{
+    const int dir = ::open(p.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return file_error(p.parent_path(), "open");
+    const bool ok = ::fsync(dir) == 0;
+    auto e = ok ? Expected<void>() : Expected<void>(file_error(p.parent_path(), "fsync"));
+    ::close(dir);
+    return e;
+}
 // All of it is there, or nothing.
 Expected<void> write_file(const fs::path& p, std::string_view bytes)
 {
@@ -139,12 +161,12 @@ Expected<void> write_file(const fs::path& p, std::string_view bytes)
         ::unlink(tmp.c_str());
         return done;
     }
-    const int dir = ::open(p.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0) return file_error(p.parent_path(), "open");
-    const bool ok = ::fsync(dir) == 0;
-    auto e = ok ? Expected<void>() : Expected<void>(file_error(p.parent_path(), "fsync"));
-    ::close(dir);
-    return e;
+    return flush_directory(p);
+}
+Expected<void> rename_file(const fs::path& from, const fs::path& to)
+{
+    if (::rename(from.c_str(), to.c_str()) != 0) return file_error(to, "rename");
+    return flush_directory(to);
 }
 
 std::string hex(std::span<const uint8_t> bytes)
@@ -152,6 +174,24 @@ std::string hex(std::span<const uint8_t> bytes)
     std::string r;
     for (const auto b: bytes) r += std::format("{:02x}", b);
     return r;
+}
+
+// Of a file whose damage would not be seen.
+std::string seal_of(std::string_view bytes)
+{
+    const auto h = Sha256::hash(std::span(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()));
+    return std::string(reinterpret_cast<const char*>(h.data()), 8);
+}
+
+std::string version_of(const Texts& t)
+{
+    PackWriter to;
+    for (const auto& [name, text]: t.all) {
+        to.text(name);
+        to.text(text);
+    }
+    const auto h = Sha256::hash(std::span<const uint8_t>(to.out));
+    return hex(std::span(h).first(16));
 }
 
 // HMAC (RFC 2104) with a key of 32 bytes: who has not the key cannot tell it from chance.
@@ -287,14 +327,19 @@ Expected<std::shared_ptr<const Programs>> programs_in(const fs::path& file)
 {
     LOGOS_TRY(const auto bytes, read_file(file));
     PackReader from({reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
-    auto all = std::make_shared<Programs>();
+    Texts texts;
     for (size_t n = from.count(); n > 0 && from.ok; n--) {
-        const std::string name(from.text()), text(from.text());
+        std::string name(from.text());
+        texts.all.emplace_back(std::move(name), std::string(from.text()));
+    }
+    // A text with other bytes may be a program too.
+    if (!from.ok || from.more() || version_of(texts) != file.filename()) return make_error(ErrorCode::CORRUPT_DATA, "{} is damaged", file.string());
+    auto all = std::make_shared<Programs>();
+    for (const auto& [name, text]: texts.all) {
         auto parsed = parse_module(text);
         if (!parsed.module) return make_error(ErrorCode::CORRUPT_DATA, "{}: the module `{}` is not one", file.string(), name);
         all->emplace(name, compile(parsed.module, text));
     }
-    if (!from.ok || from.more()) return make_error(ErrorCode::CORRUPT_DATA, "{} cannot be read", file.string());
     return all;
 }
 Expected<std::pair<std::shared_ptr<const Program>, int>> actor_in(const Programs& all, const TypeName& t)
@@ -324,6 +369,8 @@ private:
 struct Workshop {
     std::unique_ptr<Bench> room;      // a session to make kinds in
     std::map<std::string, std::shared_ptr<ActorBench>, std::less<>> benches;    // by types
+    Interrupt* ends{};
+    std::chrono::milliseconds step_limit{};
 
     Expected<std::shared_ptr<ActorBench>> bench(const fs::path& directory, const Rooms& rooms, std::string_view type)
     {
@@ -334,13 +381,15 @@ struct Workshop {
         LOGOS_TRY(const auto of, actor_in(*programs, *t));
         if (!room) { LOGOS_TRY(room, rooms.bench()); }
         std::shared_ptr<ActorBench> made;
-        LOGOS_TRY_VOID(room->run(0, 0, [&](Ctx& ctx, Storage&) -> Expected<void> {
+        LOGOS_TRY_VOID(room->run(0, 0, {}, [&](Ctx& ctx, Storage&) -> Expected<void> {
             state_of(*ctx.session).given = programs;
             Run run(ctx);
             LOGOS_TRY(auto kind, make_kind(run, of.first, of.second));
             LOGOS_TRY(made, make_bench(*ctx.session, std::move(kind)));
             return {};
         }));
+        made->within.interrupt = ends;
+        made->step_limit = step_limit;
         benches.emplace(type, made);
         return made;
     }
@@ -370,7 +419,7 @@ public:
     std::optional<int64_t> wake() const override
     {
         const auto t = body.wake();
-        return t ? std::optional(ms_of(*t)) : std::nullopt;
+        return t ? ms_of(*t) : std::nullopt;
     }
     bool asks() const override { return body.asks(); }
     Expected<void> take(const actors::Entry& entry, std::vector<actors::Message>& out) override;
@@ -394,26 +443,38 @@ public:
 class Server final: public ActorServer {
 public:
     Server(std::string directory, Rooms rooms): directory_(std::move(directory)), rooms_(std::move(rooms)) {}
-    ~Server() override { shards_.reset(); }
+    ~Server() override
+    {
+        shards_.reset();
+        ends_soon(false);
+    }
 
     Expected<void> begin(const Settings& settings)
     {
         clock_ = settings.clock;
+        step_limit_ = settings.step_limit;
         std::error_code ec;
         fs::create_directories(directory_ / "modules", ec);
         if (ec) return make_error(ErrorCode::IO, "{}: {}", directory_.string(), ec.message());
-        const fs::path key = directory_ / "key";
-        if (!fs::exists(key)) {
+        // The key has its name when the shards are made, so that a key without shards says that they are lost.
+        const fs::path key = directory_ / KEY, first = directory_ / "key.new";
+        const bool fresh = !fs::exists(key);
+        if (fresh && !fs::exists(first)) {
             if (fs::exists(directory_ / SHARDS)) return make_error(ErrorCode::CORRUPT_DATA, "{} has actors, and the key of their identifiers is gone", directory_.string());
             std::random_device chance;
             std::string bytes;
-            while (bytes.size() < 32) bytes += char(uint8_t(chance()));
-            LOGOS_TRY_VOID(write_file(key, bytes));
+            while (bytes.size() < KeyBytes) bytes += char(uint8_t(chance()));
+            LOGOS_TRY_VOID(write_file(first, bytes + seal_of(bytes)));
         }
-        LOGOS_TRY(key_, read_file(key));
-        if (key_.size() != 32) return make_error(ErrorCode::CORRUPT_DATA, "{} is not a key", key.string());
+        LOGOS_TRY(key_, read_file(fresh ? first : key));
+        // Another key would make all identifiers those of nobody.
+        if (key_.size() <= KeyBytes || key_.substr(KeyBytes) != seal_of(key_.substr(0, KeyBytes))) {
+            return make_error(ErrorCode::CORRUPT_DATA, "{} is damaged, and the actors' identifiers are made with it", (fresh ? first : key).string());
+        }
+        key_.resize(KeyBytes);
         actors::Shards::Settings s;
         s.shards = settings.shards;
+        s.make = fresh;
         s.threads = settings.threads;
         s.pin = settings.pin;
         s.cpus = settings.cpus;
@@ -426,6 +487,7 @@ public:
         LOGOS_TRY(shards_, actors::Shards::open(directory_.string(), s,
             [this](std::string_view type, uint64_t actor) { return body(type, actor); },
             [this](uint64_t shard, const actors::Shard::Out& o) { return went_out(shard, o); }));
+        if (fresh) { LOGOS_TRY_VOID(rename_file(first, key)); }
         // What its actors were told, or are.
         std::promise<Expected<actors::Shards::Types>> all;
         shards_->types([&](Expected<actors::Shards::Types> t) { all.set_value(std::move(t)); });
@@ -494,15 +556,15 @@ public:
             if (versions_.contains(texts.version)) return r;
         }
         const fs::path file = directory_ / "modules" / texts.version;
-        if (!fs::exists(file)) {
-            PackWriter to;
-            to.number(texts.all.size());
-            for (const auto& [name, text]: texts.all) {
-                to.text(name);
-                to.text(text);
-            }
-            LOGOS_TRY_VOID(write_file(file, {reinterpret_cast<const char*>(to.out.data()), to.out.size()}));
+        PackWriter to;
+        to.number(texts.all.size());
+        for (const auto& [name, text]: texts.all) {
+            to.text(name);
+            to.text(text);
         }
+        const std::string_view bytes{reinterpret_cast<const char*>(to.out.data()), to.out.size()};
+        // One that is there and damaged is made whole here.
+        if (const auto was = fs::exists(file) ? read_file(file) : Expected<std::string>(); !was || *was != bytes) { LOGOS_TRY_VOID(write_file(file, bytes)); }
         const std::lock_guard guard(lock_);
         versions_.insert(texts.version);
         return r;
@@ -891,11 +953,13 @@ public:
             all = running_;
         }
         for (const auto& a: all) cancel(*a);
+        ends_soon(true);
     }
     Expected<void> stop() override
     {
         end_actions();
         auto r = shards_->stop();
+        ends_soon(false);
         std::map<uint64_t, std::shared_ptr<Answer<actors::Bytes>>> calls;
         std::vector<std::shared_ptr<Answer<void>>> wanting;
         {
@@ -912,12 +976,41 @@ public:
     int64_t now() const { return clock_ ? clock_() : clock_now(); }
 
 private:
+    // A step that runs yet when the others had their time ends too, and its entry with it. From where the end begins, not where the shards
+    // stop: a session that waits for a step is to end before that.
+    void ends_soon(bool soon)
+    {
+        std::thread was;
+        {
+            const std::lock_guard guard(ends_lock_);
+            if (soon && !ends_over_ && !ends_in_.joinable()) {
+                ends_in_ = std::thread([this] {
+                    std::unique_lock guard(ends_lock_);
+                    if (!ends_told_.wait_for(guard, StopsAfter, [&] { return ends_over_; })) ends_.end();
+                });
+            }
+            if (!soon) {
+                ends_over_ = true;
+                was = std::move(ends_in_);
+            }
+        }
+        ends_told_.notify_all();
+        if (was.joinable()) was.join();
+    }
+
     static constexpr size_t Block = 64, Batch = 64, KeptRefused = 1000, KnownRooms = 100'000;
+    static constexpr std::chrono::milliseconds StopsAfter{1000};
 
     const fs::path directory_;
     const Rooms rooms_;
     std::string key_;
     std::function<int64_t()> clock_;
+    std::chrono::milliseconds step_limit_{};
+    Interrupt ends_;
+    std::mutex ends_lock_;
+    std::condition_variable ends_told_;
+    bool ends_over_{};
+    std::thread ends_in_;
     mutable std::mutex lock_;
     struct Names { uint64_t next, end; };
     std::deque<Names> names_;                                 // that no actor has yet
@@ -981,7 +1074,10 @@ private:
 
     Expected<std::unique_ptr<actors::Body>> body(std::string_view type, uint64_t actor)
     {
-        LOGOS_TRY(auto on, shops()[this].bench(directory_, rooms_, type));
+        auto& shop = shops()[this];
+        shop.ends = &ends_;
+        shop.step_limit = step_limit_;
+        LOGOS_TRY(auto on, shop.bench(directory_, rooms_, type));
         return std::make_unique<InShard>(*this, std::move(on), std::string(type), id_of(actor));
     }
 
@@ -1174,6 +1270,13 @@ private:
     friend class InShard;
 };
 
+// What the shard is to say of an entry that failed; CLOSED stays that.
+Unexpected refusal(const Error& e)
+{
+    if (error_code(e) == ErrorCode::CLOSED) return make_error(ErrorCode::CLOSED, "{}", e.message());
+    return make_error(ErrorCode::INVALID_ARGUMENT, "{}", has_sqlstate(e) ? sql_message(e) : std::string(e.message()));
+}
+
 Expected<void> lost(const LostMessage& l, std::vector<actors::Message>& out)
 {
     LOGOS_TRY(auto bytes, message(FromBody(l)));
@@ -1210,8 +1313,8 @@ Expected<void> InShard::passed(const std::vector<actors::Message>& sent, std::ve
 Expected<bool> InShard::follow(actors::Body& before, const actors::Entry& entry, std::vector<actors::Message>& out)
 {
     std::vector<actors::Message> sent;
-    if (auto r = body.follow(static_cast<InShard&>(before).body, {entry.number, time_of(entry.time), false, {}, false}, sent); !r) {
-        if (!spends(r.error())) return r;
+    if (auto r = body.follow(static_cast<InShard&>(before).body, {entry.number, time_of(entry.time), false, {}, false, entry.again}, sent); !r) {
+        if (!spends(r.error())) return refusal(r.error());
         LOGOS_TRY_VOID(lost({body.self_id(), "upgrade", sql_message(r.error()), {}}, out));
         return false;
     }
@@ -1221,7 +1324,7 @@ Expected<bool> InShard::follow(actors::Body& before, const actors::Entry& entry,
 
 Expected<void> InShard::take(const actors::Entry& entry, std::vector<actors::Message>& out)
 {
-    const actors::Entry e{entry.number, time_of(entry.time), entry.tick, entry.bytes, entry.opened};
+    const actors::Entry e{entry.number, time_of(entry.time), entry.tick, entry.bytes, entry.opened, entry.again};
     const bool bare = entry.tick || entry.opened;
     std::vector<actors::Message> sent;
     std::optional<EventMessage> event;
@@ -1232,8 +1335,9 @@ Expected<void> InShard::take(const actors::Entry& entry, std::vector<actors::Mes
     if (auto r = body.take(e, sent); !r) {
         // An error of the program is the entry's outcome, the same whenever it is taken; the body is as before it.
         if (!spends(r.error()) || !body.usable()) {
+            if (error_code(r.error()) == ErrorCode::CLOSED) return r;
             if (event && event->call) host_.failed(event->call, r.error());
-            return r;
+            return refusal(r.error());
         }
         if (bare) {
             sent.clear();
@@ -1408,14 +1512,8 @@ Expected<Texts> texts_of(const Program& p, const ModuleNamed& module)
         }
     }
     Texts r;
-    PackWriter to;
-    for (auto& [name, text]: all) {
-        to.text(name);
-        to.text(text);
-        r.all.emplace_back(name, std::move(text));
-    }
-    const auto h = Sha256::hash(std::span<const uint8_t>(to.out));
-    r.version = hex(std::span(h).first(16));
+    for (auto& [name, text]: all) r.all.emplace_back(name, std::move(text));
+    r.version = version_of(r);
     return r;
 }
 
@@ -1428,6 +1526,10 @@ Expected<std::shared_ptr<ActorHost>> open_server(const std::string& directory, c
 
 }
 
-bool ActorHost::there(const std::string& directory) { return std::filesystem::exists(std::filesystem::path(directory) / reeve::SHARDS); }
+bool ActorHost::there(const std::string& directory)
+{
+    const std::filesystem::path at(directory);
+    return std::filesystem::exists(at / reeve::SHARDS) || std::filesystem::exists(at / reeve::KEY);
+}
 
 }

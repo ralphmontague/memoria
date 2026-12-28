@@ -24,8 +24,11 @@
 #include "../../dsl-engine/sql/lib/reeve/vm.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <format>
+#include <deque>
 #include <map>
 #include <random>
 #include <string>
@@ -183,7 +186,7 @@ struct Bodies {
         });
     }
     template <class F>
-    void in(F&& f) { must(outer->run(now, 0, [&](Ctx& ctx, Storage&) { return f(ctx); })); }
+    void in(F&& f) { must(outer->run(now, 0, {}, [&](Ctx& ctx, Storage&) { return f(ctx); })); }
 
     using Out = std::vector<actors::Message>;
     Expected<Out> take(reeve::ActorBody& b, std::string event, std::vector<reeve::Val> args)
@@ -323,6 +326,68 @@ TEST_CASE("reeve actors: a body's laws", "[reeve]")
     CHECK(must(b->differs()) == "");
     CHECK(must(reeve::show(must(b->ask("m", "sum", {}, on.now)))) == "0");
     CHECK(must(reeve::show(must(c.ask("m", "sum", {}, on.now)))) == "1");
+}
+
+// S1 where it is hardest: programs that take rows without saying which. One body is opened again and again, one is not, and others with the
+// same rows come and go beside them.
+TEST_CASE("reeve actors: a body that was opened again reads its rows in the same order", "[reeve]")
+{
+    Bodies on(R"(module m;
+pub actor a {
+    pub event put(id: int, w: text);
+    pub event move(id: int, w: text);
+    pub event pop();
+    pub event list();
+    pub event pairs();
+    pub event undone(id: int);
+    state s(id: int, w: text);
+    state t(w: text, n: numeric);
+    timer u(at: timestamptz, id: int);
+    rules { +t(w, "1.5") :- put(_, w). -t(w, "1.5") :- move(_, w). }
+    on put(id, w) { sql insert into s values ($id, $w); sql insert into u values (now() + interval '1 day' * ($id % 3), $id); }
+    on move(id, w) { sql update s set w = $w where id % 7 = $id % 7; }
+    on pop() { let x = row(sql select id, w from s limit 1); if x == null { reply("none"); return; } sql delete from s where id = $x.id and w = $x.w; reply("${x.id} ${x.w}"); }
+    on list() { let r = value(sql select string_agg(id || w, ',') || (select string_agg(w || n, ',') from t) || (select string_agg(id::text, ',') from (select id from u order by at limit 5) y) from s); reply(r); }
+    on pairs() { let r = value(sql select string_agg(s.id || t.w, ',') from s join t on s.w = t.w); reply(r); }
+    on undone(id) { try { sql delete from s where id < $id; sql insert into s values (-1, 'x'); fail("no", "no"); } catch e { } }
+    on u(at, id) { sql insert into s values (${id + 1000}, 'late'); }
+}
+)");
+    const std::string id = "00000000-0000-0001-0000-000000000001";
+    std::mt19937_64 random(GENERATE(1, 2, 3));
+    MapShelf shelf;
+    auto a = std::make_unique<reeve::ActorBody>(on.bench, id), b = std::make_unique<reeve::ActorBody>(on.bench, id);
+    CHECK_FALSE(must(a->open(shelf)));
+    must(b->begin());
+    std::deque<std::unique_ptr<reeve::ActorBody>> others;
+    for (int n = 0; n < 250; n++) {
+        const auto k = random() % 20;
+        const std::string w(1, char('a' + random() % 5));
+        const auto i = int64_t(random() % 40);
+        if (k == 0) {
+            others.push_back(std::make_unique<reeve::ActorBody>(on.bench, std::format("00000000-0000-0002-0000-{:012}", n)));
+            must(others.back()->begin());
+            for (int64_t j = 0; j < 10; j++) must(on.take(*others.back(), "put", {whole(j), reeve::Val::of_text("a")}));
+        }
+        else if (k == 1 && others.size() > 1) others.pop_front();
+        const std::string event = k < 9 ? "put" : k < 11 ? "move" : k < 14 ? "pop" : k < 16 ? "list" : k < 18 ? "pairs" : "undone";
+        std::vector<reeve::Val> args;
+        if (event == "put" || event == "move") args = {whole(i), reeve::Val::of_text(w)};
+        else if (event == "undone") args = {whole(i)};
+        INFO(n << ": " << event);
+        REQUIRE(all(must(on.take(*a, event, args))) == all(must(on.take(*b, event, args))));
+        if (n % 50 == 49) {
+            on.now += 86'400'000'000;
+            REQUIRE(all(must(on.give(*a, {}, true))) == all(must(on.give(*b, {}, true))));
+        }
+        if (random() % 4 == 0) {
+            must(a->write(shelf));
+            a->done(true);
+            a = std::make_unique<reeve::ActorBody>(on.bench, id);
+            CHECK(must(a->open(shelf)));
+        }
+        REQUIRE(all(*a) == all(*b));
+    }
 }
 
 TEST_CASE("reeve actors: the actions' ledger", "[reeve]")
@@ -858,11 +923,15 @@ actor a {
     event merge(n: numeric);
     event clear();
     event many(n: int);
+    event few();
+    event fresh();
     state s(n: numeric, l: [int], d: date?);
     state twice(n: numeric);
     rules { +twice(n) :- +s(n, _, _). -twice(n) :- clear(), twice(n). }
     on put(n, l, d) { sql insert into s values ($n, $l, $d); }
     on many(n) { sql insert into s select g % 3, array[1, g % 2], null from generate_series(1, $n) g; }
+    on few() { sql insert into s values (1, array[1], null), (2, array[1], null), (3, array[1], null); }
+    on fresh() { sql insert into s values (3, array[1], null), (4, array[1], null), (5, array[1], null) on conflict do nothing; }
     on merge(n) { sql update s set n = $n; }
     on clear() { sql delete from s; }
     fn all() { return sql select n, l, d from s order by n, l; }
@@ -885,6 +954,12 @@ test "sets" {
     call x.many(60);
     assert(len(ask x.all()) == 6);
     assert(ask x.twos() == @[@{n: 0}, @{n: 1}, @{n: 2}], ask x.twos());
+    call x.clear();
+    call x.few();
+    assert(len(ask x.all()) == 3);
+    call x.fresh();
+    call x.few();
+    assert(len(ask x.all()) == 5, ask x.all());
 }
 )");
     CHECK(failed(db) == "");
@@ -933,6 +1008,62 @@ TEST_CASE("reeve actors: what is refused, and how it is told", "[reeve]")
     CHECK(rules("h(n) :- e(n, _).") == "line 4:1: rules: `h` is an event and is not derived");
     CHECK(rules("+s(n + $month, d) :- e(n, d).").contains("a month is of no certain length"));
     CHECK(rules("reply(n) :- e(n, _).").contains("`reply` belongs to a handler"));
+}
+
+TEST_CASE("reeve actors: what a step may not ask", "[reeve]")
+{
+    auto db = memory();
+    const auto in = [&](std::string_view body) { return refused(db, std::format("module m;\npub actor a {{ pub event e(x: any); pub state s(id: int); on e(x) {{ {} }} }}", body)); };
+    CHECK(in("sql insert into s select random();").contains("`random()` is not known in an actor's step: a replay would go another way (use `next_id()`, or an action)"));
+    CHECK(in("let u = value(sql select pg_catalog.gen_random_uuid());").contains("`gen_random_uuid()` is not known"));
+    CHECK(in("let u = value(sql select set_config('reeve.actor', '2', false));").contains("`set_config()` is not known in an actor's step (a step changes the actor's states"));
+    CHECK(in("let u = value(sql select reeve_try('1'));").contains("`reeve_try()` is not known"));
+    CHECK(in("sql insert into s values (1) -- random()\n;") == "none");
+    // An action is no step.
+    CHECK(refused(db, "module m; pub actor a { pub event e(); on e() { do f(); } do f() once { let x = value(sql select random()); } }") == "none");
+    // A text that is made while it runs, and the tables themselves.
+    CHECK(error_in(db, R"(pub actor a { pub event e(q: text); state s(id: int); on e(q) { reply(value(sql_text(q))); } })", R"x(
+        let x = a.new();
+        assert("${call x.e("select 1")}" == "1", "a query");
+        let no = fn(q) { return error_of(fn() { call x.e(q); }).message; };
+        assert(no("select random()") == "`random()` is not known in an actor's step: a replay would go another way", no("select random()"));
+        assert(no("select count(*) from pg_sleep(1)") == "`pg_sleep()` is not known in an actor's step", no("select count(*) from pg_sleep(1)"));
+        assert(no("select count(*) from reeve_own.s") == "`reeve_own` is not known in an actor's step", no("select count(*) from reeve_own.s"));
+        assert(no("insert into reeve_own.s values (1) returning id") == "`reeve_own` is not known in an actor's step", "insert");
+        assert(no("select (select count(*) from \"reeve_own\".s)") == "`reeve_own` is not known in an actor's step", "in a subquery");
+        assert(no("select count(*) from reeve_state('m.a.s') as x(actor uuid)") == "`reeve_state()` is not known in an actor's step", "reeve_state");
+)x") == "none");
+    // A value that is no document, and a row that cannot be looked for.
+    CHECK(error_in(db, R"(pub actor a { pub event e(x: any); pub event f(x: any); pub event g(t: text); state s(x: any); state l(t: text);
+        on e(x) { sql insert into s values ($x); } on f(x) { sql insert into s values (to_jsonb($x)); } on g(t) { sql insert into l values ($t); } })", R"x(
+        let a = a.new();
+        let no = error_of(fn() { call a.e(5); });
+        assert(no.hint == "a value of any kind is made a document by `to_jsonb($x)`", "${no}");
+        for x in @[5, "t", true, 1.5, @{a: 1}, @[1]] { call a.f(x); }
+        call a.g(repeat("abc", 500));
+        let long = error_of(fn() { call a.g(value(sql select string_agg(md5(i::text), '') from generate_series(1, 200) i)); });
+        assert(long.message == "a row of a state or a timer has a first column that is too long to be looked for", "${long}");
+)x") == "none");
+}
+
+TEST_CASE("reeve actors: a step without an end", "[reeve]")
+{
+    auto db = memory();
+    const std::string a = R"(pub actor a {
+    pub event spin(); pub event grow(n: int); pub event cross(n: int);
+    state n(x: int); state big(x: int);
+    rules { c(x) :- grow(x). c(x + 1) :- c(x). +n(x) :- c(x), x < 0. +n(1) :- cross(_), big(a), big(b), big(c), a + b + c < 0. }
+    on spin() { while true { } }
+    on cross(n) { sql insert into big select generate_series(1, $n); }
+})";
+    CHECK_THAT(error_in(db, a, "let x = a.new(); call x.grow(1);"), Catch::Matchers::StartsWith("the rules of `m.a` have made more than 10000000 rows in one entry"));
+    CHECK_THAT(error_in(db, a, "let x = a.new(); call x.cross(1000);"), Catch::Matchers::StartsWith("the rules of `m.a` have made more than 10000000 rows in one entry"));
+    // It ends with the statement that runs the test.
+    module(db, "module m;\n" + a + "\ntest \"spin\" { let x = a.new(); call x.spin(); }");
+    exec(db, "set statement_timeout = 200");
+    auto r = db.exec("select * from m.test()");
+    REQUIRE_FALSE(r);
+    CHECK(sql_message(r.error()) == "canceling statement due to statement timeout");
 }
 
 TEST_CASE("reeve actors: the views of a module's states go and come with it", "[reeve]")

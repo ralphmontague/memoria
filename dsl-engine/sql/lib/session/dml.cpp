@@ -888,7 +888,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
 {
     auto& st = *p.engine->st;
     const ConflictRef oc = s.on_conflict();
-    const size_t nk = t.uniques.size();
+    const size_t nk = st.keys_given(t) ? 0 : t.uniques.size();   // (keys given as the rows are written are in nobody's way)
     const size_t w = t.cols.size();
     // G16: DO UPDATE's existing row passes the UPDATE and SELECT policies'
     // USING (before WHERE), its new row UPDATE's checks, not INSERT's.
@@ -989,9 +989,9 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
     std::vector<RowSet> keys;
     std::vector<std::vector<std::optional<int64_t>>> key_ids(nk);
     bool scan_needed = false;
-    for (const auto& u: t.uniques) {
-        keys.push_back(key_set(t, u));
-        scan_needed |= !key_indexed(t, u);
+    for (size_t u = 0; u < nk; u++) {
+        keys.push_back(key_set(t, t.uniques[u]));
+        scan_needed |= !key_indexed(t, t.uniques[u]);
     }
     auto note = [&](RowRef row, int64_t id) -> Expected<void> {
         for (size_t u = 0; u < nk; u++) {
@@ -1334,7 +1334,7 @@ Expected<void> insert_rows(Prepared& p, Ctx& ctx, Table& t, Rows& rows, Returner
             }
         }
     }
-    else if (!t.uniques.empty()) {
+    else if (!t.uniques.empty() && !st.keys_given(t)) {
         // A key with an index: the rows of the statement, then the index;
         // without one (C10): the table's keys by a scan.
         std::vector<RowSet> sets;

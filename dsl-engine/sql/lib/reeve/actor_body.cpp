@@ -37,6 +37,11 @@ constexpr int64_t MemoNumbers = 1, MemoActions = 2;
 
 constexpr size_t NoAction = ~size_t{0};
 
+// What the planner takes a table of the bench to have. What is really there is of other actors too, and of what has happened: a plan by that
+// would give a replay its rows in another order.
+constexpr int64_t PlannedRows = 10'000;
+constexpr int StepsAgain = 10;        // ActorBench::step_limit
+
 // For one that nothing was kept of.
 class EmptyShelf final: public circuit::Shelf {
 public:
@@ -66,7 +71,7 @@ Expected<std::shared_ptr<ActorBench>> make_bench(Session& s, std::shared_ptr<con
 {
     auto r = std::make_shared<ActorBench>();
     LOGOS_TRY(r->bench, s.bench(kind->setup));
-    LOGOS_TRY_VOID(r->bench->run(0, 0, [&](Ctx& ctx, Storage&) -> Expected<void> {
+    LOGOS_TRY_VOID(r->bench->run(0, 0, {}, [&](Ctx& ctx, Storage&) -> Expected<void> {
         state_of(*ctx.session).given = std::shared_ptr<const SessionState::Given>(kind, &kind->modules);
         return {};
     }));
@@ -74,15 +79,27 @@ Expected<std::shared_ptr<ActorBench>> make_bench(Session& s, std::shared_ptr<con
     return r;
 }
 
-ActorBody::ActorBody(std::shared_ptr<ActorBench> on, std::string self)
-    : on_(std::move(on)), kind_(on_->kind), self_(std::move(self)), number_(++on_->actors), machine_(kind_->type), sets_(kind_->relations.size())
+int64_t ActorBench::enter()
 {
+    if (free_.empty()) return ++last_;
+    const int64_t r = free_.back();
+    free_.pop_back();
+    return r;
+}
+
+ActorBody::ActorBody(std::shared_ptr<ActorBench> on, std::string self)
+    : on_(std::move(on)), kind_(on_->kind), self_(std::move(self)), number_(on_->enter()), machine_(kind_->type), sets_(kind_->relations.size())
+{
+    machine_.set_poll([this](size_t rows) { return poll(rows); });
 }
 
 ActorBody::~ActorBody()
 {
-    if (std::ranges::all_of(sets_, [](const Set& s) { return s.empty(); })) return;
-    (void)on_bench(0, [&](Ctx& ctx) -> Expected<void> {
+    if (std::ranges::all_of(sets_, [](const Set& s) { return s.empty(); })) {
+        on_->leave(number_);
+        return;
+    }
+    const auto gone = on_bench(0, [&](Ctx& ctx) -> Expected<void> {
         ours_ = true;
         for (size_t r = 0; r < sets_.size(); r++) {
             if (sets_[r].empty()) continue;
@@ -97,6 +114,7 @@ ActorBody::~ActorBody()
         }
         return ctx.poll_interrupt();
     });
+    if (gone) on_->leave(number_);    // else rows are there under this number, and nobody is to find them
 }
 
 // ---- Rows
@@ -151,6 +169,7 @@ Expected<Row> ActorBody::row_of(size_t relation, std::span<const Word> row, Text
         r.push_back(v);
     }
     r.push_back(Value::of_int(TypeId::int8, number_));
+    r.push_back(Value::of_int(TypeId::int8, 0));      // the storage asks for its key
     return r;
 }
 
@@ -238,6 +257,30 @@ void ActorBody::changed(const Storage&, const Table& t, const Row* old, int64_t 
     told_.push_back(std::move(e));
 }
 
+// A row's place on the bench is by what is in it, and so is the order that a query without ORDER BY reads them in: an actor that is opened
+// again goes the way that it went (docs/reeve-actors-design.md, 3). Two rows of one hash, one of some 2^43, stand in the order in which they came.
+Expected<int64_t> ActorBody::key(Storage& st, const Table& t, const Row& row, std::optional<int64_t> rid)
+{
+    const auto of = std::ranges::find_if(tables_, [&](const auto& x) { return x && x->oid == t.oid; });
+    if (of == tables_.end()) return sql_error("XX000", std::format("the bench has no table of `{}`", t.name));
+    const auto relation = size_t(of - tables_.begin());
+    const auto& cols = kind_->relations[relation].columns;
+    Words words;
+    for (size_t i = 0; i < cols.size(); i++) {
+        LOGOS_TRY(const auto w, word_of(cols[i], row[i], machine_.symbols()));
+        words.push_back(w);
+    }
+    constexpr int Bits = 63 - ActorBench::SlotBits;
+    const std::vector<uint8_t> none(t.cols.size(), 0);
+    for (uint64_t place = key_of(relation, words).h.hi >> (64 - Bits);; place = (place + 1) & ((uint64_t{1} << Bits) - 1)) {
+        const auto at = int64_t(place << ActorBench::SlotBits) | number_;
+        if (rid == at) return at;
+        bool there = false;
+        LOGOS_TRY_VOID(st.fetch(t, std::span(&at, 1), [&](int64_t, RowRef) -> Expected<bool> { return !(there = true); }, &none));
+        if (!there) return at;
+    }
+}
+
 void ActorBody::back(size_t mark) noexcept
 {
     while (!did_.empty() && did_.size() > given_ && did_.back().told >= mark) {
@@ -314,19 +357,63 @@ Expected<void> ActorBody::give()
 
 Expected<void> ActorBody::on_bench(int64_t now, const std::function<Expected<void>(Ctx&)>& fn)
 {
-    return on_->bench->run(now, number_, [&](Ctx& ctx, Storage& st) -> Expected<void> {
+    if (number_ >> ActorBench::SlotBits) return fail("54000", std::format("more than {} actors of `{}.{}` are awake in one thread", (1 << ActorBench::SlotBits) - 1, kind_->module(), kind_->actor().name));
+    limited_ = {};
+    stops_ = false;
+    auto done = on_->bench->run(now, number_, on_->within, [&](Ctx& ctx, Storage& st) -> Expected<void> {
+        ctx_ = &ctx;
         st_ = &st;
         tables_.clear();
         const auto& cat = st.catalog();
         const uint64_t own = cat.schema_oid("reeve_own").value_or(0);
-        for (const auto& r: kind_->relations) tables_.push_back(r.is == Rel::event ? nullptr : cat.table(rel_key(own, r.name())));
+        for (const auto& r: kind_->relations) {
+            tables_.push_back(r.is == Rel::event ? nullptr : cat.table(rel_key(own, r.name())));
+            if (tables_.back()) tables_.back()->size_hint.fix(PlannedRows);
+        }
         ChangeListener* const before = st.listen(this);
         auto r = fn(ctx);
         st.listen(before);
+        ctx_ = nullptr;
         st_ = nullptr;
         ours_ = false;
         return r;
     });
+    if (done || !has_sqlstate(done.error())) return done;
+    if (sqlstate(done.error()) == "57014") {
+        if (on_->within.interrupt && on_->within.interrupt->ended()) return make_error(ErrorCode::CLOSED, "the actor was stopped in a step");
+        if (limited_.count()) {
+            const auto ms = limited_.count();
+            return fail("57014", std::format("the step took longer than {}, and was ended", ms % 1000 ? std::format("{} ms", ms) : std::format("{} s", ms / 1000)),
+                        "while a step runs, the actors that share its thread wait; what takes long belongs in an action, `do name(..);`");
+        }
+    }
+    if (sqlstate(done.error()) == "54000" && sql_message(done.error()).starts_with("index row size")) {
+        return fail("54000", "a row of a state or a timer has a first column that is too long to be looked for", "rows are found by the first column, and it holds some 1,700 bytes; let a short one be the first");
+    }
+    return done;
+}
+
+void ActorBody::limit(bool again)
+{
+    rows_ = 0;
+    if (!on_->step_limit.count()) return;
+    limited_ = on_->step_limit * (again ? StepsAgain : 1);
+    ctx_->deadline = std::min(ctx_->deadline, std::chrono::steady_clock::now() + limited_);
+}
+
+// As a step of the rules goes on. Once it says no it does till the step has ended.
+Expected<void> ActorBody::poll(size_t rows)
+{
+    if (!ctx_) return {};             // what is made again at an open has ended before
+    if (stops_) return sql_error("57014", "canceling statement due to user request");
+    rows_ += rows;
+    if (rows_ > MostRows) {
+        return fail("54000", std::format("the rules of `{}.{}` have made more than {} rows in one entry", kind_->module(), kind_->actor().name, MostRows),
+                    "does a rule derive from its own rows without an end, as `n(x + 1) :- n(x)`? Or do two relations meet in a body without a common variable?");
+    }
+    auto r = ctx_->poll_interrupt();
+    stops_ = !r;
+    return r;
 }
 
 void ActorBody::clean()
@@ -407,11 +494,11 @@ Expected<bool> ActorBody::follow(actors::Body& before, const actors::Entry& entr
     EmptyShelf nothing;
     LOGOS_TRY(const bool there, state_.open(nothing, machine_));
     (void)there;
-    LOGOS_TRY_VOID(go_on(&static_cast<const ActorBody&>(before), {}, entry.time, out));
+    LOGOS_TRY_VOID(go_on(&static_cast<const ActorBody&>(before), {}, entry.time, entry.again, out));
     return true;
 }
 
-Expected<void> ActorBody::go_on(const ActorBody* before, Former had, int64_t now, std::vector<actors::Message>& out)
+Expected<void> ActorBody::go_on(const ActorBody* before, Former had, int64_t now, bool again, std::vector<actors::Message>& out)
 {
     const size_t sent = out.size();
     now_ = now;
@@ -422,6 +509,7 @@ Expected<void> ActorBody::go_on(const ActorBody* before, Former had, int64_t now
     auto r = on_bench(now_, [&](Ctx& ctx) -> Expected<void> {
         if (before) { LOGOS_TRY_VOID(take_over(*before, had)); }
         LOGOS_TRY_VOID(give());                       // so that an error in the handler does not take them back
+        limit(again);
         Run run(ctx);
         run.step_host = this;
         if (!had.empty()) {
@@ -470,6 +558,7 @@ Expected<void> ActorBody::take_over(const ActorBody& before, Former& had)
             }
             list->rows = shape;
         }
+        std::vector<std::pair<Key, Val>> given;       // in an order that is the same whenever this is done
         Expected<void> st{};
         before.machine_.rows(of.at, [&](std::span<const Word> row) {
             if (!st) return;
@@ -477,7 +566,7 @@ Expected<void> ActorBody::take_over(const ActorBody& before, Former& had)
                 if (named) {
                     LOGOS_TRY(auto vs, before.values_of(of.columns, of.rel->cols, row));
                     auto* const d = new DocO;
-                    list->v.push_back(Val::of(VT::doc, d));
+                    given.emplace_back(before.key_of(i, row), Val::of(VT::doc, d));
                     d->shape = shape;
                     d->v = std::move(vs);
                     return {};
@@ -500,6 +589,8 @@ Expected<void> ActorBody::take_over(const ActorBody& before, Former& had)
             }();
         });
         LOGOS_TRY_VOID(std::move(st));
+        std::ranges::sort(given, {}, &std::pair<Key, Val>::first);
+        for (auto& [k, v]: given) list->v.push_back(std::move(v));
         if (named) had.emplace(of.name(), std::move(kept));
     }
     numbers_ = before.numbers_;
@@ -565,7 +656,10 @@ Expected<void> ActorBody::take(const actors::Entry& e, std::vector<actors::Messa
     out_ = &out;
     numbers_was_ = numbers_;
     actions_was_ = actions_;
-    auto r = on_bench(now_, [&](Ctx& ctx) { return entry(ctx, m); });
+    auto r = on_bench(now_, [&](Ctx& ctx) {
+        limit(e.again);
+        return entry(ctx, m);
+    });
     if (r) {
         r = machine_.keep();
         usable_ = usable_ && r;
@@ -591,7 +685,7 @@ Expected<void> ActorBody::take(const actors::Entry& e, std::vector<actors::Messa
 Expected<void> ActorBody::skip(const actors::Entry& e, std::vector<actors::Message>& out)
 {
     skips_ = true;
-    auto r = take({e.number, e.time, true, {}, e.opened}, out);
+    auto r = take({e.number, e.time, true, {}, e.opened, e.again}, out);
     skips_ = false;
     return r;
 }
@@ -1082,6 +1176,7 @@ Expected<Val> ActorBody::ask(const std::string& from, const std::string& fn, std
     Val r;
     reading = true;
     auto done = on_bench(now, [&](Ctx& ctx) -> Expected<void> {
+        limit(false);
         Run run(ctx);
         run.step_host = this;
         LOGOS_TRY(r, run.call(kind_->program, code, std::move(args)));
@@ -1127,7 +1222,7 @@ Expected<std::string> ActorBody::differs()
             for (size_t n = 0; n < rows.second.size(); n++) {
                 Row row(rows.first.arity());
                 rows.first.decode(n, row);
-                if (row.back().i != number_) continue;
+                if (row[rel.columns.size()].i != number_) continue;
                 mine++;
                 Words words;
                 for (size_t c = 0; c < rel.columns.size(); c++) {

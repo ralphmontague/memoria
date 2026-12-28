@@ -71,6 +71,10 @@ The body says an error: a message that it cannot read, a step that does not come
 
 The actor goes on with the next entry, and nobody else notices. A body whose state cannot be read stops alone: its entries wait, and the shard says so.
 
+An entry of a new type that could not be followed is marked too, though nothing has to be made again: a limit of time may have ended it, and a replay is not to have more luck than the first try.
+
+`CLOSED` is no failure of the entry. A host that ends says it by the body, whose step may be a long one: the turn comes to nothing, as at a crash, and what was in the store waits there. `Entry::again` tells a body that it may have taken this one already, so that a limit of its own does not refuse what had been taken.
+
 ## 7. Bodies
 
 What an actor is, the shard knows by an interface: open from a shelf, take an entry, say when to be woken, write to a shelf. `MachineBody` is the first: a `circuit::Machine` of a type, whose rules all actors of the type share.

@@ -285,6 +285,10 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& 
             break;
         default: break;
     }
+    // The tables under an actor's states have the rows of other actors too (docs/reeve-actors-design.md, 3).
+    if (e.st->in_step && names_anywhere(*s, BenchSchema)) [[unlikely]] {
+        return sql_error("42P01", std::format("`{}` is not known in an actor's step", BenchSchema));
+    }
     auto n = std::make_shared<NestedImpl>();
     n->p = std::make_shared<Prepared>();
     n->p->engine = &e;

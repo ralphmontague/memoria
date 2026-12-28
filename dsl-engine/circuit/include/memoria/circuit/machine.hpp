@@ -88,6 +88,8 @@ public:
     // From the next step on (docs/datalog-why-design.md, 7). One that would do more is REFUSED, and with limits all is after
     // any error as it was before the step, what was given still waiting: to be mended, or taken back.
     void set_limits(const Limits& limits);
+    // Asked as a step goes on (Circuit::set_poll): an error ends it, and is its error.
+    void set_poll(std::function<Expected<void>(size_t rows)> poll) { program_.circuit().set_poll(std::move(poll)); }
     // Of the last step, if it was refused for a limit; in the user's terms, as `why`.
     const std::optional<Diagnosis>& diagnosis() const noexcept { return diagnosis_; }
     // With limits: whatever was given and changed since the last step that was made, facts, rules in and out, all as if never.

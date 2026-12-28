@@ -41,19 +41,27 @@ Expected<void> run_inner(Database& session, const std::function<Expected<void>(C
     return {};
 }
 
+// What a module is among the database's objects: its owner is the module's, whoever has the schema.
+FunctionP module_function(const SessionCatalog& cat, const std::string& module)
+{
+    const auto schema = cat.schema_oid(module);
+    if (!schema) return nullptr;
+    for (const auto& f: cat.functions(*schema, "module")) if (f->language == "reeve" && f->args.empty()) return f;
+    return nullptr;
+}
+
 Expected<void> run_action(Database& session, const std::string& module, const std::function<Expected<void>(Ctx&)>& fn)
 {
     Engine& e = DatabaseAccess::engine(session);
     return run_inner(session, [&](Ctx& ctx, Storage& st) -> Expected<void> {
         const auto& cat = st.catalog();
-        const auto schema = cat.schema_oid(module);
-        FunctionP of;
-        if (schema) {
-            for (const auto& f: cat.functions(*schema, "module")) if (f->language == "reeve" && f->args.empty()) of = f;
-        }
+        const FunctionP of = module_function(cat, module);
         if (!of) return sql_error("3F000", std::format("there is no module `{}` any more", module));
         if (cat.has_roles()) {
-            e.settings["session_authorization"] = role_name_of(e, cat.owner_of(of->oid));
+            // As if the owner had logged in: RESET and SET SESSION AUTHORIZATION lead to nobody else.
+            const std::string owner = role_name_of(e, cat.owner_of(of->oid));
+            session_of(e).reset_values["session_authorization"] = owner;
+            e.settings["session_authorization"] = owner;
             e.settings.erase("role");
             e.identity_stale = true;
             st.user_changed();
@@ -219,8 +227,8 @@ std::vector<std::vector<SessionCell>> refused_rows(const Engine& e)
     const auto text = [](std::string s) { return s.empty() ? SessionCell() : SessionCell(std::move(s)); };
     for (auto& r: *all) {
         if (cat.has_roles() && !me.super) {
-            const auto schema = r.module.empty() ? std::nullopt : cat.schema_oid(r.module);
-            if (!schema || !has_privs_of(*e.st, me, cat.owner_of(*schema))) continue;
+            const FunctionP of = module_function(cat, r.module);
+            if (!of || !has_privs_of(*e.st, me, cat.owner_of(of->oid))) continue;
         }
         rows.push_back({r.time * 1000 + UNIX_EPOCH_DAYS * USECS_PER_DAY, text(std::move(r.module)), std::move(r.actor), std::move(r.event), std::move(r.arguments), std::move(r.why)});
     }

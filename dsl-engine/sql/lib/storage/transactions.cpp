@@ -931,6 +931,8 @@ ChangeListener* Storage::listen(ChangeListener* to) noexcept
     return std::exchange(impl_->listener, to);
 }
 
+bool Storage::keys_given(const Table& t) const noexcept { return impl_->listener && t.cluster >= 0 && impl_->listener->keys(t); }
+
 size_t Storage::incremental_work_mem() const
 {
     constexpr std::string_view name = "incremental_work_mem";

@@ -660,23 +660,30 @@ struct Shard::Impl {
         }
         return {};
     }
-    // An entry of a type. After a failure the actor goes on as it was.
-    Expected<void> cross(Live& a, const Held& e, uint64_t number, std::vector<Message>& sent)
+    static bool ends(const Error& e) { return error_code(e) == ErrorCode::CLOSED; }
+
+    // An entry of a type. After a failure the actor goes on as it was, and does so whenever the entry is taken.
+    Expected<void> cross(Live& a, Held& e, uint64_t number, std::vector<Message>& sent)
     {
         const auto [told_as, type] = type_in(e);
         a.met = std::max(a.met, told_as);
         a.crossed = true;
         touch(a);
-        if (type == a.type) {
+        if (type == a.type || e.is & FAILED) {
             return {};
         }
         auto next = [&]() -> Expected<std::unique_ptr<Body>> {
             LOGOS_TRY(auto body, maker(type, actor_of(settings.index, a.number)));
-            LOGOS_TRY(const bool goes, body->follow(*a.body, {number, e.time, false, {}, false}, sent));
+            LOGOS_TRY(const bool goes, body->follow(*a.body, {number, e.time, false, {}, false, number <= a.behind}, sent));
             return goes ? std::move(body) : nullptr;
         }();
         if (!next) {
+            if (ends(next.error())) {
+                return std::unexpected(std::move(next.error()));
+            }
             sent.clear();
+            e.is |= FAILED;
+            e.written = false;
             if (number > a.said) {
                 refuse(actor_of(settings.index, a.number), number, e.time, next.error().message(), {});
                 a.said = number;
@@ -766,6 +773,9 @@ struct Shard::Impl {
         stats.loads++;
         if (auto st = made(); !st) {
             a.body.reset();
+            if (ends(st.error())) {
+                return st;
+            }
             a.stuck = std::string(st.error().message());
             crossing.erase(a.number);
             set_wake(a, std::nullopt);
@@ -836,12 +846,15 @@ struct Shard::Impl {
             const uint64_t number = a.reached() + 1;
             Held& e = a.entries[a.took];
             n++;
-            if (!(e.is & FAILED)) {
+            if (e.is & TYPE || !(e.is & FAILED)) {
                 sent.clear();
                 if (e.is & TYPE) {
                     LOGOS_TRY_VOID(cross(a, e, number, sent));
                 }
-                else if (auto st = a.body->take({number, e.time, bool(e.is & TICK), e.bytes, bool(e.is & OPENED)}, sent); !st) {
+                else if (auto st = a.body->take({number, e.time, bool(e.is & TICK), e.bytes, bool(e.is & OPENED), number <= a.behind}, sent); !st) {
+                    if (ends(st.error())) {
+                        return std::unexpected(std::move(st.error()));
+                    }
                     e.is |= FAILED;
                     e.written = false;
                     refuse(actor_of(settings.index, a.number), number, e.time, st.error().message(), e.bytes);

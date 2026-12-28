@@ -68,6 +68,8 @@ struct World {
     int fail_writes{};                  // one of so many states cannot be written
     std::mt19937_64 chance{1};
     size_t broken{};                    // laws
+    bool closes{};                      // whoever has the shard ends: a step says CLOSED
+    size_t again{};                     // entries that a body may have had
 };
 
 enum: uint8_t { SEND, BAD, SLEEP };
@@ -125,6 +127,11 @@ struct Ledger final: Body {
     }
     Expected<void> take(const Entry& e, std::vector<Message>& out) override
     {
+        if (world.closes) {
+            dead = true;
+            return make_error(ErrorCode::CLOSED, "the end");
+        }
+        world.again += e.again;
         if (dead) world.broken++;
         if (e.number <= last || e.time < time) world.broken++;
         last = e.number;
@@ -385,6 +392,36 @@ TEST_CASE("what is sent is taken once and in order, whatever crashes (B1, B2, B3
     CHECK(states > 500);
     CHECK(ticks > 50);
     CHECK(taken > 1000);
+}
+
+TEST_CASE("a step that was stopped is no failure of its entry", "[shard]")
+{
+    const Dir dir("stopped");
+    const std::string file = (dir.path / "shard").string();
+    World world;
+    Shard::Settings one;
+    one.turn = 1;
+    uint64_t a = 0;
+    {
+        auto shard = must(Shard::open(file, one, ledgers(world)));
+        a = must(shard->make("ledger"));
+        world.actors = {a};
+        for (uint64_t i = 1; i <= 3; i++) must(shard->send(a, note(OUTSIDE, i, 0, SEND)));
+        must(shard->turn(1));                   // the first is taken, all are in the store
+        world.closes = true;
+        const auto r = shard->turn(2);
+        REQUIRE_FALSE(r);
+        CHECK(error_code(r.error()) == ErrorCode::CLOSED);
+        CHECK(shard->stats().refused == 0);
+    }
+    world.closes = false;
+    world.again = 0;
+    auto shard = must(Shard::open(file, one, ledgers(world)));
+    rest(*shard, 3);
+    CHECK(world.again == 3);
+    must(shard->look(a, [&](Body& b) { CHECK(static_cast<const Ledger&>(b).got.at(OUTSIDE) == 3); }));
+    CHECK(shard->stats().refused == 0);
+    CHECK(world.broken == 0);
 }
 
 TEST_CASE("actors come and go", "[shard]")
@@ -770,8 +807,10 @@ TEST_CASE("a type told once more is tried once more", "[shard][versions]")
     }));
     const uint64_t a = must(shard->make("v@1"));
     must(shard->turn(1));
+    shard->follow("v@1");                       // all have it, and the shard keeps that it was told
+    rest(*shard, 1);
     shard->follow("v@1");
-    CHECK_FALSE(shard->busy());                 // all have it
+    CHECK_FALSE(shard->busy());
     for (int i = 0; i < 3; i++) {
         shard->follow("v@2");
         CHECK(shard->busy());

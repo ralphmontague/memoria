@@ -21,7 +21,7 @@ An actor runs in two places: in a test, inside one transaction with a clock of t
 
 Measured in a release build: a database takes 0.4 MB, a query of the view 11 µs among 100,000 rows of other actors, `INSERT` or `DELETE` 25 µs, a transaction 7 µs. One open transaction for all entries, with a savepoint each, was tried first: it grew by 743 MB in 10,000 entries. So an entry is a transaction of the bench, and an error is its rollback.
 
-**A state is a set.** A row that is there already is taken out again after the statement that put it there. A numeric is kept without trailing zeros, since `10.5` and `10.50` are one value to a rule and would be two texts to a reader. A query without ORDER BY gives the rows in no order.
+**A state is a set.** A row that is there already is taken out again after the statement that put it there. A numeric is kept without trailing zeros, since `10.5` and `10.50` are one value to a rule and would be two texts to a reader. A query without ORDER BY gives the rows in an order that means nothing and is always the same: each stands on the bench under a key made of a hash of what is in it. The order of their coming was tried, and a replay did not know it (section 3).
 
 ## 3. An entry
 
@@ -33,6 +33,28 @@ Measured in a release build: a database takes 0.4 MB, a query of the view 11 µs
 6. All is kept, or on any error dropped: the machine, the bench, the ledger, what was to be sent. The body is good for the next entry.
 
 A timer that a handler sets for a time that is not after `now` fires in the next step of the same entry, not in this one: its handler has not run.
+
+### What a step may not ask
+
+After a crash, and after an entry that was refused, a body is made from its last state and takes the entries since then once more (law S1). It has to come to what it came to before: others have had its answers. So nothing that a step can see may depend on what the process went through.
+
+- **The order of rows** is that of their keys on the bench, the first 43 bits of a hash of the row. An index gives them in the same order. `limit 1`, `string_agg`, a loop with a `break` and equal values under an ORDER BY go the same way each time, though the way means nothing.
+- **Plans** do not depend on how many rows there are: the bench's tables are taken to have 10,000 each. How many there really are depends on which other actors are awake.
+- **`random()`, `gen_random_uuid()` and the like** are errors in a handler's SQL too, at the module's definition and, in a text that is made while it runs, in the step. `clock_timestamp()` is the entry's time.
+- **What reaches out of the step's transaction** is an error: `set_config`, `pg_sleep`, advisory locks, NOTIFY, sequences, `reeve_try`. A setting would stay for the other actors of the thread.
+- **The bench's tables themselves** have no name for a statement. They hold the rows of other actors.
+- `on upgrade` gets a former state's rows in the order of their keys.
+
+### A step ends
+
+All actors of a thread wait while one of them is in a step, and nothing else in the server can end it. So a step has a time, `--actor-step-limit` of msqld, 10 s; 0 is no limit. One that takes longer is refused as any other error, with `57014`; the caller hears of it, and `reeve_refused` has it. It is marked in the queue, so nothing depends on how fast the machine is the next time.
+
+- An entry that is taken again gets ten times as long, since it ended once and is to end again.
+- `ask` and `on upgrade` have the same time. Bringing the rows to the bench has none: it is as long as the state is large.
+- The rules of an entry may put out 10,000,000 rows. A recursion that has no end is refused by that, in the program's terms, before it takes the memory.
+- When the server stops, a step that still runs one second after the stop began is ended. The sessions that wait for it end with it. Its entry is not refused: the turn comes to nothing, and what the store had waits for the next start.
+- In a test a step ends when the test's statement does.
+- A message is there when its entry's transaction is, and that has the step in it. So whoever sends to an actor in a long step waits for that, a cancel or not: the COMMIT has been given.
 
 ## 4. Rules
 
@@ -96,6 +118,20 @@ A uuid of the actor's number, 64 bits, and 64 bits that are a keyed hash of it (
 
 `x.new(..)` gives the identifier at once, before the transaction ends. So numbers come from the shards in blocks: a block is durable before the first of it is given, and what is left of it at a stop is lost. They are taken from the shards' blocks in turn, so actors that are made one after another are not in one shard. The actor itself is made at the COMMIT, by the same write that has its first message.
 
+### Its files
+
+`NAME.actors` has three things, and each is looked at before it is believed.
+
+| what | how it is checked | when it is damaged or gone |
+|---|---|---|
+| `key`, 32 bytes that the identifiers are made with | a seal of 8 bytes behind them, a hash | the actors are not opened: with another key every identifier would be nobody's |
+| `shards.data` | the store's checksums, by block | an actor that cannot be read is an error of its own, the others go on. Gone or empty beside a `key`: the actors are not opened, since there were some |
+| `modules/VERSION` | the name is a hash of what is in it | written again from the catalog, if that has the same version; else the actors of that version cannot be woken |
+
+The key is written first, as `key.new`, and gets its name when the shards' file is there. So a crash between the two leaves a directory that is begun anew, and a directory with one of the two is known to have lost the other. A database whose actors cannot be opened is served without them, and each statement that wants them says why.
+
+Texts of versions that no actor has any more are not removed. They are small, and one taken away too early costs an actor.
+
 ### Sending
 
 - In a transaction `new` and `send` are kept by the session, as NOTIFYs are: they go at the COMMIT, ROLLBACK TO and a caught error take back what came after.
@@ -133,7 +169,7 @@ A step that fails has changed nothing, and its entry is spent. A `call` gets the
 
 ### Actions
 
-The shard says that a try is ordered when that is durable. The host keeps a line of them, and msqld runs up to `--actor-actions` (8) at a time, each on a fiber of the database's home thread with a session of its own. The session has the role of the module's owner. The program is the actor's version, not the catalog's; its SQL sees the database as it is now.
+The shard says that a try is ordered when that is durable. The host keeps a line of them, and msqld runs up to `--actor-actions` (8) at a time, each on a fiber of the database's home thread with a session of its own. The session has the role of the module's owner, as if the owner had logged in: `reset role` and `reset session authorization` lead back to the same role. The program is the actor's version, not the catalog's; its SQL sees the database as it is now.
 
 **A try that has not begun stays in the shard's queue 0**, and is given again after the next start. It is taken out of it when it begins. A `once` waits till that is durable (a flush, shared with others), since it must not begin twice; a `retry` does not.
 
@@ -152,7 +188,7 @@ At a stop in order, actions that run meet an error at their next statement and s
 | `select m.x_f(actor, ..)` | asks a `pub fn f` |
 | `select .. from m.x_s where actor = ..` | a `pub state s`; without the condition all shards are asked, and each loads all its actors of that kind |
 
-The functions write nothing in the database, so they do not wait for its writer; an INSERT is a write, whatever its target. They are functions and views in the module's schema, so GRANT and REVOKE say who may. Two that would have the same name are an error of the definition.
+The functions write nothing in the database, so they do not wait for its writer; an INSERT is a write, whatever its target. They are functions and views in the module's schema, so GRANT and REVOKE say who may. The views read by a function, `reeve_state('m.x.s')`; whoever calls it by itself needs SELECT on the view. Two that would have the same name are an error of the definition.
 
 ## 9. A new version comes to the actors
 
@@ -247,6 +283,7 @@ A task holds the database's writer only from its first statement that writes to 
 - **S7.** An action that is `once` never begins twice, and each try that began ends for its actor.
 - **S8.** A message that was sent after the COMMIT of a new version is taken by it, or by the old one if the actor could not go over.
 - **S9.** An actor that takes a new version with the same `actor` in it has the state, the timers and the actions that it had, and orders nothing.
+- **S10.** Whatever a program does, its step ends, and the other actors of the thread go on.
 
 ## 12. Steps
 

@@ -79,6 +79,26 @@ struct Names {
     }
 };
 
+// A text of the tree: a name's, whatever it names, and a constant's.
+struct Texts {
+    std::string_view wanted;
+    bool found{};
+    void value(const logos::writ::AnyVal& v, logos::writ::MemHolder* h)
+    {
+        if (found) return;
+        if (logos::writ::is_ref_of(v, logos::writ::tc::STRING)) found = reinterpret_cast<const logos::writ::ArenaString*>(v.resolve())->view() == wanted;
+        else if (logos::writ::is_ref_of(v, logos::writ::tc::TINYMAP)) map(l2::Map(v, h));
+        else if (logos::writ::is_ref_of(v, logos::writ::tc::ARRAY)) {
+            const logos::writ::ArrayRef a(v, h);
+            for (uint64_t i = 0; i < a.size(); i++) value(a.get(i), h);
+        }
+    }
+    void map(l2::Map m)
+    {
+        for (uint8_t k = 0; k < 52; k++) value(m.get(k), m.holder());
+    }
+};
+
 bool relation_there(const SessionCatalog& cat, const Named& n)
 {
     return !cat.resolve(n.schema, n.name).empty();
@@ -169,6 +189,13 @@ bool made(const Stmt& s, Teller& t)
     }
 }
 
+}
+
+bool names_anywhere(const Stmt& s, std::string_view name)
+{
+    Texts t{name};
+    t.map(s.item.m);
+    return t.found;
 }
 
 SqlUses uses_in(Engine& e, std::string_view sql, std::span<const SqlType> types, std::string_view unknown)

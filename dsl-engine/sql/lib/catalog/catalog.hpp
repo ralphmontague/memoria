@@ -161,7 +161,7 @@ uint64_t key_schema(std::string_view key) noexcept;
 class RowEstimate {
 public:
     RowEstimate(int64_t v = 1) noexcept: v_(v) {}
-    RowEstimate(const RowEstimate& o) noexcept: v_(o.get()) {}
+    RowEstimate(const RowEstimate& o) noexcept: v_(o.get()), fixed_(o.fixed_.load(std::memory_order_relaxed)) {}
     RowEstimate& operator=(const RowEstimate& o) noexcept { set(o.get()); return *this; }
     // Both: a non-const object's `= n` would be ambiguous between the const one (better
     // in the argument) and the copy assignment (better in the object).
@@ -169,13 +169,20 @@ public:
     const RowEstimate& operator=(int64_t v) const noexcept { set(v); return *this; }
     operator int64_t() const noexcept { return get(); }
     int64_t get() const noexcept { return v_.load(std::memory_order_relaxed); }
-    void set(int64_t v) const noexcept { v_.store(v, std::memory_order_relaxed); }
+    void set(int64_t v) const noexcept { if (!fixed_.load(std::memory_order_relaxed)) v_.store(v, std::memory_order_relaxed); }
+    // From here on it is this, whatever is written: plans do not depend on what has happened.
+    void fix(int64_t v) const noexcept
+    {
+        v_.store(v, std::memory_order_relaxed);
+        fixed_.store(true, std::memory_order_relaxed);
+    }
     const RowEstimate& operator+=(int64_t d) const noexcept { set(get() + d); return *this; }
     const RowEstimate& operator-=(int64_t d) const noexcept { set(get() - d); return *this; }
     void operator++(int) const noexcept { set(get() + 1); }
     void operator--(int) const noexcept { set(get() - 1); }
 private:
     mutable std::atomic<int64_t> v_;
+    mutable std::atomic<bool> fixed_{false};
 };
 
 // FK1 (docs/sql-foreign-keys-design.md): a foreign key of a table, a
@@ -1144,6 +1151,8 @@ public:
     // user functions in what the store computes itself (an expression index's keys).
     // None: a store without a session's statement (Datalog's, a load).
     Session* calls_session{};
+    // A bench of actors: what is run is a step's, which a replay makes again (docs/reeve-actors-design.md, 3).
+    bool in_step{};
     struct SeqValue {
         int64_t last{};
         bool called{};

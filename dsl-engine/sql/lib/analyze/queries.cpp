@@ -1794,6 +1794,29 @@ void Binder::need_function(const Function& f)
     perms.push_back(std::move(n));
 }
 
+Expected<void> Binder::need_state(const SExpr& name)
+{
+    const auto& cat = st_.catalog();
+    if (!cat.has_roles() || collect_relations) return {};
+    const auto refused = [] { return sql_error("42809", "reeve_state takes the name of an actor's open state, \"module.actor.state\""); };
+    if (name->get_kind() != BK::constant || name->get_val().null) return refused();
+    const std::string_view s = name->get_val().s;
+    const size_t c = s.rfind('.'), b = c == std::string_view::npos ? c : s.rfind('.', c - 1);
+    if (b == std::string_view::npos) return refused();
+    const auto schema = cat.schema_oid(s.substr(0, b));
+    const auto v = schema ? cat.view(rel_key(*schema, std::format("{}_{}", s.substr(b + 1, c - b - 1), s.substr(c + 1)))) : nullptr;
+    if (!v) return {};            // it is being made; who has none reads nothing (reeve/module.cpp, state_rows)
+    PermNeed n;
+    n.rid = v->oid;
+    n.kind = 'r';
+    n.what = "view";
+    n.name = v->name;
+    n.privs = priv::select;
+    if (auto as = perm_as()) n.as = *as;
+    perms.push_back(std::move(n));
+    return {};
+}
+
 Expected<SExpr> Binder::bind_over_table(ExprRef e, const Table& t, const std::string& alias,
                                         std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
 {

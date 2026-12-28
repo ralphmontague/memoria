@@ -16,6 +16,7 @@
 
 #include <memoria/sql/types.hpp>
 
+#include <algorithm>
 #include <iterator>
 
 namespace memoria::sql {
@@ -78,6 +79,19 @@ namespace {
 constexpr std::string_view json_record_names[] = {"json_to_record", "jsonb_to_record", "json_to_recordset", "jsonb_to_recordset",
                                                   "json_populate_record", "jsonb_populate_record", "json_populate_recordset",
                                                   "jsonb_populate_recordset"};
+}
+
+InStep in_step(std::string_view name) noexcept
+{
+    static constexpr std::string_view chance[] = {"random", "random_normal", "setseed", "gen_random_uuid", "uuidv4", "uuidv7", "uuid_generate_v4",
+                                                  "gen_random_bytes", "array_shuffle", "array_sample"};
+    static constexpr std::string_view outside[] = {"set_config", "nextval", "currval", "lastval", "setval", "pg_sleep", "pg_sleep_for", "pg_sleep_until", "pg_notify",
+                                                   "pg_cancel_backend", "pg_terminate_backend", "pg_reload_conf", "pg_export_snapshot"};
+    static constexpr std::string_view families[] = {"pg_advisory_", "pg_try_advisory_", "reeve_", "memoria_", "msql_", "lo_"};
+    if (name == "reeve_rows") return InStep::fine;         // the rows of a relation that is a value, in the texts that Reeve itself writes
+    if (std::ranges::contains(chance, name)) return InStep::chance;
+    if (std::ranges::contains(outside, name) || std::ranges::any_of(families, [&](std::string_view f) { return name.starts_with(f); })) return InStep::outside;
+    return InStep::fine;
 }
 
 int json_record_fn(std::string_view name) noexcept

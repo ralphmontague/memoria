@@ -90,11 +90,14 @@ public:
     std::chrono::milliseconds budget() const noexcept {
         return std::chrono::milliseconds(budget_ms_.load(std::memory_order_relaxed));
     }
-    bool requested() const noexcept { return requested_.load(std::memory_order_relaxed); }
+    bool requested() const noexcept { return requested_.load(std::memory_order_relaxed) || ended(); }
+    // From now on every statement, for good.
+    void end() noexcept { ended_.store(true, std::memory_order_relaxed); }
+    bool ended() const noexcept { return ended_.load(std::memory_order_relaxed); }
     void clear() noexcept { requested_.store(false, std::memory_order_relaxed); }
 
 private:
-    std::atomic<bool> requested_{false};
+    std::atomic<bool> requested_{false}, ended_{false};
     std::atomic<int64_t> budget_ms_{0};
 };
 

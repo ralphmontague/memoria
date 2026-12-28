@@ -355,8 +355,16 @@ Expected<int64_t> Storage::put(Table& t, std::optional<int64_t> rid, const Row& 
     if (!views) [[likely]] return put_row(t, rid, row, old);
     LOGOS_TRY_VOID(impl_->write_on(false));
     LOGOS_TRY_VOID(views->before(*this, t));
-    LOGOS_TRY(const int64_t now, put_row(t, rid, row, old));
-    LOGOS_TRY_VOID(views->changed(*this, t, old, rid.value_or(0), &row, now));
+    const Row* is = &row;
+    Row keyed;
+    if (keys_given(t)) {
+        LOGOS_TRY(const int64_t key, impl_->listener->key(*this, t, row, rid));
+        keyed = row;
+        keyed[size_t(t.cluster)].i = key;
+        is = &keyed;
+    }
+    LOGOS_TRY(const int64_t now, put_row(t, rid, *is, old));
+    LOGOS_TRY_VOID(views->changed(*this, t, old, rid.value_or(0), is, now));
     return now;
 }
 
@@ -364,6 +372,14 @@ Expected<void> Storage::append_rows(Table& t, size_t n, const std::function<void
 {
     ViewKeeper* const views = impl_->keeper_for(t, catalog_->version);
     if (!views || n == 0 || !views->watches(*this, t)) [[likely]] return append(t, n, row_at);
+    if (keys_given(t)) {
+        Row r(t.cols.size());
+        for (size_t i = 0; i < n; i++) {
+            row_at(i, r);
+            LOGOS_TRY_VOID(put(t, std::nullopt, r, nullptr));
+        }
+        return {};
+    }
     LOGOS_TRY_VOID(impl_->write_on(false));
     LOGOS_TRY_VOID(views->before(*this, t));
     int64_t first = 0;

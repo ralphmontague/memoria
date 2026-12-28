@@ -388,7 +388,8 @@ private:
                 cols += quoted_name(c.name) + " " + type_name(c.type) + (c.null ? ", " : " not null, ");
                 names += (names.empty() ? "" : ", ") + quoted_name(c.name);
             }
-            s += std::format("create table reeve_own.{}({}reeve_actor bigint not null default current_setting('reeve.actor')::bigint);", name, cols);
+            // The key is what ActorBody::key makes of the row; no row has 0.
+            s += std::format("create table reeve_own.{}({}reeve_actor bigint not null default current_setting('reeve.actor')::bigint, reeve_row bigint primary key default 0);", name, cols);
             // Rows are mostly looked for by the first column: `where id = $id` does not go over all of the actor's.
             const auto& first = r.columns[0].type;
             const bool plain = first.id != TypeId::jsonb && first.id != TypeId::array;

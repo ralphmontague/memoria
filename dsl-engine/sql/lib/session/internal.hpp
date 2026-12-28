@@ -865,6 +865,7 @@ Expected<void> engine_rollback_to(Engine& e, std::string_view name, bool interna
 Expected<void> engine_release(Engine& e, std::string_view name, bool internal);
 Expected<std::vector<std::vector<Value>>> call_user_function_rows(Engine& e, const Function& f, std::span<const Value> args, Ctx& ctx);
 
+bool names_anywhere(const Stmt& s, std::string_view name);   // a name of a statement's, or a text in it, is this one
 SqlUses uses_in(Engine& e, std::string_view sql, std::span<const SqlType> types, std::string_view unknown);   // uses.cpp
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& s);

@@ -85,6 +85,14 @@ class ChangeListener {
 public:
     virtual ~ChangeListener() = default;
     virtual void changed(const Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) = 0;
+    // Whether it says which keys the rows of the clustered table have; then `key`, that of a row about to be written, new or in place of
+    // `rid`: one that no other row has.
+    virtual bool keys(const Table&) const noexcept { return false; }
+    virtual Expected<int64_t> key(Storage& st, const Table& t, const Row& row, std::optional<int64_t> rid)
+    {
+        (void)st, (void)rid;
+        return row[size_t(t.cluster)].i;
+    }
     // A place to go back to, as a savepoint's; and what came after it undone.
     virtual size_t mark() const noexcept = 0;
     virtual void back(size_t mark) noexcept = 0;

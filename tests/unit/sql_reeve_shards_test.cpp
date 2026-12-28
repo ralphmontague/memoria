@@ -24,8 +24,10 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -48,6 +50,7 @@ struct Place {
     std::optional<Database> db;
     uint64_t longest{1000};
     bool away{};                       // the sessions hear of no actors
+    std::chrono::milliseconds step_limit{10'000};
 
     explicit Place(std::string_view name): path(fs::temp_directory_path() / std::format("memoria-reeve-{}-{}", name, ::getpid()))
     {
@@ -64,6 +67,7 @@ struct Place {
                 s.pin = false;
                 s.clock = [this] { return clock.load(); };
                 s.longest = longest;
+                s.step_limit = step_limit;
                 LOGOS_TRY(host, ActorHost::open(path.string(), s));
                 auto session = db->session();
                 LOGOS_TRY_VOID(host->resume(session));
@@ -83,6 +87,9 @@ struct Place {
         if (host) CHECK(host->stop());
         host.reset();
     }
+
+    // As a kill does: what no turn has written is lost, and so is what was in memory.
+    void crash() { host.reset(); }
 
     void exec(std::string_view text) { exec(*db, text); }
     static void exec(Database& db, std::string_view text)
@@ -423,8 +430,8 @@ TEST_CASE("reeve shards: a full actor, and sending that waits for nobody", "[ree
     p.close();
     CHECK(p.rows("select module, actor, event, arguments, why from reeve_refused order by event") == all);
     CHECK(p.rows("select count(*) from reeve_refused where at between '2026-01-01' and '2028-01-01'") == "2");
-    // Whose module it is sees them.
-    p.exec("create role r login; create role o login; alter schema m owner to o");
+    // Whose module it is sees them, and that is whose rights its actions have: the schema alone does not say it.
+    p.exec("create role r login; create role o login; alter schema m owner to r; alter function m.module() owner to o");
     auto s = p.db->session();
     Place::exec(s, "set session authorization r");
     CHECK(Place::rows(s, "select event from reeve_refused") == "");
@@ -511,6 +518,85 @@ pub actor a {
     CHECK(p.lost() == "a timer: division by zero");
 }
 
+TEST_CASE("reeve shards: a step without an end is refused, and the others go on (S10)", "[reeve]")
+{
+    Place p("spin");
+    p.step_limit = std::chrono::milliseconds(200);
+    p.module(R"(module m;
+pub actor a {
+    pub event add(n: int); pub event spin(n: int); pub event slow(n: int); pub event rules(n: int);
+    pub state had(n: int);
+    rules { c(x) :- rules(x). c(x + 1) :- c(x). +had(x) :- c(x), x < 0. }
+    on add(n) { sql insert into had values ($n); }
+    on spin(n) { sql insert into had values ($n); while true { try { sql insert into had values ($n); } catch e { } } }
+    on slow(n) { sql insert into had values ($n); let x = value(sql select count(*) from generate_series(1, 100000) a, generate_series(1, 100000) b where a.a + b.b < 0); }
+    pub fn count() { return value(sql select count(*) from had); }
+    pub fn forever() { while true { } }
+}
+pub task call_spin(x: actor) { call x.spin(7); }
+pub task call_slow(x: actor) { call x.slow(8); }
+pub task call_rules(x: actor) { call x.rules(9); }
+)");
+    std::vector<std::string> all;
+    for (int i = 0; i < 6; i++) all.push_back(p.rows("select m.a_new()"));         // two of each shard
+    for (const auto& a: all) p.exec("select m.a_add('" + a + "', 1)");
+    const std::string& a = all[0];
+    CHECK(p.error("call m.call_spin('" + a + "')") == "the step took longer than 200 ms, and was ended");
+    CHECK(p.error("call m.call_slow('" + a + "')") == "the step took longer than 200 ms, and was ended");
+    CHECK(p.error("select m.a_forever('" + a + "')") == "the step took longer than 200 ms, and was ended");
+    CHECK_THAT(p.error("call m.call_rules('" + a + "')"), ContainsSubstring("the step took longer") || ContainsSubstring("have made more than"));
+    p.exec("select m.a_spin('" + a + "', 5)");
+    p.exec("select m.a_add('" + a + "', 2)");
+    CHECK(p.rows("select m.a_count('" + a + "')") == "2");
+    for (const auto& b: all) CHECK(p.rows("select m.a_count('" + b + "')") == (b == a ? "2" : "1"));
+    CHECK_THAT(p.lost(), ContainsSubstring("spin: the step took longer than 200 ms, and was ended"));
+    // They are marked: whoever takes the queue again does not try them again.
+    p.crash();
+    const auto began = std::chrono::steady_clock::now();
+    CHECK(p.rows("select m.a_count('" + a + "')") == "2");
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+    // A stop does not wait for the end of one, and refuses nothing.
+    p.close();
+    p.step_limit = {};
+    CHECK(p.rows("select m.a_count('" + a + "')") == "2");
+    const std::string was = p.lost();
+    p.exec("set actor_send = async; select m.a_spin('" + a + "', 6)");
+    const auto stops = std::chrono::steady_clock::now();
+    p.close();
+    CHECK(std::chrono::steady_clock::now() - stops < std::chrono::seconds(5));
+    CHECK(p.rows("select m.a_count('" + a + "')") == "2");
+    CHECK(p.lost() == was);
+}
+
+// Answers that were given stay true, though the programs take rows without saying which.
+TEST_CASE("reeve shards: after a crash an actor has what it said that it has", "[reeve]")
+{
+    Place p("order");
+    p.module(R"(module m;
+pub actor a {
+    pub event put(id: int); pub event pop(); pub event all();
+    pub state s(id: int); pub state got(at: bigint, what: text);
+    on put(id) { sql insert into s values ($id); }
+    on pop() { let x = value(sql select id from s limit 1); sql delete from s where id = $x; sql insert into got values (${next_id()}, ${x as text}); }
+    on all() { sql insert into got select ${next_id()}, string_agg(id::text, ' ') from s; }
+}
+)");
+    const auto state = [&](const std::string& a) {
+        return p.rows("select at, what from m.a_got where actor = '" + a + "' order by at") + "\n--\n" + p.rows("select id from m.a_s where actor = '" + a + "' order by id");
+    };
+    for (int n = 0; n < 4; n++) {
+        const std::string a = p.rows("select m.a_new()");
+        p.exec("select m.a_put('" + a + "', (i * 7919 + " + std::to_string(n) + ") % 1000) from generate_series(1, 40) i");
+        // Till its state is written, and some more.
+        p.exec("select m.a_put('" + a + "', 5000) from generate_series(1, 300)");
+        for (int i = 0; i < 5; i++) p.exec("select m.a_pop('" + a + "')");
+        p.exec("select m.a_all('" + a + "')");
+        const std::string was = state(a);
+        p.crash();
+        CHECK(state(a) == was);
+    }
+}
+
 TEST_CASE("reeve shards: names in SQL, and rights", "[reeve]")
 {
     Place p("names");
@@ -528,11 +614,16 @@ TEST_CASE("reeve shards: names in SQL, and rights", "[reeve]")
     p.exec("grant insert on m.a_e to r");
     CHECK(Place::rows(s, "insert into m.a_e values ('" + a + "', 'x', 2)") == "");
     CHECK(p.rows("select count(*) from m.a_s") == "2");
+    // The function that the views read by asks for the same rights.
+    CHECK(Place::rows(s, "select * from reeve_state('m.a.s') as x(actor_id uuid, actor text, n int)") == "error: permission denied for view a_s");
+    CHECK(Place::rows(s, "select * from reeve_state('m.' || 'a.s') as x(actor_id uuid, actor text, n int)") == "error: reeve_state takes the name of an actor's open state, \"module.actor.state\"");
+    p.exec("create view seen as select n from m.a_s; grant select on seen to r");
+    CHECK(Place::rows(s, "select count(*) from seen") == "2");
     // Another definition: what is gone goes, what stays keeps its rights.
     p.module("module m; pub actor a { pub event e(actor: text, n: int); pub state s(actor: text, n: int); on e(actor, n) { sql insert into s values ($actor, $n); } }");
     CHECK(Place::rows(s, "insert into m.a_e values ('" + a + "', 'x', 3)") == "");
     CHECK(p.error("select * from m.a_f") == "relation \"m.a_f\" does not exist");
-    p.exec("drop module m");
+    p.exec("drop view seen; drop module m");
     CHECK(p.error("select m.a_new()") == "schema \"m\" does not exist");
     auto plain = Database::open();
     REQUIRE(plain);
@@ -685,4 +776,101 @@ TEST_CASE("reeve shards: versions that the shards were not told come with the ne
     p.away = false;
     CHECK(p.rows("select distinct m.a_v(a), m.a_held(a) from t") == "2|1");
     CHECK(p.lost() == "");
+}
+
+// The session of an action is its module's owner's, and no statement makes it another's.
+TEST_CASE("reeve shards: an action is no way to other rights", "[reeve]")
+{
+    Place p("owner");
+    p.exec("create role clerk login; create role boss login superuser; grant create on schema public to clerk; create table secret (x int); insert into secret values (42)");
+    p.exec("do $$ begin execute 'grant create on database ' || quote_ident(current_database()) || ' to clerk'; end $$");
+    auto s = p.db->session();
+    Place::exec(s, "set session authorization clerk");
+    Place::exec(s, "create table told (at serial, what text)");
+    Place::exec(s, R"(create function reset() returns int language plpgsql as $$ begin reset session authorization; return 1; end $$)");
+    Place::exec(s, R"(create module as $reeve$module c;
+pub actor a {
+    pub event go(q: text);
+    on go(q) { do run(q); }
+    do run(q: text) once {
+        try { let x = value(sql_text(q)); } catch e { sql insert into told (what) values ($e.message); }
+        sql insert into told (what) select current_user || ' ' || session_user;
+        try { let x = value(sql select x from secret); sql insert into told (what) values ('read it'); } catch e { sql insert into told (what) values ($e.message); }
+    }
+}
+$reeve$)");
+    const std::string a = p.rows("select c.a_new()");
+    for (const char* q: {"select set_config('session_authorization', 'boss', false)", "select set_config('role', 'boss', false)", "select reset()", "select set_config('session_authorization', 'memoria', false)"}) {
+        INFO(q);
+        p.exec("truncate told");
+        p.exec(std::format("select c.a_go('{}', $q${}$q$)", a, q));
+        p.settle();
+        CHECK_THAT(p.rows("select what from told order by at"), !ContainsSubstring("read it") && ContainsSubstring("clerk clerk\npermission denied for table secret"));
+    }
+}
+
+// What is lost or damaged is told. The worst is a server that goes on as if there had been nothing.
+TEST_CASE("reeve shards: files that are damaged or gone", "[reeve]")
+{
+    Place p("files");
+    p.module(R"(module m;
+pub actor a { pub event add(n: int); pub state s(n: int); on add(n) { sql insert into s values (${n + 4000}); } }
+)");
+    const std::string a = p.rows("select m.a_new()");
+    p.exec("select m.a_add('" + a + "', 1)");
+    p.settle();
+    p.close();
+    const fs::path good = p.path.string() + ".good";
+    fs::remove_all(good);
+    fs::copy(p.path, good, fs::copy_options::recursive);
+    const auto edit = [&](const fs::path& f, auto&& change) {
+        std::ifstream in(f, std::ios::binary);
+        std::string all{std::istreambuf_iterator<char>(in), {}};
+        in.close();
+        change(all);
+        std::ofstream(f, std::ios::binary | std::ios::trunc) << all;
+    };
+    // The host is asked for by itself: a session's hook would say "no actors" too.
+    const auto open = [&]() -> std::string {
+        auto h = ActorHost::open(p.path.string(), {.shards = 3, .pin = false});
+        if (h) return "none";
+        return std::string(h.error().message());
+    };
+    const auto again = [&] {
+        p.host.reset();
+        fs::remove_all(p.path);
+        fs::copy(good, p.path, fs::copy_options::recursive);
+    };
+    CHECK_THAT((fs::remove(p.path / "shards.data"), open()), ContainsSubstring("shards.data is gone or empty, and there were actors in it"));
+    CHECK(ActorHost::there(p.path.string()));
+    again();
+    CHECK_THAT((fs::resize_file(p.path / "shards.data", 0), open()), ContainsSubstring("shards.data is gone or empty"));
+    again();
+    CHECK_THAT((fs::remove(p.path / "key"), open()), ContainsSubstring("the key of their identifiers is gone"));
+    again();
+    CHECK_THAT((edit(p.path / "key", [](std::string& k) { k[5] ^= 1; }), open()), ContainsSubstring("key is damaged"));
+    CHECK_THAT((edit(p.path / "key", [](std::string& k) { k.resize(32); }), open()), ContainsSubstring("key is damaged"));
+    // Making that was cut before anybody had an actor begins anew.
+    fs::remove_all(p.path);
+    CHECK(open() == "none");
+    fs::rename(p.path / "key", p.path / "key.new");
+    CHECK(open() == "none");
+    fs::rename(p.path / "key", p.path / "key.new");
+    fs::resize_file(p.path / "shards.data", 0);
+    CHECK(open() == "none");
+    // A module's text with another number in it is a program too. The database has the right one, and it is written anew.
+    again();
+    for (const auto& f: fs::directory_iterator(p.path / "modules")) edit(f.path(), [](std::string& t) { t[t.find("4000")] = '9'; });
+    p.away = true;                                                                 // nobody defines it meanwhile
+    {
+        auto h = ActorHost::open(p.path.string(), {.shards = 3, .pin = false});
+        REQUIRE(h);
+        p.away = false;
+        p.host = *h;
+        CHECK_THAT(p.rows("select n from m.a_s where actor = '" + a + "'"), ContainsSubstring("is damaged"));
+    }
+    p.host.reset();
+    CHECK(p.rows("select n from m.a_s where actor = '" + a + "'") == "4001");
+    p.close();
+    fs::remove_all(good);
 }

@@ -39,6 +39,7 @@ public:
         // How many shards a new directory gets; 0: `per_cpu` for each CPU. One that is there keeps its number.
         size_t shards{};
         size_t per_cpu{1};
+        bool make{true};                // a directory without shards gets them; false: it is an error, since it had some
         size_t threads{};               // 0: one for each CPU, but no more than shards
         bool pin{true};                 // each to a CPU of its own
         std::vector<int> cpus;          // the CPUs to use; none: usable_cpus() of the thread that opens them

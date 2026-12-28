@@ -48,6 +48,7 @@ struct Entry {
     bool tick;                          // no message: a time has come that wake() told; an entry before this one may have changed it since
     std::span<const uint8_t> bytes;     // till take() returns
     bool opened{};                      // no message: the shard was opened, and the body asks()
+    bool again{};                       // it was here before the shard was opened, or before a failure: a body may have taken it already
 };
 
 struct Message {
@@ -63,6 +64,8 @@ public:
     // Its state from its part of the store; false: there is none, and it is a new one. Called once, before anything else.
     virtual Expected<bool> open(circuit::Shelf& shelf) = 0;
     // The next entry. What it sends goes into `out`. After an error the body is of no use, and is made again without this entry.
+    // CLOSED, here and of open() and follow(): whoever has the shard ends, and the body was stopped. It is no failure of the entry's: the turn
+    // comes to nothing, and what was in the store waits there.
     virtual Expected<void> take(const Entry& entry, std::vector<Message>& out) = 0;
     // Instead of open(), and the entry is that: it goes on where `before`, a body of the actor's former type, is now. False: it does not, and
     // `before` stays the actor's body; `out` has what there is to say of it. The first write() after it has the shelf empty.

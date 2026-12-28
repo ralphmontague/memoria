@@ -402,6 +402,12 @@ Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::st
 {
     const size_t s = state.rfind('.'), a = s == std::string_view::npos ? s : state.rfind('.', s - 1);
     if (a == std::string_view::npos) return fail("22023", "reeve_state takes \"module.actor.state\"");
+    // Its reader's rights are those on the view (Binder::need_state).
+    const auto& cat = ctx.st->catalog();
+    const auto schema = cat.schema_oid(state.substr(0, a));
+    if (!schema || !cat.view(rel_key(*schema, std::format("{}_{}", state.substr(a + 1, s - a - 1), state.substr(s + 1))))) {
+        return fail("42P01", std::format("there is no view of the state `{}`", state), "CREATE MODULE makes the views of a module's open states, `pub state`");
+    }
     auto& of = state_of(*ctx.session);
     if (!of.actors && !of.own_actors) of.own_actors = session_actors();
     return (of.actors ? of.actors : of.own_actors.get())->rows(ctx, state.substr(0, a), state.substr(a + 1, s - a - 1), state.substr(s + 1), actor);
