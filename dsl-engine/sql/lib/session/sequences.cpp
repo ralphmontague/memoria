@@ -203,6 +203,10 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         }
         case SK::alter_view_opts: return NamedRef(s).object_kind() == "index" ? "ALTER INDEX" : "ALTER VIEW";
         case SK::lock_table: return "LOCK TABLE";
+        case SK::server:   // SV1
+            return NamedRef(s).alter_op() == "drop" ? "DROP SERVER" : NamedRef(s).alter_op() == "create" ? "CREATE SERVER" : "ALTER SERVER";
+        case SK::user_mapping:
+            return NamedRef(s).alter_op() == "drop" ? "DROP USER MAPPING" : NamedRef(s).alter_op() == "create" ? "CREATE USER MAPPING" : "ALTER USER MAPPING";
         case SK::extension:
             return NamedRef(s).alter_op() == "drop" ? "DROP EXTENSION" : NamedRef(s).alter_op() == "create" ? "CREATE EXTENSION" : "ALTER EXTENSION";
         case SK::alter_owner: {

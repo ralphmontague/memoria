@@ -462,6 +462,7 @@ private:
                     refer(e.pos, m_.uses[size_t(e.a->index)].name, e.text, "fn", int(e.args.size()));
                     return;
                 case NameKind::service:
+                    refer(e.pos, m_.uses[size_t(e.a->index)].name, e.text, "service", int(e.args.size()));
                     m_.tasks = true;
                     if (!outside() && fr_->kind != FnKind::test) {
                         error(e.pos, "a service cannot be called in a transaction", in_step() ? "order an action: `do name(..);`" : "make this a `task`, or order an action");

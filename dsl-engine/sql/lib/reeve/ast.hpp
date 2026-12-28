@@ -254,7 +254,7 @@ struct Reference {
     Pos pos{};
     std::string module;               // another module's; empty: this one's, or SQL's
     std::string name;
-    std::string kind;                 // fn, task, rules, const, schema, action, sql; another module's function: fn
+    std::string kind;                 // fn, task, rules, const, schema, action, sql, service (`module` the service's name); another module's function: fn
     int args{-1};                     // of a call
 };
 

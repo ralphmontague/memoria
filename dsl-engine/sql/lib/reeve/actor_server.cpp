@@ -1434,9 +1434,12 @@ public:
     }
     Expected<void> pass(Run&, int64_t) override { return fail("0A000", "`pass` moves the clock of a test", "outside of one the time goes by itself"); }
     void stub(const std::string&, const std::string&, Val) override {}
-    Expected<Val> service(Run&, const std::string&, const std::string&, std::vector<Val>) override
+    Expected<Val> service(Run& by, const std::string& name, const std::string&, std::vector<Val>) override
     {
-        return fail("0A000", "services are not built yet", "a test takes their place: `stub mail { fn send(m) { .. } }`");
+        if (!by.ctx().st->catalog().server(name)) {
+            return fail("42704", std::format("there is no service `{}`", name), "CREATE SERVER .. FOREIGN DATA WRAPPER hrpc OPTIONS (interface '..', address '..') makes one");
+        }
+        return fail("0A000", "calls of services are not built yet", "a test takes their place: `stub mail { fn send(m) { .. } }`");
     }
     Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) override
     {

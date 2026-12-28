@@ -20,6 +20,7 @@
 #pragma once
 
 #include "../front/front.hpp"
+#include "services.hpp"
 
 #include <logos/writ/document.hpp>
 
@@ -63,6 +64,10 @@ struct BuiltinExtension {
     bool relocatable;
     bool trusted;
     bool superuser;
+    // On in every database from its start, never off (initdb's plpgsql; hrpc, whose
+    // foreign-data wrapper services are of: SV1): `oid` its pg_extension row's.
+    bool always{};
+    uint32_t oid{};
 };
 
 std::span<const BuiltinExtension> builtin_extensions();
@@ -858,6 +863,11 @@ struct Catalog {
     std::map<std::string, std::shared_ptr<const UserCollation>, std::less<>> collations;   // G15: by rel_key
     std::map<uint64_t, std::shared_ptr<const tsearch::Object>> ts_objects;   // FTS3: text search's, by RID
     std::map<std::string, std::shared_ptr<const Extension>, std::less<>> extensions;   // E1: by name
+    // SV1: foreign servers by name; the user mappings by (server's RID, role's RID);
+    // the wrapper hrpc's object (0: none, nobody has given a right on it or a comment).
+    std::map<std::string, std::shared_ptr<const ForeignServer>, std::less<>> servers;
+    std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<const UserMapping>> user_mappings;
+    uint64_t wrapper{};
     std::map<std::string, RoleP, std::less<>> roles{predefined_roles_map()};   // G7: by name (CL7: the predefined first)
     std::map<std::string, uint64_t, std::less<>> predef_objs;   // CL7: a predefined role's stored members' object
     std::map<uint32_t, DbAttrsP> dbattrs;               // CL5: by the database's OID
@@ -1010,6 +1020,15 @@ public:
     // on in the database, by name (CREATE EXTENSION).
     std::shared_ptr<const Extension> extension(std::string_view name) const;
     std::vector<std::shared_ptr<const Extension>> extensions() const;
+    // SV1 (docs/reeve-services-design.md, 2): the services' foreign servers; the mappings
+    // of one, everyone's (AclPublic) the last; the wrapper hrpc's object (0: none yet,
+    // its rights are the defaults). (catalog/services.cpp)
+    std::shared_ptr<const ForeignServer> server(std::string_view name) const;
+    std::shared_ptr<const ForeignServer> server_by_rid(uint64_t rid) const;
+    std::vector<std::shared_ptr<const ForeignServer>> servers() const;
+    std::shared_ptr<const UserMapping> user_mapping(uint64_t server, uint64_t role) const;
+    std::vector<std::shared_ptr<const UserMapping>> user_mappings(uint64_t server) const;
+    uint64_t wrapper() const noexcept;
     // PostgreSQL's OIDs (docs/sql-pg-compat-design.md, P4): an object's, 32
     // bits, apart from its RID (the catalog's key, the `oid` members here). 0: none.
     uint32_t pg_oid(uint64_t rid) const;
@@ -1088,7 +1107,10 @@ public:
     // the database's); the objects with ACLs; the default privileges. An
     // object made gets the defaults' ACL of its owner (and schema).
     std::shared_ptr<const Acl> acl_of(uint64_t rid) const;
+    // The comments: of this database's objects; of the roles (the cluster's, whose RIDs may
+    // be objects' here).
     std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> comments() const;
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> role_comments() const;
     std::vector<uint64_t> acl_objects() const;
     const std::vector<DefaultAcl>& default_acls() const;
     // FK1: the foreign keys that reference the table of RID `parent`: their

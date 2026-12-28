@@ -378,7 +378,7 @@ public:
     }
     // G7b: has_*_privilege's question. `what`: 't' table, 'c' column, 'a' any
     // column, 's' sequence, 'n' schema, 'd' database, 'f' function, 'T' type,
-    // 'l' language, 'p' tablespace; the user (none: the current; by name or
+    // 'l' language, 'S' foreign server, 'F' foreign-data wrapper, 'p' tablespace; the user (none: the current; by name or
     // OID), the object by OID (none: by name), the column (by name or attnum),
     // the privileges as written. nullopt: NULL (an OID of nothing).
     struct PrivAsk {
@@ -396,6 +396,8 @@ public:
         (void)q;
         return std::optional<bool>(true);
     }
+    // SV1: a user mapping's options are the current user's to see (pg_user_mappings').
+    virtual bool mapping_visible(const UserMapping& m) const { (void)m; return true; }
     // G7b2: the current user has one of `privs` on the object (42501 when not).
     virtual Expected<void> check_privilege(uint64_t rid, char kind, uint32_t privs, std::string_view what, std::string_view name) const
     {

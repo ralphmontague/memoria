@@ -48,6 +48,7 @@ struct Definition {
     std::vector<Fn> fns;
     std::vector<Event> events;
     std::vector<std::pair<std::string, uint32_t>> uses;            // the modules it names, and where
+    std::vector<std::string> services;                             // `use service`: foreign servers, there or not yet
     std::vector<std::pair<std::string, uint32_t>> sql_functions;   // the functions of SQL's it calls
 };
 

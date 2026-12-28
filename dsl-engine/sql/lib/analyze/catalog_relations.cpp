@@ -914,8 +914,13 @@ std::vector<DescRow> description_rows(StoreAccess& st, const SessionCatalog::Con
     for (const auto& t: tsearch::templates()) r.push_back(DescRow{t.oid, 3764, 0, t.comment, false});
     for (const auto& d: tsearch::dicts()) r.push_back(DescRow{d.oid, 3600, 0, d.comment, false});
     for (const auto& cf: tsearch::configs()) r.push_back(DescRow{cf.oid, 3602, 0, cf.comment, false});
-    // plpgsql's (initdb's); another extension's is its object's (CREATE EXTENSION's).
-    if (const auto* b = builtin_extension("plpgsql")) r.push_back(DescRow{PlpgsqlExtOid, 3079, 0, std::string(b->comment), false});
+    // Those that are always on (initdb's); another extension's is its object's (CREATE EXTENSION's).
+    for (const auto& b: builtin_extensions()) {
+        if (b.always) r.push_back(DescRow{b.oid, 3079, 0, std::string(b.comment), false});
+    }
+    for (const auto& [rid, cm]: st.catalog().role_comments()) {
+        for (const auto& [key, text]: *cm) r.push_back(DescRow{int64_t(st.catalog().role_oid(rid)), 1260, 0, text, true});
+    }
     const auto all = st.catalog().comments();
     if (all.empty()) return r;
     // An object's catalog by its RID.
@@ -936,11 +941,12 @@ std::vector<DescRow> description_rows(StoreAccess& st, const SessionCatalog::Con
     for (const auto& u: c.types) class_of[u->oid] = 1247;
     for (const auto& uc: st.catalog().user_collations()) class_of[uc->oid] = 3456;   // G15: pg_collation
     for (const auto& x: st.catalog().extensions()) class_of[x->oid] = 3079;
+    for (const auto& x: st.catalog().servers()) class_of[x->oid] = 1417;   // SV1: pg_foreign_server
+    if (const uint64_t w = st.catalog().wrapper()) class_of[w] = 2328;       // pg_foreign_data_wrapper
     // FTS3: pg_ts_parser, pg_ts_template, pg_ts_dict, pg_ts_config.
     for (const auto& [k, cls]: {std::pair{'p', 3601}, {'t', 3764}, {'d', 3600}, {'c', 3602}}) {
         for (const auto& o: st.catalog().ts_objects(k)) class_of[o->rid] = cls;
     }
-    for (const auto& ro: st.catalog().roles()) class_of[ro->oid] = -1260;
     class_of[1] = -1262;   // the database's object
     for (const auto& [rid, cm]: all) {
         auto k = class_of.find(rid);
@@ -951,7 +957,7 @@ std::vector<DescRow> description_rows(StoreAccess& st, const SessionCatalog::Con
             d.text = text;
             d.shared = shared;
             d.classoid = shared ? -k->second : k->second;
-            d.objoid = rid == 1 ? int64_t(st.catalog().database_oid()) : d.classoid == 1260 ? int64_t(st.catalog().role_oid(rid)) : int64_t(st.catalog().pg_oid(rid));
+            d.objoid = rid == 1 ? int64_t(st.catalog().database_oid()) : int64_t(st.catalog().pg_oid(rid));
             if (key.first == 'c') {
                 d.subid = std::stoll(key.second);
                 if (auto t = tables.find(rid); t != tables.end() && column_at(*t->second, int16_t(d.subid)) < 0) continue;   // dropped
@@ -1663,6 +1669,7 @@ uint64_t external_oid(std::string_view name, size_t place)
         {"pg_ts_dict", 3600}, {"pg_ts_parser", 3601}, {"pg_ts_config", 3602}, {"pg_ts_config_map", 3603}, {"pg_ts_template", 3764},
         {"pg_language", 2612}, {"pg_init_privs", 3394}, {"pg_transform", 3576}, {"pg_subscription", 6100},
         {"pg_largeobject_metadata", 2995}, {"pg_amop", 2602}, {"pg_amproc", 2603}, {"pg_seclabels", 12320}, {"pg_foreign_table", 3118},
+        {"pg_user_mapping", 1418}, {"pg_user_mappings", 12321},
         {"pg_seclabel", 3596}, {"pg_shseclabel", 3592}, {"pg_parameter_acl", 6243},
     };
     for (const auto& [n, o]: System) {
@@ -2440,15 +2447,18 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_amproc",
                        {{"oid", CT::oid}, {"amprocfamily", CT::oid}, {"amproclefttype", CT::oid}, {"amprocrighttype", CT::oid},
                         {"amprocnum", CT::i2}, {"amproc", CT::regproc}}, none));
-    // E1 (docs/sql-fts-extensions-design.md): plpgsql's, as initdb makes it,
+    // E1 (docs/sql-fts-extensions-design.md): those always on, as initdb makes them,
     // then the extensions turned on.
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_extension",
                        {{"oid", CT::oid}, {"extname", CT::name}, {"extowner", CT::oid}, {"extnamespace", CT::oid},
                         {"extrelocatable", CT::boolean}, {"extversion", CT::text}, {"extconfig", CT::oidv}, {"extcondition", CT::textv}},
                        [](StoreAccess& st, const SessionCatalog::Contents&) {
         CRows r;
-        r.push_back(CRow{Cell{int64_t(PlpgsqlExtOid)}, Cell{std::string("plpgsql")}, Cell{RoleOid}, Cell{int64_t(st.catalog().pg_oid(PgCatalogOid))},
-                         Cell{false}, Cell{std::string("1.0")}, Cell{}, Cell{}});
+        for (const auto& b: builtin_extensions()) {
+            if (!b.always) continue;
+            r.push_back(CRow{Cell{int64_t(b.oid)}, Cell{std::string(b.name)}, Cell{RoleOid}, Cell{int64_t(st.catalog().pg_oid(PgCatalogOid))},
+                             Cell{b.relocatable}, Cell{std::string(b.default_version)}, Cell{}, Cell{}});
+        }
         for (const auto& x: st.catalog().extensions()) {
             const auto* b = builtin_extension(x->name);
             r.push_back(CRow{Cell{int64_t(st.catalog().pg_oid(x->oid))}, Cell{x->name}, Cell{owner_oid(st, x->oid)}, Cell{int64_t(st.catalog().pg_oid(x->schema))},
@@ -2504,10 +2514,21 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                        {{"oid", CT::oid}, {"evtname", CT::name}, {"evtevent", CT::name}, {"evtowner", CT::oid},
                         {"evtfoid", CT::oid}, {"evtenabled", CT::chr}, {"evttags", CT::textv}},
                        none));
+    // SV1 (docs/reeve-services-design.md, 2): services: the wrapper hrpc, the foreign
+    // servers, their options as "name=value" texts.
+    auto fdw_options = [](const ServiceOptions& options) -> Cell {
+        if (options.empty()) return Cell{};
+        ArrayBuilder b(TypeId::text);
+        for (const auto& [n, v]: options) b.push(Value::of_text(TypeId::text, n + "=" + v));
+        return std::move(b).finish();
+    };
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_foreign_data_wrapper",
                        {{"oid", CT::oid}, {"fdwname", CT::name}, {"fdwowner", CT::oid}, {"fdwhandler", CT::oid},
-                        {"fdwvalidator", CT::oid}, {"fdwacl", CT::aclv}, {"fdwoptions", CT::textv}},
-                       none));
+                        {"fdwvalidator", CT::oid}, {"fdwconnection", CT::oid}, {"fdwacl", CT::aclv}, {"fdwoptions", CT::textv}},
+                       [](StoreAccess& st, const SessionCatalog::Contents&) {
+        return CRows{{int64_t(HrpcWrapperOid), std::string(HrpcWrapper), RoleOid, int64_t(0), int64_t(0), int64_t(0),
+                      obj_acl_cell(st, st.catalog().wrapper()), Cell{}}};
+    }));
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_policy",
                        {{"oid", CT::oid}, {"polname", CT::name}, {"polrelid", CT::oid}, {"polcmd", CT::chr},
                         {"polpermissive", CT::boolean}, {"polroles", CT::oidv}, {"polqual", CT::text}, {"polwithcheck", CT::text}},
@@ -2677,7 +2698,41 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_foreign_server",
                        {{"oid", CT::oid}, {"srvname", CT::name}, {"srvowner", CT::oid}, {"srvfdw", CT::oid},
                         {"srvtype", CT::text}, {"srvversion", CT::text}, {"srvacl", CT::aclv}, {"srvoptions", CT::textv}},
-                       none));
+                       [pg, fdw_options](StoreAccess& st, const SessionCatalog::Contents&) {
+        CRows r;
+        for (const auto& s: st.catalog().servers()) {
+            r.push_back({pg(st, s->oid), s->name, owner_oid(st, s->oid), int64_t(HrpcWrapperOid), s->type ? Cell{*s->type} : Cell{},
+                         s->version ? Cell{*s->version} : Cell{}, obj_acl_cell(st, s->oid), fdw_options(s->options)});
+        }
+        return r;
+    }));
+    // A superuser's (from.cpp); the view below shows a mapping's options to whom they concern.
+    LOGOS_TRY_VOID(add(PgCatalogOid, "pg_user_mapping",
+                       {{"oid", CT::oid}, {"umuser", CT::oid}, {"umserver", CT::oid}, {"umoptions", CT::textv}},
+                       [pg, fdw_options](StoreAccess& st, const SessionCatalog::Contents&) {
+        CRows r;
+        for (const auto& s: st.catalog().servers()) {
+            for (const auto& m: st.catalog().user_mappings(s->oid)) {
+                r.push_back({pg(st, m->oid), m->role == AclPublic ? int64_t(0) : int64_t(st.catalog().role_oid(m->role)), pg(st, s->oid), fdw_options(m->options)});
+            }
+        }
+        return r;
+    }));
+    LOGOS_TRY_VOID(add(PgCatalogOid, "pg_user_mappings",
+                       {{"umid", CT::oid}, {"srvid", CT::oid}, {"srvname", CT::name}, {"umuser", CT::oid}, {"usename", CT::name},
+                        {"umoptions", CT::textv}},
+                       [pg, fdw_options](StoreAccess& st, const SessionCatalog::Contents&) {
+        CRows r;
+        for (const auto& s: st.catalog().servers()) {
+            for (const auto& m: st.catalog().user_mappings(s->oid)) {
+                const bool all = m->role == AclPublic;
+                r.push_back({pg(st, m->oid), pg(st, s->oid), s->name, all ? int64_t(0) : int64_t(st.catalog().role_oid(m->role)),
+                             all ? std::string("public") : acl_role(st, m->role),
+                             !tls_session || tls_session->mapping_visible(*m) ? fdw_options(m->options) : Cell{}});
+            }
+        }
+        return r;
+    }));
 
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_description",
                        {{"objoid", CT::oid}, {"classoid", CT::oid}, {"objsubid", CT::i4}, {"description", CT::text}},
@@ -3767,6 +3822,15 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
         const auto in_schema = [&](uint64_t rel, uint64_t schema) {
             r.push_back({int64_t(1259), pg(st, rel), int64_t(0), int64_t(2615), pg(st, schema), int64_t(0), std::string("n")});
         };
+        // SV1: the wrapper hrpc is of the extension of its name; pg_dump leaves out what is a
+        // built-in one's. A server's on the wrapper, a user mapping's on its server.
+        r.push_back({int64_t(2328), int64_t(HrpcWrapperOid), int64_t(0), int64_t(3079), int64_t(builtin_extension(HrpcWrapper)->oid), int64_t(0), std::string("e")});
+        for (const auto& s: st.catalog().servers()) {
+            r.push_back({int64_t(1417), pg(st, s->oid), int64_t(0), int64_t(2328), int64_t(HrpcWrapperOid), int64_t(0), std::string("n")});
+            for (const auto& m: st.catalog().user_mappings(s->oid)) {
+                r.push_back({int64_t(1418), pg(st, m->oid), int64_t(0), int64_t(1417), pg(st, s->oid), int64_t(0), std::string("n")});
+            }
+        }
         for (const auto* v: c.views) in_schema(v->oid, v->schema);
         for (const auto& t: c.tables) in_schema(t->oid, t->schema);
         for (const auto& q: c.sequences) in_schema(q->oid, q->schema);

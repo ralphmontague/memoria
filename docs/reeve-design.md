@@ -1,6 +1,6 @@
 # Reeve, a scripting language for the database
 
-**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. ML5 is, actors in tests and in msqld ([reeve-actors-design.md](reeve-actors-design.md)). Services are parsed and checked, and at run time say that they are not built: ML6, designed in [reeve-services-design.md](reeve-services-design.md). What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
+**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. ML5 is, actors in tests and in msqld ([reeve-actors-design.md](reeve-actors-design.md)). Services are parsed and checked and have their place in the catalog, and a call says at run time that calls are not built: ML6, [reeve-services-design.md](reeve-services-design.md), of whose steps SV1 is built. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
 questions are in section 15. Points marked *(trial)* came from [the first trial on paper](reeve-trial.md); the user has agreed to them, 2026-12-26. *(trial 2)* is from the second one, of the same day; the user has agreed to these too, 2026-12-26. Actors are written in this language: [reeve-actors-design.md](reeve-actors-design.md) says how they run, this document how they are written.
 
 ## 1. What it is for
@@ -325,7 +325,7 @@ A module is compiled at its definition into a tree of instructions, a Writ docum
 
 ## 10. Memoria and HRPC
 
-The idea. How it is to be built, and where that differs from this section, is in [reeve-services-design.md](reeve-services-design.md) (draft, 2026-12-28).
+The idea. How it is to be built, and where that differs from this section, is in [reeve-services-design.md](reeve-services-design.md) (approved 2026-12-28).
 
 **The language has no IO of its own (user).** What is outside is an object with an interface, and a call is a method.
 
@@ -422,7 +422,7 @@ With `try: true` nothing is kept.
 
 - `reeve_modules(name, text, functions, tests, error)`; `error`: the text is not right any more.
 - `reeve_functions(module, name, kind, open, arguments, result, line, last_line, text)`; `kind`: fn, task, rules, test, const, schema, actor, action, on.
-- `reeve_calls(module, function, line, callee_module, callee, kind, problem)`: every place that names a function, a set of rules, a constant or a schema. `callee_module` is null for a function of SQL's, `kind` is `sql` then. `problem`: another module has no such function any more, has closed it, or takes another number of arguments.
+- `reeve_calls(module, function, line, callee_module, callee, kind, problem)`: every place that names a function, a set of rules, a constant or a schema. `callee_module` is null for a function of SQL's, `kind` is `sql` then; for a call of a service it is the service's name, `kind` is `service`. `problem`: another module has no such function any more, has closed it, or takes another number of arguments; there is no such service.
 - `reeve_uses(module, function, line, does, schema, relation, column, problem)`; `does`: `read`, `write`, `make` (made, changed or dropped), `call` (a function of a user's called in SQL). The statements are bound to the catalog as it is when the relation is read, by the binder that runs them, and stopped before they read or write.
 
 A problem is a row of its own, with `does` null: the message of a statement that does not bind. The notes of 11.5 are the problems of both relations.

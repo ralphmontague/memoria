@@ -3002,8 +3002,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (kinds.find(k) == std::string_view::npos && k != 'r' && k != 'S' && k != 'F' && k != 'L' && k != 'p') {
                 return sql_error("XX000", std::format("unrecognized object type abbreviation: {}", k));
             }
-            const char kind = k == 'S' ? 's' : k;
-            auto items = acl_default(kind == 'p' ? 'f' : kind, 0);
+            auto items = acl_default(k == 'p' ? 'f' : k, 0);
             std::string owner;
             if (b.i == 10) owner = ctx.session ? ctx.session->login_user() : std::string("memoria");
             else {
@@ -3514,7 +3513,8 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                         {"pg_class", 1259}, {"pg_namespace", 2615}, {"pg_proc", 1255}, {"pg_type", 1247},
                         {"pg_constraint", 2606}, {"pg_trigger", 2620}, {"pg_authid", 1260}, {"pg_database", 1262},
                         {"pg_collation", 3456}, {"pg_policy", 3256}, {"pg_ts_dict", 3600}, {"pg_ts_parser", 3601},
-                        {"pg_ts_config", 3602}, {"pg_ts_template", 3764}, {"pg_extension", 3079}};
+                        {"pg_ts_config", 3602}, {"pg_ts_template", 3764}, {"pg_extension", 3079},
+                        {"pg_foreign_server", 1417}, {"pg_foreign_data_wrapper", 2328}};
                     classoid = -1;
                     for (const auto& [nm, o]: cats) {
                         if (c.s == nm) classoid = o;

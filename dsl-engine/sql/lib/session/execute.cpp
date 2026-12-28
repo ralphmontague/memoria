@@ -860,6 +860,7 @@ bool writes(SK k)
         case SK::collation:   // G15
         case SK::text_search: // FTS3
         case SK::extension:   // E1
+        case SK::server: case SK::user_mapping:   // SV1
         case SK::policy:      // G16
         case SK::alter_view_opts:   // H-R5
             return true;
@@ -958,6 +959,10 @@ std::string write_word(const Stmt& s)
         }
         case SK::alter_view_opts: return NamedRef(s).object_kind() == "index" ? "ALTER INDEX" : "ALTER VIEW";
         case SK::lock_table: return "LOCK TABLE";
+        case SK::server:   // SV1
+            return NamedRef(s).alter_op() == "drop" ? "DROP SERVER" : NamedRef(s).alter_op() == "create" ? "CREATE SERVER" : "ALTER SERVER";
+        case SK::user_mapping:
+            return NamedRef(s).alter_op() == "drop" ? "DROP USER MAPPING" : NamedRef(s).alter_op() == "create" ? "CREATE USER MAPPING" : "ALTER USER MAPPING";
         case SK::extension:
             return NamedRef(s).alter_op() == "drop" ? "DROP EXTENSION" : NamedRef(s).alter_op() == "create" ? "CREATE EXTENSION" : "ALTER EXTENSION";
         case SK::alter_owner: {

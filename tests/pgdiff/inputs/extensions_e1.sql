@@ -1,11 +1,11 @@
 -- E1 (docs/sql-fts-extensions-design.md): CREATE / DROP / ALTER EXTENSION, the
 -- switch of a built-in extension.
-SELECT extname, extversion, extrelocatable, extnamespace::regnamespace FROM pg_extension ORDER BY extname;
+SELECT extname, extversion, extrelocatable, extnamespace::regnamespace FROM pg_extension WHERE extname <> 'hrpc' ORDER BY extname;
 SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name IN ('pg_trgm', 'plpgsql') ORDER BY name;
 CREATE EXTENSION pg_trgm;
 CREATE EXTENSION pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
-SELECT extname, extversion, extnamespace::regnamespace FROM pg_extension ORDER BY extname;
+SELECT extname, extversion, extnamespace::regnamespace FROM pg_extension WHERE extname <> 'hrpc' ORDER BY extname;
 SELECT name, installed_version FROM pg_available_extensions WHERE name = 'pg_trgm';
 SELECT version, installed FROM pg_available_extension_versions WHERE name = 'pg_trgm' ORDER BY version;
 ALTER EXTENSION pg_trgm UPDATE;
@@ -42,11 +42,11 @@ CREATE EXTENSION IF NOT EXISTS plpgsql;
 CREATE SCHEMA ext2;
 ALTER EXTENSION pg_trgm SET SCHEMA ext2;
 DROP SCHEMA ext2 CASCADE;
-SELECT extname FROM pg_extension ORDER BY extname;
+SELECT extname FROM pg_extension WHERE extname <> 'hrpc' ORDER BY extname;
 BEGIN;
 CREATE EXTENSION pg_trgm;
 ROLLBACK;
-SELECT extname FROM pg_extension ORDER BY extname;
+SELECT extname FROM pg_extension WHERE extname <> 'hrpc' ORDER BY extname;
 -- privileges: a trusted extension needs CREATE on the database
 CREATE ROLE ext_user;
 SET ROLE ext_user;

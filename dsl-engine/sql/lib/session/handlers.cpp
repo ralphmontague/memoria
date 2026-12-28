@@ -134,6 +134,8 @@ constexpr Handlers make_handlers()
     set({SK::collation}, {.run = no_ctx<run_collation>});
     set({SK::text_search}, {.run = no_ctx<run_text_search>});   // FTS3
     set({SK::extension}, {.run = no_ctx<run_extension>});
+    set({SK::server}, {.run = no_ctx<run_server>});   // SV1
+    set({SK::user_mapping}, {.run = no_ctx<run_user_mapping>});
     set({SK::policy}, {.run = no_ctx<run_policy>});
     set({SK::alter_view_opts}, {.run = no_ctx<alter_view_options>});
     set({SK::lock_table}, {.run = no_ctx<lock_table>});

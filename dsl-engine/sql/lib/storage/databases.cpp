@@ -81,21 +81,29 @@ Expected<void> Storage::set_owner(uint64_t rid, uint64_t role)
 
 
 
-Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, std::optional<std::string> text)
+// A role's RID is one of the cluster's store and may be an object's here too: which
+// of them a comment is of, its caller says.
+Expected<void> Storage::set_role_comment(uint64_t rid, std::optional<std::string> text)
 {
     auto& m = *impl_;
-    const bool role = is_predef_rid(rid) || catalog().role_by_rid(rid);
-    if (m.cl && role) [[unlikely]] {
+    if (m.cl) [[unlikely]] {
         // H-R15: a role's comment is the cluster's (PostgreSQL's
         // pg_shdescription); a joined database looked for the role's object
         // in its own catalog: "no catalog object of OID ...".
         LOGOS_TRY_VOID(on_cluster([&]() -> Expected<void> {
             LOGOS_TRY(Storage* c, cluster_writing());
-            return c->set_comment(rid, kind, std::move(key), std::move(text));
+            return c->set_role_comment(rid, std::move(text));
         }));
         m.bump(catalog_->version);
         return {};
     }
+    return set_comment(rid, 'o', {}, std::move(text));
+}
+
+
+Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, std::optional<std::string> text)
+{
+    auto& m = *impl_;
     uint64_t at = rid;
     if (is_predef_rid(rid)) [[unlikely]] {
         // A predefined role's comment is its `predefrole` object's (made for

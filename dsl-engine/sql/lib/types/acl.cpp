@@ -32,6 +32,7 @@ uint32_t acl_all_rights(char kind) noexcept
         case 'n': return usage | create;
         case 'T': return usage;
         case 'd': return create | temp | connect;
+        case 'S': case 'F': return usage;   // SV1: a foreign server's, a foreign-data wrapper's
         case 'c': return insert | select | update | references;
         default: return 0;
     }

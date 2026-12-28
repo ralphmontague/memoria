@@ -290,7 +290,10 @@ Expected<Definition> define(std::string_view text)
         }
     }
     if (!errors.empty()) return told(text, errors);
-    for (const auto& u: m.uses) if (!u.service) d.uses.emplace_back(u.name, u.pos);
+    for (const auto& u: m.uses) {
+        if (u.service) d.services.push_back(u.name);
+        else d.uses.emplace_back(u.name, u.pos);
+    }
     for (const auto& [n, at]: m.sql_functions) d.sql_functions.emplace_back(n, at);
     return d;
 }

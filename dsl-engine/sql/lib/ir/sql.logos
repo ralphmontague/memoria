@@ -265,6 +265,9 @@ pub schema LitBit : code(0x00010000000000FA) { value: &str = 3, span: i64 = 51 }
 // Reeve's modules (docs/reeve-design.md, 7).
 pub schema ModuleStmt : code(0x00010000000000FC) { name: Option<WRef<List>> = 1, value: Option<WRef<LitStr>> = 3, op: &str = 4, kind: Option<WAny> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
 pub schema Locking : code(0x00010000000000FD) { value: Option<WRef<List>> = 3, op: Option<WRef<Word>> = 4, kind: Option<WRef<Word>> = 23, span: i64 = 51 }
+pub schema ServerStmt : code(0x00010000000000FE) { name: Option<WRef<Identifier>> = 1, items: Option<WRef<List>> = 2, value: Option<WRef<List>> = 3, op: &str = 4, ty: Option<WRef<List>> = 9, with_: Option<WRef<List>> = 18, kind: Option<&str> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema MappingStmt : code(0x00010000000000FF) { name: WRef<RoleSpec> = 1, op: &str = 4, with_: Option<WRef<List>> = 18, target: WRef<Identifier> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema FdwOpt : code(0x0001000000000100) { name: WRef<Identifier> = 1, value: Option<WRef<LitStr>> = 3, op: Option<&str> = 4, span: i64 = 51 }
 
 export Script;
 export Identifier;
@@ -507,3 +510,6 @@ export LitBit;
 export DatalogQuery;
 export ModuleStmt;
 export Locking;
+export ServerStmt;
+export MappingStmt;
+export FdwOpt;

@@ -2307,12 +2307,13 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if ((name == "has_table_privilege" || name == "has_schema_privilege" || name == "has_database_privilege"
          || name == "has_column_privilege" || name == "has_function_privilege" || name == "has_any_column_privilege"
          || name == "has_tablespace_privilege" || name == "has_sequence_privilege" || name == "has_type_privilege"
-         || name == "has_language_privilege")
+         || name == "has_language_privilege" || name == "has_server_privilege" || name == "has_foreign_data_wrapper_privilege")
         && arity(2, 4)) {
         // G7b: the session's answer.
         const char what = name == "has_table_privilege" ? 't' : name == "has_column_privilege" ? 'c' : name == "has_any_column_privilege" ? 'a'
                         : name == "has_sequence_privilege" ? 's' : name == "has_schema_privilege" ? 'n' : name == "has_database_privilege" ? 'd'
-                        : name == "has_function_privilege" ? 'f' : name == "has_type_privilege" ? 'T' : name == "has_language_privilege" ? 'l' : 'p';
+                        : name == "has_function_privilege" ? 'f' : name == "has_type_privilege" ? 'T' : name == "has_language_privilege" ? 'l'
+                        : name == "has_server_privilege" ? 'S' : name == "has_foreign_data_wrapper_privilege" ? 'F' : 'p';
         const size_t own = what == 'c' ? 3 : 2;   // the arguments but the user
         if (args.size() == own || args.size() == own + 1) {
             if (args.size() == own) args.insert(args.begin(), constant(Value::of_text(TypeId::text, ""), SqlType{TypeId::text}));

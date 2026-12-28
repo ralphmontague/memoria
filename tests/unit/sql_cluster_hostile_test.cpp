@@ -514,3 +514,68 @@ TEST_CASE("H-R15: many files of overlapping roles joined in turn", "[sql][cluste
     // Any of them dropped: refused while a file refers to it.
     CHECK(state_of(last, "DROP ROLE k0") == "2BP01");
 }
+
+// ML6, SV1: a role's RID is the cluster's, and an object of a database may have the same:
+// a comment on a table went to the role, and the table had none.
+TEST_CASE("cluster: comments of roles and of objects with the same RIDs", "[sql][cluster][services]")
+{
+    TempDir dir("comments");
+    using V = std::vector<std::string>;
+    const std::string of_roles = "SELECT rolname || ':' || coalesce(shobj_description(oid, 'pg_authid'), '-') FROM pg_roles WHERE rolname LIKE 'r_' ORDER BY 1";
+    const std::string of_tables = "SELECT relname || ':' || coalesce(obj_description(oid, 'pg_class'), '-') FROM pg_class WHERE relname LIKE 't_' ORDER BY 1";
+    {
+        auto cluster = open_cluster(dir / "catalog.mdb");
+        auto a = open_joined(dir / "a.mdb", cluster);
+        auto b = open_joined(dir / "b.mdb", cluster);
+        for (int i = 0; i < 6; i++) exec(a, std::format("CREATE ROLE r{}", i));
+        for (int i = 0; i < 6; i++) exec(b, std::format("CREATE TABLE t{} (x int)", i));
+        // The RIDs do meet, or the test has nothing to say.
+        CHECK(column(b, "SELECT count(*) > 0 FROM pg_class c JOIN pg_roles r ON r.oid = c.oid WHERE relname LIKE 't_'") == V{"t"});
+        for (int i = 0; i < 6; i += 2) exec(b, std::format("COMMENT ON TABLE t{0} IS 'table {0}'; COMMENT ON ROLE r{0} IS 'role {0}'", i));
+        exec(b, "BEGIN; COMMENT ON ROLE r1 IS 'x'; COMMENT ON TABLE t1 IS 'x'; ROLLBACK");
+        for (auto* db: {&a, &b}) CHECK(column(*db, of_roles) == V{"r0:role 0", "r1:-", "r2:role 2", "r3:-", "r4:role 4", "r5:-"});
+        CHECK(column(b, of_tables) == V{"t0:table 0", "t1:-", "t2:table 2", "t3:-", "t4:table 4", "t5:-"});
+        CHECK(column(a, "SELECT count(*) FROM pg_description WHERE objoid >= 16384") == V{"0"});
+        exec(b, "COMMENT ON ROLE r2 IS NULL; DROP TABLE t4; DROP ROLE r0");
+    }
+    auto cluster = open_cluster(dir / "catalog.mdb");
+    auto b = open_joined(dir / "b.mdb", cluster);
+    CHECK(column(b, of_roles) == V{"r1:-", "r2:-", "r3:-", "r4:role 4", "r5:-"});
+    CHECK(column(b, of_tables) == V{"t0:table 0", "t1:-", "t2:table 2", "t3:-", "t5:-"});
+}
+
+// ML6, SV1: a file with roles of its own is joined: its user mappings go with their roles.
+TEST_CASE("cluster: user mappings of a database that joins", "[sql][cluster][services]")
+{
+    TempDir dir("mappings");
+    using V = std::vector<std::string>;
+    const std::string mapped = "SELECT srvname || ':' || usename || ':' || coalesce(array_to_string(umoptions, ','), '') FROM pg_user_mappings ORDER BY 1";
+    {
+        auto a = open_alone(dir / "a.mdb");
+        exec(a, "CREATE ROLE r0; CREATE ROLE r1; CREATE ROLE r2; CREATE ROLE r3");
+        for (const char* s: {"s1", "s2"}) {
+            exec(a, std::format("CREATE SERVER {} FOREIGN DATA WRAPPER hrpc OPTIONS (interface 'a.B', address 'tcp://h:1')", s));
+            for (int i = 0; i < 4; i++) exec(a, std::format("CREATE USER MAPPING FOR r{0} SERVER {1} OPTIONS (certificate 'c{0}')", i, s));
+            exec(a, std::format("CREATE USER MAPPING FOR PUBLIC SERVER {}", s));
+        }
+        exec(a, "GRANT USAGE ON FOREIGN DATA WRAPPER hrpc TO r1; ALTER SERVER s2 OWNER TO r1; GRANT USAGE ON FOREIGN SERVER s1 TO r2");
+    }
+    auto cluster = open_cluster(dir / "catalog.mdb");
+    {
+        // Some of the names are the cluster's already, in another order: the RIDs cross.
+        auto b = open_joined(dir / "b.mdb", cluster);
+        exec(b, "CREATE ROLE r3; CREATE ROLE other; CREATE ROLE r1; CREATE ROLE r0");
+    }
+    const V want{"s1:public:", "s1:r0:certificate=c0", "s1:r1:certificate=c1", "s1:r2:certificate=c2", "s1:r3:certificate=c3",
+                 "s2:public:", "s2:r0:certificate=c0", "s2:r1:certificate=c1", "s2:r2:certificate=c2", "s2:r3:certificate=c3"};
+    for (int i = 0; i < 2; i++) {
+        auto a = open_joined(dir / "a.mdb", cluster);
+        CHECK(column(a, mapped) == want);
+        CHECK(column(a, "SELECT pg_get_userbyid(srvowner) FROM pg_foreign_server WHERE srvname = 's2'") == V{"r1"});
+        CHECK(column(a, "SELECT has_server_privilege('r2', 's1', 'USAGE')::text || has_foreign_data_wrapper_privilege('r1', 'hrpc', 'USAGE')::text") == V{"truetrue"});
+        CHECK(state_of(a, "DROP ROLE r3") == "2BP01");
+    }
+    auto a = open_joined(dir / "a.mdb", cluster);
+    exec(a, "DROP OWNED BY r3; DROP ROLE r3; DROP USER MAPPING FOR r0 SERVER s1");
+    CHECK(column(a, "SELECT count(*) FROM pg_user_mappings") == V{"7"});
+}

@@ -513,14 +513,19 @@ Expected<void> run_extension(Prepared& p)
     auto& st = *e.st;
     const NamedRef s(*p.stmt);   // B5b
     const std::string& op = s.alter_op();
+    auto always_on = [](std::string_view name) {   // plpgsql, hrpc
+        const auto* b = builtin_extension(name);
+        return b && b->always;
+    };
     auto has_version = [](const BuiltinExtension& b, std::string_view v) {
         return std::ranges::find(b.versions, v) != b.versions.end();
     };
     if (op == "drop") {
         std::vector<std::shared_ptr<const Extension>> xs;
         for (const auto& name: s.names()) {
-            if (name == "plpgsql") {
-                return sql_error("0A000", "cannot drop extension plpgsql: PL/pgSQL is built into the engine");
+            if (always_on(name)) {
+                return sql_error("0A000", std::format("cannot drop extension {}: {} is built into the engine", name,
+                                                      name == "plpgsql" ? "PL/pgSQL" : "it"));
             }
             auto x = st.catalog().extension(name);
             if (!x) {
@@ -590,9 +595,9 @@ Expected<void> run_extension(Prepared& p)
     if (op == "update" || op == "schema") {
         auto x = st.catalog().extension(s.name());
         if (!x) {
-            if (s.name() == "plpgsql") {
-                if (op == "schema") return sql_error("0A000", "extension \"plpgsql\" does not support SET SCHEMA");
-                notice(p, "00000", "version \"1.0\" of extension \"plpgsql\" is already installed");
+            if (always_on(s.name())) {
+                if (op == "schema") return sql_error("0A000", std::format("extension \"{}\" does not support SET SCHEMA", s.name()));
+                notice(p, "00000", std::format("version \"{}\" of extension \"{}\" is already installed", builtin_extension(s.name())->default_version, s.name()));
                 return {};
             }
             return sql_error("42704", std::format("extension \"{}\" does not exist", s.name()));
@@ -625,7 +630,7 @@ Expected<void> run_extension(Prepared& p)
     }
 
     // CREATE EXTENSION (CreateExtension).
-    if (s.name() == "plpgsql" || st.catalog().extension(s.name())) {
+    if (always_on(s.name()) || st.catalog().extension(s.name())) {
         if (s.if_not_exists()) {
             notice(p, "42710", std::format("extension \"{}\" already exists, skipping", s.name()));
             return {};

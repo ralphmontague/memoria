@@ -99,11 +99,11 @@ enum class SK: uint8_t {
     grant_role,      // GRANT names TO values [WITH role_opts] [GRANTED BY target]
     revoke_role,     // REVOKE [alter_op ("admin", "inherit", "set") OPTION FOR] names FROM values [GRANTED BY target] [CASCADE]
     alter_owner,     // ALTER object_kind ("table", "view", "sequence", "type", "domain", "schema",
-                     // "materialized view", "database") [IF EXISTS] schema.name OWNER TO target
+                     // "materialized view", "database", "server") [IF EXISTS] schema.name OWNER TO target
     reassign_owned,  // REASSIGN OWNED BY names TO target
     drop_owned,      // DROP OWNED BY names [CASCADE]
     // G7b: GRANT privs ON object_kind (""/"table", "sequence", "schema", "database", "type", "domain",
-    // "language", "function", "procedure", "routine"; "all tables" ... "all routines": IN SCHEMA names)
+    // "language", "server", "wrapper", "function", "procedure", "routine"; "all tables" ... "all routines": IN SCHEMA names)
     // names (schemas) | fn_refs TO values [WITH GRANT OPTION: grant_option] [GRANTED BY target];
     // REVOKE [GRANT OPTION FOR: alter_op "grant option"] ... FROM values [cascade].
     grant_priv,
@@ -138,6 +138,14 @@ enum class SK: uint8_t {
     // cascade), "drop" (names, if_exists, cascade), "update" (name, values: {TO's}),
     // "schema" (name, target).
     extension,
+    // SV1 (docs/reeve-services-design.md, 2): foreign servers, services of Reeve. alter_op
+    // "create" (name, if_not_exists, target the wrapper), "alter" (name), "rename" (name,
+    // target), "drop" (names, if_exists, cascade); a mapping's "create" (name the role as
+    // a role's statement has it, if_not_exists, target the server), "alter", "drop"
+    // (if_exists). The options are reloptions, their places option_pos, option_kinds 'a'
+    // (ADD), 's' (SET), 'd' (DROP); TYPE and VERSION are among them, "=type" and "=version".
+    server,
+    user_mapping,
     text_search,   // FTS3: CREATE / ALTER / DROP TEXT SEARCH ... (object_kind the object's, alter_op the command)
 };
 

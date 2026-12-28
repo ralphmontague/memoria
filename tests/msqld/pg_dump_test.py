@@ -121,7 +121,7 @@ UNION ALL SELECT 'type', t.typname || ':' || t.typtype::text FROM pg_type t LEFT
 UNION ALL SELECT 'trigger', tgrelid::regclass::text || '.' || tgname FROM pg_trigger WHERE NOT tgisinternal
 UNION ALL SELECT 'policy', tablename || '.' || policyname || ':' || qual FROM pg_policies
 UNION ALL SELECT 'index', indexname || ':' || indexdef FROM pg_indexes WHERE schemaname = 'app'
-UNION ALL SELECT 'ext', extname FROM pg_extension WHERE extname <> 'plpgsql'
+UNION ALL SELECT 'ext', extname FROM pg_extension WHERE extname NOT IN ('plpgsql', 'hrpc')
 UNION ALL SELECT 'comment', coalesce(obj_description('app.emp'::regclass, 'pg_class'), '-') || '/'
   || coalesce(col_description('app.emp'::regclass, 3), '-')
 UNION ALL SELECT 'grant', has_table_privilege('reader', 'app.emp', 'SELECT')::text || '/'
@@ -129,6 +129,29 @@ UNION ALL SELECT 'grant', has_table_privilege('reader', 'app.emp', 'SELECT')::te
 UNION ALL SELECT 'seq', (SELECT last_value FROM app.ticket)::text || '/' || (SELECT last_value FROM app.emp_id_seq)::text
 ORDER BY 1, 2
 """
+
+# SV1: what a dump says of the services, and psql's lists of them.
+SERVICES = [
+    "CREATE SERVER mail TYPE 'letters' VERSION '2' FOREIGN DATA WRAPPER hrpc OPTIONS (\n    address 'quic://mail.internal:4433',\n"
+    "    ca 'own',\n    interface 'acme.Mailer',\n    timeout '30 s'\n);",
+    "COMMENT ON SERVER mail IS 'sends letters';",
+    "CREATE USER MAPPING FOR reader SERVER mail OPTIONS (\n    certificate 'reader'\n);",
+    "CREATE USER MAPPING FOR public SERVER mail;",
+    "CREATE SERVER \"It's\" FOREIGN DATA WRAPPER hrpc OPTIONS (\n    address 'tcp://[::1]:1',\n    interface 'o''neill.X'\n);",
+    "ALTER SERVER \"It's\" OWNER TO reader;",
+    "GRANT ALL ON FOREIGN SERVER mail TO reader WITH GRANT OPTION;",
+    "GRANT ALL ON FOREIGN DATA WRAPPER hrpc TO reader;",
+]
+def services(dump, lists):
+    for s in SERVICES:
+        if s not in dump:
+            sys.exit(f"FAIL: the dump has no\n{s}\n--- it has\n" + "\n".join(l for l in dump.splitlines() if re.search("SERVER|WRAPPER|MAPPING", l)))
+    for s in ("CREATE FOREIGN DATA WRAPPER", "EXTENSION hrpc", "EXTENSION IF NOT EXISTS hrpc"):
+        if s in dump:
+            sys.exit(f"FAIL: the dump has {s}")
+    for s in ("mail|postgres|hrpc|", "It's|reader|hrpc|", "mail|public|", "mail|reader|(certificate 'reader')", "hrpc|postgres|-|-|"):
+        if s not in lists:
+            sys.exit(f"FAIL: psql's lists have no {s}\n{lists}")
 
 def objects(d, port, db, host="127.0.0.1"):
     return run([os.path.join(d, "psql"), "-h", host, "-p", port, "-X", "-A", "-t", "-d", db, "-c", OBJECTS])
@@ -189,12 +212,13 @@ p, port = start(os.path.join(work, "data"))
 try:
     newest = bins[0]
     tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", schema)
-    tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f",
-         os.path.join(os.path.dirname(schema), "pg_dump_datalog.sql"))
+    for more in ("pg_dump_datalog.sql", "pg_dump_services.sql"):
+        tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", os.path.join(os.path.dirname(schema), more))
     want_rows = rows(newest, port, "postgres", True)
     for d in bins:
         v = os.path.basename(os.path.dirname(d))
         src = tool(d, "pg_dump", port, "-d", "postgres")
+        services(src, tool(d, "psql", port, "-X", "-A", "-d", "postgres", "-c", r"\des+", "-c", r"\deu+", "-c", r"\dew+"))
         # Plain: psql restores it into a new database.
         tool(d, "psql", port, "-X", "-q", "-d", "postgres", "-c", f"CREATE DATABASE plain_{v}")
         tool(d, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", f"plain_{v}", input=src)

@@ -49,9 +49,6 @@ struct ViewLevel;
 
 namespace memoria::sql {
 
-// plpgsql's pg_extension row (initdb's; always there).
-inline constexpr uint32_t PlpgsqlExtOid = 13584;
-
 // The description a canonical CREATE COLLATION gives (not checked: the
 // catalog's).
 CollationDesc collation_of_stmt(NamedRef s);   // CREATE COLLATION's (M4 B5b)

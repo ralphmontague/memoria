@@ -3529,6 +3529,53 @@ private:
             }
             return s;
         }
+        case T::SERVER_STMT: case T::MAPPING_STMT: {   // SV1 (docs/reeve-services-design.md, 2)
+            const bool mapping = code_of(n) == T::MAPPING_STMT;
+            const std::string op(text_of(get(n, T::OP)));
+            if (op == "owner") {
+                auto s = make(SK::alter_owner, n);
+                s->object_kind = "server";
+                s->name = ident(get(n, T::NAME));
+                s->name_pos = pos(get(n, T::NAME));
+                s->target = role_spec(get(n, T::TARGET));
+                return s;
+            }
+            auto s = make(mapping ? SK::user_mapping : SK::server, n);
+            s->alter_op = op;
+            (op == "create" ? s->if_not_exists : s->if_exists) = has(n, T::IF_EXISTS);
+            if (op == "drop" && !mapping) {
+                s->cascade = has(n, T::KIND) && lower(text_of(get(n, T::KIND))) == "cascade";
+                for (AnyVal q: items_of(get(n, T::ITEMS))) s->names.push_back(ident(q));
+                return s;
+            }
+            s->name_pos = pos(get(n, T::NAME));
+            if (mapping) {
+                s->name = role_spec(get(n, T::NAME));
+                // gram.y's auth_ident: USER is the current user.
+                if (s->name == "user" && lower(text(get(n, T::NAME))) == "user") s->name = "\x01current_user";
+            }
+            else {
+                s->name = ident(get(n, T::NAME));
+            }
+            if (has(n, T::TARGET)) s->target = ident(get(n, T::TARGET));
+            auto option = [&](std::string name, char kind, std::string value, Pos at) {
+                s->reloptions.emplace_back(std::move(name), std::move(value));
+                s->option_kinds.push_back(kind);
+                s->option_pos.push_back(at);
+            };
+            if (has(n, T::TYPE)) option("=type", 'a', str_value(get(get(n, T::TYPE), T::VALUE)), pos(get(n, T::TYPE)));
+            if (has(n, T::VALUE)) {
+                const AnyVal v = get(get(n, T::VALUE), T::VALUE);
+                const bool null = code_of(v) != T::LIT_STR;
+                option("=version", null ? 'd' : 's', null ? std::string() : str_value(v), pos(v));
+            }
+            for (AnyVal o: items_of(get(n, T::WITH))) {
+                const auto how = has(o, T::OP) ? lower(text_of(get(o, T::OP))) : std::string("add");
+                option(ident(get(o, T::NAME)), how == "drop" ? 'd' : how == "set" ? 's' : 'a',
+                       has(o, T::VALUE) ? str_value(get(o, T::VALUE)) : std::string(), pos(o));
+            }
+            return s;
+        }
         case T::TS_STMT: {
             // FTS3: text search's objects.
             auto s = make(SK::text_search, n);
@@ -4907,6 +4954,27 @@ std::optional<std::string> blank_nested_comments(std::string_view src)
     return out;
 }
 
+// SV1 (docs/reeve-services-design.md, 2): what a statement on foreign tables or wrappers
+// of one's own is about, where the parse stopped at its FOREIGN; empty: something else.
+std::string_view foreign_object(std::string_view rest)
+{
+    std::vector<std::string> words;
+    for (size_t i = 0; i < rest.size() && words.size() < 4;) {
+        if (std::isspace(uint8_t(rest[i]))) { i++; continue; }
+        size_t j = i;
+        while (j < rest.size() && std::isalpha(uint8_t(rest[j]))) j++;
+        if (j == i) break;
+        words.push_back(lower(rest.substr(i, j - i)));
+        i = j;
+    }
+    auto is = [&](size_t i, std::string_view w) { return i < words.size() && words[i] == w; };
+    if (is(0, "import") && is(1, "foreign") && is(2, "schema")) return "foreign schemas to import";
+    if (!is(0, "foreign")) return {};
+    if (is(1, "table")) return "foreign tables";
+    if (is(1, "data") && is(2, "wrapper")) return "foreign-data wrappers of one's own";
+    return {};
+}
+
 Expected<std::vector<StmtP>> parse_sql(std::string_view source)
 {
     StackAnchor anchor;
@@ -4949,6 +5017,11 @@ Expected<std::vector<StmtP>> parse_sql(std::string_view source)
             }
             return make_error(ErrorCode::PARSE_ERROR, "trailing junk after numeric literal at or near \"{}\" (SQLSTATE 42601 at {})",
                               t, at);
+        }
+        if (const auto what = foreign_object(original.substr(at)); !what.empty()) {   // SV1
+            return std::unexpected(with_position(sql_error_detail_hint("0A000", std::format("there are no {} here", what), {},
+                "A foreign server is a service, with methods and no tables: CREATE SERVER .. FOREIGN DATA WRAPPER hrpc, and a module of Reeve calls it.").error(),
+                uint32_t(at)));
         }
         return make_error(ErrorCode::PARSE_ERROR, "syntax error at {} (SQLSTATE 42601 at {})",
                           text.empty() ? std::string("end of input") : std::format("or near \"{}\"", text), at);

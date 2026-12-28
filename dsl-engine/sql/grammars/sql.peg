@@ -383,6 +383,10 @@
     MODULE_STMT         = 252   // Reeve: OP (create, drop), KIND (OR REPLACE), NAME (its parts), VALUE (its text), IF_EXISTS, TARGET (drop's behavior)
     LOCKING             = 253   // FOR UPDATE ...: OP its strength (RowLock's number; none: FOR READ ONLY), VALUE OF's names, KIND its wait
     EXTENSION_STMT      = 241   // E1: OP (create, drop, update, schema), NAME, IF_EXISTS, ITEMS (create: options; drop: names), KIND (drop's behavior), VALUE (a version), TARGET (a schema)
+    SERVER_STMT         = 254   // SV1: OP (create, alter, rename, owner, drop), IF_EXISTS, NAME, TYPE (its TYPE), VALUE (its VERSION), TARGET (the wrapper; the
+                                //       new name; the owner), WITH (its options), ITEMS (drop: names), KIND (drop's behavior)
+    MAPPING_STMT        = 255   // SV1: OP (create, alter, drop), IF_EXISTS, NAME (the role), TARGET (the server), WITH (its options)
+    FDW_OPT             = 256   // SV1: OP (SET, DROP; none: ADD), NAME, VALUE
     LOCK_TABLE          = 240   // CC4: LOCK [TABLE]: COLS (LIST of LISTs: VALUE a qname), OP (lock_level: VALUE a WORD of VALUE, OP, NAME)
     TYPE_ATTR_CMD       = 238   // H-R3: OP (add, drop, type, rename), NAME (the attribute's; add's: VALUE a COMP_ATTR),
                                 //       IF_EXISTS, TYPE and RHS (type's), TARGET (rename's)
@@ -657,6 +661,8 @@
     KW_TEMPLATE    = /[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]/
     KW_CONFIGURATION = /[Cc][Oo][Nn][Ff][Ii][Gg][Uu][Rr][Aa][Tt][Ii][Oo][Nn]/
     KW_MAPPING     = /[Mm][Aa][Pp][Pp][Ii][Nn][Gg]/
+    KW_SERVER      = /[Ss][Ee][Rr][Vv][Ee][Rr]/
+    KW_OPTIONS     = /[Oo][Pp][Tt][Ii][Oo][Nn][Ss]/
     KW_VERSION     = /[Vv][Ee][Rr][Ss][Ii][Oo][Nn]/
     KW_LOCK        = /[Ll][Oo][Cc][Kk]/
     KW_MODE        = /[Mm][Oo][Dd][Ee]/
@@ -871,7 +877,7 @@
           / insert_stmt / update_stmt / delete_stmt / merge_stmt / txn_stmt / truncate_stmt / alter_stmt
           / create_schema / set_stmt / show_stmt / checkpoint_stmt / deallocate_stmt / discard_stmt / notify_stmt
           / declare_stmt / fetch_stmt / close_stmt / prepare_stmt / execute_stmt / maintenance_stmt / copy_stmt
-          / database_stmt / function_stmt / trigger_stmt / type_stmt / role_stmt / comment_stmt / matview_stmt
+          / database_stmt / function_stmt / trigger_stmt / type_stmt / server_stmt / role_stmt / comment_stmt / matview_stmt
           / collation_stmt / policy_stmt / lock_stmt / extension_stmt / ts_stmt / module_stmt
 
     // G15: collations (gram.y's DefineStmt COLLATION, AlterCollationStmt, RenameStmt,
@@ -900,6 +906,30 @@
                       => { CODE: EXTENSION_STMT, OP: "drop", IF_EXISTS: $3, ITEMS: $4, KIND: $5 }
                     / KW_ALTER KW_EXTENSION name KW_UPDATE ext_to? => { CODE: EXTENSION_STMT, OP: "update", NAME: $3, VALUE: $5 }
                     / KW_ALTER KW_EXTENSION name KW_SET KW_SCHEMA name => { CODE: EXTENSION_STMT, OP: "schema", NAME: $3, TARGET: $6 }
+    // SV1 (docs/reeve-services-design.md, 2): services as foreign servers (gram.y's
+    // CreateForeignServerStmt, AlterForeignServerStmt, CreateUserMappingStmt, ...).
+    // Before role_stmt: CREATE USER MAPPING FOR .. is no role named mapping.
+    server_stmt <- KW_CREATE KW_SERVER if_not_exists? name srv_type? srv_version? KW_FOREIGN KW_DATA KW_WRAPPER name fdw_opts?
+                   => { CODE: SERVER_STMT, OP: "create", IF_EXISTS: $3, NAME: $4, TYPE: $5, VALUE: $6, TARGET: $10, WITH: $11 }
+                 / KW_ALTER KW_SERVER name KW_RENAME KW_TO name => { CODE: SERVER_STMT, OP: "rename", NAME: $3, TARGET: $6 }
+                 / KW_ALTER KW_SERVER name KW_OWNER KW_TO role_spec => { CODE: SERVER_STMT, OP: "owner", NAME: $3, TARGET: $6 }
+                 / KW_ALTER KW_SERVER name srv_version fdw_opts? => { CODE: SERVER_STMT, OP: "alter", NAME: $3, VALUE: $4, WITH: $5 }
+                 / KW_ALTER KW_SERVER name fdw_opts => { CODE: SERVER_STMT, OP: "alter", NAME: $3, WITH: $4 }
+                 / KW_DROP KW_SERVER if_exists? name_list drop_behavior?
+                   => { CODE: SERVER_STMT, OP: "drop", IF_EXISTS: $3, ITEMS: $4, KIND: $5 }
+                 / KW_CREATE KW_USER KW_MAPPING if_not_exists? KW_FOR role_spec KW_SERVER name fdw_opts?
+                   => { CODE: MAPPING_STMT, OP: "create", IF_EXISTS: $4, NAME: $6, TARGET: $8, WITH: $9 }
+                 / KW_ALTER KW_USER KW_MAPPING KW_FOR role_spec KW_SERVER name fdw_opts
+                   => { CODE: MAPPING_STMT, OP: "alter", NAME: $5, TARGET: $7, WITH: $8 }
+                 / KW_DROP KW_USER KW_MAPPING if_exists? KW_FOR role_spec KW_SERVER name
+                   => { CODE: MAPPING_STMT, OP: "drop", IF_EXISTS: $4, NAME: $6, TARGET: $8 }
+    srv_type <- KW_TYPE str_lit => { CODE: LIST, VALUE: $2 }
+    srv_version <- KW_VERSION (str_lit / KW_NULL => { CODE: LIT_NULL }) => { CODE: LIST, VALUE: $2 }
+    fdw_opts <- KW_OPTIONS LPAREN fdw_opt (COMMA fdw_opt)* RPAREN => { CODE: LIST, ITEMS: $... }
+    fdw_opt <- KW_SET col_label str_lit => { CODE: FDW_OPT, OP: $1, NAME: $2, VALUE: $3 }
+             / KW_DROP col_label => { CODE: FDW_OPT, OP: $1, NAME: $2 }
+             / KW_ADD col_label str_lit => { CODE: FDW_OPT, NAME: $2, VALUE: $3 }
+             / col_label str_lit => { CODE: FDW_OPT, NAME: $1, VALUE: $2 }
     ext_opt <- KW_SCHEMA name => { CODE: WORD, OP: $1, VALUE: $2 }
              / KW_VERSION ext_version => { CODE: WORD, OP: $1, VALUE: $2 }
              / KW_CASCADE => { CODE: WORD, OP: $1 }
@@ -973,7 +1003,8 @@
                     / fn_any_kind fn_sig => { CODE: COMMENT_ON, OP: $1, VALUE: $2 }
                     / KW_MATERIALIZED KW_VIEW qname => { CODE: COMMENT_ON, OP: $1, NAME: $3 }
                     / (KW_TABLE / KW_INDEX / KW_VIEW / KW_SEQUENCE / KW_TYPE / KW_DOMAIN) qname => { CODE: COMMENT_ON, OP: $1, NAME: $2 }
-                    / (KW_SCHEMA / KW_DATABASE / KW_ROLE / KW_EXTENSION) name => { CODE: COMMENT_ON, OP: $1, NAME: $2 }
+                    / (KW_SCHEMA / KW_DATABASE / KW_ROLE / KW_EXTENSION / KW_SERVER) name => { CODE: COMMENT_ON, OP: $1, NAME: $2 }
+                    / KW_FOREIGN KW_DATA KW_WRAPPER name => { CODE: COMMENT_ON, OP: $3, NAME: $4 }
                     / KW_COLLATION qname => { CODE: COMMENT_ON, OP: $1, NAME: $2 }
                     / KW_TEXT KW_SEARCH ts_kind qname => { CODE: COMMENT_ON, OP: $3, NAME: $4, DESC: $1 }
                     / KW_POLICY name KW_ON qname => { CODE: COMMENT_ON, OP: $1, NAME: $2, TABLE: $4 }
@@ -1012,6 +1043,8 @@
                  / KW_TYPE qname_list => { CODE: PRIV_TARGET, OP: $1, ITEMS: $2 }
                  / KW_DOMAIN qname_list => { CODE: PRIV_TARGET, OP: $1, ITEMS: $2 }
                  / KW_LANGUAGE name_list => { CODE: PRIV_TARGET, OP: $1, ITEMS: $2 }
+                 / KW_FOREIGN KW_SERVER name_list => { CODE: PRIV_TARGET, OP: $2, ITEMS: $3 }
+                 / KW_FOREIGN KW_DATA KW_WRAPPER name_list => { CODE: PRIV_TARGET, OP: $3, ITEMS: $4 }
                  / fn_any_kind fn_sigs => { CODE: PRIV_TARGET, OP: $1, ITEMS: $2 }
                  / KW_TABLE? qname_list => { CODE: PRIV_TARGET, ITEMS: $2 }
     def_priv_opt <- KW_FOR (KW_ROLE / KW_USER) role_specs => { CODE: DEF_PRIV_OPT, OP: "role", ITEMS: $3 }
@@ -1793,7 +1826,7 @@
              / KW_JSON_EXISTS / KW_JSON_VALUE / KW_JSON_QUERY / KW_PASSING / KW_WRAPPER / KW_CONDITIONAL / KW_UNCONDITIONAL / KW_KEEP / KW_OMIT / KW_QUOTES / KW_STRING / KW_ERROR / KW_EMPTY / KW_UNKNOWN
              / KW_JSON_TABLE / KW_COLUMNS / KW_NESTED / KW_PATH / KW_ROLLUP / KW_CUBE / KW_GROUPING / KW_SETS
              / KW_PRESERVE / KW_DISCARD / KW_PLANS / KW_SEQUENCES / KW_LISTEN / KW_UNLISTEN / KW_NOTIFY
-             / KW_TEXT / KW_SEARCH / KW_PARSER / KW_DICTIONARY / KW_TEMPLATE / KW_CONFIGURATION / KW_MAPPING
+             / KW_TEXT / KW_SEARCH / KW_PARSER / KW_DICTIONARY / KW_TEMPLATE / KW_CONFIGURATION / KW_MAPPING / KW_SERVER / KW_OPTIONS
              / KW_COPY / KW_STDIN / KW_STDOUT / KW_PROGRAM / KW_CSV / KW_HEADER / KW_DELIMITER / KW_DELIMITERS
              / KW_QUOTE / KW_FORCE / KW_FREEZE / KW_DATABASE / KW_DATA
              / KW_SEQUENCE / KW_INCREMENT / KW_MINVALUE / KW_MAXVALUE / KW_CACHE / KW_CYCLE / KW_OWNED / KW_RESTART

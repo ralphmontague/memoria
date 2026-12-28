@@ -1,6 +1,6 @@
 # Services for Reeve
 
-**Status:** draft 2026-12-28, for the user's review; nothing built. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided is marked **(user)**; the rest is proposed, and section 13 has the questions.
+**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
 
 ## 1. What is decided, and what there is
 
@@ -18,7 +18,7 @@
 | ADR 0064: interfaces, commands, the description document, clients for C++ | built in Logos, over a channel in one process |
 | the ADR's calls over an HRPC session, the description asked of a peer | nowhere; section 4 says how |
 
-**Logos's HRPC and ours have grown apart** (found by reading both, 2026-12-28; not tried). Ours is protocol version 2, says so in the first message, and refuses a peer that does not; Logos's does not. Field 2 of SESSION_START is the features' bits here and a list of schemas there, field 3 a number of calls here and a refusal there. So a service has to be built on Memoria's HRPC for now. Question Q6.
+**Logos's HRPC and ours have grown apart** (found by reading both, 2026-12-28; not tried). Ours is protocol version 2, says so in the first message, and refuses a peer that does not; Logos's does not. Field 2 of SESSION_START is the features' bits here and a list of schemas there, field 3 a number of calls here and a refusal there. So a service is built on Memoria's HRPC, and Logos's is to follow it (Q6).
 
 ## 2. A service in the catalog
 
@@ -44,6 +44,20 @@ create user mapping for shop_owner server mail options (certificate 'shop');
 - **Who may call.** The role that the code runs with needs `USAGE` on the server: for an action the owner of the module, for a task its caller. It is asked at each call, as a table's right is.
 - **No secret is in the catalog.** `certificate 'shop'` names the files `shop.crt` and `shop.key` in the directory of `--service-keys`. A dump, a copy of the database and a model that reads the catalog do not have them. A mapping for `PUBLIC` holds for those who have none of their own.
 - **A module does not depend on its services.** It may be defined before them, as the examples are. If there is no service of the name, a call is an error, and the definition has a note.
+
+### SV1 in detail
+
+The statements are PostgreSQL's, in full: `CREATE SERVER [IF NOT EXISTS] .. [TYPE ..] [VERSION ..]`, `ALTER SERVER .. OPTIONS (ADD, SET, DROP)`, `VERSION`, `OWNER TO`, `RENAME TO`, `DROP SERVER .. [CASCADE]`; `CREATE`, `ALTER` and `DROP USER MAPPING`; `GRANT` and `REVOKE USAGE ON FOREIGN SERVER` and `ON FOREIGN DATA WRAPPER`; `COMMENT ON SERVER` and `ON FOREIGN DATA WRAPPER`. What is ours:
+
+- **The options are checked when they are given**, not at the first call: an unknown one, with those that there are; an address without a port or with a scheme we do not have; a time that is not one; a name of a certificate that would leave the directory. `interface` and `address` have to be there. Whether the files of a certificate exist is asked by the call, since they may come later.
+- **Whoever names a certificate acts with its key.** So `certificate` needs a superuser or a role with the privileges of `pg_read_server_files`, who could read the key itself. All else of a mapping is as in PostgreSQL: the server's owner makes any, a role with `USAGE` its own.
+- **The wrapper is a part of a built-in extension `hrpc`**, which is always on, as `plpgsql` is. pg_dump leaves out what belongs to a built-in extension, but not the rights given on it; without this a dump would begin with `CREATE FOREIGN DATA WRAPPER hrpc`.
+- **A foreign table, a wrapper of one's own and `IMPORT FOREIGN SCHEMA`** are refused with a message that says what there is instead.
+- The relations: `pg_foreign_data_wrapper`, `pg_foreign_server`, `pg_user_mapping`, `pg_user_mappings`; `has_server_privilege`, `has_foreign_data_wrapper_privilege`. `\des`, `\dew` and `\deu` of psql work.
+- **`pg_user_mapping` is read by a superuser and by `pg_read_all_data`**, as in PostgreSQL; `pg_user_mappings` shows a mapping's options to those whom they concern. The same right holds now for `pg_authid`, which has the passwords' hashes and was open to every role.
+- **A module says which of its services are not there**: a notice at its definition, and a row of `reeve_calls` for each call, of the kind `service`, with a `problem`. A call says which service is missing.
+- When a file with roles of its own is joined to msqld's cluster, its mappings go with their roles.
+- In the store a server and a mapping are objects as the others. The wrapper is one only after somebody has given a right on it or a comment. The catalog's format does not change.
 
 ## 3. The interface
 
@@ -171,7 +185,7 @@ on done(job, result) { .. }          // pub event done: the machine with the GPU
 - **`reeve_try` and `run` undo what a piece did.** A letter cannot be undone, so a call of a service is an error there: "`mail.send` cannot be undone: `stub mail { .. }` takes its place, or `DO` keeps what is done". `stub` will be allowed in a piece for this.
 - **`reeve_steps`** has a kind `service`: the method, the request, the answer, the time.
 - **`pg_stat_activity`** shows who waits for which service.
-- **A replay** was left for this stage (reeve-design.md, 11.4). `reeve_steps` with the answers, and `stub`, give what it was for. I propose not to build it.
+- **A replay** was left for this stage (reeve-design.md, 11.4). `reeve_steps` with the answers, and `stub`, give what it was for. It is not built (Q5).
 
 ## 10. Memoria's own objects
 
@@ -193,7 +207,7 @@ A store, a snapshot and a container are to be objects of the same kind (user, 20
 
 Each leaves the suite green and brings its part of the documents and of `examples/reeve`.
 
-1. **SV1. The catalog.** `CREATE`, `ALTER`, `DROP SERVER` and `USER MAPPING`, `GRANT .. ON FOREIGN SERVER` and on the wrapper, the relations, pg_dump and back.
+1. **SV1. The catalog**, built. `CREATE`, `ALTER`, `DROP SERVER` and `USER MAPPING`, `GRANT .. ON FOREIGN SERVER` and on the wrapper, the relations, pg_dump and back.
 2. **SV2. Descriptions and values.** The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process. V1, V4.
 3. **SV3. Calls.** Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
 4. **SV4. Streams**, out and in.
@@ -202,12 +216,14 @@ Each leaves the suite green and brings its part of the documents and of `example
 
 After SV3 services can be used; SV4 to SV6 do not depend on each other. Then rounds of hostile testing, as with the actors.
 
-## 13. Questions
+## 13. Questions, and the answers
 
-- **Q1. A service as a foreign server**, and no `CREATE SERVICE`? *Recommended: yes*, for pg_dump and the rights.
-- **Q2. A module is served without a statement of its own**, once `--hrpc-listen` is given and the rights allow it? *Recommended: yes.*
-- **Q3. Certificates only** for those who call us, and in files for those whom we call? *Recommended: yes at first.* Tokens can be added as an option of the mapping when a service wants them.
-- **Q4. Who writes services?** Most machine learning is in Python, and HRPC has no library for it. *Recommended:* a small one over our C++ library, after SV3 and apart from ML6. Without it a service is a C++ program, or a module of another msqld after SV5.
-- **Q5. No replay** (section 9)? *Recommended: yes*, none.
-- **Q6. Which HRPC is the right one**, ours or Logos's (section 1)? *Recommended: ours*, version 2, since it has the transports, the flow control and the graceful end; Logos's follows it, and moves its schemas in SESSION_START to a field of their own. To be agreed with Logos. ML6 does not wait for it.
-- **Q7. Types for decimals, times and uuids** in Logos's interfaces (section 5): shall we ask for them? *Recommended: yes*, as money and time are in every second service. ML6 does not wait for them either.
+The user took all recommendations (2026-12-28).
+
+- **Q1.** A service is a foreign server; there is no `CREATE SERVICE`.
+- **Q2.** A module is served without a statement of its own, once `--hrpc-listen` is given and the rights allow it.
+- **Q3.** Certificates only, for those who call us, and in files for those whom we call. Tokens can be added as an option of the mapping when a service wants them.
+- **Q4.** A small Python library for those who write services, over our C++ library: after SV3, apart from ML6. Until then a service is a C++ program, or a module of another msqld after SV5.
+- **Q5.** No replay (section 9).
+- **Q6.** Memoria's HRPC, version 2, is the right one, since it has the transports, the flow control and the graceful end; Logos's follows it, and moves its schemas in SESSION_START to a field of their own.
+- **Q7.** Logos is asked for types for decimals, times and uuids, as money and time are in every second service. ML6 does not wait for them.

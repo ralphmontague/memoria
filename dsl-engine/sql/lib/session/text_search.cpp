@@ -572,6 +572,17 @@ Expected<void> run_comment(Prepared& p)
         LOGOS_TRY_VOID(must_own(e, x->oid, "extension", x->name));
         return st.set_comment(x->oid, 'o', {}, std::move(text));
     }
+    if (k == "server") {   // SV1 (docs/reeve-services-design.md)
+        LOGOS_TRY(auto x, server_named(st, a.name()));
+        LOGOS_TRY_VOID(must_own(e, x->oid, "foreign server", x->name));
+        return st.set_comment(x->oid, 'o', {}, std::move(text));
+    }
+    if (k == "wrapper") {
+        LOGOS_TRY_VOID(wrapper_named(a.name()));
+        LOGOS_TRY_VOID(must_own(e, st.catalog().wrapper(), "foreign-data wrapper", a.name()));
+        LOGOS_TRY(const uint64_t rid, st.make_wrapper());
+        return st.set_comment(rid, 'o', {}, std::move(text));
+    }
     if (k == "schema") {
         auto o = st.catalog().schema_oid(a.name());
         if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", a.name()));
@@ -641,7 +652,7 @@ Expected<void> run_comment(Prepared& p)
         if (!me.super && !has_privs_of(st, me, r->oid)) {
             return sql_error("42501", std::format("must have admin option on role \"{}\"", a.name()));
         }
-        return st.set_comment(r->oid, 'o', {}, std::move(text));
+        return st.set_role_comment(r->oid, std::move(text));
     }
     if (k == "database") {
         if (a.name() != database_name(st)) {   // H-R7: CommentObject's WARNING, nothing done

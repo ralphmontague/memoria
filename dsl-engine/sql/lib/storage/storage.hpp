@@ -329,6 +329,17 @@ public:
     Expected<void> update_extension(uint64_t rid, std::string version, uint64_t schema);
     Expected<void> drop_extension(uint64_t rid);
 
+    // SV1 (docs/reeve-services-design.md, 2): a foreign server made (`s->oid` set; its
+    // owner the creator), its name or options changed (its RID's), dropped, its mappings
+    // with it; a user mapping put (`m->oid` 0: a new one) and dropped; the wrapper hrpc's
+    // object, made when there is none (something is to be kept of it: its rights, a comment).
+    Expected<void> create_server(std::shared_ptr<ForeignServer> s);
+    Expected<void> replace_server(std::shared_ptr<ForeignServer> s);
+    Expected<void> drop_server(uint64_t rid);
+    Expected<void> put_user_mapping(std::shared_ptr<UserMapping> m);
+    Expected<void> drop_user_mapping(uint64_t rid);
+    Expected<uint64_t> make_wrapper();
+
     Expected<void> create_schema(std::string_view name);
     // The schema's object removed; its relations are the caller's to drop first.
     Expected<void> drop_schema(std::string_view name);
@@ -449,7 +460,8 @@ public:
     // G10: COMMENT ON: an object's comment (kind 'o' the object's, key empty;
     // 'c' a column's, key its attnum; 'k' a constraint's, key its name); none
     // or empty: removed. All of them, by object.
-    Expected<void> set_comment(uint64_t rid, char kind, std::string key, std::optional<std::string> text);
+    Expected<void> set_comment(uint64_t rid, char kind, std::string key, std::optional<std::string> text);   // not a role's
+    Expected<void> set_role_comment(uint64_t rid, std::optional<std::string> text);
     Expected<void> set_default_acls(std::vector<DefaultAcl> d);
 
     // FK1: a foreign key of the table `key` (its object made); one dropped by name.

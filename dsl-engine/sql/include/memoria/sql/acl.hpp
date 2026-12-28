@@ -60,7 +60,7 @@ struct Acl {
 
 // An object's kind as acldefault's: 'r' a relation, 's' a sequence, 'f' a
 // function or procedure, 'l' a language, 'n' a schema, 'T' a type, 'd' a
-// database, 'c' a column.
+// database, 'c' a column, 'S' a foreign server, 'F' a foreign-data wrapper.
 uint32_t acl_all_rights(char kind) noexcept;
 std::vector<AclItem> acl_default(char kind, uint64_t owner);
 

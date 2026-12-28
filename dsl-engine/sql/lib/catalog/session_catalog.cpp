@@ -431,12 +431,23 @@ std::shared_ptr<const Acl> SessionCatalog::acl_of(uint64_t rid) const
 // (storage/databases.cpp)
 std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> SessionCatalog::comments() const
 {
-    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> v(cat().comments.begin(), cat().comments.end());
-    if (cluster) [[unlikely]] {
-        // H-R15: the roles' comments are the cluster's.
-        for (const auto& [rid, cm]: cluster->cat().comments) {
-            if (is_predef_rid(rid) || cluster->role_by_rid(rid)) v.emplace_back(rid, cm);
-        }
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> v;
+    std::unordered_set<uint64_t> roles;
+    if (!cluster) for (const auto& [n, r]: cat().roles) roles.insert(r->oid);
+    for (const auto& [rid, cm]: cat().comments) {
+        if (cluster || !(is_predef_rid(rid) || roles.contains(rid))) v.emplace_back(rid, cm);
+    }
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    return v;
+}
+
+// H-R15: the roles' comments are the cluster's, by the RIDs of its store.
+std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> SessionCatalog::role_comments() const
+{
+    if (cluster) [[unlikely]] return cluster->role_comments();
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> v;
+    for (const auto& [rid, cm]: cat().comments) {
+        if (is_predef_rid(rid) || role_by_rid(rid)) v.emplace_back(rid, cm);
     }
     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     return v;

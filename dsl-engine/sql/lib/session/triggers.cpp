@@ -1339,6 +1339,10 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
     }
     if (auto done = reeve::define_module(*d, text, r.or_replace(), ctx); !done) return placed(std::move(done.error()));
     p.engine->modules_changed.insert(d->name);
+    for (const auto& x: d->services) {   // SV1: it may come later
+        if (p.engine->st->catalog().server(x)) continue;
+        notice(p, "00000", std::format("there is no service \"{}\" yet: calls of it fail until CREATE SERVER {} FOREIGN DATA WRAPPER {} makes it", x, sql_ident(x), HrpcWrapper));
+    }
     return {};
 }
 

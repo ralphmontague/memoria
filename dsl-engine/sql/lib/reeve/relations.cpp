@@ -201,6 +201,9 @@ struct Read {
                 if (x.kind == "sql") {
                     if (!sql_function_there(cat, x.name)) problem = std::format("there is no function `{}`, neither here nor in SQL", x.name);
                 }
+                else if (x.kind == "service") {   // SV1; its methods: SV2 (docs/reeve-services-design.md)
+                    if (!cat.server(x.module)) problem = std::format("there is no service `{}`: CREATE SERVER .. FOREIGN DATA WRAPPER hrpc makes one", x.module);
+                }
                 else if (!x.module.empty()) problem = wrong(x, kind);
                 r.push_back({name, owner(*p->module, x.pos), lines.of(x.pos), x.kind == "sql" ? SessionCell{} : SessionCell{x.module.empty() ? name : x.module}, x.name, kind, or_null(std::move(problem))});
             }

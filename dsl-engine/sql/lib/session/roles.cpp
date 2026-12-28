@@ -229,6 +229,14 @@ std::string object_description(Engine& e, uint64_t rid)
     }
     if (auto o = st.catalog().ts_object_by_rid(rid)) return ts_desc(st, *o);   // FTS3
     if (auto uc = st.catalog().user_collation_by_rid(rid)) return std::format("collation {}", q(uc->schema, sql_ident(uc->name)));   // G15
+    // SV1: a service's server, its user mappings, the wrapper.
+    if (rid == st.catalog().wrapper()) return std::format("foreign-data wrapper {}", HrpcWrapper);
+    for (const auto& s: st.catalog().servers()) {
+        if (s->oid == rid) return std::format("server {}", s->name);
+        for (const auto& m: st.catalog().user_mappings(s->oid)) {
+            if (m->oid == rid) return mapping_desc(e, *m);
+        }
+    }
     return std::format("object {}", rid);
 }
 
@@ -693,6 +701,11 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             }
             rid = c->oid;
         }
+        else if (n.object_kind() == "server") {   // SV1
+            LOGOS_TRY(auto x, server_named(st, n.name()));
+            rid = x->oid;
+            what = "foreign server";
+        }
         else {
             const auto key = st.catalog().resolve(n.schema(), n.name());
             if (auto t = key.empty() ? nullptr : st.catalog().table(key)) {
@@ -718,6 +731,11 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         if (st.catalog().owner_of(rid) == to.first) return {};
         LOGOS_TRY_VOID(must_own(e, rid, what, shown));
         if (!can_set_role(st, me, to.first)) return sql_error("42501", std::format("must be able to SET ROLE \"{}\"", to.second));
+        if (n.object_kind() == "server" && !me.super) {   // SV1: its owner may make servers of the wrapper (AlterForeignServerOwner)
+            const auto [have, go] = acl_mask(st, obj_acl(st, st.catalog().wrapper(), 'F'), who_named(st, to.second), 0, acl_all_rights('F'), 'F');
+            (void)go;
+            if (!(have & priv::usage)) return sql_error("42501", std::format("permission denied for foreign-data wrapper {}", HrpcWrapper));
+        }
         const uint64_t from = st.catalog().owner_of(rid);
         LOGOS_TRY_VOID(st.set_owner(rid, to.first));
         LOGOS_TRY_VOID(acl_new_owner(st, rid, from, to.first));   // G7b
@@ -754,7 +772,13 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                                              std::format("Only roles with privileges of role \"{}\" may reassign objects to it.", to.second), "");
             }
             for (const auto& [o, n]: olds) {
+                // SV1: its user mappings stay its own (DROP OWNED's).
+                std::set<uint64_t> mappings;
+                for (const auto& x: st.catalog().servers()) {
+                    for (const auto& m: st.catalog().user_mappings(x->oid)) mappings.insert(m->oid);
+                }
                 for (uint64_t rid: st.catalog().owned_by(o)) {
+                    if (mappings.contains(rid)) continue;
                     LOGOS_TRY_VOID(st.set_owner(rid, to.first));
                     LOGOS_TRY_VOID(acl_new_owner(st, rid, o, to.first));   // G7b
                 }
@@ -808,6 +832,13 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             if (owned(o)) sql.push_back(std::format("DROP SCHEMA IF EXISTS {}{}", sql_ident(n), how));
         }
         if (!ctx.session) return sql_error("0A000", "DROP OWNED needs a session");
+        // SV1: its user mappings, then its servers.
+        for (const auto& x: st.catalog().servers()) {
+            for (const auto& m: st.catalog().user_mappings(x->oid)) {
+                if (m->role != AclPublic && owned(m->oid)) { LOGOS_TRY_VOID(st.drop_user_mapping(m->oid)); }
+            }
+            if (owned(x->oid)) sql.push_back(std::format("DROP SERVER IF EXISTS {}{}", sql_ident(x->name), how));
+        }
         for (const auto& [o, n]: olds) { LOGOS_TRY_VOID(drop_owned_privileges(st, o)); }   // G7b
         // G16: the policies naming the roles lose them (RemoveRoleFromObjectPolicy);
         // one naming no role left is dropped.
@@ -849,8 +880,9 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
 // messages use, a table's columns.
 struct PrivObject {
     uint64_t rid{};
-    char kind{};             // 'r', 's', 'f', 'T', 'n', 'd'
-    std::string what;        // "table", "view", "sequence", "function", "procedure", "type", "domain", "schema", "database"
+    char kind{};             // 'r', 's', 'f', 'T', 'n', 'd', 'S', 'F'
+    std::string what;        // "table", "view", "sequence", "function", "procedure", "type", "domain", "schema", "database",
+                             // "foreign server", "foreign-data wrapper"
     std::string name;
     std::shared_ptr<const Table> table;
 };
@@ -989,6 +1021,15 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
             }
             r.push_back({u->oid, 'T', u->kind == 'd' ? "domain" : "type", u->shown, nullptr});
         }
+        else if (k == "server") {   // SV1
+            LOGOS_TRY(auto x, server_named(st, n));
+            r.push_back({x->oid, 'S', "foreign server", n, nullptr});
+        }
+        else if (k == "wrapper") {   // SV1: an object from here on, which keeps its rights
+            LOGOS_TRY_VOID(wrapper_named(n));
+            LOGOS_TRY(const uint64_t rid, st.make_wrapper());
+            r.push_back({rid, 'F', "foreign-data wrapper", n, nullptr});
+        }
         else if (k == "language") {
             return sql_error("0A000", "languages' privileges are not kept: every language is PUBLIC's");
         }
@@ -1055,6 +1096,8 @@ const char* kind_noun(char kind)
         case 'T': return "type";
         case 'n': return "schema";
         case 'd': return "database";
+        case 'S': return "foreign server";
+        case 'F': return "foreign-data wrapper";
         default: return "object";
     }
 }
@@ -1500,9 +1543,10 @@ Expected<void> check_perms(Engine& e, const std::vector<PermNeed>& needs, bool r
     } after{!rls_first, rls};
     for (const auto& n: needs) {
         if (n.kind == 'R' || (n.kind == 'n' && n.pos)) continue;
-        if (n.kind == 'S') {   // CL6: a superuser's view (no grant opens it)
-            if (!me.super) return sql_error("42501", std::format("permission denied for view {}", n.name));
-            continue;
+        if (n.kind == '!') {   // CL6: the system's own that no grant opens, a superuser's; SV1: a relation too, pg_read_all_data's
+            const Who w = rls_who(e, n.as);
+            if (w.super || (n.privs && member_of(st, w.rid, PgReadAllData, 'u'))) continue;
+            return sql_error("42501", std::format("permission denied for {} {}", n.what, n.name));
         }
         if (n.as) {
             if (!*n.as) continue;   // the bootstrap superuser's view
@@ -1762,6 +1806,8 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
                 // The system's relations: SELECT is PUBLIC's.
                 if (q.oid && *q.oid && *q.oid < 16384 && !rid) {
                     if (q.what == 's') return R{};
+                    // Those with what is nobody's to read: pg_authid, pg_user_mapping (SV1).
+                    if (*q.oid == 1260 || *q.oid == 1418) return R{w.super || (bool(ask.first & select) && member_of(st, w.rid, PgReadAllData, 'u'))};
                     return R{w.super || bool(ask.first & select)};
                 }
                 return R{};
@@ -1878,6 +1924,20 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
                 if (rid && u->oid == *rid) return R{answer(obj_acl(st, u->oid, 'T'), st.catalog().owner_of(u->oid), usage, ask.first, ask.second)};
             }
             return R{w.super || bool(ask.first & usage)};
+        }
+        case 'S': {   // SV1
+            LOGOS_TRY(auto ask, privs_asked(q.privs, usage));
+            std::shared_ptr<const ForeignServer> x;
+            if (!q.oid) { LOGOS_TRY(x, server_named(st, q.name)); }
+            else if (const auto rid = st.catalog().rid_of_pg_oid(*q.oid)) x = st.catalog().server_by_rid(*rid);
+            if (!x) return R{};
+            return R{answer(obj_acl(st, x->oid, 'S'), st.catalog().owner_of(x->oid), usage, ask.first, ask.second)};
+        }
+        case 'F': {
+            LOGOS_TRY(auto ask, privs_asked(q.privs, usage));
+            if (!q.oid) { LOGOS_TRY_VOID(wrapper_named(q.name)); }
+            else if (*q.oid != HrpcWrapperOid) return R{};
+            return R{answer(obj_acl(st, st.catalog().wrapper(), 'F'), 0, usage, ask.first, ask.second)};
         }
         case 'l': {
             LOGOS_TRY(auto ask, privs_asked(q.privs, usage));

@@ -1213,6 +1213,25 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
         for (const auto& [rid, owner]: st.catalog().owners()) {
             if (to(owner) != owner) { LOGOS_TRY_VOID(st.set_owner(rid, to(owner))); }
         }
+        // SV1: the user mappings, found by their roles: made anew, after all with other
+        // roles are gone (a role's new RID may be another's old one).
+        std::vector<std::shared_ptr<UserMapping>> mappings;
+        for (const auto& s: st.catalog().servers()) {
+            for (const auto& x: st.catalog().user_mappings(s->oid)) {
+                if (to(x->role) == x->role) continue;
+                mappings.push_back(std::make_shared<UserMapping>(*x));
+            }
+        }
+        for (const auto& x: mappings) { LOGOS_TRY_VOID(st.drop_user_mapping(x->oid)); }
+        for (auto& x: mappings) {
+            x->role = to(x->role);
+            x->oid = 0;
+            if (st.catalog().user_mapping(x->server, x->role)) {   // two roles taken as one
+                log(std::format("server \"{}\": one user mapping of two kept for role \"{}\"", st.catalog().server_by_rid(x->server)->name, role_name_of(e, x->role)));
+                continue;
+            }
+            LOGOS_TRY_VOID(st.put_user_mapping(std::move(x)));
+        }
         for (uint64_t rid: st.catalog().acl_objects()) {
             if (is_db_rid(rid)) continue;
             auto a = st.catalog().acl_of(rid);

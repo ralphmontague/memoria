@@ -894,6 +894,23 @@ Expected<void> Storage::Impl::load()
         x->oid = oid;
         wcat().extensions.emplace(x->name, std::move(x));
     }
+    // SV1: the foreign servers, then their mappings; the wrapper's object.
+    for (auto& [oid, o]: objs) {
+        if (o.kind == "wrapper") wcat().wrapper = oid;
+        if (o.kind != "server" && o.kind != "usermapping") continue;
+        LOGOS_TRY(auto options, service_options_of_text(o.sql));
+        if (o.kind == "server") {
+            auto s = server_of_options(o.name, std::move(options));
+            s->oid = oid;
+            wcat().servers.emplace(o.name, std::move(s));
+            continue;
+        }
+        auto m = std::make_shared<UserMapping>();
+        LOGOS_TRY(std::tie(m->server, m->role), mapping_of_name(o.name));
+        m->options = std::move(options);
+        m->oid = oid;
+        wcat().user_mappings.emplace(std::pair{m->server, m->role}, std::move(m));
+    }
     // H-R3: a type whose ALTER TYPE names a type made after it (ADD ATTRIBUTE's)
     // read after the others: the types that fail read again while a round reads one.
     std::vector<std::pair<uint64_t, const ObjDoc*>> type_docs;

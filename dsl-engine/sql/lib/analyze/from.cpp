@@ -450,7 +450,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             auto txt = [&](std::string_view v) { return constant(Value::of_text(TypeId::text, std::string(v)), text); };
             auto nm = [&](std::string_view v) { return constant(Value::of_text(TypeId::name, std::string(v)), name); };
             auto installed = [&](const BuiltinExtension& b) -> std::optional<std::string> {
-                if (b.name == "plpgsql") return std::string("1.0");
+                if (b.always) return std::string(b.default_version);
                 if (auto x = st_.catalog().extension(b.name)) return x->version;
                 return std::nullopt;
             };
@@ -470,7 +470,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                         rows.push_back({nm(b.name), txt(ver), constant(Value::of_bool(v && *v == ver), boolean),
                                               constant(Value::of_bool(b.superuser), boolean), constant(Value::of_bool(b.trusted), boolean),
                                               constant(Value::of_bool(b.relocatable), boolean),
-                                              b.name == "plpgsql" ? nm("pg_catalog") : constant(Value::null_of(TypeId::name), name),
+                                              b.always ? nm("pg_catalog") : constant(Value::null_of(TypeId::name), name),
                                               constant(Value::null_of(TypeId::array), SqlType::array_of(name)), txt(b.comment)});
                     }
                 }
@@ -901,10 +901,15 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         else if (auto ext = st_.catalog().external(key)) {
             plan = make::external(ext);
             ext_key = key;
-            if (ext->name == "pg_hba_file_rules" && st_.catalog().has_roles()) {   // CL6
+            // CL6, and (SV1) the relations with secrets: a superuser's.
+            const bool table = ext->name == "pg_authid" || ext->name == "pg_user_mapping";
+            if ((table || ext->name == "pg_hba_file_rules") && st_.catalog().has_roles()) {
                 PermNeed n;
-                n.kind = 'S';
+                n.kind = '!';
+                n.what = table ? "table" : "view";
                 n.name = ext->name;
+                n.privs = table ? priv::select : 0;
+                if (auto as = perm_as()) n.as = *as;
                 perms.push_back(std::move(n));
             }
         }

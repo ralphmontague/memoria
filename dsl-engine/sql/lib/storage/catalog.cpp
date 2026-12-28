@@ -412,6 +412,94 @@ Expected<void> Storage::drop_extension(uint64_t rid)
     return {};
 }
 
+// ---- foreign servers (docs/reeve-services-design.md, SV1)
+
+Expected<void> Storage::create_server(std::shared_ptr<ForeignServer> s)
+{
+    auto& m = *impl_;
+    LOGOS_TRY_VOID(m.write_on(false));
+    ObjDoc o{.kind = "server", .name = s->name, .schema = 0, .tablespace = 0, .refs = {}, .containers = {},
+             .sql = service_options_text(Impl::options_of_server(*s))};
+    LOGOS_TRY(s->oid, m.add_object(o, false));
+    m.wcat().servers[s->name] = std::move(s);
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::replace_server(std::shared_ptr<ForeignServer> s)
+{
+    auto& m = *impl_;
+    auto old = catalog().server_by_rid(s->oid);
+    if (!old) return make_error(ErrorCode::INVALID_ARGUMENT, "no foreign server {}", s->oid);
+    LOGOS_TRY_VOID(m.write_on(false));
+    LOGOS_TRY(auto o, m.object(s->oid));
+    if (old->name != s->name) { LOGOS_TRY_VOID(m.name_object(s->oid, o, s->name)); }
+    o.sql = service_options_text(Impl::options_of_server(*s));
+    LOGOS_TRY_VOID(m.save(s->oid, o));
+    m.wcat().servers.erase(old->name);
+    m.wcat().servers[s->name] = std::move(s);
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::drop_server(uint64_t rid)
+{
+    auto& m = *impl_;
+    auto s = catalog().server_by_rid(rid);
+    if (!s) return make_error(ErrorCode::INVALID_ARGUMENT, "no foreign server {}", rid);
+    for (const auto& um: catalog().user_mappings(rid)) { LOGOS_TRY_VOID(drop_user_mapping(um->oid)); }
+    LOGOS_TRY_VOID(m.write_on(false));
+    LOGOS_TRY_VOID(m.remove_object(rid));
+    m.wcat().servers.erase(s->name);
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::put_user_mapping(std::shared_ptr<UserMapping> um)
+{
+    auto& m = *impl_;
+    LOGOS_TRY_VOID(m.write_on(false));
+    if (um->oid) {
+        LOGOS_TRY(auto o, m.object(um->oid));
+        o.sql = service_options_text(um->options);
+        LOGOS_TRY_VOID(m.save(um->oid, o));
+    }
+    else {
+        // Its role as its owner: DROP ROLE and DROP OWNED find it (PostgreSQL's
+        // recordDependencyOnOwner of a user mapping).
+        ObjDoc o{.kind = "usermapping", .name = std::format("{}:{}", um->server, um->role), .schema = 0, .tablespace = 0,
+                 .refs = {um->server}, .containers = {}, .sql = service_options_text(um->options)};
+        if (um->role != AclPublic) o.rolowner = um->role;
+        LOGOS_TRY(um->oid, m.add_object(o, false));
+    }
+    m.wcat().user_mappings[{um->server, um->role}] = std::move(um);
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::drop_user_mapping(uint64_t rid)
+{
+    auto& m = *impl_;
+    LOGOS_TRY_VOID(m.write_on(false));
+    LOGOS_TRY_VOID(m.remove_object(rid));
+    std::erase_if(m.wcat().user_mappings, [&](const auto& kv) { return kv.second->oid == rid; });
+    catalog_->version++;
+    return {};
+}
+
+Expected<uint64_t> Storage::make_wrapper()
+{
+    auto& m = *impl_;
+    if (const uint64_t w = catalog().wrapper()) return w;
+    LOGOS_TRY_VOID(m.write_on(false));
+    ObjDoc o{.kind = "wrapper", .name = std::string(HrpcWrapper), .schema = 0, .tablespace = 0, .refs = {}, .containers = {}, .sql = {}};
+    o.pg_oid = HrpcWrapperOid;   // as it is shown before it has an object
+    LOGOS_TRY(const uint64_t rid, m.add_object(o, false));
+    m.wcat().wrapper = rid;
+    catalog_->version++;
+    return rid;
+}
+
 // ---- functions (docs/sql-functions-design.md, F1)
 
 

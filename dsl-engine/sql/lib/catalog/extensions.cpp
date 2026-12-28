@@ -26,9 +26,12 @@ constexpr std::string_view plpgsql_versions[] = {"1.0"};
 // installation script).
 constexpr std::string_view pg_trgm_versions[] = {"1.3", "1.4", "1.5", "1.6"};
 
+constexpr std::string_view hrpc_versions[] = {"1.0"};
+
 constexpr BuiltinExtension extensions[] = {
+    {"hrpc", "1.0", hrpc_versions, "foreign-data wrapper for services that Reeve's modules call", false, false, true, true, 13585},
     {"pg_trgm", "1.6", pg_trgm_versions, "text similarity measurement and index searching based on trigrams", true, true, true},
-    {"plpgsql", "1.0", plpgsql_versions, "PL/pgSQL procedural language", false, false, true},
+    {"plpgsql", "1.0", plpgsql_versions, "PL/pgSQL procedural language", false, false, true, true, 13584},
 };
 
 }

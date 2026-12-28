@@ -144,6 +144,7 @@ constexpr bool is_named(SK k) noexcept
         case create_schema: case drop_schema: case create_sequence: case alter_sequence: case drop_sequence:
         case create_database: case drop_database: case alter_database: case drop_table: case drop_view: case drop_index:
         case rename: case alter_owner: case refresh_matview: case collation: case extension: case text_search:
+        case server: case user_mapping:
         case alter_view_opts:
             return true;
         default: return false;
@@ -172,7 +173,7 @@ inline std::vector<SeqOpt> seq_opts_value(logos::writ::ArrayRef a)
 
 // M4 B5b: a statement on objects by name (lib/ir/l3.logos's Named): CREATE / DROP SCHEMA,
 // sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
-// collations, extensions, text search, ALTER VIEW's options. Its accessors are the
+// collations, extensions, foreign servers, text search, ALTER VIEW's options. Its accessors are the
 // Stmt fields they replace; a list of small structs (options) is read as their values.
 // CREATE SCHEMA's elements and ALTER DATABASE's SET are the item's statements (B6d).
 class NamedRef {

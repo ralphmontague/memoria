@@ -806,6 +806,7 @@ struct Who {
 };
 Who who_named(const Storage& st, std::string name);
 Who current_who(const Engine& e);
+Who rls_who(Engine& e, std::optional<uint64_t> as);   // `as`: a view's owner, 0 the bootstrap superuser
 std::string role_name_of(const Engine& e, uint64_t rid);
 bool member_of(const Storage& st, uint64_t rid, uint64_t of, char how);
 bool has_privs_of(const Storage& st, const Who& w, uint64_t of);
@@ -874,6 +875,7 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& s, const ParamScope*
 Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& s, const ParamScope* scope,
                                                                   std::span<const SqlType> types);
 
+bool session_mapping_visible(Engine& e, const UserMapping& m);   // SV1
 Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::PrivAsk& q);
 Expected<bool> rls_applies_for(Engine& e, uint64_t rid, std::optional<uint64_t> as, bool no_error = false);
 bool rls_member_for(Engine& e, std::span<const uint64_t> roles, std::optional<uint64_t> as);
@@ -1060,6 +1062,7 @@ public:
     }
     Expected<bool> rls_applies(uint64_t rid, std::optional<uint64_t> as, bool no_error) const override { return rls_applies_for(e_, rid, as, no_error); }
     bool rls_member(std::span<const uint64_t> roles, std::optional<uint64_t> as) const override { return rls_member_for(e_, roles, as); }
+    bool mapping_visible(const UserMapping& m) const override { return session_mapping_visible(e_, m); }
     Expected<std::optional<bool>> has_privilege(const PrivAsk& q) const override
     {
         return session_has_privilege(e_, q);
@@ -1890,6 +1893,13 @@ Expected<void> alter_view_options(Prepared& p);
 Expected<void> run_policy(Prepared& p);
 Expected<void> run_extension(Prepared& p);
 Expected<void> run_collation(Prepared& p);
+// ---- servers.cpp (SV1, docs/reeve-services-design.md)
+
+Expected<std::shared_ptr<const ForeignServer>> server_named(const Storage& st, std::string_view name);   // 42704
+Expected<void> wrapper_named(std::string_view name);   // 42704: another than hrpc
+std::string mapping_desc(Engine& e, const UserMapping& m);   // "user mapping for alice on server shop"
+Expected<void> run_server(Prepared& p);
+Expected<void> run_user_mapping(Prepared& p);
 // ---- text_search.cpp
 
 std::string ts_desc(Storage& st, const tsearch::Object& o);

@@ -953,7 +953,8 @@ struct Storage::Impl {
     static bool owned_kind(std::string_view k) noexcept
     {
         return k == "table" || k == "view" || k == "sequence" || k == "function" || k == "type" || k == "schema" || k == "collation"
-            || k == "tsdict" || k == "tsconfig";   // FTS3 (parsers and templates have no owner)
+            || k == "tsdict" || k == "tsconfig"   // FTS3 (parsers and templates have no owner)
+            || k == "server";   // SV1 (a mapping's is its role: put_user_mapping)
     }
     explicit Impl(std::shared_ptr<Shared> s): sh(std::move(s))
     {
@@ -3515,6 +3516,9 @@ struct Storage::Impl {
         if (kind == "role") return 'a';       // G7: pg_authid's (schema 0)
         if (kind == "collation") return 'l';  // G15: pg_collation's names apart from the relations'
         if (kind == "extension") return 'x';  // E1: pg_extension's (schema 0: one name a database)
+        if (kind == "server") return 'v';     // SV1: pg_foreign_server's
+        if (kind == "usermapping") return 'u';   // SV1: named "<server's RID>:<role's RID>"
+        if (kind == "wrapper") return 'w';    // SV1: pg_foreign_data_wrapper's
         if (kind == "tsparser") return 'S';   // FTS3: pg_ts_parser's, pg_ts_template's, pg_ts_dict's, pg_ts_config's
         if (kind == "tstemplate") return 'T';
         if (kind == "tsdict") return 'D';
@@ -3581,7 +3585,8 @@ struct Storage::Impl {
     void made_acl(ObjDoc& o) const
     {
         const char k = o.kind == "table" || o.kind == "view" ? 'r' : o.kind == "sequence" ? 's' : o.kind == "function" ? 'f'
-                     : o.kind == "type" ? 'T' : 'n';
+                     : o.kind == "type" ? 'T' : o.kind == "schema" ? 'n' : 0;
+        if (!k) return;   // no default privileges are of its kind (a collation, a foreign server)
         const char dk = k == 's' ? 'S' : k;
         const DefaultAcl *glob = nullptr, *sch = nullptr;
         for (const auto& d: cat().default_acls) {
@@ -3657,6 +3662,40 @@ struct Storage::Impl {
             LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
         }
         return {};
+    }
+
+    // SV1: a foreign server's document has its TYPE and VERSION among its options, as
+    // the statements have them.
+    static ServiceOptions options_of_server(const ForeignServer& s)
+    {
+        ServiceOptions r;
+        if (s.type) r.emplace_back("=type", *s.type);
+        if (s.version) r.emplace_back("=version", *s.version);
+        r.insert(r.end(), s.options.begin(), s.options.end());
+        return r;
+    }
+    static std::shared_ptr<ForeignServer> server_of_options(std::string name, ServiceOptions options)
+    {
+        auto s = std::make_shared<ForeignServer>();
+        s->name = std::move(name);
+        for (auto& [n, v]: options) {
+            if (n == "=type") s->type = std::move(v);
+            else if (n == "=version") s->version = std::move(v);
+            else s->options.emplace_back(std::move(n), std::move(v));
+        }
+        return s;
+    }
+    // A user mapping's name: "<server's RID>:<role's RID>".
+    static Expected<std::pair<uint64_t, uint64_t>> mapping_of_name(std::string_view name)
+    {
+        uint64_t server = 0, role = 0;
+        const auto* end = name.data() + name.size();
+        const auto a = std::from_chars(name.data(), end, server);
+        if (a.ec == std::errc{} && a.ptr != end && *a.ptr == ':') {
+            const auto b = std::from_chars(a.ptr + 1, end, role);
+            if (b.ec == std::errc{} && b.ptr == end) return std::pair{server, role};
+        }
+        return make_error(ErrorCode::CORRUPT_DATA, "a user mapping's object is named \"{}\"", name);
     }
 
     // An object made: its document (its OID the RID given), its name, the
