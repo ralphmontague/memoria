@@ -155,6 +155,11 @@ add_executable(machine_store_bench)
 target_link_libraries(machine_store_bench PRIVATE MemoriaSql MemoriaMachine)
 target_sources(machine_store_bench PRIVATE machine_store_bench.cpp)
 
+add_executable(actors_bench)
+target_link_libraries(actors_bench PRIVATE MemoriaSql MemoriaActors)
+target_sources(actors_bench PRIVATE actors_bench.cpp)
+set_target_properties(actors_bench PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
+
 add_executable(machine_memory_bench)
 target_link_libraries(machine_memory_bench PRIVATE MemoriaSql MemoriaMachine)
 target_sources(machine_memory_bench PRIVATE machine_memory_bench.cpp)

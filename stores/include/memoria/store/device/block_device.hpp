@@ -42,6 +42,7 @@
 
 #include <memoria/core/error.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -78,6 +79,11 @@ public:
     virtual Expected<void> write(uint64_t pos, std::span<const uint8_t> in) = 0;
     virtual Expected<void> barrier() = 0;
     virtual Expected<void> grow(uint64_t new_size) = 0;
+    // The device holds [pos, pos + length) from now on, and is as large as
+    // that at least. Like grow(), but what lies between the old size and `pos`
+    // need not be given space: a file has a hole there, which reads as zeros
+    // (docs/shared-device-design.md).
+    virtual Expected<void> allocate(uint64_t pos, uint64_t length) { return grow(pos + length); }
     // A read-only device of a file another opening grows (a read context's,
     // docs/msqld-parallelism-design.md P3.1): reads reach `new_size` now.
     // Nothing is written; a device that is not read-only ignores it.
@@ -195,7 +201,8 @@ struct FileDeviceOptions {
 
 // A file through pread, pwrite, fdatasync (the barrier) and fallocate (grow);
 // synchronous, on the calling thread. A new file's directory is synced, so
-// the file itself survives a crash after the first barrier.
+// the file itself survives a crash after the first barrier. Many threads may
+// call it at once, allocate() from one thread at a time.
 //
 // A block device (a raw partition, docs/raw-device-design.md, R1) the same
 // way, with these differences: its size is the store's extent, not the
@@ -213,11 +220,12 @@ public:
     ~FileDevice() noexcept override;
 
     size_t alignment() const noexcept override { return DEVICE_ALIGNMENT; }
-    uint64_t size() const noexcept override { return size_; }
+    uint64_t size() const noexcept override { return size_.load(std::memory_order_relaxed); }
     Expected<void> read(uint64_t pos, std::span<uint8_t> out) override;
     Expected<void> write(uint64_t pos, std::span<const uint8_t> in) override;
     Expected<void> barrier() override;
     Expected<void> grow(uint64_t new_size) override;
+    Expected<void> allocate(uint64_t pos, uint64_t length) override;
     void follow_size(uint64_t new_size) noexcept override {
         if (read_only_ && new_size > size_ && (!block_ || new_size <= capacity_)) {
             size_ = new_size;
@@ -260,13 +268,14 @@ public:
     Expected<void> check_transfer(uint64_t pos, std::span<const uint8_t> segment, bool write) const;
 
 private:
+    Expected<void> give_space(uint64_t pos, uint64_t new_size);
     FileDevice(std::filesystem::path path, int fd, uint64_t size, bool direct, bool read_only) noexcept;
     static Expected<std::unique_ptr<FileDevice>> open_partition(const std::filesystem::path& path,
                                                                 const FileDeviceOptions& options);
 
     std::filesystem::path path_;
     int fd_{-1};
-    uint64_t size_{};
+    std::atomic<uint64_t> size_{};      // allocate() while others read and write
     uint64_t capacity_{};
     bool direct_{};
     bool read_only_{};

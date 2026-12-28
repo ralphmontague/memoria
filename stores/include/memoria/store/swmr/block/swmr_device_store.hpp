@@ -100,7 +100,7 @@ public:
 
     // The store over a device of the caller's (the crash gate's CrashDevice,
     // docs/swmr-aio-design.md A10).
-    DeviceSWMRStore(store::BlockDevicePtr device, bool read_only = false)
+    DeviceSWMRStore(store::BlockDevicePtr device, bool read_only = false, uint64_t cache_size = SWMRParams().cache_size())
     {
         this->read_only_ = read_only;
         if (device->size() % BASIC_BLOCK_SIZE || device->size() < HEADER_SIZE) {
@@ -109,7 +109,15 @@ public:
                 device->size(), BASIC_BLOCK_SIZE, HEADER_SIZE
             ).do_throw();
         }
-        this->attach_device(std::move(device), swmr_cache_bound(SWMRParams().cache_size()));
+        this->attach_device(std::move(device), swmr_cache_bound(cache_size));
+    }
+
+    // What an OLTP store over a device takes of its parameters.
+    void set_params(const SWMRParams& params)
+    {
+        const uint64_t mb = params.max_file_size();
+        this->set_max_file_size(mb > std::numeric_limits<uint64_t>::max() / MB ? 0 : mb * MB);
+        this->trim_ = params.trim();
     }
 
     void attach(Span<uint8_t> buffer)

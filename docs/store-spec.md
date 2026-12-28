@@ -59,18 +59,20 @@ D1-D4), docs/error-model.md ("Failed mutations and space" and the round notes of
 ## A1. Devices
 
 Representation: `BlockDevice` (block_device.hpp): `alignment()`, `size()`, `max_size()`,
-`read`, `write`, `readv`, `writev(fua)`, `barrier()`, `grow(n)`, `discard(pos, len)`,
+`read`, `write`, `readv`, `writev(fua)`, `barrier()`, `grow(n)`, `allocate(pos, len)`, `discard(pos, len)`,
 `limits()` {max_bytes, max_segments, native_fua, depth, discard}. Implementations:
 `RamDevice` (own buffer or a caller's region), `FileDevice` (a file or a block device:
 `pread`/`pwritev2`/`fdatasync`/`posix_fallocate`; O_DIRECT where taken, always on a
-partition), `CrashDevice` (tests).
+partition), a part of a `SharedDevice` (one device for many stores, docs/shared-device-design.md),
+`CrashDevice` (tests).
 
 Laws:
 
 - **L1 read after write.** `read(p, n)` returns the bytes of the last write covering them;
   bytes never written since `grow()` read as zero (except after L5).
 - **L2 bounds.** A read or write past `size()` fails with `INVALID_ARGUMENT`. `size()`
-  changes only by `grow()`, which never shrinks and keeps the bytes below the old size.
+  changes only by `grow()`, which never shrinks and keeps the bytes below the old size, and by
+  `allocate()`, a growth that need not give space to what lies before `pos`.
 - **L3 durability.** A write followed by a completed `barrier()` survives a crash. A write
   not so followed may survive whole, torn at any 512-byte sector, or not at all.
 - **L4 vectors and FUA.** `readv`/`writev` are the segments laid end to end; a `writev` with

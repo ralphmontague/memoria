@@ -103,6 +103,7 @@ public:
 
     bool ok{true};
     bool more() const noexcept { return ok && !from_.empty(); }
+    size_t left() const noexcept { return from_.size(); }   // bytes
 
     uint8_t byte()
     {

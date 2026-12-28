@@ -39,4 +39,12 @@ SharedPtr<ISWMRStore<CoreApiProfile>> open_device_swmr_store(
     store::BlockDevicePtr device, SWMRProfileKind kind, const SWMRParams& params
 );
 
+// An OLTP store over a device it owns, a part of a shared one
+// (docs/shared-device-design.md): as create_oltp_store() and open_oltp_store()
+// of a path. Of `params`, a creation takes cache_size(), max_file_size() and
+// trim() (its size is the device's), an open these and its own options. It has
+// no read contexts, which open a store by its path: reader_hub() is refused.
+SharedPtr<IOLTPStore<CoreApiProfile>> create_oltp_store(store::BlockDevicePtr device, const SWMRParams& params);
+SharedPtr<IOLTPStore<CoreApiProfile>> open_oltp_store(store::BlockDevicePtr device, const SWMRParams& params);
+
 }

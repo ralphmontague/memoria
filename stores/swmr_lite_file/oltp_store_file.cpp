@@ -17,7 +17,9 @@
 // QUEUE reclamation behind IOLTPStore.
 
 #include <memoria/profiles/impl/cow_lite_profile.hpp>
+#include <memoria/store/swmr/block/swmr_device_store.hpp>
 #include <memoria/store/swmr/block/swmr_file_store.hpp>
+#include <memoria/store/swmr/device_swmr_store.hpp>
 
 #include <sched.h>
 #include <cstring>
@@ -31,12 +33,22 @@ namespace {
 using Profile = CowLiteProfile;
 using ApiProfileT = ApiProfile<Profile>;
 using StoreT = FileSWMRStore<Profile>;
+using DeviceT = DeviceSWMRStore<Profile>;
 
+// Over a file, or over a device of the caller's.
+template <typename OverT>
 class OLTPStoreImpl final: public IOLTPStore<ApiProfileT> {
-    SharedPtr<StoreT> store_;
+    using Base = IOLTPStore<ApiProfileT>;
+    using typename Base::ReadOnlySnapshotPtr;
+    using typename Base::WritableSnapshotPtr;
+    using typename Base::SequenceID;
+
+    SharedPtr<OverT> store_;
+
+    static constexpr bool HAS_PATH = std::is_same_v<OverT, StoreT>;
 
 public:
-    OLTPStoreImpl(SharedPtr<StoreT> store) noexcept:
+    OLTPStoreImpl(SharedPtr<OverT> store) noexcept:
         store_(std::move(store))
     {}
 
@@ -216,7 +228,13 @@ public:
     }
 
     std::shared_ptr<OLTPReaderHub> reader_hub() override {
-        return store_->reader_hub(store_->file_name().to_std_string());
+        if constexpr (HAS_PATH) {
+            return store_->reader_hub(store_->file_name().to_std_string());
+        }
+        else {
+            throw_error(make_error(ErrorCode::UNSUPPORTED,
+                "A store over a device has no read contexts: they open the store by its path"));
+        }
     }
 
     void set_cache_bounds(const OLTPCacheBounds& bounds) override {
@@ -238,12 +256,18 @@ public:
 
     uint64_t cache_resident_bytes() override {
         const uint64_t own = store_->is_attached() ? store_->block_cache().resident_bytes() : 0;
-        return own + reader_hub()->resident_bytes();
+        if constexpr (HAS_PATH) {
+            return own + reader_hub()->resident_bytes();
+        }
+        return own;
     }
 
     uint64_t device_reads() override {
         const auto own = store_->is_attached() ? store_->block_cache().stats().misses : 0;
-        return own + reader_hub()->device_reads();
+        if constexpr (HAS_PATH) {
+            return own + reader_hub()->device_reads();
+        }
+        return own;
     }
 };
 
@@ -496,7 +520,7 @@ SharedPtr<IOLTPStore<ApiProfileT>> create_oltp_store(U8StringView path, const SW
     auto ptr = MakeShared<StoreT>(path, queue_params, CreateFileStore{});
     ptr->init_store();
 
-    return MakeShared<OLTPStoreImpl>(ptr);
+    return MakeShared<OLTPStoreImpl<StoreT>>(ptr);
 }
 
 SharedPtr<IOLTPStore<ApiProfileT>> open_oltp_store(U8StringView path, const SWMRParams& params)
@@ -512,7 +536,33 @@ SharedPtr<IOLTPStore<ApiProfileT>> open_oltp_store(U8StringView path, const SWMR
         ).do_throw();
     }
 
-    return MakeShared<OLTPStoreImpl>(ptr);
+    return MakeShared<OLTPStoreImpl<StoreT>>(ptr);
+}
+
+SharedPtr<IOLTPStore<ApiProfileT>> create_oltp_store(store::BlockDevicePtr device, const SWMRParams& params)
+{
+    auto ptr = MakeShared<DeviceT>(std::move(device), false, params.cache_size());
+    ptr->set_params(params);
+    ptr->set_reclamation(SWMRReclamation::QUEUE);
+    ptr->init_store();
+
+    return MakeShared<OLTPStoreImpl<DeviceT>>(ptr);
+}
+
+SharedPtr<IOLTPStore<ApiProfileT>> open_oltp_store(store::BlockDevicePtr device, const SWMRParams& params)
+{
+    const std::string name = device->describe();
+    auto ptr = MakeShared<DeviceT>(std::move(device), params.is_inspection(), params.cache_size());
+    ptr->set_params(params);
+    ptr->set_open_options(params);
+    ptr->do_open_store();
+
+    if (MMA_UNLIKELY(!ptr->is_queue_mode())) {
+        ptr->close();
+        MEMORIA_MAKE_GENERIC_ERROR("{} holds an SWMR store with block counters, not an OLTP store", name).do_throw();
+    }
+
+    return MakeShared<OLTPStoreImpl<DeviceT>>(ptr);
 }
 
 SharedPtr<IOLTPReadContext<ApiProfileT>> open_oltp_read_context(std::shared_ptr<OLTPReaderHub> hub,

@@ -634,29 +634,39 @@ Expected<void> FileDevice::grow(uint64_t new_size)
     if (new_size % DEVICE_ALIGNMENT) {
         panic("{}: size {} must be a multiple of {}", describe(), new_size, DEVICE_ALIGNMENT);
     }
-    if (new_size <= size_) {
-        return {};
-    }
+    return new_size <= size_ ? Expected<void>{} : give_space(0, new_size);
+}
+
+Expected<void> FileDevice::allocate(uint64_t pos, uint64_t length)
+{
+    check_aligned(*this, pos, length, nullptr, "allocate");
+    return length ? give_space(pos, pos + length) : Expected<void>{};
+}
+
+// [pos, new_size) has space, and the size is `new_size` at least.
+Expected<void> FileDevice::give_space(uint64_t pos, uint64_t new_size)
+{
     if (read_only_) {
         return make_error(ErrorCode::UNSUPPORTED, "{}: opened read-only, cannot grow", describe());
     }
+    const uint64_t larger = std::max<uint64_t>(size_, new_size);
     if (block_) {
         if (new_size > capacity_) {
             return make_error(ErrorCode::OUT_OF_SPACE, "{}: the partition holds {} bytes, not {}", describe(),
                               capacity_, new_size);
         }
-        size_ = new_size;
+        size_ = larger;
         return {};
     }
     // Interrupted by a signal, or by task work the kernel has for this thread
     // (an io_uring's): asked again, the space allocated so far stays.
     int res;
     do {
-        res = ::posix_fallocate(fd_, 0, static_cast<off_t>(new_size));
+        res = ::posix_fallocate(fd_, static_cast<off_t>(pos), static_cast<off_t>(new_size - pos));
     } while (res == EINTR);
     if (res == EOPNOTSUPP || res == EINVAL) {
         // A file system without fallocate: the size alone (a sparse file).
-        if (::ftruncate(fd_, static_cast<off_t>(new_size)) != 0) {
+        if (::ftruncate(fd_, static_cast<off_t>(larger)) != 0) {
             int err = errno;
             return make_io_error(err, "{}: can't grow to {}", describe(), new_size);
         }
@@ -667,7 +677,7 @@ Expected<void> FileDevice::grow(uint64_t new_size)
         }
         return make_io_error(res, "{}: can't grow to {}", describe(), new_size);
     }
-    size_ = new_size;
+    size_ = larger;
     return {};
 }
 

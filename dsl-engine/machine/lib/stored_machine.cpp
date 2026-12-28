@@ -14,6 +14,8 @@
 
 #include <memoria/machine/stored_machine.hpp>
 
+#include <memoria/machine/entry_bytes.hpp>
+
 #include <memoria/api/common/ctr_ranges.hpp>
 #include <memoria/api/multimap/multimap_api.hpp>
 #include <memoria/api/store/swmr_store_api.hpp>
@@ -53,7 +55,7 @@ public:
         std::vector<uint8_t> buf;
         LOGOS_TRY_VOID(catch_as_error([&] {
             for (auto cur = ctr::lower_bound(ctr_, from); cur && int64_t(cur.key()) < to; cur.advance()) {
-                auto more = fn(int64_t(cur.key()), bytes_at(cur, buf));
+                auto more = fn(int64_t(cur.key()), entry_bytes(cur, buf));
                 if (!more) {
                     st = std::unexpected(std::move(more.error()));
                 }
@@ -74,25 +76,6 @@ public:
     }
 
 private:
-    // In the leaf, or gathered into `buf` when the value goes on past it.
-    template <typename Cur>
-    static std::span<const uint8_t> bytes_at(const Cur& cur, std::vector<uint8_t>& buf)
-    {
-        const auto& f = *cur.frame();
-        const size_t i = cur.index_in_chunk();
-        if (i + 1 < f.stream(0).size) {
-            const auto [a, b] = f.template run_at<1>(i);
-            const auto st = f.template column_at<1>().storage();
-            return {reinterpret_cast<const uint8_t*>(st.data()) + a, size_t(b - a)};
-        }
-        buf.clear();
-        for (const auto& col: cur.run().spans()) {
-            const auto st = col.storage();
-            buf.insert(buf.end(), reinterpret_cast<const uint8_t*>(st.data()), reinterpret_cast<const uint8_t*>(st.data()) + st.size());
-        }
-        return buf;
-    }
-
     const Ctr& ctr_;
     Ctr* written_{};                    // none: an open only reads
 };
