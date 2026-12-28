@@ -44,14 +44,14 @@
   ],
 
   anchors: {
-    "sql.database.api": "f2460b226da95737",
+    "sql.database.api": "9f54d0cba7ee8780",
     "sql.database.statement": "5544eedfd4eca57b",
     "sql.storage.end_statement": "5a479c7fca84cafd",
     "sql.storage.savepoint": "dbd87e18415159b8",
     "sql.capi.header": "3ad269fd241f5fc1",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "4ea75e67c",
+  stamped_at: "980a2e8cd",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]
@@ -106,6 +106,9 @@ db.close();                                             // and at the end: its e
 
 Errors are `Expected`s; `sqlstate(e)`, `sql_message(e)` and `sql_detail(e)` read
 PostgreSQL's code, message and DETAIL (a duplicate key's "Key (id)=(1) already exists.").
+A program can give the services that Reeve's modules call (foreign servers of the wrapper `hrpc`):
+`Database::set_service_peers`, documents of Writ in and out
+(`memoria/sql/service_peer.hpp`, docs/reeve-services-design.md).
 SQL's `PREPARE` / `EXECUTE` / `DEALLOCATE` work too: the session's prepared statements by
 name, beside the `Statement`s a program holds. A parameter left unbound reads NULL; `exec`
 (no values come with it) refuses a statement reading `$n` with `42P02`, and a program

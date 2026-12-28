@@ -30,3 +30,7 @@
 {"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select function, line, does, relation, \"column\" from reeve_uses where module = 'shop' and problem is null"}}}
 {"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "explain", "arguments": {"why": "rules near(o: relation) { up(a, b) :- o(a, _), o(b, _), b = a + 1. }\nnear(sql select id, who from orders).up", "row": {"a": 2}}}}
 {"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "explain", "arguments": {"why": "rules near(o: relation) { up(a, b) :- o(a, _), o(b, _), b = a + 1. }\nnear(sql select id, who from orders).up", "row": {"a": 2, "c": 1}}}}
+{"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "explain", "arguments": {"about": "mail"}}}
+{"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "sql create server mail foreign data wrapper hrpc options (interface 'acme.Mail', address 'h2://mail.example:443');", "commit": true}}}
+{"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "explain", "arguments": {"about": "mail"}}}
+{"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "explain", "arguments": {"about": "male"}}}

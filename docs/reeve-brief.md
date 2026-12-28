@@ -1,6 +1,6 @@
 # Reeve in brief
 
-**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors. Not built: services. The design and its reasons are in [reeve-design.md](reeve-design.md).
+**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services in the same process. Not built: services over the network, their sequences. The design and its reasons are in [reeve-design.md](reeve-design.md).
 
 Reeve is a small dynamic language inside a database. It joins control flow, SQL (PostgreSQL's dialect) and Datalog (Soufflé's dialect). A program is a **module**.
 
@@ -56,7 +56,8 @@ An actor is an instance with a state and one queue of messages. It takes them on
 
 ## Services
 
-`use service mail;` names a service that an administrator has set up. A call is `mail.send(@{to: $a, body: $b})`: one document in, one document out. Some give a sequence: `for part in llm.stream(@{prompt: $p}) { .. }`.
+`use service mail;` names a service that an administrator has set up. A call is `mail.send(@{to: $a, body: $b})`: one document in, one document out. Some give a sequence: `for part in llm.stream(@{prompt: $p}) { .. }`. `select * from reeve_methods` tells what each takes and gives.
+One of several kinds is a document with one field: `@{Paid: @{receipt: "r1", cents: 5}}`. What a service refuses is an error with `e.kind` (the name of its error, else `service_error`) and `e.data`; `unavailable`: it was not reached; `no_answer`, `bad_answer`: it is not known what it did.
 Services are called in actions and tasks only, and not inside `transaction { .. }`.
 
 ## Tests

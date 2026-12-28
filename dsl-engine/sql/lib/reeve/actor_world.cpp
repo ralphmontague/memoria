@@ -14,6 +14,7 @@
 
 #include "actor_world.hpp"
 
+#include "services.hpp"
 #include "vm.hpp"
 
 #include <memoria/sql/datetime.hpp>
@@ -235,7 +236,7 @@ Expected<void> ActorWorld::act(Run& by, Try t)
     m.ok = bool(r);
     if (!r) {
         if (stops_all(r.error()) || error_kind(r.error()) == "assert") return Unexpected(std::move(r.error()));
-        m.sure = !action.wrote && !action.answered;
+        m.sure = !action.wrote && !action.answered && !action.unsure;
         m.why = sql_message(r.error());
     }
     return post(t.actor, std::move(m));
@@ -275,14 +276,22 @@ Expected<Val> ActorWorld::service(Run& by, const std::string& service, const std
     const auto it = stubs_.find({service, fn});
     if (it == stubs_.end()) {
         const bool other = std::ranges::any_of(stubs_, [&](const auto& s) { return s.first.first == service; });
-        auto told = [&] { return fail("0A000", std::format("the test has no stub of `{}.{}`", service, fn), std::format("`stub {} {{ fn {}(..) {{ .. }} }}` {}", service, fn, other ? "beside the others of this service" : "in the test takes its place")); };
+        auto told = [&] { return fail("0A000", std::format("a call of `{}.{}` cannot be undone, and there is no stub of it here", service, fn),
+                                       std::format("`stub {} {{ fn {}(..) {{ .. }} }}`{} takes its place", service, fn, other ? ", beside the others of this service," : "")); };
         if (by.action) wrong_ = std::move(told().error());
         return told();
     }
     const Val with = it->second;
-    LOGOS_TRY(auto v, by.apply(with, std::move(args)));
-    if (v.is(VT::relation)) return by.rows(v);
-    return v;
+    auto r = call_stub(by, service, fn, with, std::move(args));
+    if (by.action) {
+        const auto kind = r.value ? std::string() : error_kind(r.value.error());
+        if (kind == "no_answer" || kind == "bad_answer") by.action->unsure = true;
+        if (r.wrong) {
+            const Error& e = r.value.error();
+            wrong_ = std::move(sql_error_detail_hint(sqlstate(e), sql_message(e), sql_detail(e), sql_hint(e)).error());
+        }
+    }
+    return std::move(r.value);
 }
 
 Expected<SqlRows> ActorWorld::rows(Ctx&, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& only)

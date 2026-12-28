@@ -46,7 +46,7 @@ constexpr std::string_view instructions =
     "In run the modules of the database are known by their names: shop.take(@{id: 1}). SQL in Reeve begins with the word sql: sql select * from orders.\n"
     "What there is: ask select schemaname, relname from pg_stat_user_tables. The program is relations too: reeve_modules(name, text, functions, tests, error), "
     "reeve_functions(module, name, kind, open, arguments, result, line, last_line, text), reeve_calls(module, function, line, callee_module, callee, kind, problem), "
-    "reeve_uses(module, function, line, does, schema, relation, column, problem). Before a column is changed: select module, function, line from reeve_uses where relation = 'orders' and \"column\" = 'note'.";
+    "reeve_uses(module, function, line, does, schema, relation, column, problem), reeve_methods(service, method, field, type, required, direction). Before a column is changed: select module, function, line from reeve_uses where relation = 'orders' and \"column\" = 'note'.";
 
 constexpr mcp::Tool tool_list[] = {
     {"define", "Define a module or an item of it",
@@ -75,13 +75,13 @@ constexpr mcp::Tool tool_list[] = {
     {"explain", "Explain a plan, a run, the language",
      "One of: sql, the plan of a query, with analyze its times and rows; run, the steps of one of the last 10 runs, a line each (calls, values of variables, statements of SQL, errors), with step the "
      "variables as they were there; why, a piece of code whose value is a relation of a set of rules, routes(sql select a, b from road).reach, with row, some of its columns: why the row is there, a tree of rules "
-     "and rows, or what is missing for it; about: \"reeve\", the language in brief with six programs.",
+     "and rows, or what is missing for it; about: \"reeve\", the language in brief with six programs, or the name of a service, its methods with what they take and give.",
      R"({"type":"object","properties":{"sql":{"type":"string"},"analyze":{"type":"boolean","default":false,"description":"Run it, and undo what it did"},)"
      R"("run":{"type":"integer","minimum":1},"step":{"type":"integer","minimum":1,"description":"The variables at this step"},)"
      R"("after":{"type":"integer","minimum":0,"default":0,"description":"Steps after this one"},)"
      R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many steps"},)"
      R"("why":{"type":"string"},"row":{"type":"object","description":"The row asked about, {\"a\": \"x\", \"b\": \"z\"}; a column left out may be anything"},)"
-     R"("about":{"type":"string","enum":["reeve"]}},"additionalProperties":false})",
+     R"("about":{"type":"string","description":"reeve, or a service"}},"additionalProperties":false})",
      true},
 };
 
@@ -467,7 +467,7 @@ private:
         if (!analyze) return std::unexpected(analyze.error());
         for (const auto* n: {&run, &step, &after, &limit}) if (!*n) return std::unexpected(n->error());
         if (int(bool(*sql)) + int(bool(*about)) + int(bool(*run)) + int(bool(*why)) != 1) return wrong("give one of sql, run, why and about");
-        if (*about) return **about == "reeve" ? Answer(std::string(reinterpret_cast<const char*>(Brief))) : wrong("about is \"reeve\"");
+        if (*about) return **about == "reeve" ? Answer(std::string(reinterpret_cast<const char*>(Brief))) : service(**about);
         if (*sql) {
             Block block{*this};
             if (auto e = block.begin()) return wrong(told(*e));
@@ -487,6 +487,21 @@ private:
             return r.rows.at(0).at(0).value_or("");
         }
         return *step ? variables(**run, **step) : steps(**run, after->value_or(0), limit->value_or(200));
+    }
+    // What a service says of itself (docs/reeve-services-design.md, 9); it is asked if nobody has asked it yet.
+    Answer service(const std::string& name)
+    {
+        for (const char* ask: {"", ", true"}) {
+            ResultSet r;
+            if (auto e = exec("select jsonb_pretty(reeve_service(" + literal(name) + ask + "))", &r)) {
+                if (e->sqlstate != "42704") return wrong(told(*e));
+                ResultSet all;
+                if (auto x = exec("select coalesce(string_agg(srvname, ', ' order by srvname), 'none') from pg_foreign_server", &all)) return wrong(told(*x));
+                return wrong(std::format("about is \"reeve\" or the name of a service; the services here: {}", all.rows.at(0).at(0).value_or("")));
+            }
+            if (r.rows.at(0).at(0)) return *r.rows[0][0];
+        }
+        return wrong(std::format("the service {} has not said what it is", name));
     }
     Answer steps(int64_t run, int64_t after, int64_t limit)
     {

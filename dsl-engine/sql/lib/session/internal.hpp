@@ -92,6 +92,7 @@ struct Core {
     bool server_files{};
     // A server's domains (Database::set_server_hooks), set before the sessions.
     std::shared_ptr<const Database::ServerHooks> domains;
+    ServicePeers service_peers;           // Database::set_service_peers, likewise
     // A database in a file is written when it closes (its transaction, if
     // one is open, rolled back): an error then cannot be reported.
     bool closed{};   // Database::close() wrote it (or reported why not)
@@ -215,6 +216,7 @@ public:
     bool stmt_task{};
     bool relation_reads{};   // a relation of Reeve is read: no statement of it writes (docs/reeve-design.md, 6)
     bool nested_wrote{};
+    std::map<std::string, std::shared_ptr<const ServiceDescription>, std::less<>> asked;   // SV2: what services said before the statement that keeps it began
     int nested_stmts{};   // a function's statements running (K-R2: SET CONSTRAINTS in one)
     bool pl_txn_fresh{};  // a procedure's transaction begun by its COMMIT, no query in it yet
     uint64_t current_sub() const noexcept { return sp_sub.empty() ? top_sub : sp_sub.back(); }
@@ -304,6 +306,7 @@ namespace session_impl { struct MergeRun; }
 struct Prepared {
     ~Prepared();
     bool writes_sequences{};   // a SELECT that calls nextval or setval (it writes)
+    std::vector<std::string> asks_services;   // Binder::asks_services (SV2)
     bool locks_rows{};         // CC4: a locking SELECT of the database's tables (Binder::locks_rows)
     // Not owned (a statement's session is kept by its Statement, a named
     // one's or a cursor's by the session itself).
@@ -916,6 +919,10 @@ public:
     SqlRows held_rows(int64_t number) const override { return reeve::held_rows(e_.pl_caches, number); }
     Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx) override { return reeve::state_rows(state, actor, ctx); }
     Expected<std::shared_ptr<ActorHost>> actor_host(bool make) override;
+    Expected<std::shared_ptr<const ForeignServer>> service(std::string_view name) override;
+    bool may_use(const ForeignServer& s) const override { return bool(check_any(e_, s.oid, 'S', priv::usage, "foreign server", s.name)); }
+    Expected<std::shared_ptr<ServicePeer>> service_peer(const ForeignServer& s) override;
+    Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d) override;
     Expected<void> at_commit(Ctx& ctx, std::shared_ptr<ActorHost> to, ToActor message) override;
     uint64_t at_commits() const override { return e_.at_commits; }
     void forget_at_commit(uint64_t mark) override { forget_after(e_, mark); }
@@ -1894,6 +1901,7 @@ Expected<void> run_policy(Prepared& p);
 Expected<void> run_extension(Prepared& p);
 Expected<void> run_collation(Prepared& p);
 // ---- servers.cpp (SV1, docs/reeve-services-design.md)
+Expected<void> ask_services(Prepared& p);   // SV2: Prepared::asks_services, no transaction being held
 
 Expected<std::shared_ptr<const ForeignServer>> server_named(const Storage& st, std::string_view name);   // 42704
 Expected<void> wrapper_named(std::string_view name);   // 42704: another than hrpc

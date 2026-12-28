@@ -1,6 +1,6 @@
 # Services for Reeve
 
-**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
+**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 and SV2 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
 
 ## 1. What is decided, and what there is
 
@@ -71,6 +71,38 @@ A description is a Writ document (the ADR, D6.1): the interfaces, their methods,
 - `reeve_methods(service, method, field, type, required, direction)` has it as rows. `explain` with `about: "mail"` shows it to a model.
 
 **What is checked at a module's definition**, if the description is there: the method's name, with similar ones in the message, and the fields of a document that is written out in the call. The rest is checked before the call is sent. `reeve_calls.problem` tells which places do not fit a description that has changed since.
+
+### SV2 in detail
+
+*Written 2026-12-28, before the code; built the same day.* Code: `lib/catalog/interface.cpp` (the reader of a description), `lib/reeve/wire.cpp` (values both ways), `lib/reeve/services.cpp` (a call, a stub), `lib/reeve/service_text.cpp` (checks of a text, `reeve_methods`, `reeve_service`), `lib/session/servers.cpp`; tests: `tests/unit/sql_reeve_services_test.cpp`.
+
+**The place of a service.** What is behind a call is a `ServicePeer`: it takes the interface's name and a command's document as bytes, and gives the reply's document as bytes, or one of the errors of section 6. A database is given a function that makes a peer for a server and a mapping (`Database::set_service_peers`, `memoria/sql/service_peer.hpp`). SV3 gives msqld one over HRPC. A program that has the database in itself gives one of its own; so do the tests. Without one a call says that this program calls no services. Nothing above a `ServicePeer` knows of sessions (section 10).
+
+**The description in the catalog.** Its bytes and their SHA-256 stand in the server's object, beside the options, and are not among them: `srvoptions` and a dump do not show them. A description that comes from outside is checked before it is read, as an image (`writ_check_image`) and then as a description: version 1, each type named in it is a wire type or defined in it, 1 MiB at most. `ALTER SERVER` that changes `interface` or `address` forgets it.
+
+- **Who sees it:** who has `USAGE` on the server. `reeve_methods` leaves the other servers out, `reeve_service` is an error for them.
+- `reeve_service('mail')` gives what is kept, null if nothing is, and waits for nobody. `reeve_service('mail', true)` asks the service, keeps the answer and gives it. (Section 3 had one function that does both; so a query that only reads the catalog would sometimes wait for another machine.) The second form is a statement of its own, not in a transaction block, with its arguments written out: the service is asked before the statement's transaction begins, so the database's writer is not held while it is waited for.
+- The first call that finds none asks for it in the same way, between the task's transactions, and keeps it in a transaction of its own. Where that cannot write, the description is used and asked for again by the next call.
+- `logos.idl.Describe` needs a third method, `digest(name) -> Option<&[u8]>`, the SHA-256 of what `describe` would give: with it a new session learns whether the kept one is still right, for 32 bytes. SV3 uses it if it is there. Proposed to Logos 2026-12-28, not decided. That the same interface always gives the same bytes is no promise of Logos yet; another digest only means that the description is asked for again.
+
+**Checks at a definition.** The checker keeps, for each call of a service, what the text says of the argument: a document's fields, and of each whether it is a text, a number, a boolean, a null, an array, a document, or not known. `CREATE MODULE` compares this with the description: a method that is not there (with the similar one), an argument that is no document, a field that is not there, one that is missing and has to be there, a literal of another kind, a whole number that does not fit. These are errors of the definition, at their places. The same comparison gives `reeve_calls.problem` later, when the description has changed. What is not known is checked before the call is sent.
+
+**A stub answers as a service would.** Where the description is known, the document that a stub gets has gone through the interface's types and back, and so has its answer. So the program sees the same types with a stub as with the service, a `numeric` in a `&str` field is a text for both, and a stub that gives what the interface does not have is an error of the test, which names the field. This is V1 by construction. `fail("NoMoney", "..", @{..})` in a stub is the service's `Err`: if the description has a `schema enum` for it, its names and fields are checked too.
+
+**In a piece that is undone** (`reeve_try`, `run`) a call of a service is an error, unless a `stub` takes its place (section 9).
+
+**What is read back** is checked as strictly as what is sent: a value of another kind than the interface's, a missing field that has to be there, or a number out of its range is `bad_answer` with the path of the value. Logos's own readers give an empty value there (ADR 0065, V2); a program would go on with a sum of 0.
+
+**A small document can say very much**, as a node of Writ can stand in many places. So what is made of one has a bound:
+
+| | Bound |
+|---|---|
+| what is read of a description, and of an answer | 16 times its bytes and 64 KiB, then an error |
+| a name or a type in a description | 1000 bytes (Logos has no such limit, and knows of no case near it) |
+| what a program sends | about 64 MiB, HRPC's `max_message_bytes`; `54000` above it |
+| the rows of one method in `reeve_methods` | documents within documents are shown up to 1000 |
+
+**V4** needs a client made by Logos. An interface of the tests, `tests/unit/data/services/acme.logos`, has every kind of type; the description and the client that `logos-idl` makes of it are kept beside it, as the IRs' views are in `lib/ir`, with a target that makes them anew (`services-update`) and a test that they are fresh (`sql.services.fresh`). What was built is stronger than the law: the commands are the same byte for byte. The build needs no Logos compiler.
 
 ## 4. A call on the wire
 
@@ -182,7 +214,7 @@ on done(job, result) { .. }          // pub event done: the machine with the GPU
 ## 9. Tests and tools
 
 - **`stub`** stays what it is. If the service's description is known, a test's calls are checked against it too, and the stub's answer: a test that passes because the stub is wrong is worse than none.
-- **`reeve_try` and `run` undo what a piece did.** A letter cannot be undone, so a call of a service is an error there: "`mail.send` cannot be undone: `stub mail { .. }` takes its place, or `DO` keeps what is done". `stub` will be allowed in a piece for this.
+- **`reeve_try` and `run` undo what a piece did.** A letter cannot be undone, so a call of a service is an error there: "a call of `mail.send` cannot be undone, and there is no stub of it here". `stub` is allowed in a piece for this.
 - **`reeve_steps`** has a kind `service`: the method, the request, the answer, the time.
 - **`pg_stat_activity`** shows who waits for which service.
 - **A replay** was left for this stage (reeve-design.md, 11.4). `reeve_steps` with the answers, and `stub`, give what it was for. It is not built (Q5).
@@ -208,8 +240,8 @@ A store, a snapshot and a container are to be objects of the same kind (user, 20
 Each leaves the suite green and brings its part of the documents and of `examples/reeve`.
 
 1. **SV1. The catalog**, built. `CREATE`, `ALTER`, `DROP SERVER` and `USER MAPPING`, `GRANT .. ON FOREIGN SERVER` and on the wrapper, the relations, pg_dump and back.
-2. **SV2. Descriptions and values.** The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process. V1, V4.
-3. **SV3. Calls.** Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
+2. **SV2. Descriptions and values**, built. The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process; `explain(about: "mail")` of `msql --mcp`. V1, V4.
+3. **SV3. Calls.** Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; the kind `service` of `reeve_steps`; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
 4. **SV4. Streams**, out and in.
 5. **SV5. A module as a service.** `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
 6. **SV6. Objects**: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.

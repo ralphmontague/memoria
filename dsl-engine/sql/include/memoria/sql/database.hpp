@@ -27,6 +27,7 @@
 #pragma once
 
 #include <memoria/sql/plan_budget.hpp>
+#include <memoria/sql/service_peer.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/value.hpp>
@@ -345,6 +346,9 @@ public:
         std::function<Expected<std::shared_ptr<ActorHost>>(bool make)> actors;
     };
     void set_server_hooks(ServerHooks hooks);
+    // Who is behind the database's foreign servers, the services that Reeve's modules call (docs/reeve-services-design.md): asked for
+    // each call. Before the sessions. None set: 0A000.
+    void set_service_peers(ServicePeers peers);
 
     // A server's database (docs/msqld-databases-design.md, D2): the name
     // current_database() and pg_database give (none set: the file's without

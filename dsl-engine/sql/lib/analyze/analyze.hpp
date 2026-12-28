@@ -536,6 +536,7 @@ public:
     // nextval or setval bound: the statement writes (a sequence's state is
     // the snapshot's; docs/sql-sequences-design.md, W).
     bool writes_sequences{};
+    std::vector<std::string> asks_services;   // reeve_service('mail', true): what the services say is asked before the statement begins (SV2)
     // FOR UPDATE | SHARE over a table of the database (not a temporary one):
     // in a transaction block the statement is its first write, the branch's
     // writer taken (docs/msqld-concurrency-design.md, CC4).

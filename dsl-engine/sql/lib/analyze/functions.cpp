@@ -1851,6 +1851,25 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int(f)), SqlType{TypeId::int4}));
         return call(Fn::reeve, SqlType{f == ReeveFn::with || f == ReeveFn::why ? TypeId::text : TypeId::jsonb}, std::move(args));
     }
+    // SV2 (docs/reeve-services-design.md): what a service says of itself, as it is kept; `true`: asked now.
+    if (name == "reeve_service" && arity(1, 2)) {
+        LOGOS_TRY_VOID(text_arg(0));
+        bool ask = false;
+        if (args.size() == 2) {
+            LOGOS_TRY(args[1], coerce(args[1], SqlType{TypeId::boolean}));
+            if (args[0]->get_kind() != BK::constant || args[1]->get_kind() != BK::constant) {
+                return sql_error_detail_hint("0A000", "the arguments of reeve_service(service, ask) have to be written out", "", "SELECT reeve_service('mail', true)");
+            }
+            const Value of = args[0]->get_val(), v = args[1]->get_val();
+            ask = !of.null && !v.null && v.b;
+            if (ask) asks_services.emplace_back(of.s);
+            args.pop_back();
+        }
+        if (ask) writes_sequences = true;
+        args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int(ReeveFn::service)), SqlType{TypeId::int4}));
+        if (ask) args.push_back(constant(Value::of_text(TypeId::text, "ask"), SqlType{TypeId::text}));
+        return call(Fn::reeve, SqlType{TypeId::jsonb}, std::move(args));
+    }
     if (name == "pg_trigger_depth" && arity(0, 0)) {
         return call(Fn::trigger_depth, SqlType{TypeId::int4}, std::move(args));
     }

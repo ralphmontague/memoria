@@ -97,6 +97,7 @@ public:
     Expected<Val> call(std::shared_ptr<const Program> p, int code, std::vector<Val> args);
     // A relation's rows, an array of documents.
     Expected<Val> rows(const Val& relation, size_t most = 0);   // 0: all
+    Expected<Val> with_rows(const Val& v, std::unordered_map<const Obj*, Val>& read);
     // A value of a type of the program's, as at a call.
     Expected<Val> typed(const Program& p, Val v, const Type& t, const std::string& what) { return as_type(p, std::move(v), t, How::call, what); }
 
@@ -114,6 +115,8 @@ public:
     bool between_transactions() const noexcept;
     // What was done and sent so far, as at the end of a task's statement; an error where a transaction goes on.
     Expected<void> end_transaction();
+    // SV2: what a service said of itself kept in the catalog, in a transaction of its own; if it cannot be, it is asked again.
+    Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d);
     Ctx& ctx() noexcept { return ctx_; }
     Session& session() noexcept { return session_; }
 

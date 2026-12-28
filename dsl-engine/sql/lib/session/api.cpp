@@ -147,6 +147,7 @@ Expected<Database> Database::branch(std::string_view name) const
     auto core = std::make_shared<Core>();
     core->server_files = e_->core->server_files;
     core->domains = e_->core->domains;
+    core->service_peers = e_->core->service_peers;
     auto e = std::make_shared<Engine>(std::move(core));
     e->st = std::move(st);
     e->st->set_settings_source(&e->settings);
@@ -165,6 +166,7 @@ Expected<Database> Database::at(std::string_view at) const
     auto core = std::make_shared<Core>();
     core->server_files = e_->core->server_files;
     core->domains = e_->core->domains;
+    core->service_peers = e_->core->service_peers;
     auto e = std::make_shared<Engine>(std::move(core));
     e->st = std::move(st);
     e->st->set_settings_source(&e->settings);
@@ -1082,6 +1084,8 @@ void Database::set_server_hooks(ServerHooks hooks)
 {
     e_->domains = std::make_shared<const ServerHooks>(std::move(hooks));
 }
+
+void Database::set_service_peers(ServicePeers peers) { e_->core->service_peers = std::move(peers); }
 
 void Database::set_name(std::string name)
 {

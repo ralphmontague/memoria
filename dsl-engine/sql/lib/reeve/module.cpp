@@ -226,6 +226,7 @@ Expected<Definition> define(std::string_view text)
     const Module& m = *parsed.module;
     Definition d;
     d.name = m.name;
+    d.module = parsed.module;
     d.fns.push_back({"module", 'f', "", "text", ""});
     d.fns.push_back({"test", 'f', "", "table(test text, ok boolean, error jsonb)", ""});
     // False: a parameter is a relation, and other modules alone can give one.

@@ -18,9 +18,13 @@
 
 #pragma once
 
+#include "interface.hpp"
+
 #include <memoria/core/error.hpp>
 
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -32,13 +36,26 @@ namespace memoria::sql {
 
 using ServiceOptions = std::vector<std::pair<std::string, std::string>>;   // in the order given
 
+// SV2: what the service said of its interface: the bytes, as they came, and what they say.
+struct ServiceDescription {
+    std::string image;
+    std::array<uint8_t, 32> digest{};     // SHA-256 of them
+    service::DescriptionP read;
+};
+using ServiceDescriptionP = std::shared_ptr<const ServiceDescription>;
+// HV000: it is no description, or not of this interface.
+Expected<ServiceDescriptionP> service_description(std::string image, std::string_view interface);
+
 struct ForeignServer {
     std::string name;
     std::optional<std::string> type;      // CREATE SERVER's TYPE and VERSION: for people
     std::optional<std::string> version;
     ServiceOptions options;
     uint64_t oid{};   // the object's RID
+    ServiceDescriptionP described;        // null: not asked for yet
 
+    // The interface that calls go to; null: it is not known.
+    const service::Interface* interface() const noexcept;
     const std::string* option(std::string_view name) const noexcept;
 };
 

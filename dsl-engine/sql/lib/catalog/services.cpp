@@ -16,6 +16,8 @@
 
 #include "catalog.hpp"
 
+#include <memoria/core/tools/sha256.hpp>
+
 #include <memoria/sql/errors.hpp>
 
 #include <algorithm>
@@ -255,5 +257,27 @@ std::vector<std::shared_ptr<const UserMapping>> SessionCatalog::user_mappings(ui
 }
 
 uint64_t SessionCatalog::wrapper() const noexcept { return cat().wrapper; }
+
+Expected<ServiceDescriptionP> service_description(std::string image, std::string_view interface)
+{
+    auto r = std::make_shared<ServiceDescription>();
+    const std::span bytes(reinterpret_cast<const uint8_t*>(image.data()), image.size());
+    LOGOS_TRY(r->read, service::read_description(bytes));
+    if (!r->read->interface(interface)) {
+        std::string has;
+        for (const auto& i: r->read->interfaces) has += (has.empty() ? "" : ", ") + i.name;
+        return sql_error_detail_hint("HV000", std::format("the service's description has no interface \"{}\"", interface), std::format("It has {}.", has),
+                                     "The interface is the option of the foreign server: ALTER SERVER .. OPTIONS (SET interface '..').");
+    }
+    r->digest = Sha256::hash(bytes);
+    r->image = std::move(image);
+    return ServiceDescriptionP(std::move(r));
+}
+
+const service::Interface* ForeignServer::interface() const noexcept
+{
+    const auto* name = option("interface");
+    return described && name ? described->read->interface(*name) : nullptr;
+}
 
 }

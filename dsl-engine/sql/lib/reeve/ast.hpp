@@ -256,6 +256,7 @@ struct Reference {
     std::string name;
     std::string kind;                 // fn, task, rules, const, schema, action, sql, service (`module` the service's name); another module's function: fn
     int args{-1};                     // of a call
+    const Expr* argument{};           // a service's: its document
 };
 
 struct Module {

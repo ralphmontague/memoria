@@ -19,7 +19,7 @@ neutral = ["docs/", "README.md", "AGENTS.md", "CLAUDE.md", "LICENSE", "LICENSE-2
            "scripts/", "tests/levels.toml", "tests/known-failures.txt", "kb/"]
 
 # Cheap checks of the tree's rules: in L1 whatever changed.
-gates = ["^sql\\.modules", "^sql\\.ir\\.", "^flow\\.ir\\.", "^kb\\.check$", "^tests\\.levels$", "^capi\\.exports$"]
+gates = ["^sql\\.modules", "^sql\\.ir\\.", "^sql\\.services\\.", "^flow\\.ir\\.", "^kb\\.check$", "^tests\\.levels$", "^capi\\.exports$"]
 
 # Tests in L3 only.
 last = ["label:spike", "label:examples", "label:kb"]
@@ -85,7 +85,8 @@ under = ["sql", "datalog"]
 
 # Reeve, the language of stored functions (docs/reeve-design.md).
 [area.reeve]
-src = ["dsl-engine/sql/lib/reeve/", "docs/reeve-brief.md", "scripts/reeve-costs.py", "scripts/reeve-actors-load.py", "examples/reeve/"]
+src = ["dsl-engine/sql/lib/reeve/", "docs/reeve-brief.md", "scripts/reeve-costs.py", "scripts/reeve-actors-load.py", "examples/reeve/",
+       "tests/unit/data/services/", "cmake/ServicesGenerate.cmake"]
 tests = ["unit:sql_reeve", "unit:sql_reeve_*", "^msqld\\.actors$"]
 
 # The dataflow under Datalog's circuit and, later, SQL's views.

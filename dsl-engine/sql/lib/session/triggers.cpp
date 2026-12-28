@@ -1337,6 +1337,7 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
     if (!r.schema().empty() && r.schema() != d->name) {
         return sql_error_detail_hint("42601", std::format("the text is of the module `{}`, and the statement says `{}`", d->name, std::string_view(r.schema())), {}, "the name may be left out: CREATE MODULE AS $$ .. $$");
     }
+    if (auto fits = reeve::check_service_calls(*d, text, *ctx.session, p.engine->st->catalog()); !fits) return placed(std::move(fits.error()));
     if (auto done = reeve::define_module(*d, text, r.or_replace(), ctx); !done) return placed(std::move(done.error()));
     p.engine->modules_changed.insert(d->name);
     for (const auto& x: d->services) {   // SV1: it may come later
@@ -1350,6 +1351,21 @@ Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, Reeve
 {
     if (f == ReeveFn::report) return reeve::last_report(s);
     if (f == ReeveFn::with) return reeve::module_with(e.st->catalog(), a, b);
+    if (f == ReeveFn::service) {
+        LOGOS_TRY(auto server, s.service(a));
+        if (b == "ask") {
+            const auto it = e.asked.find(a);
+            if (it == e.asked.end()) return sql_error_detail_hint("0A000", "reeve_service(.., true) belongs to a statement of its own", "", "SELECT reeve_service('mail', true)");
+            const auto d = std::move(it->second);
+            e.asked.erase(it);
+            LOGOS_TRY_VOID(s.keep_description(*server, d));
+            auto x = std::make_shared<ForeignServer>(*server);
+            x->described = d;
+            server = std::move(x);
+        }
+        if (!server->interface()) return std::nullopt;
+        return reeve::description_json(*server);
+    }
     if (transaction_read_only(e)) {
         return sql_error_detail_hint("25006", std::format("cannot execute {}() in a read-only transaction", f == ReeveFn::why ? "reeve_why" : "reeve_try"), {}, "what the code does is undone, and to do it the transaction has to write");
     }

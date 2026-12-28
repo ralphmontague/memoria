@@ -29,6 +29,7 @@
 namespace memoria::sql::reeve {
 
 struct Diag;
+struct Module;
 struct Trace;
 
 // What a module's text makes in its schema.
@@ -49,6 +50,7 @@ struct Definition {
     std::vector<Event> events;
     std::vector<std::pair<std::string, uint32_t>> uses;            // the modules it names, and where
     std::vector<std::string> services;                             // `use service`: foreign servers, there or not yet
+    std::shared_ptr<const Module> module;                          // the text parsed
     std::vector<std::pair<std::string, uint32_t>> sql_functions;   // the functions of SQL's it calls
 };
 
@@ -62,6 +64,9 @@ Expected<Definition> define(std::string_view text);
 Expected<void> define_module(const Definition& d, std::string_view text, bool or_replace, Ctx& ctx);
 Expected<void> drop_module(const std::string& name, bool cascade, Ctx& ctx);
 bool is_module(const SessionCatalog& c, std::string_view name);
+// SV2 (docs/reeve-services-design.md): its calls of services against what these say of themselves, where it is known.
+Expected<void> check_service_calls(const Definition& d, std::string_view text, const Session& session, const SessionCatalog& cat);
+std::string description_json(const ForeignServer& s);
 
 // For models (11): a piece of code run and undone, its report, a JSON text; one run and kept (DO);
 // the report of the session's last run; the runs' relations.

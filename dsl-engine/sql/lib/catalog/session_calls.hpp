@@ -43,6 +43,9 @@ struct ParamScope;
 struct SessionEntry;
 class Storage;
 class ActorHost;
+class ServicePeer;
+struct ForeignServer;
+struct ServiceDescription;
 
 inline constexpr uint64_t PublicOid = 4;
 
@@ -136,8 +139,8 @@ struct AdvisoryLock {
 
 // What Reeve has for models (docs/reeve-design.md, 11): the functions' and the relations'
 // numbers, a relation's cell.
-enum class ReeveFn : uint8_t { try_, report, with, why };
-enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses, refused };
+enum class ReeveFn : uint8_t { try_, report, with, why, service };
+enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses, refused, methods };
 struct SqlRows {
     std::shared_ptr<const std::vector<std::vector<Value>>> rows;   // null: none
     std::vector<SqlType> types;
@@ -203,6 +206,24 @@ public:
     virtual Expected<void> at_commit(Ctx& ctx, std::shared_ptr<ActorHost> to, ToActor message)
     {
         (void)ctx; (void)to; (void)message;
+        return sql_error("0A000", "a session is needed here");
+    }
+    // SV2 (docs/reeve-services-design.md): a service that the session's role may use; who is behind it; its description put into the
+    // catalog, unless the server has become another one meanwhile.
+    virtual Expected<std::shared_ptr<const ForeignServer>> service(std::string_view name)
+    {
+        (void)name;
+        return sql_error("0A000", "a session is needed here");
+    }
+    virtual bool may_use(const ForeignServer& s) const { (void)s; return false; }
+    virtual Expected<std::shared_ptr<ServicePeer>> service_peer(const ForeignServer& s)
+    {
+        (void)s;
+        return sql_error("0A000", "a session is needed here");
+    }
+    virtual Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d)
+    {
+        (void)of; (void)d;
         return sql_error("0A000", "a session is needed here");
     }
     // A mark: what comes after it is forgotten by `forget_at_commit`.

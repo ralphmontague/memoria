@@ -76,6 +76,20 @@ if(MEMORIA_LOGOSC)
   set_tests_properties(sql.ir.fresh PROPERTIES TIMEOUT 120 LABELS "unit;sql")
 endif()
 
+# The services of Reeve's tests, as Logos describes them (docs/reeve-services-design.md, SV2).
+if(MEMORIA_LOGOSC)
+  set(_services_dir ${PROJECT_SOURCE_DIR}/tests/unit/data/services)
+  add_custom_target(services-update
+    COMMAND ${CMAKE_COMMAND} -DLOGOSC=${MEMORIA_LOGOSC} -DDIR=${_services_dir} -DOUT_DIR=${_services_dir}
+            -P ${PROJECT_SOURCE_DIR}/cmake/ServicesGenerate.cmake
+    COMMENT "Generating the description and the client of the tests' services"
+    VERBATIM)
+  add_test(NAME sql.services.fresh
+      COMMAND ${CMAKE_COMMAND} -DLOGOSC=${MEMORIA_LOGOSC} -DDIR=${_services_dir} -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR} -DCHECK=1
+          -P ${PROJECT_SOURCE_DIR}/cmake/ServicesGenerate.cmake)
+  set_tests_properties(sql.services.fresh PROPERTIES TIMEOUT 120 LABELS "unit;sql")
+endif()
+
 # R2: the items describe the trees the grammars build (peg_gen_cpp --check-schema; skipped
 # by a peg_gen_cpp without it).
 set(_ir_dir ${PROJECT_SOURCE_DIR}/dsl-engine/sql/lib/ir)

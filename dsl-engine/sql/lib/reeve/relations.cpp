@@ -18,6 +18,7 @@
 
 #include "../analyze/analyze.hpp"
 #include "reeve.hpp"
+#include "services.hpp"
 #include "vm.hpp"
 
 #include <memoria/sql/errors.hpp>
@@ -201,8 +202,11 @@ struct Read {
                 if (x.kind == "sql") {
                     if (!sql_function_there(cat, x.name)) problem = std::format("there is no function `{}`, neither here nor in SQL", x.name);
                 }
-                else if (x.kind == "service") {   // SV1; its methods: SV2 (docs/reeve-services-design.md)
-                    if (!cat.server(x.module)) problem = std::format("there is no service `{}`: CREATE SERVER .. FOREIGN DATA WRAPPER hrpc makes one", x.module);
+                else if (x.kind == "service") {   // SV1, SV2 (docs/reeve-services-design.md)
+                    const auto s = cat.server(x.module);
+                    if (!s) problem = std::format("there is no service `{}`: CREATE SERVER .. FOREIGN DATA WRAPPER hrpc makes one", x.module);
+                    else if (!session.may_use(*s)) problem = std::format("no right to use the service `{}`: GRANT USAGE ON FOREIGN SERVER gives it", x.module);
+                    else if (const auto all = call_problems(*s, x); !all.empty()) problem = all[0].hint.empty() ? all[0].what : std::format("{} ({})", all[0].what, all[0].hint);
                 }
                 else if (!x.module.empty()) problem = wrong(x, kind);
                 r.push_back({name, owner(*p->module, x.pos), lines.of(x.pos), x.kind == "sql" ? SessionCell{} : SessionCell{x.module.empty() ? name : x.module}, x.name, kind, or_null(std::move(problem))});
@@ -278,6 +282,7 @@ std::vector<std::vector<SessionCell>> program_rows(const SessionCatalog& cat, st
         case SessionRelation::functions: return read.function_rows();
         case SessionRelation::calls: return read.call_rows();
         case SessionRelation::uses: return read.use_rows();
+        case SessionRelation::methods: return method_rows(cat, session);
         default: return {};
     }
 }

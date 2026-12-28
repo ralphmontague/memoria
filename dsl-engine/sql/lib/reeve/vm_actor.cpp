@@ -56,6 +56,51 @@ Expected<void> Run::end_transaction()
     return transaction_end(false);
 }
 
+Expected<void> Run::keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d)
+{
+    auto kept = before_write();
+    if (kept) kept = session_.keep_description(of, std::move(d));
+    const bool stopped = !kept && sqlstate(kept.error()) == "57014";
+    auto ended = transaction_end(!kept);
+    if (stopped) return kept;
+    return ended;
+}
+
+// A document with the rows of the queries in it, read now: a service gets no query. What has none
+// stays as it is; a part that stands in many places is looked at once.
+Expected<Val> Run::with_rows(const Val& v, std::unordered_map<const Obj*, Val>& read)
+{
+    const auto has_parts = [](const Val& x) { return x.is(VT::array) || x.is(VT::doc) || x.is(VT::draft); };
+    if (!v.is(VT::relation) && !has_parts(v)) return v;
+    if (stack_too_deep()) return stack_depth_error();
+    const Obj* at = &v.as<Obj>();
+    const auto same = [&](const Val& a, const Val& b) { return a.type() == b.type() && (!has_parts(a) || &a.as<Obj>() == &b.as<Obj>()); };
+    if (const auto it = read.find(at); it != read.end()) return it->second;
+    Val r = v;
+    if (v.is(VT::relation)) { LOGOS_TRY(r, rows(v)); }
+    else {
+        const auto each = [&]<class O>(const O& of) -> Expected<void> {
+            O* made = nullptr;
+            for (size_t i = 0; i < of.v.size(); i++) {
+                LOGOS_TRY(auto x, with_rows(of.v[i], read));
+                if (!made) {
+                    if (same(x, of.v[i])) continue;
+                    made = new O;
+                    r = Val::of(v.is(VT::array) ? VT::array : VT::doc, made);
+                    if constexpr (requires { made->shape; }) made->shape = of.shape;
+                    made->v = of.v;
+                }
+                made->v[i] = std::move(x);
+            }
+            return {};
+        };
+        if (v.is(VT::array)) { LOGOS_TRY_VOID(each(v.as<ArrayO>())); }
+        else { LOGOS_TRY_VOID(each(v.as<DocO>())); }
+    }
+    read.emplace(at, r);
+    return r;
+}
+
 Expected<void> Run::may_write() const
 {
     if (step_host && step_host->reading) return fail("25006", "`ask` only reads", "`send` or `call` an event of the actor: its handler writes");
@@ -182,12 +227,15 @@ Expected<void> Run::actor_step(Frame& f, const Ins& i)
         case Op::service: {
             const auto& name = p.strings[size_t(f.code->code[f.pc++].a)];
             auto args = take(size_t(i.b));
-            for (auto& a: args) {
-                if (a.is(VT::relation)) { LOGOS_TRY(a, rows(a)); }
-            }
             if (step_host) return fail("0A000", "a step does not call a service", "order an action: `do name(..);`");
+            std::vector<Val> given;
+            std::unordered_map<const Obj*, Val> read;      // of what `args` holds
+            for (const auto& a: args) {
+                LOGOS_TRY(auto x, with_rows(a, read));
+                given.push_back(std::move(x));
+            }
             LOGOS_TRY(auto* to, actors());
-            LOGOS_TRY(auto v, to->service(*this, text, name, std::move(args)));
+            LOGOS_TRY(auto v, to->service(*this, text, name, std::move(given)));
             if (action) action->answered = true;
             push(std::move(v));
             return {};

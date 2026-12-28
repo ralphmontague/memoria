@@ -3671,6 +3671,7 @@ struct Storage::Impl {
         ServiceOptions r;
         if (s.type) r.emplace_back("=type", *s.type);
         if (s.version) r.emplace_back("=version", *s.version);
+        if (s.described) r.emplace_back("=description", s.described->image);
         r.insert(r.end(), s.options.begin(), s.options.end());
         return r;
     }
@@ -3678,10 +3679,16 @@ struct Storage::Impl {
     {
         auto s = std::make_shared<ForeignServer>();
         s->name = std::move(name);
+        std::string described;
         for (auto& [n, v]: options) {
             if (n == "=type") s->type = std::move(v);
             else if (n == "=version") s->version = std::move(v);
+            else if (n == "=description") described = std::move(v);
             else s->options.emplace_back(std::move(n), std::move(v));
+        }
+        // SV2: one that cannot be read any more is asked for again.
+        if (const auto* i = s->option("interface"); i && !described.empty()) {
+            if (auto d = service_description(std::move(described), *i)) s->described = std::move(*d);
         }
         return s;
     }

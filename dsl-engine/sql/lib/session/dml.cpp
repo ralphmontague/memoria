@@ -329,6 +329,7 @@ Expected<void> bind(Prepared& p)
     p.param_types = p.declared;
     p.version = st.version();
     p.writes_sequences = false;
+    p.asks_services.clear();
     p.locks_rows = false;
     p.perms.clear();
     p.snapshots.clear();
@@ -350,6 +351,7 @@ Expected<void> bind(Prepared& p)
         p.names = p.plan->names;
         p.types = p.plan->types;
         p.writes_sequences = b.writes_sequences;
+        p.asks_services = b.asks_services;
         p.locks_rows = b.locks_rows;
         p.perms = std::move(b.perms);
         LOGOS_TRY(p.snapshots, compiled_snapshots(b));
@@ -362,6 +364,7 @@ Expected<void> bind(Prepared& p)
         p.names = p.plan->names;
         p.types = p.plan->types;
         p.writes_sequences = b.writes_sequences;
+        p.asks_services = b.asks_services;
         p.locks_rows = b.locks_rows;
         p.perms = std::move(b.perms);
     }
@@ -370,6 +373,7 @@ Expected<void> bind(Prepared& p)
         Binder b(st, p.plan_pool, p.param_types);
         LOGOS_TRY(p.plan, compile(b.bind_query(*sq)));
         p.writes_sequences = b.writes_sequences;
+        p.asks_services = b.asks_services;
         p.locks_rows = b.locks_rows;
         p.perms = std::move(b.perms);
     }

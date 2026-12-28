@@ -17,6 +17,8 @@
 
 #include "internal.hpp"
 
+#include "../reeve/services.hpp"
+
 namespace memoria::sql {
 
 namespace session_impl {
@@ -156,6 +158,11 @@ Expected<void> run_server(Prepared& p)
     change_labels(*x, s);
     LOGOS_TRY_VOID(change_options(x->options, s));
     LOGOS_TRY_VOID(check_server_options(x->options));
+    // SV2: another service, or another interface of it, is asked again what it is.
+    for (const std::string_view o: {"interface", "address"}) {
+        const auto *was = old->option(o), *is = x->option(o);
+        if (!was || !is || *was != *is) x->described = nullptr;
+    }
     return st.replace_server(std::move(x));
 }
 
@@ -217,6 +224,63 @@ Expected<void> run_user_mapping(Prepared& p)
     LOGOS_TRY_VOID(change_options(m->options, s));
     LOGOS_TRY_VOID(check_mapping_options(m->options));
     return st.put_user_mapping(std::move(m));
+}
+
+Expected<void> ask_services(Prepared& p)
+{
+    Engine& e = *p.engine;
+    auto& st = *e.st;
+    if (st.in_transaction() || e.implicit_block) {
+        return sql_error_detail_hint("25001", "reeve_service(.., true) cannot run inside a transaction block", "", "It waits for the service, and a transaction is not to be held meanwhile.");
+    }
+    EngineSession session(e);
+    e.asked.clear();
+    for (const auto& name: p.asks_services) {
+        LOGOS_TRY_VOID(st.begin_statement(false));      // the catalog as it is now
+        auto s = session.service(name);
+        LOGOS_TRY_VOID(st.end_statement(true, false));
+        if (!s) return Unexpected(std::move(s.error()));
+        LOGOS_TRY(e.asked[name], reeve::ask_description(session, **s));
+    }
+    return {};
+}
+
+// ---- SV2: a service for who calls it
+
+Expected<std::shared_ptr<const ForeignServer>> EngineSession::service(std::string_view name)
+{
+    auto s = e_.st->catalog().server(name);
+    if (!s) {
+        return sql_error_detail_hint("42704", std::format("there is no service `{}`", name), "", "CREATE SERVER .. FOREIGN DATA WRAPPER hrpc OPTIONS (interface '..', address '..') makes one");
+    }
+    LOGOS_TRY_VOID(check_any(e_, s->oid, 'S', priv::usage, "foreign server", s->name));
+    return s;
+}
+
+Expected<std::shared_ptr<ServicePeer>> EngineSession::service_peer(const ForeignServer& s)
+{
+    if (!e_.core->service_peers) {
+        return sql_error_detail_hint("0A000", "this program calls no services", "", "in a module's tests a stub takes their place: `stub mail { fn send(m) { .. } }`");
+    }
+    ServiceTarget to{s.name, s.options, {}};
+    const auto& cat = e_.st->catalog();
+    auto m = cat.user_mapping(s.oid, current_who(e_).rid);
+    if (!m) m = cat.user_mapping(s.oid, AclPublic);
+    if (m) to.mapping = m->options;
+    return e_.core->service_peers(to);
+}
+
+Expected<void> EngineSession::keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d)
+{
+    auto& st = *e_.st;
+    const auto now = st.catalog().server_by_rid(of.oid);
+    if (!now || now->options != of.options) return {};
+    if (now->described && now->described->digest == d->digest) return {};
+    if (transaction_read_only(e_)) return {};
+    auto x = std::make_shared<ForeignServer>(*now);
+    x->described = std::move(d);
+    e_.nested_wrote = true;
+    return st.replace_server(std::move(x));
 }
 
 }   // namespace session_impl

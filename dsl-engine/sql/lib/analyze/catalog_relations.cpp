@@ -2934,6 +2934,10 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_uses",
                        {{"module", CT::text}, {"function", CT::text}, {"line", CT::i4}, {"does", CT::text}, {"schema", CT::text}, {"relation", CT::text},
                         {"column", CT::text}, {"problem", CT::text}}, program(SessionRelation::uses)));
+    // What the services say of themselves (docs/reeve-services-design.md, 9): a row for each value of a command and of its answer.
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_methods",
+                       {{"service", CT::text}, {"method", CT::text}, {"field", CT::text}, {"type", CT::text}, {"required", CT::boolean}, {"direction", CT::text}},
+                       program(SessionRelation::methods)));
     // Messages to actors that came to nothing (docs/reeve-actors-design.md, 8).
     LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_refused",
                        {{"at", CT::tstz}, {"module", CT::text}, {"actor", CT::text}, {"event", CT::text}, {"arguments", CT::text}, {"why", CT::text}},

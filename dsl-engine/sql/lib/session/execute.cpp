@@ -1505,6 +1505,7 @@ Expected<void> execute_statement(Prepared& p)
     p.engine->nested_wrote = false;
     p.engine->stmt_write = writes && (p.cte_writes || !temp_only(st, s, p.writes_sequences));
     // The branch's writer waited for (P0: one writer per branch).
+    if (!p.asks_services.empty() && s.kind == SK::select) { LOGOS_TRY_VOID(ask_services(p)); }   // SV2: a service is waited for before the writer is
     if (writes) set_writer_timeouts(*p.engine);
     // A statement of temporary relations only: the session store's writer,
     // taken at its first write (SS2b), not the database's.

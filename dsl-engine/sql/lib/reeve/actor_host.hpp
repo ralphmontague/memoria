@@ -60,6 +60,7 @@ struct ActionRun {
     std::string self, key;
     bool wrote{};                     // a statement of it was committed
     bool answered{};                  // a service gave it a result
+    bool unsure{};                    // one may have, and nobody knows
 };
 
 // For who is outside of a step.

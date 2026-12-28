@@ -16,6 +16,7 @@
 
 #include "actor_body.hpp"
 #include "reeve.hpp"
+#include "services.hpp"
 #include "vm.hpp"
 
 #include <memoria/core/tools/sha256.hpp>
@@ -936,7 +937,7 @@ public:
         m.tries = a->what.tries;
         m.ok = bool(r);
         if (!r) {
-            m.sure = !action.wrote && !action.answered;
+            m.sure = !action.wrote && !action.answered && !action.unsure;
             m.why = stops() && has_sqlstate(r.error()) && sqlstate(r.error()) == "57014" ? "the server stopped while it ran"
                 : has_sqlstate(r.error()) ? sql_message(r.error()) : std::string(r.error().message());
         }
@@ -1434,13 +1435,7 @@ public:
     }
     Expected<void> pass(Run&, int64_t) override { return fail("0A000", "`pass` moves the clock of a test", "outside of one the time goes by itself"); }
     void stub(const std::string&, const std::string&, Val) override {}
-    Expected<Val> service(Run& by, const std::string& name, const std::string&, std::vector<Val>) override
-    {
-        if (!by.ctx().st->catalog().server(name)) {
-            return fail("42704", std::format("there is no service `{}`", name), "CREATE SERVER .. FOREIGN DATA WRAPPER hrpc OPTIONS (interface '..', address '..') makes one");
-        }
-        return fail("0A000", "calls of services are not built yet", "a test takes their place: `stub mail { fn send(m) { .. } }`");
-    }
+    Expected<Val> service(Run& by, const std::string& name, const std::string& fn, std::vector<Val> args) override { return call_service(by, name, fn, std::move(args)); }
     Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) override
     {
         LOGOS_TRY(const auto host, host_of(*ctx.session, false));
