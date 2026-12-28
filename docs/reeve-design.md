@@ -1,6 +1,6 @@
 # Reeve, a scripting language for the database
 
-**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. Actors and services are parsed and checked, and at run time say that they are not built. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
+**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. ML5 is, actors in tests and in msqld ([reeve-actors-design.md](reeve-actors-design.md)). Services are parsed and checked, and at run time say that they are not built: ML6, designed in [reeve-services-design.md](reeve-services-design.md). What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
 questions are in section 15. Points marked *(trial)* came from [the first trial on paper](reeve-trial.md); the user has agreed to them, 2026-12-26. *(trial 2)* is from the second one, of the same day; the user has agreed to these too, 2026-12-26. Actors are written in this language: [reeve-actors-design.md](reeve-actors-design.md) says how they run, this document how they are written.
 
 ## 1. What it is for
@@ -325,6 +325,8 @@ A module is compiled at its definition into a tree of instructions, a Writ docum
 
 ## 10. Memoria and HRPC
 
+The idea. How it is to be built, and where that differs from this section, is in [reeve-services-design.md](reeve-services-design.md) (draft, 2026-12-28).
+
 **The language has no IO of its own (user).** What is outside is an object with an interface, and a call is a method.
 
 *Proposed:* one mechanism for both. Logos's ADR 0064 has interfaces described by a Writ document: methods, a command with its schema for each, a result's schema, channels, references to objects (`Ref<I>`). It is built there for Logos and for clients in C++. A dynamic language needs no generated code for it: it reads the description, checks the arguments
@@ -569,7 +571,7 @@ The numbers move by 1 to 2% from run to run, Reeve's call by 8%. Most of a query
 3. **ML3. Relations as values**, built: rule sets with parameters, `keep`. R1, R2, G1. A module that uses a changed one is not checked again when that one changes, `reeve_calls` tells what does not fit (11.6); a query's tables are looked up when it runs.
 4. **ML4. For models**, built (section 11): relations of the program, `run` that is rolled back, traces, tests, MCP.
 5. **ML5. Actors**: the two hosts, `rules`, `on`, `do`. S1, S2. How they run: [reeve-actors-design.md](reeve-actors-design.md); its RA1 to RA5, actors in tests and in msqld, and new versions of a module for actors that live, are built.
-6. **ML6. Services**: descriptions read, calls, channels; a module as a service.
+6. **ML6. Services**: descriptions read, calls, channels; a module as a service. Its own document: [reeve-services-design.md](reeve-services-design.md), SV1 to SV6.
 
 ## 15. Questions
 
@@ -578,9 +580,9 @@ The numbers move by 1 to 2% from run to run, Reeve's call by 8%. Most of a query
 - **Q3. Where SQL begins.** Answered by the user, 2026-12-26: all SQL begins with `sql` (4.4).
 - **Q4. Strings stay different** between the languages, with messages, and `//` is a comment in all three. Yes (user, 2026-12-26).
 - **Q5. A null in an `if`.** Answered by the user, 2026-12-26: false, as in PL/pgSQL.
-- **Q6. Two calls of services at once in one function:** not in the first version? *Recommended: yes.* If the examples suffer, `all { a: .., b: .. }`, which waits for all its parts, can be added without giving the language fibers.
+- **Q6. Two calls of services at once in one function:** not in the first version (user, 2026-12-28). If the examples suffer, `all { a: .., b: .. }`, which waits for all its parts, can be added without giving the language fibers.
 - **Q7. Is a module a namespace of its own**, beside the schemas and in one space of names with them? A module is a schema (7.1).
-- **Q8. Interfaces of ADR 0064 for services and for Memoria's objects alike?** *Recommended: yes.* The C++ side of Memoria would have to serve such descriptions, and that is work of its own.
+- **Q8. Interfaces of ADR 0064 for services and for Memoria's objects alike?** Yes (user, 2026-12-28). The C++ side of Memoria would have to serve such descriptions, and that is work of its own.
 - **Q9. `call` and `reply`** (section 8). Yes (user, 2026-12-26).
 - **Q10. `task`**, a function outside a transaction, for `call` and for services (section 10). Yes (user, 2026-12-26).
 - **Q11. `pub event`.** Yes, and the same for everything else in a module (user, 2026-12-26; section 7).

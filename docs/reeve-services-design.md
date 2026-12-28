@@ -1,0 +1,213 @@
+# Services for Reeve
+
+**Status:** draft 2026-12-28, for the user's review; nothing built. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided is marked **(user)**; the rest is proposed, and section 13 has the questions.
+
+## 1. What is decided, and what there is
+
+- **The language has no IO of its own (user).** What is outside is an object with an interface, and a call is a method.
+- **Heavy computing is on hardware of its own, which comes to the database by HRPC (user).** An actor hands such work over.
+- **Interfaces are described as Logos's ADR 0064 has it**, for services and for Memoria's own objects alike (user, 2026-12-28). Serving Memoria's objects is work of its own, section 10.
+- **A function makes one call at a time** (user, 2026-12-28). Two services at once are two actions, and a rule joins the answers.
+
+| Part | State |
+|---|---|
+| `use service mail;`, `mail.send(@{..})`, where a call is allowed | parsed and checked; at run time "services are not built yet" |
+| `stub mail { fn send(m) { .. } }` in a test | built; six of the programs in `examples/reeve` have such tests |
+| actions: `retry`, `once`, `within`, `failed`, `unknown`, `action.id` | built |
+| HRPC: sessions, calls, streams with a window, cancel, a graceful end; TCP, HTTP/2, HTTP/3, QUIC with client certificates | built, in `runtimes`; msqld does not use it |
+| ADR 0064: interfaces, commands, the description document, clients for C++ | built in Logos, over a channel in one process |
+| the ADR's calls over an HRPC session, the description asked of a peer | nowhere; section 4 says how |
+
+**Logos's HRPC and ours have grown apart** (found by reading both, 2026-12-28; not tried). Ours is protocol version 2, says so in the first message, and refuses a peer that does not; Logos's does not. Field 2 of SESSION_START is the features' bits here and a list of schemas there, field 3 a number of calls here and a refusal there. So a service has to be built on Memoria's HRPC for now. Question Q6.
+
+## 2. A service in the catalog
+
+A service is a **foreign server** of PostgreSQL's, of the wrapper `hrpc`:
+
+```sql
+create server mail foreign data wrapper hrpc
+    options (interface 'acme.Mailer', address 'quic://mail.internal:4433', timeout '30 s');
+grant usage on foreign server mail to shop_owner;
+create user mapping for shop_owner server mail options (certificate 'shop');
+```
+
+[reeve-design.md](reeve-design.md) had `CREATE SERVICE .. INTERFACE .. ADDRESS`. The foreign server says the same and needs nothing new around it: pg_dump writes it, psql lists it (`\des`), it has an owner and a right (`USAGE`), and its credentials are apart from it. An object of our own would be lost in a dump, as a module would be if it were not a schema with functions. `pg_foreign_server` and `pg_foreign_data_wrapper` are there as empty relations; the statements and the mappings are not there.
+
+| Option of the server | |
+|---|---|
+| `interface` | the interface's name, as the description has it |
+| `address` | `tcp://`, `h2c://`, `h2://`, `h3://`, `quic://`, a host and a port. `h2`, `h3` and `quic` check the server's certificate |
+| `timeout` | how long a call waits for its answer, 60 s; in a stream, for its next message |
+| `ca` | a name as `certificate` below; without it the system's list of authorities |
+
+- **Who may make one.** Whoever names an address makes the server connect to it, also to machines that only the server can reach. So the wrapper `hrpc` is there from the start, belongs to the superuser, and `CREATE SERVER` needs `USAGE` on it, as in PostgreSQL. No other wrapper can be made.
+- **Who may call.** The role that the code runs with needs `USAGE` on the server: for an action the owner of the module, for a task its caller. It is asked at each call, as a table's right is.
+- **No secret is in the catalog.** `certificate 'shop'` names the files `shop.crt` and `shop.key` in the directory of `--service-keys`. A dump, a copy of the database and a model that reads the catalog do not have them. A mapping for `PUBLIC` holds for those who have none of their own.
+- **A module does not depend on its services.** It may be defined before them, as the examples are. If there is no service of the name, a call is an error, and the definition has a note.
+
+## 3. The interface
+
+A description is a Writ document (the ADR, D6.1): the interfaces, their methods, for each the command with its fields, codes and types, the inputs, the outputs, the result; and the schemas that these name. Types stand in it by their names, `logos.lang.option.Option<i64>`; the parser of names is ours, some 80 lines, since the one in `logos-idl` is no interface of Logos's.
+
+**It is asked of the service itself**, by an ordinary call to an object that every server has: the interface `logos.idl.Describe`, `describe(name) -> Option<&[u8]>` and `interfaces() -> WSeq<&str>`. The ADR thought of the session's handshake. A call leaves the handshake as it is, and only those ask who want to know.
+
+- The description is kept in the catalog beside the server, with its hash. It is not in a dump.
+- It is fetched by the first call that finds none, and by `reeve_service('mail')`, which gives it as a `jsonb` for people and models. Never by a definition or a query: these are in a transaction, and nobody waits for a machine outside there.
+- A new session asks for the hash. If it is another one, the description is fetched anew, and calls are checked against that. A client with generated code needs rules of what may change (ADR 0065, W6); this one does not, as it has no code to grow old.
+- `reeve_methods(service, method, field, type, required, direction)` has it as rows. `explain` with `about: "mail"` shows it to a model.
+
+**What is checked at a module's definition**, if the description is there: the method's name, with similar ones in the message, and the fields of a document that is written out in the call. The rest is checked before the call is sent. `reeve_calls.problem` tells which places do not fit a description that has changed since.
+
+## 4. A call on the wire
+
+| ADR 0064 | HRPC |
+|---|---|
+| the interface's root object | the endpoint `endpoint_id_from_name(<the interface's name>)` |
+| `Ref<I>`, 32 bytes | the endpoint, as it is |
+| the command's document | the request's field 1, `parameters` |
+| the reply | the response's field 1, `result` |
+| `Out<T>` number k | the call's output stream k of the server, each message's `data` a `T` |
+| `In<T>` number k | the call's input stream k of the server |
+| no such command, no such object | an error of the response, with a code of its own |
+
+The endpoint of the root is the ADR's own rule (D5). The rest is decided nowhere; the Logos side finds nothing against it (asked 2026-12-28). It needs no change of HRPC's protocol. An interface has one root object in a server; if there are more objects of it, a method gives them as `Ref`s. `metadata` of the request has two things that a service may use: `action.id`, if an action calls, and the time that is left till the caller gives up.
+
+## 5. Values
+
+**A call has one argument, a document with the command's fields**: `mail.send(@{to: $a, body: $b})`. So the brief has it, and all programs of the trials. Positions are not taken: a field that comes later would shift them.
+
+| In the interface | Given | Got |
+|---|---|---|
+| `i8` .. `i64`, `u8` .. `u64` | a whole number that fits | `int`, `bigint`; a `u64` too large for that a `numeric` |
+| `f32`, `f64` | any number | `float` |
+| `&str`, `String` | a text; a `numeric`, a time or a `uuid` as its text | a text |
+| `&[u8]` | `bytes`; a `uuid`, its 16 bytes | `bytes` |
+| `Option<T>` | null, or the field is left out | null |
+| `WSeq<T>`, `WDict<T>` | an array, a relation's rows; a document | the same |
+| a schema | a document with its fields, no others | a document |
+| a `schema enum` | `@{Paid: @{ref: ..}}`, one field with the variant's name | the same, for `match` |
+| `Result<T, E>` | | the `T`; an `E` is an error, below |
+| `WAny` | any document | a document |
+| `Ref<I>` | an actor (section 8), or what a service gave | an object, step SV6 |
+
+- **Decimals, times and uuids have no type of their own in Logos's interfaces.** Until they have, an interface writes `&str` for a decimal, `i64` microseconds since 1970 for a time and `&[u8]` for a uuid. A `numeric` is never made a `float` silently. A time is not made a number silently either: the message says how to do it, by SQL's `extract(epoch from ..)`.
+- In a `WAny` a `numeric` goes as Writ's decimal if its digits fit into 64 bits, and is an error if not.
+- An `Err(e)` of the service is raised: `e.kind` is the variant's name if `E` is a `schema enum`, else `service_error`; `e.data` is the document, `e.message` has the service, the method and the document's `message`, if it has one.
+
+## 6. What a call does
+
+1. It looks for the server and the right to use it, checks the document, and makes the command.
+2. It ends the transaction, as `call` of an actor does. **Nothing of the database is held while it waits**: not its writer, no snapshot, no place for actions (below). A `for` over a query has its rows already.
+3. It takes this thread's session with the service, or opens one. A session belongs to its thread; there is one for each server and mapping, and all calls of the thread share it. After five minutes without a call it is closed.
+4. It sends the request and waits. A cancel of the statement or of the action, `within`, `statement_timeout` and the server's `timeout` end the wait; the service is told by HRPC's cancel.
+5. It checks the answer against the description and makes a value of it.
+
+**Places for actions.** msqld runs `--actor-actions` (8) actions at a time, and each keeps its place to its end. That is right for work in the database and wrong for waiting: eight slow answers of a language model would stop every action of the database. So an action gives its place back while it waits for a service, or for an actor by `call`, and takes one again before it goes on. `--actor-waiting` (1000) bounds how many wait so. Each has a fiber and a session, and what these take will be measured in SV3. The service itself bounds its calls by HRPC's own limit; who is above it waits.
+
+### When it fails
+
+For a `once` it matters whether the service may have done something.
+
+| What happened | `e.kind` | Known not to have happened |
+|---|---|---|
+| no such service, no right, the document does not fit | that of the SQL error | yes |
+| no connection; the service is closing and refused | `unavailable` | yes |
+| the service answered with an error, or with `Err` | its own, `service_error` | yes: the service says so |
+| the connection broke after the request had gone; the time was over; a cancel | `no_answer` | no |
+| an answer that is not what the description says | `bad_answer` | no |
+
+A `once` that ends by an error gives `failed` if it has committed nothing, no service has given it a good answer, and each call that went wrong has a "yes" here; else `unknown`. A call whose error a `try` has caught counts too. What it committed and good answers count today; a request without an answer will.
+
+**Nothing is sent twice behind the program's back**, with one exception: a request that a service refused because it is closing goes once more, over a new session, since that one says it was not run. (A session that is found closed before the request has gone is just replaced.) All else is up to `retry`, and the service knows a repeated call by the `action.id` that the program gives it.
+
+## 7. Streams
+
+```
+let s = llm.stream(@{prompt: $words});
+for part in s { send self.part(n, part.text); }
+let used = s.result();
+```
+
+- A method with an `Out<T>` gives a stream. `for` goes through it once; `rows(s)` takes it whole into an array; `s.result()` gives the method's result after the end. `for part in llm.stream(..)` without a name is enough if nobody wants the result.
+- **A slow reader slows the service**: HRPC's window fills, and it waits. Nothing piles up in the server.
+- Leaving the loop early cancels the call. So does the end of the function that has the stream. It cannot be stored or sent.
+- A connection that breaks in the middle is an error in the loop, `no_answer`. What came before it is with the program.
+- **An `In<T>`** is given in the document as a field of its name, an array or a relation: `speech.recognize(@{language: "de", audio: $pieces})`. Its rows go out while the answer is waited for, by a fiber of the runtime.
+- A method with two outputs, or a talk in which what is sent depends on what came, cannot be written. For the second the service sends events to an actor.
+
+## 8. A module as a service
+
+`msqld --hrpc-listen quic://0.0.0.0:4433` (or `tcp://..`) serves what the database's modules have open. Without it nobody listens.
+
+**No statement makes such a service.** HRPC is a second way to the functions that SQL clients can call already, and the same rights decide. `CREATE SERVICE .. FROM MODULE` of the earlier design would be an object that says nothing that `pub` and `GRANT` have not said.
+
+| In the module | In the interface `DATABASE.MODULE` |
+|---|---|
+| `pub fn f(a: int, b: Order) -> T` | `f(a: i32, b: Order) -> Result<T, reeve.Error>` |
+| `pub fn f(..) -> [Schema]` | the rows as an `Out<Schema>`, streamed |
+| `pub task t(..)` | the same; each of its statements is a transaction |
+| `pub actor clerk`, `on new(..)` | `clerk_new(..) -> Ref<DATABASE.MODULE.clerk>` |
+| its `pub event e(..)` | a method of `DATABASE.MODULE.clerk`; it waits for the step and gives its `reply`, as `call` does |
+| its `pub fn f(..)` | a method that asks, as `ask` does |
+
+- **An actor's reference is its uuid**, in the first 16 bytes of the 32, and a mark that it is one in the others. It has a keyed hash in it already, so nobody guesses one. Unlike the ADR's references it outlives the session, and its release does nothing.
+- **Who calls** is told by the client's certificate: `hostssl shop robot 10.0.0.0/8 cert` in `pg_hba.conf`, the role is the certificate's CN, as in PostgreSQL. This needs QUIC, the only transport of HRPC's that hands the certificate over. `tcp://` is for `trust` lines, a machine's own programs. Passwords are not taken.
+- `reeve.Error` has what an error of SQL has: `kind`, `message`, `sqlstate`, `detail`, `hint`, `data`.
+- `describe` tells a role of what it may call, and of nothing else.
+- A schema's fields get their codes in order. A field put between others gives those behind it new codes, and a client with generated code reads nonsense. So a definition that changes the codes of an open schema has a note: new fields go to the end.
+
+**A long job** is why the other direction matters. A training of an hour is not a call of an hour:
+
+```
+do start(job: int) retry 3 { gpu.submit(@{key: ${action.id}, job: $job, tell: ${self}}); }
+on done(job, result) { .. }          // pub event done: the machine with the GPU sends it
+```
+
+`self` goes as a `Ref`, and the service calls `done` on it when it has finished. Between the two nobody waits, and either side may be started anew.
+
+## 9. Tests and tools
+
+- **`stub`** stays what it is. If the service's description is known, a test's calls are checked against it too, and the stub's answer: a test that passes because the stub is wrong is worse than none.
+- **`reeve_try` and `run` undo what a piece did.** A letter cannot be undone, so a call of a service is an error there: "`mail.send` cannot be undone: `stub mail { .. }` takes its place, or `DO` keeps what is done". `stub` will be allowed in a piece for this.
+- **`reeve_steps`** has a kind `service`: the method, the request, the answer, the time.
+- **`pg_stat_activity`** shows who waits for which service.
+- **A replay** was left for this stage (reeve-design.md, 11.4). `reeve_steps` with the answers, and `stub`, give what it was for. I propose not to build it.
+
+## 10. Memoria's own objects
+
+A store, a snapshot and a container are to be objects of the same kind (user, 2026-12-28). In the VM a call goes to an `Object` that takes a command and gives a reply; one that is behind a session is the first, a module's stub the second, and one in the process can be the third. For it the containers have to serve commands, which is the ADR's row I8 on our side. It is not in ML6. What ML6 has to do for it is not to assume a session anywhere above that interface.
+
+## 11. Laws
+
+- **V1.** A program does the same with a service as with a stub that gives the same answers.
+- **V2.** `failed` means that no service was asked to do it, or that it said no. Tried by a service that breaks off at each message of the protocol.
+- **V3.** While a call waits, others write to the database, and as many actions run as before.
+- **V4.** The command that Reeve sends is the one that a client made by `logos-idl --cxx` sends, equal as a document.
+- **V5.** Whatever a service answers, too much, too little, damaged, never or for ever, its caller gets an error or waits to its limit, and nobody else notices.
+- **V6.** A module's function gives by HRPC what it gives by SQL: the result, the rights, the errors, and what is committed.
+- **V7.** A cancel ends a wait at once (within 50 ms), and the service is told.
+
+**Costs to be stated:** a call from a task to a service on the same machine (HRPC's own round trip is 7.5 us over TCP); the memory of an action that waits, and 1000 of them; statements that call no service have to cost what they did, as the call's path is apart.
+
+## 12. Steps
+
+Each leaves the suite green and brings its part of the documents and of `examples/reeve`.
+
+1. **SV1. The catalog.** `CREATE`, `ALTER`, `DROP SERVER` and `USER MAPPING`, `GRANT .. ON FOREIGN SERVER` and on the wrapper, the relations, pg_dump and back.
+2. **SV2. Descriptions and values.** The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process. V1, V4.
+3. **SV3. Calls.** Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
+4. **SV4. Streams**, out and in.
+5. **SV5. A module as a service.** `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
+6. **SV6. Objects**: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.
+
+After SV3 services can be used; SV4 to SV6 do not depend on each other. Then rounds of hostile testing, as with the actors.
+
+## 13. Questions
+
+- **Q1. A service as a foreign server**, and no `CREATE SERVICE`? *Recommended: yes*, for pg_dump and the rights.
+- **Q2. A module is served without a statement of its own**, once `--hrpc-listen` is given and the rights allow it? *Recommended: yes.*
+- **Q3. Certificates only** for those who call us, and in files for those whom we call? *Recommended: yes at first.* Tokens can be added as an option of the mapping when a service wants them.
+- **Q4. Who writes services?** Most machine learning is in Python, and HRPC has no library for it. *Recommended:* a small one over our C++ library, after SV3 and apart from ML6. Without it a service is a C++ program, or a module of another msqld after SV5.
+- **Q5. No replay** (section 9)? *Recommended: yes*, none.
+- **Q6. Which HRPC is the right one**, ours or Logos's (section 1)? *Recommended: ours*, version 2, since it has the transports, the flow control and the graceful end; Logos's follows it, and moves its schemas in SESSION_START to a field of their own. To be agreed with Logos. ML6 does not wait for it.
+- **Q7. Types for decimals, times and uuids** in Logos's interfaces (section 5): shall we ask for them? *Recommended: yes*, as money and time are in every second service. ML6 does not wait for them either.

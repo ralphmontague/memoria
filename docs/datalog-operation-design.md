@@ -1,6 +1,6 @@
 # Datalog in a DBMS: how it runs
 
-**Status:** draft 2026-12-25, a record of a discussion with the user; nothing built. The user likes the actor model
+**Status:** draft 2026-12-25, a record of a discussion with the user. Built since, in another form than section 8 has it: actors with durable queues, in msqld too ([actors-shard-design.md](actors-shard-design.md), [reeve-actors-design.md](reeve-actors-design.md), 2026-12-28); their state is a rule machine. The user likes the actor model
 (section 3) and asked for it to be written down. The rest is proposed, and section 9 lists what is to be decided. It continues
 [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D8, D12, D14) and stands on
 [datalog-events-design.md](datalog-events-design.md): `circuit::Machine`.
