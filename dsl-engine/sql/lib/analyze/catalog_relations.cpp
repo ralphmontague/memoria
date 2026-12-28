@@ -1967,7 +1967,14 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
             }
         }
         for (const auto* v: c.views) {
-            if (auto cols = view_cols(st, *v)) attribute_rows(r, pg(st, v->oid), cols->names, cols->types, {}, {});
+            const auto cols = view_cols(st, *v);
+            if (!cols) continue;
+            const size_t first = r.size();
+            attribute_rows(r, pg(st, v->oid), cols->names, cols->types, {}, {});
+            if (!st.catalog().acl_of(v->oid)) continue;
+            for (size_t k = first; k < r.size(); k++) {   // G7b2: its columns' privileges
+                if (auto* n = std::get_if<int64_t>(&r[k][4]); n && *n > 0) r[k][22] = col_acl_cell(st, v->oid, int16_t(*n));
+            }
         }
         for (const auto& ix: index_rows(st, c)) {
             auto t = st.catalog().table(rel_key(ix.schema, ix.table));
@@ -3339,15 +3346,14 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                        [grant_rows, eff](StoreAccess& st, const SessionCatalog::Contents& c) {
         CRows r;
         constexpr uint32_t ColPrivs = priv::insert | priv::select | priv::update | priv::references;
-        for (const auto& t: c.tables) {
-            if (t->matview()) continue;   // G11
-            const auto table_acl = eff(st, t->oid, 'r');
-            auto a = st.catalog().acl_of(t->oid);
-            for (size_t i = 0; i < t->cols.size(); i++) {
+        const auto columns = [&](uint64_t oid, uint64_t schema, const std::string& name, const std::vector<std::pair<int16_t, std::string>>& cols) {
+            const auto table_acl = eff(st, oid, 'r');
+            auto a = st.catalog().acl_of(oid);
+            for (const auto& [num, col]: cols) {
                 // The table's privileges and the column's own, each once.
                 std::vector<AclItem> acl = table_acl;
                 if (a) {
-                    if (auto it = a->cols.find(attnum_of(*t, i)); it != a->cols.end()) {
+                    if (auto it = a->cols.find(num); it != a->cols.end()) {
                         for (const auto& x: it->second) acl_add(acl, x.grantee, x.grantor, x.privs, false);
                         for (auto& y: acl) {
                             for (const auto& x: it->second) {
@@ -3357,10 +3363,22 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                     }
                 }
                 grant_rows(st, acl, ColPrivs, false, [&](std::string g, std::string e, std::string p, std::string y) {
-                    r.push_back({std::move(g), std::move(e), database_name(st), schema_text(c, t->schema), t->name, t->cols[i].name,
-                                 std::move(p), std::move(y)});
-                }, st.catalog().owner_of(t->oid));
+                    r.push_back({std::move(g), std::move(e), database_name(st), schema_text(c, schema), name, col, std::move(p), std::move(y)});
+                }, st.catalog().owner_of(oid));
             }
+        };
+        for (const auto& t: c.tables) {
+            if (t->matview()) continue;   // G11
+            std::vector<std::pair<int16_t, std::string>> cols;
+            for (size_t i = 0; i < t->cols.size(); i++) cols.emplace_back(attnum_of(*t, i), t->cols[i].name);
+            columns(t->oid, t->schema, t->name, cols);
+        }
+        for (const auto* v: c.views) {
+            const auto names = view_column_names(st, *v);
+            if (!names) continue;
+            std::vector<std::pair<int16_t, std::string>> cols;
+            for (size_t i = 0; i < names->size(); i++) cols.emplace_back(int16_t(i + 1), (*names)[i]);
+            columns(v->oid, v->schema, v->name, cols);
         }
         return r;
     }));

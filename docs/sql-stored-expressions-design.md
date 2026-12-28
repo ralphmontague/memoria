@@ -1162,9 +1162,8 @@ without its history), so S4 introduces the format number and the migration (D8).
      rows with it, without an error. PostgreSQL keeps the columns.
    - JOIN .. USING in an SQL-standard body does not bind after a rename of its column; a view is
      refused then, a body is not.
-   - A privilege on one column of a view (`GRANT SELECT (a) ON v`) opens all its columns to the
-     role: the view's columns are not given to the check (`need_relation`). It is not shown either
-     (`pg_attribute.attacl`, `has_column_privilege`, `information_schema.column_privileges`).
+   - A privilege on one column of a view (`GRANT SELECT (a) ON v`) opened all its columns to the
+     role, and was not shown. Fixed since (G7b2, [sql-pg-gaps-design.md](sql-pg-gaps-design.md)).
 
    **Tests**: `sql l3: S18, ...`; `tests/pgdiff/inputs/stored_view_columns.sql`.
 

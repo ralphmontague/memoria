@@ -390,6 +390,66 @@ TEST_CASE("H-R5: security_invoker views read as the reader, after a reopen too",
 // RENAME COLUMN is followed into it, at its top and in its subqueries. Refused from
 // 2026-12-22 until Q4 (its text would have kept the old name, every read of the table
 // then failing with 42703).
+// G7b2 (docs/sql-pg-gaps-design.md): the law of a view's columns: a query of a role is run if the columns of
+// the view it reads are among those granted, and one that reads none if any is.
+TEST_CASE("G7b2: a role reads the columns of a view it was granted", "[sql][rls]")
+{
+    auto db = open_db();
+    exec(db, "CREATE TABLE t (a int, b int, c int); INSERT INTO t VALUES (1, 2, 3), (4, 5, 6);"
+             "CREATE VIEW v AS SELECT a, b, c FROM t; CREATE VIEW owned AS SELECT a, b, c FROM v; CREATE ROLE r;"
+             "CREATE TABLE seen (a int); INSERT INTO seen VALUES (1); GRANT SELECT ON seen TO r;");
+    struct Q {
+        const char* text;
+        unsigned reads;   // a: 1, b: 2, c: 4
+    };
+    const Q queries[] = {
+        {"SELECT count(*) FROM v", 0},
+        {"SELECT a FROM v", 1},
+        {"SELECT * FROM v", 7},
+        {"SELECT v FROM v", 7},
+        {"SELECT a + b FROM v", 3},
+        {"SELECT a FROM v WHERE c > 0", 5},
+        {"SELECT a FROM v ORDER BY b", 3},
+        {"SELECT max(b) FROM v GROUP BY c", 6},
+        {"SELECT x.p FROM v AS x (p, q, s)", 1},
+        {"SELECT s.a FROM (SELECT a, b FROM v) s", 3},
+        {"WITH w AS (SELECT c FROM v) SELECT 1 FROM w", 4},
+        {"SELECT 1 FROM v JOIN seen USING (a)", 1},
+        {"SELECT 1 FROM v NATURAL JOIN seen", 1},
+        {"SELECT (SELECT b FROM v WHERE v.a = seen.a) FROM seen", 3},
+        {"SELECT 1 FROM seen WHERE EXISTS (SELECT FROM v WHERE v.c = seen.a)", 4},
+        {"SELECT a FROM v UNION SELECT c FROM v", 5},
+    };
+    for (const std::string view: {"v", "owned"}) {
+        for (unsigned granted = 0; granted < 8; granted++) {
+            exec(db, "REVOKE ALL ON " + view + " FROM r");
+            for (int i = 0; i < 3; i++) {
+                if (granted & (1u << i)) exec(db, std::format("GRANT SELECT ({}) ON {} TO r", "abc"[i], view));
+            }
+            exec(db, "SET ROLE r");
+            for (const auto& q: queries) {
+                std::string text = q.text;
+                for (size_t at = 0; view != "v" && (at = text.find("FROM v", at)) != text.npos; at += 6) text.replace(at, 6, "FROM " + view + " AS v");
+                if (const size_t at = text.find("AS v AS x"); at != text.npos) text.replace(at, 9, "AS x");
+                INFO(text << ", granted " << granted);
+                const bool may = q.reads ? (q.reads & ~granted) == 0 : granted != 0;
+                CHECK(state_of(db, text) == (may ? "none" : "42501"));
+            }
+            for (int i = 0; i < 3; i++) {
+                CHECK(column(db, std::format("SELECT has_column_privilege('{}', '{}', 'SELECT')", view, "abc"[i]))[0] == (granted & (1u << i) ? "t" : "f"));
+            }
+            exec(db, "RESET ROLE");
+        }
+    }
+    // What the view reads is asked of its owner; of the reader for a security_invoker view.
+    exec(db, "REVOKE ALL ON v FROM r; GRANT SELECT (a) ON v TO r; CREATE VIEW mine WITH (security_invoker = true) AS SELECT a, b FROM v; GRANT SELECT ON mine TO r; SET ROLE r");
+    CHECK(state_of(db, "SELECT a FROM mine") == "42501");
+    exec(db, "RESET ROLE; GRANT SELECT (b) ON v TO r; SET ROLE r");
+    CHECK(column(db, "SELECT a FROM mine ORDER BY 1") == std::vector<std::string>{"1", "4"});
+    exec(db, "RESET ROLE");
+    CHECK(state_of(db, "DROP ROLE r") == "2BP01");
+}
+
 TEST_CASE("G16: a column a policy's subquery reads is renamed in the policy", "[sql][rls]")
 {
     auto db = open_db();

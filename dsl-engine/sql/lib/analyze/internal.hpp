@@ -94,6 +94,8 @@ struct Rel {
     std::vector<int> pk;
     // Of a table: the columns read, shared with its scan's plan (Plan::cols_used).
     std::shared_ptr<std::vector<uint8_t>> used;
+    // Of a view, in a store with roles: the columns read, its need's (PermNeed::read).
+    std::shared_ptr<std::vector<uint8_t>> read;
     // Of a table, a view or an external relation: its system column tableoid's
     // value (0: none, a subquery's or a function's).
     uint32_t table_oid{};
@@ -112,6 +114,7 @@ struct Rel {
 
     void mark(size_t c) const {
         if (used && c < used->size()) (*used)[c] = 1;
+        if (read && c < read->size()) [[unlikely]] (*read)[c] = 1;
     }
 };
 bool qual_matches(const Rel& rel, std::string_view qual);

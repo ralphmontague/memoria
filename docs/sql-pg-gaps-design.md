@@ -652,6 +652,15 @@ query, `insert` 1 211 194 686 → 1 209 592 282 (noise), `nextval-rows` 202 599 
 204 500 199 (+19 a row: the roles' test before the session's check). Test: pgdiff
 privs_g7b.sql (equal). Next, G7c: SECURITY DEFINER, msqld's login.
 
+**G7b2, a view's columns (2026-12-27).** A view's need had no columns, and none read means any
+column, so `GRANT SELECT (a) ON v` opened all of v to the role. The binder marks the columns of a
+view that a query reads now (`Rel::read`, the need's `read`), as a scan's are marked; they are
+numbered from 1, as the view's ACL has them. The marks are the reader's: what the view's own query
+reads of its relations is asked of its owner, or of the reader for a security_invoker view, as
+before. A store without roles makes no marks. The privileges of a view's columns are shown in
+`pg_attribute.attacl`, `information_schema.column_privileges`, by `has_column_privilege`, and by
+their names where a role that has them is dropped. Test: pgdiff privs_view_columns.sql.
+
 **G7c as built (2026-12-16).** A call's settings (PostgreSQL's fmgr_security_definer;
 `FnSettings` around a function's, a procedure's and a trigger function's call): SECURITY
 DEFINER runs it with the role setting its owner's (`current_user` the owner,

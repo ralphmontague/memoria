@@ -276,6 +276,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
     std::vector<int> not_null_cols;
     uint32_t table_oid = 0;
     std::string ext_key;
+    std::shared_ptr<std::vector<uint8_t>> view_read;   // G7b2: a view's columns read
     auto own_origins = [&](uint64_t rid, size_t n) {
         table_oid = st_.catalog().pg_oid(rid);
         const uint32_t oid = st_.catalog().pg_oid(rid);
@@ -829,7 +830,8 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             }
             auto saved = cte_env_;
             cte_env_.clear();
-            need_relation(v->oid, 'r', "view", v->name, nullptr, nullptr);   // G7b2
+            if (st_.catalog().has_roles()) [[unlikely]] view_read = std::make_shared<std::vector<uint8_t>>();
+            need_relation(v->oid, 'r', "view", v->name, nullptr, view_read);   // G7b2
             view_depth_++;
             view_keys_.push_back(std::string(key));
             // Its relations: its owner's privileges and policies; H-R5: a
@@ -950,6 +952,10 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
     rel.offset = s.width;
     rel.hidden.assign(rel.cols.size(), false);
     rel.used = plan->get_cols_used();
+    if (view_read) [[unlikely]] {
+        view_read->assign(rel.cols.size(), uint8_t(0));
+        rel.read = std::move(view_read);
+    }
     rel.table_oid = table_oid;
     rel.ext_key = std::move(ext_key);
     rel.scalar = t.kind() == TableRef::K::function && rel.cols.size() == 1 && rel.types[0].id != TypeId::record;

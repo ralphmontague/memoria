@@ -1345,6 +1345,10 @@ std::vector<std::pair<uint32_t, std::string>> acl_dependents(Engine& e, uint64_t
                     if (attnum_of(*t, i) == n) col = t->cols[i].name;
                 }
             }
+            for (const auto* v: st.catalog().contents().views) {
+                if (v->oid != rid) continue;
+                if (const auto names = view_column_names(st, *v); names && n >= 1 && size_t(n) <= names->size()) col = (*names)[size_t(n) - 1];
+            }
             r.emplace_back(oid, std::format("privileges for column {} of {}", col, obj));
         }
     }
@@ -1460,9 +1464,9 @@ Expected<void> check_need(const Storage& st, const Who& w, const PermNeed& n)
         return std::ranges::all_of(ats, [&](int16_t at) { return col_has(at, bit); });
     };
     std::vector<int16_t> read;
-    if (n.read && n.table) {
-        for (size_t i = 0; i < n.read->size() && i < n.table->cols.size(); i++) {
-            if ((*n.read)[i]) read.push_back(attnum_of(*n.table, i));
+    if (n.read) {
+        for (size_t i = 0; i < n.read->size() && (!n.table || i < n.table->cols.size()); i++) {
+            if ((*n.read)[i]) read.push_back(n.table ? attnum_of(*n.table, i) : int16_t(i + 1));   // a view's: from 1
         }
     }
     if ((missing & priv::select) && !cols(priv::select, read)) return denied();
@@ -1738,6 +1742,7 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
             LOGOS_TRY(auto ask, privs_asked(q.privs, allowed));
             const auto rid = q.oid ? st.catalog().rid_of_pg_oid(*q.oid) : std::nullopt;
             std::shared_ptr<const Table> table;
+            const View* view = nullptr;
             char kind = 'r';
             std::string shown;
             if (rid) {
@@ -1746,6 +1751,7 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
                 }
                 for (const auto* v: st.catalog().contents().views) {
                     if (v->oid != *rid) continue;
+                    view = v;
                     shown = v->name;
                 }
                 for (const auto& s: st.catalog().contents().sequences) {
@@ -1769,7 +1775,16 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
             auto a = st.catalog().acl_of(*rid);
             if (q.what == 'c') {
                 int16_t at = 0;
-                if (q.attnum) {
+                if (view) {
+                    const auto names = view_column_names(st, *view);
+                    const size_t n = names ? names->size() : 0;
+                    for (size_t i = 0; i < n; i++) {
+                        if (q.attnum ? *q.attnum == int64_t(i + 1) : (*names)[i] == *q.column) at = int16_t(i + 1);
+                    }
+                    if (!at && q.attnum) return R{};
+                    if (!at) return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", *q.column, shown));
+                }
+                else if (q.attnum) {
                     if (table) {
                         for (size_t i = 0; i < table->cols.size(); i++) {
                             if (attnum_of(*table, i) == *q.attnum) at = int16_t(*q.attnum);

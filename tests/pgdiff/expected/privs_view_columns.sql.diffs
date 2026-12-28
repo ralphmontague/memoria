@@ -1,0 +1,3 @@
+# privs_view_columns.sql: the units known to differ from PostgreSQL 19 (docs/sql-pg-gaps-design.md, G7b2).
+114   # the session's temporary schema is listed as the role's too
+133   # DROP OWNED tells what its CASCADE drops, and skips what that dropped
