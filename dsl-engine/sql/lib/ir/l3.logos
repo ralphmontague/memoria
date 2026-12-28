@@ -242,11 +242,16 @@ pub schema QueryRange : code(0x0003000000000047) {
     pos: Option<u32> = 40
 }
 // A join: ast::JoinKind's number; ON, USING or NATURAL; its alias.
+// S19 (docs/sql-stored-expressions-design.md): USING's and NATURAL's columns are `merged` in a
+// stored tree; `using_cols` and `natural` are L2's.
 pub schema JoinRange : code(0x0003000000000048) {
     kind: u8 = 1, lhs: WRef<Range> = 2, rhs: WRef<Range> = 3, on: Option<WRef<Expr>> = 4,
     using_cols: Option<WSeq<WRef<Name>>> = 5, natural: Option<u8> = 6, alias: Option<&str> = 7,
-    col_aliases: Option<WSeq<WRef<Name>>> = 8, cols: Option<WSeq<WRef<Name>>> = 9, pos: Option<u32> = 40
+    col_aliases: Option<WSeq<WRef<Name>>> = 8, cols: Option<WSeq<WRef<Name>>> = 9,
+    merged: Option<WSeq<WRef<MergedCol>>> = 10, pos: Option<u32> = 40
 }
+// A column USING or NATURAL makes of two: its name, each side's.
+pub schema MergedCol : code(0x0003000000000083) { name: &str = 1, lhs: WRef<Var> = 2, rhs: WRef<Var> = 3 }
 // A function in FROM: its call, its columns, a column definition list, WITH ORDINALITY.
 // S11 (docs/sql-stored-expressions-design.md): `cols` what the function gives, a type's
 // field by its name and its type (`of`); `col_aliases` the query's names for all of them.

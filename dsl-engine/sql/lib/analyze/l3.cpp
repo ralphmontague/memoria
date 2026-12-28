@@ -728,6 +728,13 @@ private:
                 // (x).*: a target a field, x written again for each (PostgreSQL's expansion).
                 auto st = s_.rec->stars.find(it.id());
                 if (st == s_.rec->stars.end() || it.expr().args().empty()) return sql_error("XX000", "the binder's record has no fields of a (x).*");
+                if (!st->second.empty() && st->second[0].kind == Resolution::K::column) {   // a range's: t.*
+                    for (const auto& r: st->second) {
+                        LOGOS_TRY(auto v, var(r));
+                        LOGOS_TRY_VOID(target(v));
+                    }
+                    continue;
+                }
                 const auto of = rid(field_owner(it.expr().args()[0]));
                 for (size_t i = 0; i < st->second.size(); i++) {
                     LOGOS_TRY(auto f, ir::Field::make(doc_));
@@ -902,7 +909,15 @@ private:
             case ast::TableRef::K::join: {
                 if (!t.left() || !t.right()) return sql_error("XX000", "an L3 join's side is missing");
                 LOGOS_TRY(auto x, ir::JoinRange::make(doc_));
-                LOGOS_TRY_VOID(x.set_kind(uint8_t(t.join())));
+                // S19: USING and NATURAL by their columns. NATURAL of no common column is a cross
+                // join, an outer one ON true.
+                const auto merged = s_.rec->merged.find(t.id());
+                if (merged == s_.rec->merged.end() && (t.natural() || !t.using_cols().empty())) {
+                    return sql_error("XX000", "the binder's record has no columns of a join's USING");
+                }
+                const bool common = merged != s_.rec->merged.end() && !merged->second.empty();
+                const bool none = t.natural() && !common;
+                LOGOS_TRY_VOID(x.set_kind(uint8_t(none && t.join() == JoinKind::inner ? JoinKind::cross : t.join())));
                 LOGOS_TRY(auto l, range(t.left()));
                 LOGOS_TRY(auto r, range(t.right()));
                 LOGOS_TRY_VOID(x.set_lhs(l));
@@ -911,11 +926,26 @@ private:
                     LOGOS_TRY(auto on, expr(t.on()));
                     LOGOS_TRY_VOID(x.set_on(on));
                 }
-                if (!t.using_cols().empty()) {
-                    LOGOS_TRY(auto us, names(t.using_cols()));
-                    LOGOS_TRY_VOID(x.set_using_cols(us));
+                if (none && t.join() != JoinKind::inner && t.join() != JoinKind::cross) {
+                    LOGOS_TRY(auto on, ir::Lit::make(doc_));
+                    LOGOS_TRY_VOID(on.set_kind(uint8_t(Lit::boolean)));
+                    LOGOS_TRY_VOID(on.set_text(text("true")));
+                    LOGOS_TRY_VOID(x.set_on(ir::Expr(on)));
                 }
-                LOGOS_TRY_VOID(x.set_natural(flag(t.natural())));
+                if (common) {
+                    LOGOS_TRY(auto ms, Seq<ir::MergedCol>::make(doc_, merged->second.size()));
+                    for (const auto& m: merged->second) {
+                        LOGOS_TRY(auto c, ir::MergedCol::make(doc_));
+                        LOGOS_TRY_VOID(c.set_name(m.name));
+                        LOGOS_TRY(auto lv, own_var(m.left));
+                        LOGOS_TRY(auto rv, own_var(m.right));
+                        if (!lv || !rv) return sql_error("XX000", "a join's USING column is not one of the query's ranges'");
+                        LOGOS_TRY_VOID(c.set_lhs(*lv));
+                        LOGOS_TRY_VOID(c.set_rhs(*rv));
+                        LOGOS_TRY_VOID(ms.push_back(c));
+                    }
+                    LOGOS_TRY_VOID(x.set_merged(ms));
+                }
                 LOGOS_TRY_VOID(aliases(x));
                 LOGOS_TRY(auto cs, cols());
                 LOGOS_TRY_VOID(x.set_cols(cs));
@@ -1035,14 +1065,20 @@ private:
     // A column of a range the binder resolved: its level's distance, its range's number.
     Expected<ir::Expr> var(const Resolution& r)
     {
+        LOGOS_TRY(auto v, own_var(r));
+        if (v) return ir::Expr(*v);
+        // Q4: the policy's table's column, from inside its subquery.
+        LOGOS_TRY(auto n, ir::ColRef::make(doc_));
+        LOGOS_TRY_VOID(n.set_attnum(r.col == -1 ? WholeRow : r.col == -2 ? TableOid : attnum_of(*s_.table, size_t(r.col))));
+        return ir::Expr(n);
+    }
+
+    // None: a policy's table's, which is no range of the query.
+    Expected<std::optional<ir::Var>> own_var(const Resolution& r)
+    {
         size_t li = levels_.size();
         while (li > 0 && levels_[li - 1].q != r.level) li--;
-        if (li == 0 && !r.level && !r.range && s_.table && !s_.trigger && !s_.domain) {
-            // Q4: the policy's table's column, from inside its subquery.
-            LOGOS_TRY(auto n, ir::ColRef::make(doc_));
-            LOGOS_TRY_VOID(n.set_attnum(r.col == -1 ? WholeRow : r.col == -2 ? TableOid : attnum_of(*s_.table, size_t(r.col))));
-            return ir::Expr(n);
-        }
+        if (li == 0 && !r.level && !r.range && s_.table && !s_.trigger && !s_.domain) return std::optional<ir::Var>();
         if (li == 0) return sql_error("XX000", "a column's level is not one of the query's levels");
         const auto& rs = levels_[li - 1].ranges;
         const auto at = std::ranges::find(rs, r.range, &RangeRef::id);
@@ -1058,7 +1094,7 @@ private:
         if (up) { LOGOS_TRY_VOID(v.set_up(up)); }
         LOGOS_TRY_VOID(v.set_range(uint32_t(at - rs.begin())));
         LOGOS_TRY_VOID(v.set_attno(attno));
-        return ir::Expr(v);
+        return std::optional<ir::Var>(v);
     }
 
     Expected<ir::Expr> query_column(ExprRef e)
@@ -1470,6 +1506,87 @@ private:
     const Scope& s_;
 };
 
+// S19: where a query reads a full join's columns: their bare names are resolved in each query
+// from the one that reads up to the join's, so no range of these may have another column of the name.
+struct JoinReads {
+    uint32_t join;   // its number in the query the walk begins at
+    const std::vector<std::string>& cols;
+    std::map<const void*, std::vector<std::string>>& out;
+    std::vector<const void*> path;   // the queries around, that one first
+
+    void map(l2::Map m)
+    {
+        const uint64_t code = m.schema_type_code();
+        if (code == ir::MergedCol::idl_code) return;   // by its side, not by a name
+        if (code == ir::Var::idl_code) {
+            const auto n = size_t(l2::num<int32_t>(m, 3, 0));
+            if (l2::num<uint32_t>(m, 1, 0) + 1 != path.size() || l2::num<uint32_t>(m, 2, 0) != join || n < 1 || n > cols.size()) return;
+            for (const void* q: path) {
+                auto& names = out[q];
+                if (std::ranges::find(names, cols[n - 1]) == names.end()) names.push_back(cols[n - 1]);
+            }
+            return;
+        }
+        if (code == ir::Query::idl_code) path.push_back(m.ptr());
+        for (uint8_t k = 0; k < 52; k++) value(m.get(k), m.holder());
+        if (code == ir::Query::idl_code) path.pop_back();
+    }
+    void value(const lw::AnyVal& v, lw::MemHolder* h)
+    {
+        if (lw::is_ref_of(v, lw::tc::TINYMAP)) map(l2::Map(v, h));
+        else if (lw::is_ref_of(v, lw::tc::ARRAY)) {
+            const lw::ArrayRef a(v, h);
+            for (uint64_t i = 0; i < a.size(); i++) value(a.get(i), h);
+        }
+    }
+};
+
+// S19: the names of a tree's ranges, each with the relation whose own name it is (0: an alias or another's).
+struct RangeNames {
+    std::function<std::string(uint64_t)> name_of;
+    std::vector<std::pair<std::string, uint64_t>> names;
+
+    void range(const lw::Object& o, uint64_t code)
+    {
+        const auto add = [&](std::optional<std::string_view> alias, std::string_view name) {
+            const std::string_view n = alias && !alias->empty() ? *alias : name;
+            if (!n.empty()) names.emplace_back(std::string(n), 0);
+        };
+        switch (code) {
+            case ir::RelRange::idl_code:
+                if (const auto r = ir::RelRange::view(o); r && r->alias().value_or("").empty()) names.emplace_back(name_of(r->rid()), r->rid());
+                else if (r) add(r->alias(), {});
+                break;
+            case ir::SysRange::idl_code: if (const auto r = ir::SysRange::view(o)) add(r->alias(), r->name()); break;
+            case ir::QueryRange::idl_code: if (const auto r = ir::QueryRange::view(o)) add(r->alias(), {}); break;
+            case ir::CteRange::idl_code: if (const auto r = ir::CteRange::view(o)) add(r->alias(), r->name()); break;
+            case ir::JsonTableRange::idl_code: if (const auto r = ir::JsonTableRange::view(o)) add(r->alias(), "json_table"); break;
+            case ir::ProgramRange::idl_code: if (const auto r = ir::ProgramRange::view(o)) add(r->alias(), {}); break;
+            case ir::FuncRange::idl_code:
+                if (const auto r = ir::FuncRange::view(o)) {
+                    const ir::Func f = r->call();
+                    std::string_view n = f.name();
+                    if (const auto dot = n.rfind('.'); dot != n.npos) n = n.substr(dot + 1);
+                    add(r->alias(), n);
+                }
+                break;
+            default: break;
+        }
+    }
+    void value(const lw::AnyVal& v, lw::MemHolder* h)
+    {
+        if (lw::is_ref_of(v, lw::tc::TINYMAP)) {
+            const l2::Map m(v, h);
+            range(lw::Object(v, h), m.schema_type_code());
+            for (uint8_t k = 0; k < 52; k++) value(m.get(k), m.holder());
+        }
+        else if (lw::is_ref_of(v, lw::tc::ARRAY)) {
+            const lw::ArrayRef a(v, h);
+            for (uint64_t i = 0; i < a.size(); i++) value(a.get(i), h);
+        }
+    }
+};
+
 // The reader: a tree into an AST.
 class Reader {
 public:
@@ -1757,6 +1874,11 @@ public:
         if (!s_.cat && !s_.l2) return sql_error("XX000", "an L3 query is read with a catalog");
         auto q = std::make_shared<ast::Query>();
         q->pos = n.pos().value_or(0);
+        if (levels_.empty() && !s_.l2) {
+            root_ = n;
+            bare_.clear();
+            range_names_.reset();
+        }
         levels_.emplace_back();
         const size_t ctes_at = ctes_.size();
         struct Pop {
@@ -1813,6 +1935,14 @@ public:
         else {
             levels_.back().outputs = outputs_of(n);
             if (auto rs = n.ranges()) {
+                if (!s_.l2) {
+                    uint32_t at = 0;
+                    std::vector<std::pair<uint32_t, std::vector<std::string>>> full;
+                    for (uint64_t i = 0; i < rs->size(); i++) joined((*rs)[i], {}, at, levels_.back().joined, full);
+                    for (const auto& [join, cols]: full) JoinReads{join, cols, bare_, {}}.value(n.idl_map_.to_anyval(), n.idl_map_.holder());
+                    if (const auto it = bare_.find(n.idl_map_.ptr()); it != bare_.end()) levels_.back().bare = it->second;
+                    levels_.back().writes = n.modify().has_value();
+                }
                 for (uint64_t i = 0; i < rs->size(); i++) {
                     LOGOS_TRY(auto t, s_.l2 ? l2_range((*rs)[i]) : range((*rs)[i]));
                     q->from.push_back(std::move(t));
@@ -1967,12 +2097,24 @@ private:
         std::vector<std::string> cols;   // another's (a table's: its column aliases)
         std::vector<std::pair<uint64_t, std::string>> fields;   // S11: a function's: the type's field each is
     };
+    // S19: what the joins above a range name of it: columns of its own, by the names they have
+    // in USING, and all the names of those joins, which no other column of it may have.
+    struct Joined {
+        std::vector<std::pair<ir::Var, std::string>> columns;
+        std::vector<std::string> names;
+    };
     struct RLevel {
         std::vector<RRange> ranges;
         std::vector<std::string> outputs;
+        std::map<uint32_t, Joined> joined{};   // by the range's number
+        std::vector<std::string> bare{};       // S19: names no column of its ranges but a join's may have
+        bool writes{};                         // its first range is a statement's target
     };
     std::vector<RLevel> levels_;
     std::vector<std::pair<std::string, std::vector<std::string>>> ctes_;   // the CTEs in scope, by name
+    std::optional<ir::Query> root_;   // the query of no other being read
+    std::map<const void*, std::vector<std::string>> bare_;   // S19: a query's (by its item): the full joins' columns read in it
+    std::optional<std::vector<std::pair<std::string, uint64_t>>> range_names_;   // S19: root_'s (RangeNames)
 
     static std::vector<std::string> strings(const Seq<ir::Name>& ns)
     {
@@ -2124,6 +2266,99 @@ private:
         return r;
     }
 
+    // S19: the ranges under joins of USING columns, numbered as `range` numbers them.
+    // `full`: the full joins, their columns' names.
+    static void joined(const ir::Range& x, const std::vector<std::string>& names, uint32_t& at, std::map<uint32_t, Joined>& out,
+                       std::vector<std::pair<uint32_t, std::vector<std::string>>>& full)
+    {
+        const uint32_t me = at++;
+        if (!names.empty()) out[me].names = names;
+        const auto* const j = x ? x.get_if<ir::JoinRange>() : nullptr;
+        if (!j) return;
+        std::vector<std::string> under = names;
+        if (const auto ms = j->merged()) {
+            for (uint64_t i = 0; i < ms->size(); i++) {
+                const ir::MergedCol m = (*ms)[i];
+                under.emplace_back(m.name());
+                for (const ir::Var& v: {m.lhs(), m.rhs()}) out[v.range()].columns.emplace_back(v, m.name());
+            }
+        }
+        if (const auto cols = j->cols(); JoinKind(j->kind()) == JoinKind::full && cols && cols->size()) full.emplace_back(me, strings(*cols));
+        joined(j->lhs(), under, at, out, full);
+        joined(j->rhs(), under, at, out, full);
+    }
+
+    // A name of no column in `cols` and of no join in `names`.
+    static std::string name_apart(const std::string& name, const std::vector<std::string>& cols, const std::vector<std::string>& names)
+    {
+        auto taken = [&](const std::string& n) { return std::ranges::find(cols, n) != cols.end() || std::ranges::find(names, n) != names.end(); };
+        for (int i = 1;; i++) {
+            std::string n = std::format("{}_{}", name, i);
+            if (!taken(n)) return n;
+        }
+    }
+
+    // S19: a relation's columns, `cols` their names now, as the joins above it name them, the
+    // first `aliased` as the query does: true where a name is another than it was, which column
+    // aliases say then. `at`: a column's place.
+    template <typename Place>
+    static Expected<bool> as_joined(const Joined& j, std::vector<std::string>& cols, size_t aliased, Place at)
+    {
+        std::vector<uint8_t> named(cols.size(), 0);
+        std::fill_n(named.begin(), std::min(aliased, cols.size()), uint8_t(1));
+        const std::vector<std::string> aliases(cols.begin(), cols.begin() + ptrdiff_t(std::min(aliased, cols.size())));
+        bool changed = false;
+        for (const auto& [v, name]: j.columns) {
+            LOGOS_TRY(const size_t i, at(v));
+            if (i >= cols.size()) return sql_error("XX000", std::format("an L3 join's column \"{}\" is not one of its range's", name));
+            named[i] = 1;
+            changed |= cols[i] != name;
+            cols[i] = name;
+        }
+        for (size_t i = 0; i < cols.size(); i++) {
+            if (named[i] || (std::ranges::find(j.names, cols[i]) == j.names.end() && std::ranges::find(aliases, cols[i]) == aliases.end())) continue;
+            cols[i] = name_apart(cols[i], cols, j.names);
+            changed = true;
+        }
+        return changed;
+    }
+
+    // S19: an alias of relation `rid`, its name where no other range of the query has it.
+    std::string range_alias(uint64_t rid, const std::string& name)
+    {
+        if (!range_names_) {
+            RangeNames all{[&](uint64_t r) {
+                const auto x = rel_of(r);
+                return x ? x->name : std::string();
+            }, {}};
+            if (root_) all.value(root_->idl_map_.to_anyval(), root_->idl_map_.holder());
+            if (s_.table) all.names.emplace_back(s_.table->name, s_.table->oid);
+            range_names_ = std::move(all.names);
+        }
+        std::string r = name;
+        for (int i = 1; std::ranges::any_of(*range_names_, [&](const auto& x) { return x.first == r && x.second != rid; }); i++) {
+            r = std::format("{}_{}", name, i);
+        }
+        range_names_->emplace_back(r, rid);
+        return r;
+    }
+
+    // A view's columns now: those of its list, the others its query's.
+    std::vector<std::string> view_columns(uint64_t rid) const
+    {
+        for (const auto& [k, v]: s_.cat->views) {
+            if (v.oid != rid) continue;
+            const auto q = v.def ? ir::Query::view(v.def->root_object()) : std::nullopt;
+            auto r = q ? outputs_of(*q) : std::vector<std::string>();
+            for (size_t i = 0; i < v.cols.size(); i++) {
+                if (i < r.size()) r[i] = v.cols[i];
+                else r.push_back(v.cols[i]);
+            }
+            return r;
+        }
+        return {};
+    }
+
     Expected<ast::TableRefP> range(const ir::Range& x)
     {
         if (!x) return sql_error("XX000", "an L3 tree holds a range of no range's schema");
@@ -2131,6 +2366,14 @@ private:
         const size_t idx = levels_.back().ranges.size();
         levels_.back().ranges.emplace_back();
         RRange rr;
+        std::optional<Joined> above;
+        if (const RLevel& lv = levels_.back(); !lv.joined.empty() || !lv.bare.empty()) [[unlikely]] {
+            if (const auto it = lv.joined.find(uint32_t(idx)); it != lv.joined.end()) above = it->second;
+            if (!lv.bare.empty() && !(lv.writes && idx == 0)) {
+                if (!above) above.emplace();
+                above->names.insert(above->names.end(), lv.bare.begin(), lv.bare.end());
+            }
+        }
         auto aliases = [&](const auto& n) {
             t->alias = std::string(n.alias().value_or(""));
             if (auto ns = n.col_aliases()) t->col_aliases = strings(*ns);
@@ -2153,6 +2396,26 @@ private:
                 rr.qual = !t->alias.empty() ? t->alias : r->temp || t->schema.empty() ? t->name : t->schema + "." + t->name;
                 rr.table = r->table;
                 rr.cols = r->table ? t->col_aliases : named(n.cols() ? strings(*n.cols()) : std::vector<std::string>{});
+                if (!above && t->col_aliases.empty()) return {};
+                std::vector<std::string> cols;
+                if (r->table) {
+                    for (const auto& c: r->table->cols) cols.push_back(c.name);
+                    cols = named(std::move(cols));
+                }
+                else {
+                    cols = rr.cols;
+                    const auto now = view_columns(n.rid());   // more: OR REPLACE's
+                    for (size_t i = cols.size(); i < now.size(); i++) cols.push_back(now[i]);
+                }
+                LOGOS_TRY(const bool changed, as_joined(above.value_or(Joined{}), cols, t->col_aliases.size(), [&](const ir::Var& v) -> Expected<size_t> {
+                    if (!r->table) return size_t(v.attno() - 1);
+                    const int32_t attnum = number(n.rid(), v, v.attno(), &ir::Var::set_attno);
+                    note(n.rid(), attnum);
+                    return size_t(column_at(*r->table, int16_t(attnum)));
+                }));
+                if (!changed) return {};
+                t->col_aliases = rr.cols = std::move(cols);
+                if (t->alias.empty()) rr.qual = t->alias = range_alias(n.rid(), r->name);
                 return {};
             },
             [&](const ir::SysRange& n) -> Expected<void> {
@@ -2179,21 +2442,9 @@ private:
                 LOGOS_TRY(t->left, range(n.lhs()));
                 LOGOS_TRY(t->right, range(n.rhs()));
                 if (auto on = n.on()) { LOGOS_TRY(t->on, expr(*on)); }
-                if (auto us = n.using_cols()) {
-                    t->using_cols = strings(*us);
-                    // S11: those of functions, among the ranges under this one; S12: of tables.
-                    const auto& rs = levels_.back().ranges;
-                    for (size_t i = idx + 1; i < rs.size(); i++) {
-                        for (size_t c = 0; s_.type_fields && rs[i].table && c < rs[i].table->cols.size(); c++) {
-                            const auto& name = c < rs[i].cols.size() ? rs[i].cols[c] : rs[i].table->cols[c].name;
-                            if (std::ranges::find(t->using_cols, name) != t->using_cols.end()) note(rs[i].table->oid, attnum_of(*rs[i].table, c));
-                        }
-                        for (size_t c = 0; c < rs[i].fields.size(); c++) {
-                            if (std::ranges::find(t->using_cols, rs[i].cols[c]) != t->using_cols.end()) note_field(rs[i].fields[c].first, rs[i].fields[c].second);
-                        }
-                    }
+                if (auto ms = n.merged()) {
+                    for (uint64_t i = 0; i < ms->size(); i++) t->using_cols.emplace_back((*ms)[i].name());
                 }
-                t->natural = n.natural().has_value();
                 aliases(n);
                 rr.qual = t->alias;
                 rr.cols = named(n.cols() ? strings(*n.cols()) : std::vector<std::string>{});
@@ -2236,7 +2487,11 @@ private:
                 rr.cols = named(strings(n.cols()));
                 if (const auto cs = n.cols(); cs.size() && cs[0].of()) {
                     for (uint64_t i = 0; i < cs.size(); i++) rr.fields.emplace_back(cs[i].of().value_or(0), std::string(cs[i].text()));
-                    given_now(*t, rr.cols, rr.fields);
+                    given_now(*t, rr.cols, rr.fields, above ? above->names : std::vector<std::string>());
+                    for (size_t i = 0; above && i < above->columns.size(); i++) {   // S11
+                        const size_t c = size_t(above->columns[i].first.attno() - 1);
+                        if (c < rr.fields.size()) note_field(rr.fields[c].first, rr.fields[c].second);
+                    }
                 }
                 return {};
             },
@@ -2413,13 +2668,17 @@ private:
     }
 
     // S11: a function's columns in FROM as it gives them now: a type's fields in its order, each under the query's
-    // name for it (`cols`, by `fields`), one the type has got since under a name the query does not have.
-    void given_now(ast::TableRef& t, const std::vector<std::string>& cols, const std::vector<std::pair<uint64_t, std::string>>& fields) const
+    // name for it (`cols`, by `fields`), one the type has got since under a name that neither
+    // the query nor a join above it (S19) has.
+    void given_now(ast::TableRef& t, const std::vector<std::string>& cols, const std::vector<std::pair<uint64_t, std::string>>& fields,
+                   const std::vector<std::string>& joins) const
     {
         const auto now = s_.cat ? field_names(*s_.cat, fields[0].first) : std::nullopt;
         if (!now) return;
         std::vector<std::string> r;
-        auto taken = [&](const std::string& n) { return std::ranges::find(cols, n) != cols.end() || std::ranges::find(r, n) != r.end(); };
+        auto taken = [&](const std::string& n) {
+            return std::ranges::find(cols, n) != cols.end() || std::ranges::find(r, n) != r.end() || std::ranges::find(joins, n) != joins.end();
+        };
         for (const auto& f: *now) {
             size_t i = 0;
             while (i < fields.size() && !(fields[i].first && fields[i].second == f)) i++;

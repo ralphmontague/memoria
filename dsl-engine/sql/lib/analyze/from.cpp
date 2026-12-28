@@ -947,6 +947,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         return sql_error("42P10", std::format("table \"{}\" has {} columns available but {} columns specified", alias,
                                               rel.cols.size(), t.col_aliases().size()));
     }
+    if (table_oid && !t.col_aliases().empty()) rel.own = rel.cols;   // its row type is the relation's
     for (size_t i = 0; i < t.col_aliases().size(); i++) rel.cols[i] = t.col_aliases()[i];
     rel.types = plan->get_types();
     rel.offset = s.width;
@@ -1035,25 +1036,49 @@ Expected<RExpr> Binder::from_item(RangeRef t, Scope& s, std::vector<SExpr>& conj
         }
     }
     SExpr cond;
+    if (t.natural() && using_cols.empty() && !inner) cond = constant(Value::of_bool(true), SqlType{TypeId::boolean});   // ON true
     std::vector<std::pair<int, int>> using_first;
     // A USING column is the left's copy (an inner or a left join), the right's
     // (a right join) or COALESCE of both (a full join: new slots after the
     // sides', made by a projection over the join).
     std::vector<std::pair<SExpr, SExpr>> merged;
+    std::vector<Resolutions::Merged>* record = nullptr;   // S19
+    if (resolutions && (t.natural() || !using_cols.empty())) [[unlikely]] {
+        record = &resolutions->merged[t.id()];
+        record->clear();
+    }
+    for (size_t i = 0; i < using_cols.size(); i++) {
+        if (std::ranges::find(using_cols.begin(), using_cols.begin() + ptrdiff_t(i), using_cols[i]) != using_cols.begin() + ptrdiff_t(i)) {
+            return sql_error("42701", std::format("column name \"{}\" appears more than once in USING clause", using_cols[i]));
+        }
+    }
     for (const auto& name: using_cols) {
-        auto find_in = [&](size_t from, size_t to) -> std::pair<int, int> {
+        // The side's column of the name, the only one (PostgreSQL's transformFromClauseItem).
+        auto find_in = [&](size_t from, size_t to, std::string_view side) -> Expected<std::pair<int, int>> {
+            std::pair<int, int> at{-1, -1};
             for (size_t r = from; r < to; r++) {
                 for (size_t c = 0; c < s.rels[r].cols.size(); c++) {
-                    if (s.rels[r].cols[c] == name && !s.rels[r].hidden[c]) return {int(r), int(c)};
+                    if (s.rels[r].cols[c] != name || s.rels[r].hidden[c]) continue;
+                    if (at.first >= 0) {
+                        return sql_error("42702", std::format("common column name \"{}\" appears more than once in {} table", name, side));
+                    }
+                    at = {int(r), int(c)};
                 }
             }
-            return {-1, -1};
+            if (at.first < 0) {
+                return sql_error("42703", std::format("column \"{}\" specified in USING clause does not exist in {} table", name, side));
+            }
+            return at;
         };
-        auto [lr, lc] = find_in(rel_lo, rel_mid);
-        auto [rr, rc] = find_in(rel_mid, s.rels.size());
-        if (lr < 0 || rr < 0) {
-            return sql_error("42703", std::format("column \"{}\" specified in USING clause does not exist in {} table", name,
-                                                  lr < 0 ? "left" : "right"));
+        LOGOS_TRY(const auto l_at, find_in(rel_lo, rel_mid, "left"));
+        LOGOS_TRY(const auto r_at, find_in(rel_mid, s.rels.size(), "right"));
+        const auto [lr, lc] = l_at;
+        const auto [rr, rc] = r_at;
+        if (record) [[unlikely]] {
+            const auto side = [&](int r, int c) {
+                return Resolution{.kind = Resolution::K::column, .col = c, .level = s.query, .range = s.rels[size_t(r)].ref};
+            };
+            record->push_back({name, side(lr, lc), side(rr, rc)});
         }
         s.rels[size_t(lr)].mark(size_t(lc));
         s.rels[size_t(rr)].mark(size_t(rc));

@@ -141,7 +141,7 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
                     continue;
                 }
                 rel.mark(c);
-                fields.push_back(RecordField{rel.cols[c], rel.types[c]});
+                fields.push_back(RecordField{rel.own.empty() ? rel.cols[c] : rel.own[c], rel.types[c]});
                 xs.push_back(rel.exprs.empty() ? colref(rel.offset + int(c), rel.types[c], rel.alias + "." + rel.cols[c]) : rel.exprs[c]);
             }
             const SqlType rt{TypeId::record, record_shape(fields)};

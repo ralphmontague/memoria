@@ -1,0 +1,13 @@
+# stored_joins.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S19).
+44    # NATURAL LEFT JOIN of no common column: ON (true) for ON TRUE
+67    # p a(k, y): the column added since is not in the list
+92    # another of the dependents is named
+117   # q_1 and q_2 for q and q_1
+143   # a subquery's c is named apart too: PostgreSQL's text reads c.k when restored
+144   # as 143
+145   # c has its columns named where the full join's column is read only
+146   # as 143
+147   # as 143
+152   # no DETAIL
+161   # the new alias is the outer range's: t2_1
+162   # as 161

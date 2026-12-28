@@ -5,8 +5,9 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
 named by their types), S11 (a field dropped), S12 (a column dropped), S13
-(a column's type changed), S14 (the rows asked again), S15 (what a body names), S16 (a constraint renamed), S17 (a constraint of an index) and S18 (a view's column renamed): built 2026-12-27,
-catalog format 8 (M2 of
+(a column's type changed), S14 (the rows asked again), S15 (what a body names), S16 (a constraint renamed), S17 (a constraint of an index), S18
+(a view's column renamed) and S19 (the columns of joins): built 2026-12-27,
+catalog format 9 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -1149,23 +1150,73 @@ without its history), so S4 introduces the format number and the migration (D8).
      (`RelRange::cols`). The rename changes those names in every tree that depends on the view
      (`Storage::rename_field_uses`), and the texts are printed again. The reader's own columns keep
      their names: `SELECT s FROM v` is `SELECT sum AS s FROM v` then.
-   - A view that names the column where a tree keeps a name and no number, in JOIN .. USING, does
-     not bind after the rename: refused (0A000), as a table's column is.
+   - A view that names the column in JOIN .. USING did not bind after the rename and refused it
+     (0A000), as for a table's column; until S19.
    - Text bodies are not followed (S15), as in PostgreSQL.
 
    **Found on the way.** `pg_get_viewdef` of a view of plain VALUES left out its columns' names, so
    a dump restored it with `column1`. Printed now as PostgreSQL prints it, a SELECT of the VALUES.
 
-   **Found, not done.**
-   - A tree keeps NATURAL as such, and its columns are found again at every bind. A column added to
-     a table, or renamed, can change which columns a stored NATURAL JOIN compares, and the view's
-     rows with it, without an error. PostgreSQL keeps the columns.
-   - JOIN .. USING in an SQL-standard body does not bind after a rename of its column; a view is
-     refused then, a body is not.
+   **Found.**
+   - A tree kept NATURAL as such, and its columns were found again at every bind. A column added to
+     a table, or renamed, could change which columns a stored NATURAL JOIN compares, and the view's
+     rows with it, without an error. Fixed by S19.
+   - JOIN .. USING in an SQL-standard body did not bind after a rename of its column; a view was
+     refused then, a body was not. Fixed by S19.
    - A privilege on one column of a view (`GRANT SELECT (a) ON v`) opened all its columns to the
      role, and was not shown. Fixed since (G7b2, [sql-pg-gaps-design.md](sql-pg-gaps-design.md)).
 
    **Tests**: `sql l3: S18, ...`; `tests/pgdiff/inputs/stored_view_columns.sql`.
+
+19. **S19. The columns of USING and NATURAL.** Decided and built 2026-12-27.
+
+   A stored join named its columns by their names, and a NATURAL one by nothing: which columns it
+   compares was found at every bind. ADD COLUMN and RENAME COLUMN of a table changed a view's rows
+   without an error, or were refused, or broke a body at its call (S18, found).
+
+   **The tree.** `JoinRange::merged`: for each column that USING or NATURAL makes, its name and the
+   two columns it is made of, each a `Var` of its side (a table's by attnum). NATURAL is not kept:
+   it is the USING of the columns found when the query was made. With none in common an inner join
+   is a CROSS JOIN and an outer one is ON true.
+
+   **The reader.** A column of a join keeps in the query the name USING gives it. Where the
+   relation has it under another name now, the range gets column aliases, all its columns' names in
+   order: `p JOIN q q(k, v) USING (k)` after `q.k` is renamed to `kk` (PostgreSQL's
+   set_relation_column_names). Any other column of a range under the join that has a USING name now
+   gets one apart, `k_1`, as does a column that has one of the query's own aliases for the range now
+   (`p AS a (k, y)` after ADD COLUMN y). What binds, prints and is dumped is that query, so views,
+   materialized views, policies and SQL-standard bodies follow alike.
+
+   A full join's column has no range to qualify it, and a column added elsewhere could take its bare
+   name. Where a query reads one, no other range from that query up to the join's may have a column
+   of the name: such a column gets one apart too.
+
+   A range that gets column aliases gets an alias as well, its relation's name, or `q_1` where
+   another range of the query has that name. SQL-standard bodies run from their printed text, so the
+   text must bind to the same columns.
+
+   **Laws.**
+   - ADD COLUMN and RENAME COLUMN of a relation change no row of a query that is stored, and are
+     not refused for its joins.
+   - A query made with NATURAL has the tree of the same query made with USING.
+
+   **On the way**, needed by the aliases the reader gives:
+   - The whole row of a relation with column aliases has the relation's own row type:
+     `row_to_json(a)` of `q AS a (x, y)` has q's names, and a function of q takes `a`.
+     `(a).*` is `a.*`.
+   - A USING column that a side has twice is refused (42702), and one named twice (42701); the first
+     was taken before.
+
+   **The catalog's format is 9**: a build of format 8 does not see `merged` and would read the join
+   as one of no condition, silently; a tree of format 8 does not say which columns it compares. An
+   older store is refused, as S7 to S11 did.
+
+   **Not done.** The target of an UPDATE, a DELETE or a MERGE in a body can have no column aliases.
+   Where it gets a column of the name of a full join's column that the statement reads by itself, the
+   body fails at its call (42702).
+
+   **Tests**: `sql l3: S19, ...` (random ADD, DROP and RENAME COLUMN, the laws after each);
+   `tests/pgdiff/inputs/stored_joins.sql`, `stored_joins_read.sql`.
 
 ## 5. Costs
 
@@ -1235,6 +1286,14 @@ statement's ON CONFLICT once, and to a definition where it is stored.
 | prepare-view | 265,152,177 | 264,643,287 | −0.19 % (spread 0.06 %) |
 | upsert-expr-insert | 6,410,315,235 | 6,409,683,722 | −0.01 % |
 | insert (control) | 1,056,977,615 | 1,057,435,176 | +0.04 % (spread 0.10 %) |
+
+| Probe (S19 and G7b2 together; 100k rows, 3 runs, `insert` 5) | Before | After | Change |
+|---|---|---|---|
+| prepare-ddl | 646,612,107 | 646,565,411 | −0.01 % |
+| prepare-insert | 36,540,517 | 36,540,686 | +0.00 % |
+| prepare-view | 264,717,807 | 265,522,495 | +0.30 % (spread 0.07 %) |
+| upsert-expr-insert | 6,409,894,438 | 6,409,808,687 | −0.00 % |
+| insert (control) | 1,057,295,589 | 1,057,205,060 | −0.01 % (spread 0.15 %) |
 
 The binder does what it does today: a stored expression is bound per statement from an AST.
 What changes cost is the load (no replay: faster), the comparisons (tree equality in place of

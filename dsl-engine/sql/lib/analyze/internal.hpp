@@ -92,6 +92,8 @@ struct Rel {
     std::vector<ColumnOrigin> origins;   // its columns' sources (empty: none)
     // Of a table: its primary key's columns (F67: the others depend on them in GROUP BY).
     std::vector<int> pk;
+    // Of a table or a view with column aliases: its own columns' names, its whole row's.
+    std::vector<std::string> own;
     // Of a table: the columns read, shared with its scan's plan (Plan::cols_used).
     std::shared_ptr<std::vector<uint8_t>> used;
     // Of a view, in a store with roles: the columns read, its need's (PermNeed::read).

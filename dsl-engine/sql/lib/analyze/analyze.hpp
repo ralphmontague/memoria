@@ -317,6 +317,12 @@ struct Resolutions {
     // level sees them (by its ast::TableRef): the writer has the AST, not the plan.
     std::unordered_map<const void*, std::vector<std::string>> outputs;
     std::unordered_map<const void*, std::vector<std::string>> columns;
+    // S19: a join's USING or NATURAL columns (by its ast::TableRef), each side's.
+    struct Merged {
+        std::string name;
+        Resolution left, right;
+    };
+    std::unordered_map<const void*, std::vector<Merged>> merged;
     // Q7: an expression's type as the binder gave it (by its ast::Expr), and the type it
     // was coerced to where it is an argument (an implicit cast's; a literal's type then).
     // S10: the type of the column an assignment sets a field of, by the assignment. S11: the

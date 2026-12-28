@@ -145,7 +145,8 @@ constexpr uint64_t DefaultTablespaceOid = 2;
 // 6: stored names with their schemas, calls by their functions' RIDs (docs/sql-stored-expressions-design.md, S8, S9).
 // 7: a field with the RID of the type it is of, a function's columns in FROM all named (S10).
 // 8: those columns with the type's fields they are (S11).
-constexpr uint64_t CatalogFormat = 8;
+// 9: a join's USING and NATURAL columns by number (S19).
+constexpr uint64_t CatalogFormat = 9;
 Expected<void> check_catalog_format(uint64_t format);
 
 // An object of the catalog as its document says (T-c1).

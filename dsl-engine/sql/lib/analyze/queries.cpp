@@ -230,36 +230,48 @@ Expected<bool> Binder::star_items(ItemRef it, Scope& s, std::vector<SExpr>& item
     // Its columns anew: a WITH query named twice is bound twice.
     const bool several = it.star() || (it.expr().kind() == EK::field && it.expr().star());
     if (resolutions && several) [[unlikely]] resolutions->stars[it.id()].clear();
-    if (it.star()) {
+    bool star = it.star();
+    std::string_view qual = star ? std::string_view(it.star_qual()) : std::string_view();
+    if (!star && several && names_row(it.expr().args()[0], s)) {
+        // (t).* of a FROM item's whole row: t.* (PostgreSQL's ExpandRowReference).
+        const ExprRef row = it.expr().args()[0];
+        const auto rel = std::ranges::find_if(s.rels, [&](const Rel& r) { return qual_matches(r, row.text()); });
+        if (rel != s.rels.end()) {
+            star = true;
+            qual = row.text();
+            resolved(row.id(), Resolution{.kind = Resolution::K::column, .level = s.query, .range = rel->ref});
+        }
+    }
+    if (star) {
         bool any = false;
         // '*': the FROM's columns, USING's first and once; t.*: t's own,
         // in its order, a USING column too (PostgreSQL's). (What run_merge adds
         // to its join's rows is not t's.)
         std::vector<std::pair<int, int>> own;
-        if (!it.star_qual().empty()) {
+        if (!qual.empty()) {
             for (size_t r = 0; r < s.rels.size(); r++) {
-                if (!qual_matches(s.rels[r], it.star_qual())) continue;
+                if (!qual_matches(s.rels[r], qual)) continue;
                 for (size_t c = 0; c < s.rels[r].cols.size(); c++) {
                     if (!s.rels[r].cols[c].starts_with('\x01')) own.emplace_back(int(r), int(c));
                 }
             }
         }
-        for (auto [r, c]: it.star_qual().empty() ? s.star : own) {
+        for (auto [r, c]: qual.empty() ? s.star : own) {
             const auto& rel = s.rels[size_t(r)];
             items.push_back(column_of(rel, size_t(c)));
             names.push_back(rel.cols[size_t(c)]);
             if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = s.query, .range = rel.ref});   // M3 Q1
             any = true;
         }
-        if (!it.star_qual().empty() && !any) {
+        if (!qual.empty() && !any) {
             bool known = false;
-            for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual());
+            for (const auto& rel: s.rels) known |= qual_matches(rel, qual);
             if (!known) {
-                return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual(), s).error()), uint32_t(it.pos())))
-                                                : missing_rte(it.star_qual(), s);
+                return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(qual, s).error()), uint32_t(it.pos())))
+                                                : missing_rte(qual, s);
             }
         }
-        if (it.star_qual().empty() && s.rels.empty()) {
+        if (qual.empty() && s.rels.empty()) {
             return sql_error("42601", "SELECT * with no tables specified is not valid");
         }
         return true;

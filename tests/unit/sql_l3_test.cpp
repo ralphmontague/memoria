@@ -23,6 +23,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <map>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -687,7 +690,7 @@ TEST_CASE("sql l3: S4c, a store of an older catalog format is refused", "[sql][l
             REQUIRE_FALSE(db);
             const std::string what = memoria::describe(db.error());
             INFO(what);
-            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 8 only. "
+            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 9 only. "
                                         "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
                                         format)) != std::string::npos);
         }
@@ -1399,10 +1402,11 @@ TEST_CASE("sql l3: S11, DROP ATTRIBUTE sees what names the field", "[sql][l3]")
             CHECK(run(*db, "ALTER TABLE r DROP COLUMN a") == "ok");
             rest(*db);
             CHECK(column_of(*db, "SELECT c::text FROM rj") == Rows{"3"});
-            CHECK(run(*db, "ALTER TABLE r RENAME c TO cc") == "0A000");   // under JOIN USING
-            CHECK(run(*db, "DROP VIEW rj") == "ok");
             CHECK(run(*db, "ALTER TABLE r RENAME c TO cc") == "ok");
+            CHECK(column_of(*db, "SELECT c::text FROM rj") == Rows{"3"});   // S19: JOIN USING, a function's column too
             CHECK(run(*db, "ALTER TABLE r ADD COLUMN a int DEFAULT 8, ADD COLUMN c int DEFAULT 9") == "ok");
+            CHECK(column_of(*db, "SELECT c::text FROM rj") == Rows{"3"});
+            CHECK(run(*db, "DROP VIEW rj") == "ok");
             rest(*db);
             CHECK(run(*db, "ALTER TABLE r DROP COLUMN cc") == "2BP01");
             REQUIRE(db->close());
@@ -1955,10 +1959,11 @@ TEST_CASE("sql l3: S18, a view's column renamed", "[sql][l3]")
             holds(*db, "total");
             CHECK(run(*db, "UPDATE t SET b = 2 WHERE a = 1") == "ok");
             holds(*db, "total");
-            // Where a tree has only the name: refused, and nothing changed.
+            // Under a join's USING (S19).
             CHECK(run(*db, "CREATE VIEW j AS SELECT v.b FROM v JOIN t USING (a)") == "ok");
-            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN a TO x") == "0A000");
+            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN a TO x") == "ok");
             CHECK(column_of(*db, "SELECT b::text FROM j") == Rows{"2"});
+            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN x TO a") == "ok");
             CHECK(run(*db, "DROP VIEW j") == "ok");
             REQUIRE(db->close());
         }
@@ -1984,6 +1989,172 @@ TEST_CASE("sql l3: S18, a view's column renamed", "[sql][l3]")
             }
             REQUIRE(db->close());
         }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S19 (docs/sql-stored-expressions-design.md): the columns of USING and NATURAL. The laws: whatever columns the
+// relations get, lose and rename, a stored query's rows are what they were, and its printed text makes the same query;
+// NATURAL's tree is that of its USING.
+TEST_CASE("sql l3: S19, the columns of stored joins", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    const std::vector<std::pair<std::string, std::string>> views = {
+        {"n", "SELECT * FROM p NATURAL JOIN q"},
+        {"nl", "SELECT p.x, q.v FROM p NATURAL LEFT JOIN q"},
+        {"nr", "SELECT * FROM p NATURAL RIGHT JOIN q"},
+        {"nf", "SELECT k, p.x, q.v FROM p NATURAL FULL JOIN q"},
+        {"none", "SELECT o.g, q.v FROM (SELECT 5 AS g) o NATURAL JOIN q"},
+        {"nonel", "SELECT o.g, q.v FROM (SELECT 5 AS g) o NATURAL LEFT JOIN q"},
+        {"u3", "SELECT * FROM (p JOIN q USING (k)) JOIN r USING (k)"},
+        {"on3", "SELECT p.x, r.w FROM (p JOIN q ON p.k = q.k) JOIN r USING (w)"},
+        {"al", "SELECT a.y, b.v FROM p a (k, y) JOIN q b USING (k)"},
+        {"self", "SELECT a.x FROM p a JOIN p b USING (k, x)"},
+        {"twice", "SELECT q.v, (SELECT max(q.x) FROM p q) AS s FROM p JOIN q USING (k)"},
+        {"full3", "SELECT k, p.x, q.v, r.w FROM (p FULL JOIN q USING (k)) FULL JOIN r USING (k)"},
+        {"bare", "SELECT k, c.z FROM p FULL JOIN q USING (k), c"},
+        {"inner1", "SELECT (SELECT max(c.z + k) FROM c) AS s FROM p FULL JOIN q USING (k)"},
+        {"inner2", "SELECT (SELECT (SELECT max(k) FROM c d) + max(c.z) FROM c) AS s FROM p FULL JOIN q USING (k)"},
+        {"sub", "SELECT s.k, s.v FROM (SELECT k, v FROM q) s JOIN p USING (k)"},
+        {"cte", "WITH c AS (SELECT * FROM q) SELECT c.v, p.x FROM c NATURAL JOIN p"},
+        {"over", "SELECT pv.x, q.v FROM pv NATURAL JOIN q"},
+        {"row", "SELECT (q).v AS a, q.v IS NULL AS b FROM p LEFT JOIN q USING (k)"},
+    };
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-joins-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::optional<Database> db;
+        const auto open = [&] {
+            db.reset();   // its lock of the file
+            auto d = Database::open(path.string(), kind);
+            REQUIRE(d);
+            db.emplace(std::move(*d));
+        };
+        open();
+        const auto ok = [&](const std::string& sql) {
+            INFO(sql);
+            CHECK(run(*db, sql) == "ok");
+        };
+        ok("CREATE TABLE p (k int, x int)");
+        ok("CREATE TABLE q (k int, v int)");
+        ok("CREATE TABLE r (k int, w int)");
+        ok("CREATE TABLE c (z int); INSERT INTO c VALUES (7)");
+        ok("INSERT INTO p VALUES (1, 10), (2, 20), (3, 30); INSERT INTO q VALUES (2, 200), (3, 300), (4, 400); INSERT INTO r VALUES (3, 7), (5, 8)");
+        ok("CREATE VIEW pv AS SELECT k, x FROM p");
+        for (const auto& [name, text]: views) {
+            if (name == "on3") continue;
+            ok(std::format("CREATE VIEW {} AS {}", name, text));
+        }
+        CHECK(run(*db, "CREATE VIEW on3 AS " + views[7].second) == "42703");   // no w on the left
+        ok("CREATE VIEW on3 AS SELECT p.x, o.z FROM (p JOIN q ON p.k = q.k) JOIN (SELECT 20 AS x, 9 AS z) o USING (x)");
+        ok("CREATE MATERIALIZED VIEW m AS SELECT q.v, p.x FROM p NATURAL JOIN q");
+        ok("CREATE MATERIALIZED VIEW iv WITH (incremental = true) AS SELECT q.v, p.x FROM p JOIN q USING (k)");
+        ok("CREATE FUNCTION f1() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT sum(q.v + p.x) FROM p NATURAL JOIN q; END");
+        ok("CREATE FUNCTION f2() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT sum((SELECT max(c.z + k) FROM c)) FROM p FULL JOIN q USING (k); END");
+        ok("CREATE FUNCTION f3() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT sum(q.v + (SELECT max(q.x) FROM p q)) FROM p JOIN q USING (k); END");
+        ok("CREATE TABLE pol (a int); INSERT INTO pol VALUES (1), (2), (3), (4)");
+        ok("CREATE POLICY po ON pol USING (a IN (SELECT q.k FROM p JOIN q USING (k)))");
+        ok("ALTER TABLE pol ENABLE ROW LEVEL SECURITY");
+        ok("CREATE ROLE reader; GRANT SELECT ON pol, p, q TO reader");
+
+        // NATURAL is its USING.
+        for (const auto& [natural, using_]: {std::pair{"p NATURAL JOIN q", "p JOIN q USING (k)"}, std::pair{"p NATURAL FULL JOIN q", "p FULL JOIN q USING (k)"}}) {
+            ok(std::format("CREATE VIEW t1 AS SELECT * FROM {}; CREATE VIEW t2 AS SELECT * FROM {}", natural, using_));
+            CHECK(column_of(*db, "SELECT pg_get_viewdef('t1'::regclass)") == column_of(*db, "SELECT pg_get_viewdef('t2'::regclass)"));
+            ok("DROP VIEW t1, t2");
+        }
+
+        const auto rows_of = [&](const std::string& view) { return column_of(*db, std::format("SELECT t::text FROM {} t ORDER BY 1", view)); };
+        const auto state = [&] {
+            std::map<std::string, Rows> r;
+            for (const auto& [name, text]: views) r[name] = rows_of(name);
+            ok("REFRESH MATERIALIZED VIEW m");
+            r["m"] = rows_of("m");
+            r["iv"] = rows_of("iv");
+            for (const char* f: {"f1", "f2", "f3"}) r[f] = column_of(*db, std::format("SELECT {}()::text", f));
+            ok("SET ROLE reader");
+            r["pol"] = rows_of("pol");
+            ok("RESET ROLE");
+            return r;
+        };
+        const auto first = state();
+        CHECK(first.at("n") == Rows{"(2,20,200)", "(3,30,300)"});
+        CHECK(first.at("nf") == Rows{"(1,10,)", "(2,20,200)", "(3,30,300)", "(4,,400)"});
+        CHECK(first.at("inner1") == Rows{"(10)", "(11)", "(8)", "(9)"});
+        CHECK(first.at("pol") == Rows{"(2)", "(3)"});
+
+        std::map<std::string, Rows> cols = {{"p", {"k", "x"}}, {"q", {"k", "v"}}, {"r", {"k", "w"}}, {"c", {"z"}}, {"pv", {"k", "x"}}};
+        const std::map<std::string, size_t> own = {{"p", 2}, {"q", 2}, {"r", 2}, {"c", 1}, {"pv", 2}};
+        const Rows names = {"k", "x", "v", "w", "g", "z", "y", "k_1", "s"};
+        std::mt19937 rng(20261227);
+        const auto any = [&](size_t n) { return size_t(rng() % n); };
+        for (int step = 0; step < 60; step++) {
+            const std::string rel = Rows{"p", "q", "r", "c", "pv"}[any(5)];
+            auto& cs = cols.at(rel);
+            Rows free;
+            for (const auto& n: names) {
+                if (std::ranges::find(cs, n) == cs.end()) free.push_back(n);
+            }
+            const std::string name = free[any(free.size())];
+            std::string sql;
+            if (const size_t what = any(4); what == 0 && rel != "pv" && cs.size() < 5) {
+                sql = std::format("ALTER TABLE {} ADD COLUMN {} int DEFAULT {}", rel, name, step);
+                cs.push_back(name);
+            }
+            else if (what == 1 && cs.size() > own.at(rel)) {   // one that no query reads
+                sql = std::format("ALTER TABLE {} DROP COLUMN {}", rel, cs.back());
+                cs.pop_back();
+            }
+            else {
+                const size_t c = any(cs.size());
+                sql = std::format("ALTER {} {} RENAME COLUMN {} TO {}", rel == "pv" ? "VIEW" : "TABLE", rel, cs[c], name);
+                cs[c] = name;
+            }
+            INFO("step " << step << ": " << sql);
+            ok(sql);
+            const auto now = state();
+            for (const auto& [what, rows]: first) {
+                INFO(what);
+                CHECK(now.at(what) == rows);
+            }
+            if (step % 5 == 0) {
+                for (const auto& [name, text]: views) {
+                    const auto def = column_of(*db, std::format("SELECT pg_get_viewdef('{}'::regclass)", name))[0];
+                    INFO(name << ": " << def);
+                    ok("CREATE VIEW copy AS " + def);
+                    CHECK(rows_of("copy") == first.at(name));
+                    ok("DROP VIEW copy");
+                }
+            }
+            if (step % 20 == 19) {
+                REQUIRE(db->close());
+                open();
+                CHECK(state() == first);
+            }
+        }
+        // What a join reads is not dropped; a side's column named twice is refused, as PostgreSQL's.
+        CHECK(run(*db, std::format("ALTER TABLE q DROP COLUMN {}", cols.at("q")[0])) == "2BP01");
+        ok("CREATE TABLE e (k int, x int)");
+        CHECK(run(*db, "SELECT * FROM (e a CROSS JOIN e b) JOIN e c USING (k)") == "42702");
+        CHECK(run(*db, "SELECT * FROM e c NATURAL JOIN (e a CROSS JOIN e b)") == "42702");
+        CHECK(run(*db, "SELECT * FROM e a JOIN e b USING (k, k)") == "42701");
+        // The whole row of a relation with column aliases is the relation's; (a).* is a.*.
+        ok("INSERT INTO e VALUES (1, 2)");
+        CHECK(column_of(*db, "SELECT row_to_json(a)::text FROM e AS a (y, z)") == Rows{"{\"k\":1,\"x\":2}"});
+        CHECK(column_of(*db, "SELECT row_to_json(o)::text FROM (SELECT (a).* FROM e AS a (y, z)) o") == Rows{"{\"y\":1,\"z\":2}"});
+        CHECK(column_of(*db, "SELECT row_to_json(a)::text FROM (SELECT 1 AS k) AS a (y)") == Rows{"{\"y\":1}"});
+        // A view that OR REPLACE gives a column of a join's name.
+        ok("CREATE VIEW ev AS SELECT k FROM e");
+        ok("CREATE VIEW ej AS SELECT o.z FROM (ev CROSS JOIN e) JOIN (SELECT 2 AS x, 9 AS z) o USING (x)");
+        ok("CREATE OR REPLACE VIEW ev AS SELECT k, x FROM e");
+        CHECK(column_of(*db, "SELECT z::text FROM ej") == Rows{"9"});
+        REQUIRE(db->close());
         std::filesystem::remove(path, ec);
     }
 }

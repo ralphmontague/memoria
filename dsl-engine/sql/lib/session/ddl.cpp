@@ -1940,7 +1940,9 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
             }
         }
         const bool never_null = is_program(*old->query) && !is_program(*v.query);
+        const uint64_t oid = old->oid;
         LOGOS_TRY_VOID(st.replace_view(key, std::move(v)));
+        if (nn.size() > on.size()) { LOGOS_TRY_VOID(st.reread_row(oid)); }   // S19
         if (never_null) {
             LOGOS_TRY_VOID(programs_bind(st, key, "<column>", std::format("replace the Datalog program of view \"{}\" by an SQL query, whose columns may be NULL,", vr.name())));
         }
