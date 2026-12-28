@@ -83,7 +83,9 @@ static_assert(DocsFrame::request<"id", "y">() == FrameRequest{0b101, 0, false});
 static_assert((MMFrame::request<"key">() | MMFrame::request_tails<"values">()) == FrameRequest{0b1, 0b10, true});
 static_assert(MMFrame::request_all() == FrameRequest{0b11, 0, true});
 
-// A schema's errors.
+// A schema's errors. Under UBSan a comparison of a literal's address with null, which the strings make, is no
+// constant expression for GCC 16.
+#if !defined(__SANITIZE_ADDRESS__)
 static_assert(FrameSpecBuilder().stream("a").substream("k", ^^UBigInt)
                   .stream("b").substream("v", ^^UBigInt).build().error.contains("runs_of"));
 static_assert(FrameSpecBuilder().stream("a").substream("k", ^^UBigInt).substream("k", ^^UBigInt)
@@ -92,6 +94,7 @@ static_assert(FrameSpecBuilder().stream("a").substream("k", ^^UBigInt)
                   .stream("b").runs_of("c").substream("v", ^^UBigInt).build().error.contains("not before"));
 static_assert(FrameSpecBuilder().stream("a").symbols("f", 300).build().error.contains("alphabet"));
 static_assert(FrameSpecBuilder().stream("a").build().error.contains("no substreams"));
+#endif
 
 // The spans' concepts.
 static_assert(rng::forward_range<SymbolSpan<2>> && rng::sized_range<SymbolSpan<2>> && rng::view<SymbolSpan<2>>);
