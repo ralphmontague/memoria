@@ -429,24 +429,24 @@ private:
                 else { LOGOS_TRY_VOID(expr(q.limit(), false)); }
             }
         }
-        if (q.locking()) {
-            // The rows of each relation of the level (PostgreSQL's row marks, by name).
-            keyword(" FOR UPDATE", -IndentStd, IndentStd, 0);
-            std::vector<std::string> rels;
-            std::function<void(RangeRef)> walk = [&](RangeRef t) {
-                if (t.kind() == TableRef::K::join) {
-                    if (t.left()) walk(t.left());
-                    if (t.right()) walk(t.right());
+        for (const RowLockRef l: q.locks()) {   // S20: a clause for each range locked
+            keyword(" " + std::string(l.words()), -IndentStd, IndentStd, 0);
+            const char* sep = " OF ";
+            for (const LockNameRef n: l.of()) {
+                std::string name(n.name());
+                std::function<bool(RangeRef)> named = [&](RangeRef t) {
+                    if (t.kind() == TableRef::K::join) return named(t.left()) || named(t.right());
+                    if (!names_range(n, t)) return false;
+                    if (auto it = refname_.find(t.id()); it != refname_.end()) name = it->second;
+                    return true;
+                };
+                for (const auto& t: q.from()) {
+                    if (named(t)) break;
                 }
-                else if (t.kind() == TableRef::K::table) {
-                    auto it = refname_.find(t.id());
-                    rels.push_back(quote_ident(it == refname_.end() ? t.name() : it->second));
-                }
-            };
-            for (const auto& t: q.from()) {
-                if (t) walk(t);
+                put(sep + quote_ident(name));
+                sep = ", ";
             }
-            for (size_t i = 0; i < rels.size(); i++) put((i ? ", " : " OF ") + rels[i]);
+            put(l.wait_words());
         }
         return {};
     }

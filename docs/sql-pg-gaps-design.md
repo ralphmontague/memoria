@@ -661,6 +661,18 @@ before. A store without roles makes no marks. The privileges of a view's columns
 `pg_attribute.attacl`, `information_schema.column_privileges`, by `has_column_privilege`, and by
 their names where a role that has them is dropped. Test: pgdiff privs_view_columns.sql.
 
+**G7b2, GROUP BY of a primary key (2026-12-28).** With the key in GROUP BY a query may read the
+table's other columns (F67). The binder grouped by all of them and marked them all as read, so a role
+with the right to some columns was refused a query that names only those. Now it groups by the ones
+the query reads, once all of its expressions are bound; a scan reads fewer columns too. Test: pgdiff
+privs_group_key.sql.
+
+**The names of system columns (2026-12-28).** A table or a materialized view takes no column named
+`tableoid`, `ctid`, `xmin`, `xmax`, `cmin` or `cmax` (42701), by CREATE, CREATE .. AS, ADD COLUMN or
+RENAME COLUMN: it would hide the system one. A view's and a composite type's columns may have these
+names, as in PostgreSQL. A store that has such a table is opened and read as before. Test: pgdiff
+system_names.sql.
+
 **G7c as built (2026-12-16).** A call's settings (PostgreSQL's fmgr_security_definer;
 `FnSettings` around a function's, a procedure's and a trigger function's call): SECURITY
 DEFINER runs it with the role setting its owner's (`current_user` the owner,

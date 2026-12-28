@@ -63,8 +63,7 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& s
         if (!k.col.empty()) {
             const int c = t.find(k.col);
             if (c < 0) {
-                static constexpr std::string_view system[] = {"tableoid", "ctid", "xmin", "cmin", "xmax", "cmax"};
-                if (std::ranges::find(system, k.col) != std::end(system)) {
+                if (is_system_column(k.col)) {
                     return sql_error_at("42P17", std::format("cannot use system column \"{}\" in partition key", k.col), uint32_t(k.pos));
                 }
                 return sql_error_at("42703", std::format("column \"{}\" named in partition key does not exist", k.col), uint32_t(k.pos));
@@ -1957,6 +1956,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
         if (t->find(col.name) >= 0) {
             return sql_error("42701", std::format("column \"{}\" specified more than once", col.name));
         }
+        LOGOS_TRY_VOID(not_system_column(col.name));
         if (col.type.coll == CollIndeterminate) {
             // G15: CheckAttributeType's.
             return sql_error_detail_hint("42P16", std::format("no collation was derived for column \"{}\" with collatable type {}",

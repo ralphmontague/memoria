@@ -65,7 +65,7 @@ pub schema Show : code(0x000100000000002E) { name: WAny = 1, span: i64 = 51 }
 pub schema AlterTable : code(0x000100000000002F) { name: WAny = 1, items: Option<WSeq<WAny>> = 2, value: WAny = 3, all: Option<&str> = 22, kind: Option<&str> = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
 pub schema AddColumn : code(0x0001000000000030) { value: WRef<ColumnDef> = 3, if_exists: Option<WAny> = 37, span: i64 = 51 }
 pub schema DropColumn : code(0x0001000000000031) { name: WRef<Identifier> = 1, op: Option<&str> = 4, if_exists: Option<WAny> = 37, span: i64 = 51 }
-pub schema QueryExpr : code(0x0001000000000032) { op: WSeq<WRef<List>> = 4, order: Option<WRef<List>> = 16, limit: WSeq<WAny> = 17, with_: Option<WRef<WithClause>> = 18, body: WAny = 19, span: i64 = 51 }
+pub schema QueryExpr : code(0x0001000000000032) { op: Option<WRef<List>> = 4, order: Option<WRef<List>> = 16, limit: Option<WRef<List>> = 17, with_: Option<WRef<WithClause>> = 18, body: WAny = 19, tail: Option<WRef<List>> = 46, span: i64 = 51 }
 pub schema WithClause : code(0x0001000000000033) { items: WSeq<WRef<Cte>> = 2, recursive: Option<&str> = 38, span: i64 = 51 }
 pub schema Cte : code(0x0001000000000034) { name: WRef<Identifier> = 1, query: WAny = 8, cols: Option<WRef<List>> = 11, span: i64 = 51 }
 pub schema SetOp : code(0x0001000000000035) { op: &str = 4, lhs: WAny = 5, rhs: WAny = 6, all: Option<&str> = 22, span: i64 = 51 }
@@ -264,6 +264,7 @@ pub schema DatalogQuery : code(0x00010000000000FB) { value: WRef<LitStr> = 3, co
 pub schema LitBit : code(0x00010000000000FA) { value: &str = 3, span: i64 = 51 }
 // Reeve's modules (docs/reeve-design.md, 7).
 pub schema ModuleStmt : code(0x00010000000000FC) { name: Option<WRef<List>> = 1, value: Option<WRef<LitStr>> = 3, op: &str = 4, kind: Option<WAny> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema Locking : code(0x00010000000000FD) { value: Option<WRef<List>> = 3, op: Option<WRef<Word>> = 4, kind: Option<WRef<Word>> = 23, span: i64 = 51 }
 
 export Script;
 export Identifier;
@@ -505,3 +506,4 @@ export AlterPartition;
 export LitBit;
 export DatalogQuery;
 export ModuleStmt;
+export Locking;

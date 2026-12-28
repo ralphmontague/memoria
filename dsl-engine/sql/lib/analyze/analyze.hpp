@@ -310,6 +310,13 @@ struct Resolution {
     const void* range{};   // a column's FROM item (ast::TableRef; a join's: its USING column col)
     int32_t shape{-1};     // S10: a parameter's field's: its composite's shape (SqlType::mod)
 };
+// S20 (docs/sql-stored-expressions-design.md): a range that FOR UPDATE | SHARE locks: the
+// strongest of the clauses that name it (RowLock's numbers).
+struct LockedRange {
+    const void* range{};
+    uint8_t strength{}, wait{};
+};
+
 struct Resolutions {
     std::unordered_map<const void*, Resolution> nodes;
     std::unordered_map<const void*, std::vector<Resolution>> stars;   // a select list's `*`: its columns
@@ -323,6 +330,8 @@ struct Resolutions {
         Resolution left, right;
     };
     std::unordered_map<const void*, std::vector<Merged>> merged;
+    // S20: a query's (by its ast::Query) locked ranges, by their ast::TableRefs.
+    std::unordered_map<const void*, std::vector<LockedRange>> locked;
     // Q7: an expression's type as the binder gave it (by its ast::Expr), and the type it
     // was coerced to where it is an argument (an implicit cast's; a literal's type then).
     // S10: the type of the column an assignment sets a field of, by the assignment. S11: the
@@ -635,8 +644,14 @@ private:
         if (perm_as_.empty() || perm_as_.back() == AsInvoker) return std::nullopt;
         return perm_as_.back();
     }
-    bool locking_{};   // G16: the query being bound has FOR UPDATE | SHARE
-    bool view_locking_{};   // P1a: a view's query bound under FOR UPDATE | SHARE
+    // S20: what FOR UPDATE | SHARE locks: the range being bound; the query being bound, whole
+    // (a locked view's or subquery's, a side of a locked set operation), the next one bound so;
+    // the ranges that the query's own clauses lock.
+    struct Locks {
+        bool range{}, level{}, next{};
+        const std::vector<LockedRange>* ranges{};
+    } locks_;
+    Expected<void> locked_ranges(QueryRef q, std::vector<LockedRange>& out);
     std::vector<uint64_t> rls_tables_;   // G16: the tables whose policies are being bound (a recursion's 42P17)
     // G16: a policy's parts: its role gate (null: PUBLIC's) and its USING (or WITH CHECK) bound.
     SExpr rls_applies_expr(const Table& t);
@@ -648,6 +663,7 @@ private:
     // M3 Q7: while a record is kept, each BExpr's node (the BExpr held: its address not
     // reused), for coerce to record the type a node is coerced to.
     std::unordered_map<const void*, std::pair<const void*, SExpr>> rec_src_;
+    CteDef* cte_of(RangeRef t) const;
     Expected<RExpr> cte_plan(CteDef& c);
     Expected<void> cte_unread(CteDef& c);
     Expected<RExpr> cte_from_within(CteDef& c, Scope& s);

@@ -1,0 +1,14 @@
+# system_names.sql: the units known to differ from PostgreSQL 19.
+11    # a system column is no column of the table: "does not exist"
+12    # as 11
+19    # as 11
+20    # as 11: IF EXISTS skips it
+21    # as 11
+22    # as 11
+23    # as 11
+24    # as 11
+25    # as 11
+35    # ctid is not supported in a query
+38    # SELECT INTO is not parsed
+57    # LIKE of a view is not supported
+70    # CREATE TABLE OF is not parsed

@@ -248,9 +248,65 @@ Expected<RExpr> Binder::cte_plan(CteDef& c)
 
 // A relation of FROM: a table, a view, a CTE, a subquery. Its plan's rows are
 // the relation's columns; the scope gets its Rel.
+// S20 (docs/sql-stored-expressions-design.md): the ranges of q's level that its locking clauses
+// lock, in the order they are named (PostgreSQL's transformLockingClause).
+Expected<void> Binder::locked_ranges(QueryRef q, std::vector<LockedRange>& out)
+{
+    std::vector<RangeRef> ranges;
+    auto collect = [&](this auto&& self, RangeRef t) -> void {
+        if (t.kind() != TableRef::K::join) return ranges.push_back(t);
+        self(t.left());
+        self(t.right());
+    };
+    for (const auto& t: q.from()) collect(t);
+    // What has no rows of a table (a Datalog program: its own error).
+    auto not_locked = [&](RangeRef t) -> const char* {
+        if (t.kind() == TableRef::K::function) return t.has_jtable() ? "a table function" : "a function";
+        return t.kind() == TableRef::K::table && cte_of(t) ? "a WITH query" : nullptr;
+    };
+    auto lock = [&](RangeRef t, RowLockRef c) {
+        const auto it = std::ranges::find(out, t.id(), &LockedRange::range);
+        if (it == out.end()) return (void)out.emplace_back(t.id(), c.strength(), c.wait());
+        it->strength = std::max(it->strength, c.strength());
+        it->wait = std::max(it->wait, c.wait());
+    };
+    for (const RowLockRef c: q.locks()) {
+        if (c.of().empty()) {
+            for (const auto& t: ranges) {
+                if (!not_locked(t)) lock(t, c);
+            }
+        }
+        for (const LockNameRef n: c.of()) {
+            const auto it = std::ranges::find_if(ranges, [&](RangeRef t) { return names_range(n, t); });
+            const uint32_t at = view_depth_ ? 0 : uint32_t(n.pos());
+            if (it == ranges.end()) {
+                if (!n.schema().empty()) return sql_error_at("42601", std::format("{} must specify unqualified relation names", c.words()), at);
+                return sql_error_at("42P01", std::format("relation \"{}\" in {} clause not found in FROM clause", n.name(), c.words()), at);
+            }
+            if (const char* what = not_locked(*it)) return sql_error_at("0A000", std::format("{} cannot be applied to {}", c.words(), what), at);
+            lock(*it, c);
+        }
+    }
+    return {};
+}
+
+// The WITH query that a FROM item's name is of (null: none).
+Binder::CteDef* Binder::cte_of(RangeRef t) const
+{
+    if (!t.schema().empty()) return nullptr;
+    const ClosedTexts* closed = st_.catalog().closed_texts;
+    if (closed && t.doc() != closed->doc && !(own_text && view_depth_ == 0)) closed = nullptr;
+    for (CteDef* c: cte_env_ | std::views::reverse) {
+        if (c->name == t.name() && !(closed && closed->hides(t.pos(), c->pos))) return c;
+    }
+    return nullptr;
+}
+
 Expected<RExpr> Binder::relation(RangeRef t, Scope& s)
 {
+    const bool around = std::exchange(locks_.range, locks_.level || (locks_.ranges && std::ranges::contains(*locks_.ranges, t.id(), &LockedRange::range)));
     auto r = relation_body(t, s);
+    locks_.range = around;
     if (!r && t.pos() && !view_depth_ && t.kind() != TableRef::K::subquery && t.kind() != TableRef::K::join
         && t.kind() != TableRef::K::program) [[unlikely]] {
         return Unexpected(with_position(std::move(r.error()), t.pos()));
@@ -750,6 +806,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
     else if (t.kind() == TableRef::K::subquery) {
         // Not LATERAL: the enclosing query's scope, this query's frame.
         from_sub_.push_back(depth_);
+        locks_.next = locks_.range;
         auto sq = query(t.query(), s.parent, s.corr);
         from_sub_.pop_back();
         LOGOS_TRY(plan, std::move(sq));
@@ -765,15 +822,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         if (alias.empty()) {
             alias = t.name();
         }
-        CteDef* cte = nullptr;
-        const ClosedTexts* closed = st_.catalog().closed_texts;
-        if (closed && t.doc() != closed->doc && !(own_text && view_depth_ == 0)) closed = nullptr;
-        for (auto it = cte_env_.rbegin(); it != cte_env_.rend() && t.schema().empty(); ++it) {
-            if ((*it)->name == t.name() && !(closed && closed->hides(t.pos(), (*it)->pos))) {
-                cte = *it;
-                break;
-            }
-        }
+        CteDef* const cte = cte_of(t);
         const std::string key = cte ? std::string{} : st_.catalog().resolve(t.schema(), t.name());
         if (!aliased && !key.empty()) rel_schema = st_.catalog().schema_name(key_schema(key));
         if (!key.empty() && !t.schema().empty()) need_schema(key_schema(key), uint32_t(t.pos()));
@@ -837,7 +886,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             // Its relations: its owner's privileges and policies; H-R5: a
             // security_invoker view's the reader's (an enclosing view's owner).
             perm_as_.push_back(v->security_invoker() ? AsInvoker : st_.catalog().owner_of(v->oid));
-            view_locking_ = locking_;   // P1a: FOR UPDATE | SHARE reaches its relations (markQueryForLocking)
+            locks_.next = locks_.range;   // P1a: FOR UPDATE | SHARE reaches its relations (markQueryForLocking)
             auto p = query(*v->query, nullptr, nullptr);
             perm_as_.pop_back();
             view_keys_.pop_back();
@@ -859,6 +908,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         }
         else if (auto seq = st_.catalog().sequence(key)) {
             // A sequence's one row (SQ1).
+            if (locks_.range) return Unexpected(unplaced(sql_error("42809", std::format("cannot lock rows in sequence \"{}\"", seq->name)).error()));
             LOGOS_TRY(auto ext, sequence_relation(seq));
             plan = make::external(ext);
             own_origins(seq->oid, ext->cols.size());
@@ -869,10 +919,10 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 return Unexpected(unplaced(sql_error_detail_hint("55000", std::format("materialized view \"{}\" has not been populated", tab->name),
                                                                  "", "Use the REFRESH MATERIALIZED VIEW command.").error()));
             }
-            if (locking_ && tab->matview()) {   // H-R7: CheckValidRowMarkRel's
+            if (locks_.range && tab->matview()) {   // H-R7: CheckValidRowMarkRel's
                 return Unexpected(unplaced(sql_error("42809", std::format("cannot lock rows in materialized view \"{}\"", tab->name)).error()));
             }
-            if (locking_ && !st_.catalog().temporary(key)) locks_rows = true;   // CC4: the transaction's first write
+            if (locks_.range && !st_.catalog().temporary(key)) locks_rows = true;   // CC4: the transaction's first write
             plan = make::scan(tab);
             need_relation(tab->oid, 'r', tab->matview() ? "materialized view" : "table", tab->name, tab, plan->get_cols_used());   // G7b2
             own_origins(tab->oid, tab->cols.size());
@@ -886,7 +936,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             // column (the policies' too); the filter keeps the columns the
             // query reads (G7b2's).
             if (tab->rls && !rls_off) {
-                LOGOS_TRY(auto pred, rls_filter(*tab, locking_ ? "wr" : "r", ""));
+                LOGOS_TRY(auto pred, rls_filter(*tab, locks_.range ? "wr" : "r", ""));
                 auto used = plan->get_cols_used();
                 plan->set_cols_used(nullptr);
                 plan = make::filter(std::move(plan), std::move(pred));

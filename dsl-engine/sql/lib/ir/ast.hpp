@@ -173,6 +173,19 @@ struct Modify {
     std::vector<ModifyWhen> whens;
 };
 
+// S20 (docs/sql-stored-expressions-design.md): a locking clause as written (l3.logos's RowLock).
+struct RowLock {
+    struct Name {
+        std::string schema, name;
+        Pos pos{};
+        bool operator==(const Name&) const = default;
+    };
+    uint8_t strength{};
+    uint8_t wait{};
+    std::vector<Name> of;   // none: every range
+    bool operator==(const RowLock&) const = default;
+};
+
 struct Query {
     // A select block, or VALUES, or a set operation of two queries.
     SetOp op{SetOp::none};
@@ -200,7 +213,7 @@ struct Query {
     bool with_ties{};   // FETCH FIRST ... WITH TIES: the rows tied with the last given too (X-R4)
     std::vector<Cte> with;
     bool recursive{};
-    bool locking{};   // FOR UPDATE | SHARE ...: had by the one transaction at a time; refused in a recursive query
+    std::vector<RowLock> locks;   // FOR UPDATE | SHARE ...
     bool is_return{};   // BEGIN ATOMIC's RETURN expr
     std::shared_ptr<Modify> modify;   // S9c: a query that writes
     Pos pos{};
@@ -539,7 +552,10 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
     r->with_ties = q.with_ties();
     for (const CteRef c: q.with()) r->with.push_back(cte_value(c, doc));   // B4d: a data-modifying one's statement too
     r->recursive = q.recursive();
-    r->locking = q.locking();
+    for (const RowLockRef l: q.locks()) {
+        auto& x = r->locks.emplace_back(l.strength(), l.wait());
+        for (const LockNameRef n: l.of()) x.of.emplace_back(std::string(n.schema()), std::string(n.name()), n.pos());
+    }
     r->is_return = q.is_return();
     r->modify = modify_ast(q.modify(), doc);
     r->pos = q.pos();

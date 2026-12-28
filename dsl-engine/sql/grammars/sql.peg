@@ -139,7 +139,7 @@
     ADD_COLUMN          = 48    // IF_EXISTS (IF NOT EXISTS), VALUE: COLUMN_DEF
     DROP_COLUMN         = 49    // IF_EXISTS, NAME, OP: CASCADE | RESTRICT
     // queries
-    QUERY_EXPR          = 50    // WITH, BODY (a query), ORDER, LIMIT, OP: the locking clauses (FOR UPDATE ...)
+    QUERY_EXPR          = 50    // WITH, BODY (a query), ORDER, LIMIT, OP: the locking clauses (FOR UPDATE ...), TAIL: LIMIT after them
     WITH_CLAUSE         = 51    // RECURSIVE, ITEMS: CTE
     CTE                 = 52    // NAME, COLS, QUERY
     SET_OP              = 53    // OP: UNION | EXCEPT | INTERSECT, ALL: ALL | DISTINCT | null, LHS, RHS
@@ -381,6 +381,7 @@
                                 //       dictionaries), COLS (the token types), VALUE (REPLACE's old), RHS (its new),
                                 //       IF_EXISTS
     MODULE_STMT         = 252   // Reeve: OP (create, drop), KIND (OR REPLACE), NAME (its parts), VALUE (its text), IF_EXISTS, TARGET (drop's behavior)
+    LOCKING             = 253   // FOR UPDATE ...: OP its strength (RowLock's number; none: FOR READ ONLY), VALUE OF's names, KIND its wait
     EXTENSION_STMT      = 241   // E1: OP (create, drop, update, schema), NAME, IF_EXISTS, ITEMS (create: options; drop: names), KIND (drop's behavior), VALUE (a version), TARGET (a schema)
     LOCK_TABLE          = 240   // CC4: LOCK [TABLE]: COLS (LIST of LISTs: VALUE a qname), OP (lock_level: VALUE a WORD of VALUE, OP, NAME)
     TYPE_ATTR_CMD       = 238   // H-R3: OP (add, drop, type, rename), NAME (the attribute's; add's: VALUE a COMP_ATTR),
@@ -1705,8 +1706,12 @@
 
     // ── Queries
 
-    query <- with_clause? set_query order_clause? limit_clause* locking_clause*
-             => { CODE: QUERY_EXPR, WITH: $1, BODY: $2, ORDER: $3, LIMIT: $4, OP: $5 }
+    // LIMIT and OFFSET before the locking clauses or after them (gram.y's select_no_parens;
+    // both: the reader's error).
+    query <- with_clause? set_query order_clause? limit_clauses? locking_clauses? limit_clauses?
+             => { CODE: QUERY_EXPR, WITH: $1, BODY: $2, ORDER: $3, LIMIT: $4, OP: $5, TAIL: $6 }
+    limit_clauses <- limit_clause+ => { CODE: LIST, ITEMS: $1 }
+    locking_clauses <- locking_clause+ => { CODE: LIST, ITEMS: $1 }
     with_clause <- KW_WITH KW_RECURSIVE? cte (COMMA cte)* => { CODE: WITH_CLAUSE, RECURSIVE: $2, ITEMS: $... }
     cte <- name paren_names? KW_AS cte_materialized? LPAREN cte_body RPAREN => { CODE: CTE, NAME: $1, COLS: $2, QUERY: $6 }
     // G6: a data-modifying statement's CTE (its RETURNING's rows).
@@ -1730,16 +1735,17 @@
     // [NOT] MATERIALIZED: a planner's hint; the engine's CTE is run once either way.
     cte_materialized <- KW_MATERIALIZED => { CODE: LIST }
                       / KW_NOT KW_MATERIALIZED => { CODE: LIST }
-    // FOR UPDATE | SHARE ...: a session's transaction holds the database
-    // (msqld's lock), so the rows read are locked as asked.
-    locking_clause <- KW_FOR lock_strength lock_option* => { CODE: LIST }
-    lock_strength <- KW_UPDATE => { CODE: LIST }
-                   / KW_NO KW_KEY KW_UPDATE => { CODE: LIST }
-                   / KW_SHARE => { CODE: LIST }
-                   / KW_KEY KW_SHARE => { CODE: LIST }
-    lock_option <- KW_OF qname_list => { CODE: LIST }
-                 / KW_NOWAIT => { CODE: LIST }
-                 / KW_SKIP KW_LOCKED => { CODE: LIST }
+    // FOR UPDATE | SHARE ...: no row is locked, the transaction takes the branch's writer
+    // (docs/msqld-concurrency-design.md, CC4). FOR READ ONLY: nothing.
+    locking_clause <- KW_FOR lock_strength (KW_OF qname_list => { CODE: LIST, VALUE: $2 })? lock_wait?
+                      => { CODE: LOCKING, OP: $2, VALUE: $3, KIND: $4 }
+                    / KW_FOR KW_READ KW_ONLY => { CODE: LOCKING }
+    lock_strength <- KW_UPDATE => { CODE: WORD, VALUE: "4" }
+                   / KW_NO KW_KEY KW_UPDATE => { CODE: WORD, VALUE: "3" }
+                   / KW_SHARE => { CODE: WORD, VALUE: "2" }
+                   / KW_KEY KW_SHARE => { CODE: WORD, VALUE: "1" }
+    lock_wait <- KW_NOWAIT => { CODE: WORD, VALUE: "2" }
+               / KW_SKIP KW_LOCKED => { CODE: WORD, VALUE: "1" }
 
     // UNION and EXCEPT left-associative, INTERSECT binding tighter.
     set_query <- intersect_query

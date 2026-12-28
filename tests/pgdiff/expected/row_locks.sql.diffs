@@ -1,0 +1,22 @@
+# row_locks.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S20).
+30    # the subquery's own clause printed as written; PostgreSQL's raised by the outer one
+31    # a side of a set operation may be locked
+32    # as 31
+38    # PostgreSQL's error is of the select list's a.x
+43    # an alias of a join is not parsed
+44    # as 43
+45    # as 43
+49    # VALUES: nothing to lock
+53    # DISTINCT may be locked: the lock is the writer's, not a row's
+54    # as 53: GROUP BY
+55    # as 53: HAVING
+56    # as 53: an aggregate
+57    # as 53: a window function
+58    # as 53: a set-returning function
+59    # as 53: a set operation, both sides
+60    # a name after a set operation: no range has it
+61    # as 59
+62    # as 59
+63    # as 59
+64    # as 56
+76    # PostgreSQL refuses a sequence that is not named too

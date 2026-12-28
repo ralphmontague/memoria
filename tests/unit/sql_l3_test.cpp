@@ -2158,3 +2158,197 @@ TEST_CASE("sql l3: S19, the columns of stored joins", "[sql][l3]")
         std::filesystem::remove(path, ec);
     }
 }
+
+// S20 (docs/sql-stored-expressions-design.md): what FOR UPDATE and FOR SHARE lock. The laws, over random queries: a
+// stored query's text has a clause for each range that is locked, and that text makes the same query; a role needs
+// UPDATE of the relations that are locked, whose UPDATE policies apply, and of no others, asked by itself or in a body.
+TEST_CASE("sql l3: S20, the ranges that FOR UPDATE locks", "[sql][l3]")
+{
+    using Names = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    struct Item {
+        std::string text, name;   // its name in the clause (empty: it is not locked)
+        Names locks;              // the relations it reads
+    };
+    const std::vector<Item> items = {
+        {"t1", "t1", {"t1"}},
+        {"t2 b", "b", {"t2"}},
+        {"(SELECT id FROM t3) s", "s", {"t3"}},
+        {"vi", "vi", {"vi", "t4"}},
+        {"generate_series(1, 4) g(id)", "", {}},
+        {"w", "", {}},
+    };
+    const Names rels = {"t1", "t2", "t3", "t4", "vi"};
+    const Names strengths = {"", "FOR KEY SHARE", "FOR SHARE", "FOR NO KEY UPDATE", "FOR UPDATE"}, waits = {"", " SKIP LOCKED", " NOWAIT"};
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-locks-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::optional<Database> db;
+        const auto open = [&] {
+            db.reset();   // its lock of the file
+            auto d = Database::open(path.string(), kind);
+            REQUIRE(d);
+            db.emplace(std::move(*d));
+        };
+        open();
+        const auto ok = [&](const std::string& sql) {
+            INFO(sql);
+            CHECK(run(*db, sql) == "ok");
+        };
+        const auto def_of = [&](const std::string& view) { return column_of(*db, std::format("SELECT pg_get_viewdef('{}'::regclass)", view)).at(0); };
+        ok("CREATE ROLE reader");
+        for (const char* t: {"t1", "t2", "t3", "t4", "t5"}) {
+            ok(std::format("CREATE TABLE {0} (id int); INSERT INTO {0} SELECT generate_series(1, 4); GRANT SELECT ON {0} TO reader; "
+                           "CREATE POLICY r ON {0} FOR SELECT USING (true); CREATE POLICY u ON {0} FOR UPDATE USING (id <= 2); "
+                           "ALTER TABLE {0} ENABLE ROW LEVEL SECURITY", t));
+        }
+        ok("CREATE VIEW vi WITH (security_invoker) AS SELECT id FROM t4; GRANT SELECT ON vi TO reader");
+        std::mt19937 rng(20261228);
+        const auto any = [&](size_t n) { return size_t(rng() % n); };
+        Names defs;
+        const int count = 40;
+        for (int step = 0; step < count; step++) {
+            std::vector<Item> from;
+            for (const auto& i: items) {
+                if (any(2)) from.push_back(i);
+            }
+            if (from.empty()) from.push_back(items[any(items.size())]);
+            std::ranges::shuffle(from, rng);
+            const auto column = [](const Item& i) { return (i.name.empty() ? i.text.starts_with("w") ? "w" : "g" : i.name) + ".id"; };
+            std::string sql = "WITH w AS (SELECT id FROM t5) SELECT " + column(from[0]) + " FROM ", where;
+            for (size_t i = 0; i < from.size(); i++) {
+                sql += (i ? ", " : "") + from[i].text;
+                if (i) where += (i > 1 ? " AND " : " WHERE ") + column(from[0]) + " = " + column(from[i]);
+            }
+            sql += where;
+            struct Lock {
+                const Item* item;
+                size_t strength, wait;
+            };
+            std::vector<Lock> locks;
+            for (size_t c = 0, n = 1 + any(3); c < n; c++) {
+                const size_t strength = 1 + any(4), wait = any(3);
+                std::vector<const Item*> of;
+                for (const auto& i: from) {
+                    if (!i.name.empty() && any(2)) of.push_back(&i);
+                }
+                std::ranges::shuffle(of, rng);
+                sql += " " + strengths[strength];
+                for (size_t i = 0; i < of.size(); i++) sql += (i ? ", " : " OF ") + of[i]->name;
+                sql += waits[wait];
+                if (of.empty()) {
+                    for (const auto& i: from) {
+                        if (!i.name.empty()) of.push_back(&i);
+                    }
+                }
+                for (const Item* i: of) {
+                    const auto it = std::ranges::find(locks, i, &Lock::item);
+                    if (it == locks.end()) locks.push_back({i, strength, wait});
+                    else *it = {i, std::max(it->strength, strength), std::max(it->wait, wait)};
+                }
+            }
+            INFO("step " << step << ": " << sql);
+            const auto clauses = [&](const std::string& t1) {
+                std::string r;
+                for (const auto& l: locks) r += "\n " + strengths[l.strength] + " OF " + (l.item->name == "t1" ? t1 : l.item->name) + waits[l.wait];
+                return r + ";";
+            };
+            const auto has_clauses = [&](const std::string& def, const std::string& t1) {
+                const auto at = def.find("\n FOR ");
+                return (at == std::string::npos ? ";" : def.substr(at)) == clauses(t1);
+            };
+            const std::string view = std::format("v{}", step), fn = std::format("f{}", step);
+            ok(std::format("CREATE VIEW {} AS {}", view, sql));
+            ok(std::format("CREATE FUNCTION {}() RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC {}; END", fn, sql));
+            defs.push_back(def_of(view));
+            INFO(defs.back());
+            CHECK(has_clauses(defs.back(), "t1"));
+            ok("CREATE VIEW copy AS " + defs.back());
+            CHECK(def_of("copy") == defs.back());
+            ok("DROP VIEW copy");
+
+            // The rights: UPDATE of some of the relations.
+            Names needed, granted;
+            for (const auto& l: locks) needed.insert(needed.end(), l.item->locks.begin(), l.item->locks.end());
+            for (const auto& r: rels) {
+                if (std::ranges::contains(needed, r) ? any(8) != 0 : any(2) != 0) granted.push_back(r);
+            }
+            for (const auto& r: granted) ok(std::format("GRANT UPDATE ON {} TO reader", r));
+            const bool allowed = std::ranges::all_of(needed, [&](const auto& r) { return std::ranges::contains(granted, r); });
+            const std::string rows = needed.empty() ? "4" : "2";
+            const auto asked = [&](const std::string& q) {
+                ok("SET ROLE reader");
+                const auto state = run(*db, q);
+                CHECK(state == (allowed ? "ok" : "42501"));
+                if (state == "ok") CHECK(column_of(*db, q) == Names{rows});
+                ok("RESET ROLE");
+            };
+            asked(std::format("SELECT count(*) FROM ({}) q", sql));
+            asked(std::format("SELECT count(*) FROM {}()", fn));
+            ok("ALTER TABLE t1 RENAME TO n1");
+            CHECK(has_clauses(def_of(view), "n1"));
+            asked(std::format("SELECT count(*) FROM {}()", fn));
+            ok("ALTER TABLE n1 RENAME TO t1");
+            for (const auto& r: granted) ok(std::format("REVOKE UPDATE ON {} FROM reader", r));
+        }
+        // A set operation's clause is of both its sides.
+        const std::string both = "SELECT id FROM t1 UNION ALL SELECT id FROM t2 FOR SHARE NOWAIT";
+        ok("CREATE VIEW u AS " + both);
+        defs.push_back(def_of("u"));
+        CHECK(defs.back().ends_with("\n FOR SHARE NOWAIT;"));
+        ok("SET ROLE reader");
+        CHECK(run(*db, both) == "42501");
+        ok("RESET ROLE; GRANT UPDATE ON t1, t2 TO reader; SET ROLE reader");
+        CHECK(column_of(*db, both) == Names{"1", "2", "1", "2"});
+        ok("RESET ROLE");
+        // What a clause does not name.
+        CHECK(run(*db, "SELECT 1 FROM t1 a FOR UPDATE OF t1") == "42P01");
+        CHECK(run(*db, "SELECT 1 FROM t1 a WHERE EXISTS (SELECT 1 FROM t2 FOR UPDATE OF a)") == "42P01");
+        CHECK(run(*db, "SELECT 1 FROM t1 FOR UPDATE OF public.t1") == "42601");
+        CHECK(run(*db, "SELECT 1 FROM generate_series(1, 2) g FOR UPDATE OF g") == "0A000");
+        CHECK(run(*db, "WITH w AS (SELECT 1) SELECT 1 FROM w FOR UPDATE OF w") == "0A000");
+        // The clauses are kept over a reopen.
+        REQUIRE(db->close());
+        open();
+        for (int i = 0; i < count; i++) CHECK(def_of(std::format("v{}", i)) == defs[size_t(i)]);
+        CHECK(def_of("u") == defs.back());
+        REQUIRE(db->close());
+        db.reset();
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S20: a tree made before it has the mark of a locking clause alone: FOR UPDATE of every range.
+TEST_CASE("sql l3: S20, a tree with the mark alone", "[sql][l3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    REQUIRE(run(*db, "CREATE TABLE a (x int); CREATE TABLE b (x int)") == "ok");
+    std::vector<ast::RowLock> now, before;
+    Binder::check_resolutions = true;
+    Binder::resolutions_seen = [&](QueryRef q, const Resolutions& rec, const Catalog& cat) {
+        if (!q.locking()) return;
+        l3::Scope sc;
+        sc.cat = &cat;
+        sc.rec = &rec;
+        auto doc = l3::query_of(q, sc);
+        if (!doc) return;
+        if (auto r = l3::query_ast(*doc, sc)) now = (*r)->locks;
+        const auto root = ir::l3::Query::view(doc->root_object());
+        auto old = ir::l3::Query::make(*doc);
+        if (!root || !old || !old->set_targets(*root->targets()) || !old->set_ranges(*root->ranges()) || !old->set_locking(uint8_t(1))) return;
+        doc->set_root(old->idl_map_.to_anyval());
+        if (auto r = l3::query_ast(*doc, sc)) before = (*r)->locks;
+    };
+    const auto r = run(*db, "SELECT a.x FROM a, b FOR SHARE OF b NOWAIT");
+    Binder::resolutions_seen = nullptr;
+    Binder::check_resolutions = false;
+    CHECK(r == "ok");
+    CHECK(now == std::vector{ast::RowLock{2, 2, {{"public", "b"}}}});
+    CHECK(before == std::vector{ast::RowLock{4, 0, {}}});
+}

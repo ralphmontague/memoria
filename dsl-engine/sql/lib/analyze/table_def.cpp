@@ -35,6 +35,18 @@ using namespace ast;
 // is PostgreSQL's pseudo-type, its array too (Q-R28: a record[] column made by
 // CREATE TABLE AS was stored, and the store did not open again: its type's
 // name, "record[]", is no type).
+bool is_system_column(std::string_view name) noexcept
+{
+    static constexpr std::string_view system[] = {"tableoid", "ctid", "xmin", "cmin", "xmax", "cmax"};
+    return std::ranges::contains(system, name);
+}
+
+Expected<void> not_system_column(std::string_view name)
+{
+    if (!is_system_column(name)) return {};
+    return sql_error("42701", std::format("column name \"{}\" conflicts with a system column name", name));
+}
+
 Expected<void> storable(const std::string& col, SqlType type)
 {
     const bool record = type.id == TypeId::record || (type.id == TypeId::array && type.elem == TypeId::record);
@@ -520,6 +532,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
     }
     else if (ar.alter_op() == "add") {
         const auto& c = ar_columns.at(0);
+        LOGOS_TRY_VOID(not_system_column(c.name));
         if (t.find(c.name) >= 0) {
             return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", c.name, t.name));
         }
@@ -793,6 +806,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         if (i < 0) {
             return sql_error("42703", std::format("column \"{}\" does not exist", ar.column()));
         }
+        LOGOS_TRY_VOID(not_system_column(ar.target()));
         if (t.find(ar.target()) >= 0) {
             return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", ar.target(), t.name));
         }
@@ -989,6 +1003,7 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
         if (col.generated) col.gen_seq = uint32_t(t->cols.size() + 1);
         t->cols.push_back(std::move(col));
     }
+    for (const auto& c: t->cols) { LOGOS_TRY_VOID(not_system_column(c.name)); }
     if (ts.multiple_pk()) {
         const auto m = std::format("multiple primary keys for table \"{}\" are not allowed", ts.name());
         return ts.multiple_pk_pos() ? sql_error_at("42P16", m, ts.multiple_pk_pos()) : sql_error("42P16", m);

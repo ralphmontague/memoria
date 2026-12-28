@@ -687,7 +687,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
         }
         return alter_constraint(p, key, ctx);
     }
-    if (ar.alter_op() == "add" && ar.column_if() && t->find(ar_columns.at(0).name) >= 0) {
+    if (ar.alter_op() == "add" && ar.column_if() && t->find(ar_columns.at(0).name) >= 0 && !is_system_column(ar_columns.at(0).name)) {
         notice(p, "42701", std::format("column \"{}\" of relation \"{}\" already exists, skipping", ar_columns.at(0).name, t->name));
         return {};
     }

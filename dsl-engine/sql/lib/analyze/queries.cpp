@@ -412,29 +412,6 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
         LOGOS_TRY(auto ge, std::move(e));
         groups.push_back(ge);
     }
-    // F67: a table's columns depend on its primary key. With all of the key's
-    // columns in a plain GROUP BY, the table's other columns are grouped by too
-    // (the groups are the same), so the select list and HAVING may read them,
-    // as PostgreSQL's check_functional_grouping allows.
-    if (!groups.empty() && !q.has_grouping_sets()) {
-        auto grouped_by = [&](int slot) {
-            return std::ranges::any_of(groups, [&](const SExpr& g) { return g->get_kind() == BK::column && g->get_index() == slot; });
-        };
-        for (const auto& rel: s.rels) {
-            if (rel.pk.empty()) continue;
-            if (!std::ranges::all_of(rel.pk, [&](int c) { return grouped_by(rel.offset + c); })) continue;
-            for (size_t c = 0; c < rel.cols.size(); c++) {
-                const int slot = rel.offset + int(c);
-                if (grouped_by(slot)) continue;
-                // A column of a type without equality (json) stays out: read, it is the error it was.
-                if (needs_equality(rel.types[c])) {
-                    if (rel.used && c < rel.used->size()) (*rel.used)[c] = 1;
-                    groups.push_back(colref(slot, rel.types[c], rel.cols[c]));
-                }
-            }
-        }
-    }
-
     SExpr having;
     if (q.having()) {
         s.wins = nullptr;
@@ -521,6 +498,27 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
             LOGOS_TRY_VOID(expr(o.expr(), s));
         }
         s.in_win_def = false;
+    }
+
+    // F67: a table's columns depend on its primary key. With all of the key's
+    // columns in a plain GROUP BY, the table's other columns are grouped by too
+    // (the groups are the same), so the select list and HAVING may read them,
+    // as PostgreSQL's check_functional_grouping allows. Only those the query reads,
+    // now that all of its expressions are bound (G7b2: no other is asked of the role).
+    if (!groups.empty() && !q.has_grouping_sets()) {
+        auto grouped_by = [&](int slot) {
+            return std::ranges::any_of(groups, [&](const SExpr& g) { return g->get_kind() == BK::column && g->get_index() == slot; });
+        };
+        for (const auto& rel: s.rels) {
+            if (rel.pk.empty()) continue;
+            if (!std::ranges::all_of(rel.pk, [&](int c) { return grouped_by(rel.offset + c); })) continue;
+            for (size_t c = 0; c < rel.cols.size(); c++) {
+                const int slot = rel.offset + int(c);
+                if (rel.used && c < rel.used->size() && !(*rel.used)[c]) continue;
+                // A column of a type without equality (json) stays out: read, it is the error it was.
+                if (!grouped_by(slot) && needs_equality(rel.types[c])) groups.push_back(colref(slot, rel.types[c], rel.cols[c]));
+            }
+        }
     }
 
     // Grouping.
@@ -821,7 +819,9 @@ bool coll_explicit_of(RExpr p, size_t i)
 
 Expected<RExpr> Binder::set_query(QueryRef q, Scope* parent, std::vector<SExpr>* corr)
 {
+    locks_.next = locks_.level;
     LOGOS_TRY(auto l, query(q.left(), parent, corr));
+    locks_.next = locks_.level;
     LOGOS_TRY(auto r, query(q.right(), parent, corr));
     const char* opname = q.op() == SetOp::union_ ? "UNION" : q.op() == SetOp::intersect ? "INTERSECT" : "EXCEPT";
     if (l->get_types().size() != r->get_types().size()) {
@@ -910,12 +910,14 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
     // A query nests through CTEs and FROM items with large frames between
     // the expressions' checks (Q-R31: a chain of 2100 CTEs overflowed).
     if (stack_too_deep()) [[unlikely]] return stack_depth_error();
-    // G16: FOR UPDATE | SHARE reads its tables by their UPDATE policies too.
-    struct LockingGuard {
-        bool& v;
-        bool saved;
-        ~LockingGuard() { v = saved; }
-    } locking_guard{locking_, std::exchange(locking_, q.locking() || std::exchange(view_locking_, false))};
+    // S20: the query's own locks, or it is locked whole by the one it is in.
+    struct LocksGuard {
+        Locks& v;
+        Locks saved;
+        ~LocksGuard() { v = saved; }
+    } locks_guard{locks_, locks_};
+    locks_ = Locks{.level = std::exchange(locks_guard.saved.next, false)};
+    std::vector<LockedRange> locked;
     // WITH: its CTEs are visible in the query, each to the ones after it.
     const size_t env_size = cte_env_.size();
     std::vector<std::unique_ptr<CteDef>> defs;
@@ -943,6 +945,12 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
         defs.push_back(std::move(d));
     }
     auto r = [&]() -> Expected<RExpr> {
+        if (q.locking()) [[unlikely]] {
+            LOGOS_TRY_VOID(locked_ranges(q, locked));
+            if (q.op() != SetOp::none) locks_.level = true;   // both its sides
+            locks_.ranges = &locked;
+            if (resolutions) resolutions->locked[q.id()] = locked;
+        }
         if (q.modify()) return modify(q, parent, corr);
         if (q.op() != SetOp::none) {
             LOGOS_TRY(auto p, set_query(q, parent, corr));
@@ -1735,7 +1743,7 @@ void Binder::need_relation(uint64_t rid, char kind, std::string_view what, std::
     n.name = name;
     n.privs = priv::select;
     // FOR UPDATE | SHARE: UPDATE of a column too (ACL_SELECT_FOR_UPDATE).
-    if (locking_ && kind == 'r') n.privs |= priv::update;
+    if (locks_.range && kind == 'r') n.privs |= priv::update;
     n.read = std::move(read);
     n.table = std::move(t);
     if (auto as = perm_as()) n.as = *as;

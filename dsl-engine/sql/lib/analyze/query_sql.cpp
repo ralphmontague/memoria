@@ -142,7 +142,15 @@ public:
             LOGOS_TRY(auto x, expr(q.limit()));
             r += q.with_ties() ? " FETCH FIRST (" + x + ") ROWS WITH TIES" : " LIMIT " + x;
         }
-        if (q.locking()) r += " FOR UPDATE";
+        for (const RowLockRef l: q.locks()) {
+            r += " " + std::string(l.words());
+            const char* sep = " OF ";
+            for (const LockNameRef n: l.of()) {
+                r += sep + (n.schema().empty() ? std::string() : ident(n.schema()) + ".") + ident(n.name());
+                sep = ", ";
+            }
+            r += l.wait_words();
+        }
         return r;
     }
 

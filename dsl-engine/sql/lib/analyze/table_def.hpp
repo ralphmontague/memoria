@@ -44,6 +44,10 @@ std::string choose_name(std::string_view name1, std::string_view name2, std::str
 using namespace ddl_impl;
 
 Expected<void> storable(const std::string& col, SqlType type);
+// A system column's name, and a table's column not taking one (CheckAttributeNamesTypes'; a
+// view's and a composite type's may).
+bool is_system_column(std::string_view name) noexcept;
+Expected<void> not_system_column(std::string_view name);
 Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>& opts, char kind, bool names_only = false);
 Expected<void> keyable(const Table& t, const std::vector<int>& cols);
 void unqualify_checks(Table& t);

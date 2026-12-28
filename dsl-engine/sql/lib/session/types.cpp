@@ -676,8 +676,7 @@ Expected<void> alter_sequence(Prepared& p)
 // (transformColumnNameList), else "does not exist".
 Unexpected fk_missing_column(const std::string& c)
 {
-    static constexpr std::string_view system[] = {"tableoid", "ctid", "xmin", "cmin", "xmax", "cmax"};
-    if (std::ranges::find(system, c) != std::end(system)) return sql_error("0A000", "system columns cannot be used in foreign keys");
+    if (is_system_column(c)) return sql_error("0A000", "system columns cannot be used in foreign keys");
     return sql_error("42703", std::format("column \"{}\" referenced in foreign key constraint does not exist", c));
 }
 

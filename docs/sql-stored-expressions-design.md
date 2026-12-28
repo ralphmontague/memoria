@@ -6,8 +6,8 @@ refused, the text paths of tables, indexes and domains removed; S8 (names under 
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
 named by their types), S11 (a field dropped), S12 (a column dropped), S13
 (a column's type changed), S14 (the rows asked again), S15 (what a body names), S16 (a constraint renamed), S17 (a constraint of an index), S18
-(a view's column renamed) and S19 (the columns of joins): built 2026-12-27,
-catalog format 9 (M2 of
+(a view's column renamed) and S19 (the columns of joins): built 2026-12-27; S20 (what FOR UPDATE
+locks): built 2026-12-28; catalog format 9 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -1218,6 +1218,40 @@ without its history), so S4 introduces the format number and the migration (D8).
    **Tests**: `sql l3: S19, ...` (random ADD, DROP and RENAME COLUMN, the laws after each);
    `tests/pgdiff/inputs/stored_joins.sql`, `stored_joins_read.sql`.
 
+20. **S20. What FOR UPDATE and FOR SHARE lock.** Decided and built 2026-12-28.
+
+   A query kept of its locking clauses that it had one. `FOR SHARE OF a NOWAIT` was printed as
+   `FOR UPDATE OF a, b`, and dumped so. The binder took every table of the query for locked: UPDATE
+   was asked of the role for all of them, and the UPDATE policies of all of them hid rows without an
+   error. A name after OF that is no range of the query was taken, and a subquery's tables were not
+   locked at all.
+
+   **The tree.** `Query::locks`: a `RowLock` for each range that is locked: its number, the strength
+   (KEY SHARE, SHARE, NO KEY UPDATE, UPDATE) and the wait (SKIP LOCKED, NOWAIT). Two clauses of one
+   range are one lock, the stronger of each (PostgreSQL's applyLockingClause). A set operation's lock
+   has no range: it is of both sides.
+
+   **The binder.** A clause with no OF locks the tables, views and subqueries of its level; functions
+   and WITH queries are passed over. A locked view or subquery locks what it reads in the same way. The
+   right to UPDATE, the UPDATE policies and the transaction's writer
+   ([msqld-concurrency-design.md](msqld-concurrency-design.md), CC4) follow the ranges that are locked.
+   After OF, a name of no range is refused (42P01), and so is a function or a WITH query (0A000).
+
+   **Wider than PostgreSQL**, as the lock here is the writer and not a row's: DISTINCT, GROUP BY,
+   aggregates, window functions, set operations and the nullable side of an outer join may be
+   locked. After OF a relation may be named with its schema where FROM names it so
+   (`FROM p.a, s.a FOR UPDATE OF s.a`): a body's printed text tells the two apart by it.
+
+   **The catalog's format stays 9.** A tree made before has the mark `locking` and no `locks`: it is
+   read as FOR UPDATE of every range, what it was bound as. The mark is still written, so the build
+   before reads a new tree in that same way.
+
+   **Laws.** A stored query's text has the clauses it was made with, by range. A role needs UPDATE of
+   the ranges that are locked, and of no others.
+
+   **Tests**: `sql l3: S20, ...` (random queries, clauses and rights); `tests/pgdiff/inputs/row_locks.sql`,
+   `row_locks_names.sql`.
+
 ## 5. Costs
 
 | Probe (S2) | Before | After | Change |
@@ -1294,6 +1328,19 @@ statement's ON CONFLICT once, and to a definition where it is stored.
 | prepare-view | 264,717,807 | 265,522,495 | +0.30 % (spread 0.07 %) |
 | upsert-expr-insert | 6,409,894,438 | 6,409,808,687 | −0.00 % |
 | insert (control) | 1,057,295,589 | 1,057,205,060 | −0.01 % (spread 0.15 %) |
+
+| Probe (S20 and G7b2's GROUP BY together; 100k rows, 3 runs) | Before | After | Change |
+|---|---|---|---|
+| prepare-ddl | 646,572,473 | 646,707,912 | +0.02 % |
+| prepare-insert | 36,543,214 | 36,608,884 | +0.18 % |
+| prepare-view | 265,483,031 | 265,605,249 | +0.05 % (spread 0.05 %) |
+| upsert-expr-insert | 6,409,229,599 | 6,410,427,655 | +0.02 % |
+| group | 189,271,488 | 189,277,029 | +0.00 % |
+| insert (control) | 1,057,173,606 | 1,056,987,453 | −0.02 % (spread 0.04 %) |
+
+The last three were measured before the grammar's last change, which is of the parse alone. The
+clauses' parts of a query are null in its parse where it has none: as three empty lists they cost
+`prepare-insert` 2.0 %.
 
 The binder does what it does today: a stored expression is bound per statement from an AST.
 What changes cost is the load (no replay: faster), the comparisons (tree equality in place of

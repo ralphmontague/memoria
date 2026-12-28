@@ -199,7 +199,16 @@ pub schema Query : code(0x0003000000000040) {
     // S9c: a statement that writes (an INSERT, UPDATE, DELETE, MERGE of a stored body, a
     // data-modifying WITH query of one): what it does with its level.
     modify: Option<WRef<Modify>> = 24,
+    // S20 (docs/sql-stored-expressions-design.md): the locking clauses. `locking`: a stored
+    // tree's mark that it has one; alone (a tree made before): FOR UPDATE of every range.
+    locks: Option<WSeq<WRef<RowLock>>> = 25,
     pos: Option<u32> = 40
+}
+// S20: a locking clause: strength 1 FOR KEY SHARE, 2 SHARE, 3 NO KEY UPDATE, 4 UPDATE; wait
+// 1 SKIP LOCKED, 2 NOWAIT. L2's names after OF as written (none: every range); a stored
+// tree's `range`, by its number (none: a set operation's, both sides).
+pub schema RowLock : code(0x0003000000000084) {
+    strength: u8 = 1, wait: Option<u8> = 2, range: Option<u32> = 3, of: Option<WSeq<WRef<ColName>>> = 4
 }
 // M4 B3b: an L2 target as written: its expression and alias (none: the binder names it),
 // or `*`, `q.*` (star; star_qual the relation's name, schema.table a qualified one's) at

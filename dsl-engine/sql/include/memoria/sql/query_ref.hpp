@@ -354,6 +354,47 @@ using ExprRows = RefList<ExprRef::Args>;
 
 class ModifyRef;
 
+// S20 (docs/sql-stored-expressions-design.md): a locking clause, a name after its OF.
+class LockNameRef {
+public:
+    static LockNameRef of_l2(l2::Map m) noexcept { return LockNameRef(m); }
+    void operator&() const = delete("a LockNameRef is read, not kept");
+    TextRef schema() const noexcept { return TextRef(l2::str(m_, 1)); }
+    TextRef name() const noexcept { return TextRef(l2::str(m_, 2)); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+
+private:
+    explicit LockNameRef(l2::Map m) noexcept: m_(m) {}
+    l2::Map m_{};
+};
+
+class RowLockRef {
+public:
+    static RowLockRef of_l2(l2::Map m) noexcept { return RowLockRef(m); }
+    void operator&() const = delete("a RowLockRef is read, not kept");
+    uint8_t strength() const noexcept { return l2::num<uint8_t>(m_, 1, 0); }
+    uint8_t wait() const noexcept { return l2::num<uint8_t>(m_, 2, 0); }
+    RefList<LockNameRef> of() const noexcept { return RefList<LockNameRef>(l2::seq(m_, 4)); }   // (none: every range)
+    std::string_view words() const noexcept
+    {
+        static constexpr std::string_view w[] = {"", "FOR KEY SHARE", "FOR SHARE", "FOR NO KEY UPDATE", "FOR UPDATE"};
+        return w[strength() < std::size(w) ? strength() : 0];
+    }
+    std::string_view wait_words() const noexcept { return wait() == 2 ? " NOWAIT" : wait() == 1 ? " SKIP LOCKED" : ""; }
+
+private:
+    explicit RowLockRef(l2::Map m) noexcept: m_(m) {}
+    l2::Map m_{};
+};
+
+// Whether a locking clause's name is a range's: its alias, else its name (with its schema as
+// FROM has it).
+inline bool names_range(LockNameRef n, RangeRef t) noexcept
+{
+    if (!t.alias().empty()) return n.schema().empty() && n.name() == t.alias();
+    return n.name() == t.name() && !t.name().empty() && (n.schema().empty() || n.schema() == t.schema());
+}
+
 class QueryRef {
 public:
     QueryRef() = default;
@@ -400,7 +441,8 @@ public:
     ModifyRef modify() const noexcept;   // S9c: a query that writes, what it does (none: it reads)
     RefList<CteRef> with() const noexcept { return RefList<CteRef>(l2::seq(m_, 1)); }
     bool recursive() const noexcept { return l2::has(m_, 2); }
-    bool locking() const noexcept { return l2::has(m_, 21); }
+    bool locking() const noexcept { return l2::has(m_, 25); }
+    RefList<RowLockRef> locks() const noexcept { return RefList<RowLockRef>(l2::seq(m_, 25)); }   // FOR UPDATE | SHARE ...
     Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
 
 

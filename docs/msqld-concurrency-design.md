@@ -243,8 +243,10 @@ session changes a row meanwhile, so every row it reads is protected already.
 
 PostgreSQL's clients protect a read-then-write with a locking SELECT inside a plain BEGIN
 (Prisma's interactive transactions can not say BEGIN READ WRITE). Such a SELECT (FOR
-UPDATE, FOR NO KEY UPDATE, FOR SHARE, FOR KEY SHARE, NOWAIT and SKIP LOCKED parsed and
-ignored) is the transaction's first write, as an INSERT would be (CC7):
+UPDATE, FOR NO KEY UPDATE, FOR SHARE, FOR KEY SHARE; the strength, NOWAIT and SKIP LOCKED change
+nothing, and are kept in a stored query's text, S20 of
+[sql-stored-expressions-design.md](sql-stored-expressions-design.md)) is the transaction's first
+write, as an INSERT would be (CC7):
 - The branch's writer is taken before the statement reads (waited for as a write's:
   `lock_timeout`, `statement_timeout`, the waits-for graph of CC2). Nothing is locked; the
   writer is taken one statement earlier than the transaction's first DML would take it.
@@ -252,8 +254,9 @@ ignored) is the transaction's first write, as an INSERT would be (CC7):
   since the transaction's snapshot is seen, and no other commit comes until its end. Two
   transactions that read a row FOR UPDATE and then change it run one after the other, as
   under PostgreSQL's row lock.
-- It is a write only for a table of the database (`Binder::locks_rows`): a temporary
-  table's locking SELECT is a read, as is one outside a transaction block (its statement
+- It is a write only when it locks a table of the database (`Binder::locks_rows`): one of the
+  clause's OF, or any where there is none, those that a locked view or subquery reads too. A
+  temporary table's locking SELECT is a read, as is one outside a transaction block (its statement
   is its transaction) and one in a READ ONLY transaction.
 - A function's locking SELECT (PL/pgSQL's SELECT ... INTO ... FOR UPDATE) takes it too.
 

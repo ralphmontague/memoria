@@ -1879,12 +1879,41 @@ private:
         return r;
     }
 
+    // FOR UPDATE | SHARE ... (S20): after those of a query in parentheses.
+    void locking(Query& q, const std::vector<AnyVal>& clauses)
+    {
+        auto word = [&](AnyVal w) { return uint8_t(w.is_null() ? 0 : text_of(get(w, T::VALUE)).at(0) - '0'); };
+        for (size_t i = 0; i < clauses.size(); i++) {
+            const AnyVal l = clauses[i];
+            if (!has(l, T::OP)) {   // FOR READ ONLY, alone
+                if (i) {
+                    const size_t read = text(l).find_first_not_of(" \t\r\n", 3);
+                    lowering_error("42601", std::format("syntax error at or near \"{}\"", text(l).substr(read, 4)), pos(l) + Pos(read));
+                }
+                if (clauses.size() > 1) lowering_error("42601", "syntax error at or near \"FOR\"", pos(clauses[1]));
+                return;
+            }
+            auto& x = q.locks.emplace_back(word(get(l, T::OP)), word(get(l, T::KIND)));
+            const AnyVal of = get(l, T::VALUE);
+            if (of.is_null()) continue;
+            for (AnyVal i: items_of(get(of, T::VALUE))) {
+                auto [sch, nm] = qname(i);
+                x.of.emplace_back(std::move(sch), std::move(nm), pos(i));
+            }
+        }
+    }
+
     QueryM query_expr(AnyVal n)
     {
         auto q = query(get(n, T::BODY));
         AnyVal with = get(n, T::WITH);
-        const auto limits = items_of(get(n, T::LIMIT));
-        if (!items_of(get(n, T::OP)).empty()) q->locking = true;
+        auto limits = items_of(get(n, T::LIMIT));
+        locking(*q, items_of(get(n, T::OP)));
+        if (const auto after = items_of(get(n, T::TAIL)); !after.empty()) {
+            const auto t = text(after[0]);
+            if (!limits.empty()) lowering_error("42601", std::format("syntax error at or near \"{}\"", t.substr(0, t.find_first_of(" \t\r\n("))), pos(after[0]));
+            limits = after;
+        }
         if (with.is_null() && !has(n, T::ORDER) && limits.empty()) {
             return q;
         }

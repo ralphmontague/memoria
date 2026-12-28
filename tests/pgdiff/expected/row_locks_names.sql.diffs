@@ -1,0 +1,3 @@
+# row_locks_names.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S20).
+18    # ROWS FROM is not parsed
+19    # the nullable side of an outer join may be locked: the lock is the writer's

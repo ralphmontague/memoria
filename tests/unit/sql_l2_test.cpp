@@ -641,7 +641,7 @@ struct Diff {
         if (!a || !b) return a == b || fail("a query present on one side");
         if (a->pos != b->pos) return fail(std::format("a query: pos {} read as {}", a->pos, b->pos));
         if (a->op != b->op || a->all != b->all || a->is_values != b->is_values || a->distinct != b->distinct || a->with_ties != b->with_ties ||
-            a->recursive != b->recursive || a->locking != b->locking) {
+            a->recursive != b->recursive || a->locks != b->locks) {
             return fail("a query: a flag");
         }
         if (a->values.size() != b->values.size()) return fail("VALUES: its rows' number");
@@ -1110,9 +1110,9 @@ concept HasAst = requires(const H& h) { h.ast(); };   // B6e3: a query's handle 
 
 TEST_CASE("sql l2: B3e, a held query is not changed in place", "[sql][l2]")
 {
-    static_assert(!std::is_assignable_v<decltype((std::declval<const ast::QueryP&>()->locking)), bool>);
+    static_assert(!std::is_assignable_v<decltype((std::declval<const ast::QueryP&>()->distinct)), bool>);
     static_assert(!std::is_assignable_v<decltype((std::declval<const ast::TableRefP&>()->lateral)), bool>);
-    static_assert(std::is_assignable_v<decltype((std::declval<const ast::QueryM&>()->locking)), bool>);
+    static_assert(std::is_assignable_v<decltype((std::declval<const ast::QueryM&>()->distinct)), bool>);
     static_assert(!HasAst<QueryH>);   // B6e3: a QueryH is L2's: query_ast makes an AST of it
     static_assert(std::is_convertible_v<ast::QueryM, ast::QueryP> && !std::is_convertible_v<ast::QueryP, ast::QueryM>);
     SUCCEED();

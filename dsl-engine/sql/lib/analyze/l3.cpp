@@ -515,12 +515,63 @@ public:
             LOGOS_TRY_VOID(n.set_offset(x));
         }
         LOGOS_TRY_VOID(n.set_with_ties(flag(q.with_ties())));
-        LOGOS_TRY_VOID(n.set_locking(flag(q.locking())));
+        if (q.locking()) { LOGOS_TRY_VOID(locks(q, n)); }
         LOGOS_TRY_VOID(n.set_is_return(flag(q.is_return())));
         return n;
     }
 
 private:
+    // S20: the ranges that a query's locking clauses lock, by their numbers; a set operation's
+    // clauses one lock of both sides. None locked: no clause.
+    Expected<void> locks(QueryRef q, ir::Query& n)
+    {
+        const auto rec = s_.rec->locked.find(q.id());
+        if (rec == s_.rec->locked.end()) return sql_error("XX000", "the binder's record has no locks of a query's FOR UPDATE");
+        std::vector<LockedRange> of = rec->second;
+        if (q.op() != SetOp::none) {
+            auto& all = of.emplace_back();
+            for (const RowLockRef l: q.locks()) {
+                all.strength = std::max(all.strength, l.strength());
+                all.wait = std::max(all.wait, l.wait());
+            }
+        }
+        if (of.empty()) return {};
+        LOGOS_TRY(auto ls, Seq<ir::RowLock>::make(doc_, of.size()));
+        for (const auto& l: of) {
+            LOGOS_TRY(auto x, ir::RowLock::make(doc_));
+            LOGOS_TRY_VOID(x.set_strength(l.strength));
+            if (l.wait) { LOGOS_TRY_VOID(x.set_wait(l.wait)); }
+            if (l.range) {
+                const auto& rs = levels_.back().ranges;
+                const auto it = std::ranges::find_if(rs, [&](RangeRef r) { return r.id() == l.range; });
+                if (it == rs.end()) return sql_error("XX000", "a locked range is not of its query");
+                LOGOS_TRY_VOID(x.set_range(uint32_t(it - rs.begin())));
+            }
+            LOGOS_TRY_VOID(ls.push_back(x));
+        }
+        LOGOS_TRY_VOID(n.set_locks(ls));
+        return n.set_locking(uint8_t(1));
+    }
+
+    // The alias of a locked subquery that has none, for the clause to name it (PostgreSQL's).
+    std::string lock_alias(RangeRef t) const
+    {
+        const auto& lv = levels_.back();
+        const auto rec = s_.rec->locked.find(lv.q);
+        if (rec == s_.rec->locked.end() || !std::ranges::contains(rec->second, t.id(), &LockedRange::range)) return {};
+        size_t before = 0;   // such subqueries before it
+        for (const auto& r: lv.ranges) {
+            if (r.id() == t.id()) break;
+            before += r.kind() == ast::TableRef::K::subquery && r.alias().empty() && std::ranges::contains(rec->second, r.id(), &LockedRange::range);
+        }
+        std::string name = "unnamed_subquery";
+        for (size_t i = 0;; i++) {
+            if (i) name = std::format("unnamed_subquery_{}", i);
+            const bool taken = std::ranges::any_of(lv.ranges, [&](RangeRef r) { return r.alias() == name || (r.alias().empty() && r.name() == name); });
+            if (!taken && !before--) return name;
+        }
+    }
+
     // An INSERT's VALUES may say DEFAULT (S9c).
     Expected<Seq<ir::Expr>> values_row(Exprs row)
     {
@@ -849,7 +900,8 @@ private:
         auto aliases = [&](auto& x) -> Expected<void> {
             // A FROM function's alias by default is its name: one written so is none.
             const bool default_alias = t.kind() == ast::TableRef::K::function && t.alias() == t.name();
-            LOGOS_TRY_VOID(x.set_alias(text(default_alias ? std::string() : t.alias())));
+            const bool unnamed = t.kind() == ast::TableRef::K::subquery && t.alias().empty();
+            LOGOS_TRY_VOID(x.set_alias(text(default_alias ? std::string() : unnamed ? lock_alias(t) : std::string(t.alias()))));
             // S10: a function's columns are all named: what gives them their names (a type's
             // fields, the function's own name) may be renamed, the query's columns are not.
             const bool all = t.kind() == ast::TableRef::K::function && !t.has_jtable() && !t.has_col_defs();
@@ -2009,12 +2061,45 @@ public:
         if (auto x = n.limit()) { LOGOS_TRY(q->limit, expr(*x)); }
         if (auto x = n.offset()) { LOGOS_TRY(q->offset, expr(*x)); }
         q->with_ties = n.with_ties().has_value();
-        q->locking = n.locking().has_value();
+        if (auto ls = n.locks()) {
+            for (uint64_t i = 0; i < ls->size(); i++) {
+                const ir::RowLock l = (*ls)[i];
+                auto& x = q->locks.emplace_back(l.strength(), l.wait().value_or(0));
+                if (auto of = l.of()) {
+                    for (uint64_t k = 0; k < of->size(); k++) {
+                        const ir::ColName c = (*of)[k];
+                        x.of.emplace_back(std::string(c.qual().value_or("")), std::string(c.name()), Pos(c.pos().value_or(0)));
+                    }
+                }
+                if (const auto at = l.range()) {   // S20: a stored one's
+                    uint32_t k = 0;
+                    const ast::TableRef* t = nullptr;
+                    for (const auto& f: q->from) {
+                        if (!t) t = range_at(*f, *at, k);
+                    }
+                    if (!t) return sql_error("XX000", std::format("an L3 query locks range {}, which it does not have", *at));
+                    if (t->alias.empty()) x.of.emplace_back(t->schema, t->name);
+                    else x.of.emplace_back(std::string(), t->alias);
+                }
+            }
+        }
+        else if (n.locking()) {   // a tree of before S20: every range's
+            q->locks.emplace_back(uint8_t(4));
+        }
         q->is_return = n.is_return().has_value();
         return q;
     }
 
 private:
+    // The range of a number, of a FROM item's in preorder from `k`.
+    static const ast::TableRef* range_at(const ast::TableRef& t, uint32_t at, uint32_t& k)
+    {
+        if (k++ == at) return &t;
+        if (t.kind != ast::TableRef::K::join) return nullptr;
+        const auto* l = range_at(*t.left, at, k);
+        return l ? l : range_at(*t.right, at, k);
+    }
+
     // S9c (Q13): what a query that writes does, its ranges read.
     Expected<std::shared_ptr<ast::Modify>> modify(const ir::Modify& n)
     {

@@ -63,7 +63,7 @@ bool Binder::never_null(RangeRef rel, std::string_view column) const
 
 Expected<RExpr> Binder::program(RangeRef t)
 {
-    if (locking_) return sql_error("0A000", "FOR UPDATE and FOR SHARE cannot lock the rows of a Datalog program");
+    if (locks_.range) return sql_error("0A000", "FOR UPDATE and FOR SHARE cannot lock the rows of a Datalog program");
     // An error at a place of the program's text: the statement's, but in a view (its text is not the statement's).
     auto refused = [&](std::string_view code, std::string message, std::string_view hint, Pos at) -> Unexpected {
         auto e = sql_error_detail_hint(code, std::move(message), "", hint);

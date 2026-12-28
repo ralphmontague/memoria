@@ -1227,6 +1227,26 @@ TEST_CASE("sql: sessions of one database (P1 step 2c)", "[sql]")
         exec(b, "COMMIT");
         exec(a, "DELETE FROM t WHERE x = 8");
     }
+    // S20: a locked subquery's, view's or set operation's tables too; OF: the tables named, of
+    // a temporary one a read.
+    exec(a, "CREATE VIEW v_cc4 AS SELECT x FROM t");
+    exec(b, "CREATE TEMP TABLE tt_of(z int); INSERT INTO tt_of VALUES (6)");
+    for (const auto& [q, writes]: {std::pair{"SELECT x FROM (SELECT x FROM t) s WHERE x = 6 FOR UPDATE", true},
+                                   std::pair{"SELECT x FROM v_cc4 WHERE x = 6 FOR UPDATE OF v_cc4", true},
+                                   std::pair{"SELECT x FROM t WHERE x = 6 UNION SELECT 6 FOR UPDATE", true},
+                                   std::pair{"SELECT x FROM t, tt_of WHERE x = z FOR UPDATE OF t", true},
+                                   std::pair{"SELECT x FROM t, tt_of WHERE x = z FOR UPDATE OF tt_of", false},
+                                   std::pair{"WITH w AS (SELECT x FROM t WHERE x = 6) SELECT x FROM w FOR UPDATE", false}}) {
+        CAPTURE(q);
+        exec(b, "BEGIN");
+        CHECK(rows(b, q) == std::vector<std::string>{"6"});
+        if (writes) CHECK(error_of(a, "INSERT INTO t VALUES (9)").first == "40P01");
+        else exec(a, "INSERT INTO t VALUES (9)");
+        exec(b, "COMMIT");
+        exec(a, "DELETE FROM t WHERE x = 9");
+    }
+    exec(b, "DROP TABLE tt_of");
+    exec(a, "DROP VIEW v_cc4");
     // Not a write: outside a block, in a READ ONLY one, of a temporary table.
     exec(b, "SELECT x FROM t FOR UPDATE");
     exec(b, "BEGIN READ ONLY; SELECT x FROM t FOR UPDATE");

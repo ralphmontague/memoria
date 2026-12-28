@@ -59,10 +59,11 @@ namespace memoria::sql::ir::l3 {
     struct Modify;
     struct Assign;
     struct ModifyWhen;
+    struct RowLock;
+    struct ColName;
     struct OutputRef;
     struct ArgRef;
     struct SubLink;
-    struct ColName;
     struct ParamRef;
     struct DefaultExpr;
     struct IndexDef;
@@ -1129,6 +1130,9 @@ struct Query {
     /// `modify: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Modify>>` (key 24).
     std::optional<::memoria::sql::ir::l3::Modify> modify() const noexcept;
     ::logos::expected<void> set_modify(const std::optional<::memoria::sql::ir::l3::Modify>& v) noexcept;
+    /// `locks: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.RowLock>>>` (key 25).
+    std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>> locks() const noexcept;
+    ::logos::expected<void> set_locks(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>& v) noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40).
     std::optional<uint32_t> pos() const noexcept;
     ::logos::expected<void> set_pos(const std::optional<uint32_t>& v) noexcept;
@@ -2228,6 +2232,68 @@ struct ModifyWhen {
 }  // namespace memoria::sql::ir::l3
 
 namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.RowLock`.
+struct RowLock {
+    static constexpr uint64_t idl_code = 0x3000000000084ull;
+    static constexpr uint64_t idl_required = 0x2ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::sql::ir::l3::RowLock> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::sql::ir::l3::RowLock> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `strength: u8` (key 1, required).
+    uint8_t strength() const noexcept;
+    ::logos::expected<void> set_strength(const uint8_t& v) noexcept;
+    /// `wait: logos.lang.option.Option<u8>` (key 2).
+    std::optional<uint8_t> wait() const noexcept;
+    ::logos::expected<void> set_wait(const std::optional<uint8_t>& v) noexcept;
+    /// `range: logos.lang.option.Option<u32>` (key 3).
+    std::optional<uint32_t> range() const noexcept;
+    ::logos::expected<void> set_range(const std::optional<uint32_t>& v) noexcept;
+    /// `of: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.ColName>>>` (key 4).
+    std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>> of() const noexcept;
+    ::logos::expected<void> set_of(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>& v) noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.ColName`.
+struct ColName {
+    static constexpr uint64_t idl_code = 0x300000000001eull;
+    static constexpr uint64_t idl_required = 0x4ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::sql::ir::l3::ColName> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::sql::ir::l3::ColName> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `qual: logos.lang.option.Option<&str>` (key 1).
+    std::optional<std::string_view> qual() const noexcept;
+    ::logos::expected<void> set_qual(const std::optional<std::string_view>& v) noexcept;
+    /// `name: &str` (key 2, required).
+    std::string_view name() const noexcept;
+    ::logos::expected<void> set_name(const std::string_view& v) noexcept;
+    /// `star: logos.lang.option.Option<u8>` (key 3).
+    std::optional<uint8_t> star() const noexcept;
+    ::logos::expected<void> set_star(const std::optional<uint8_t>& v) noexcept;
+    /// `pos: logos.lang.option.Option<u32>` (key 40).
+    std::optional<uint32_t> pos() const noexcept;
+    ::logos::expected<void> set_pos(const std::optional<uint32_t>& v) noexcept;
+    /// `parens: logos.lang.option.Option<u8>` (key 41).
+    std::optional<uint8_t> parens() const noexcept;
+    ::logos::expected<void> set_parens(const std::optional<uint8_t>& v) noexcept;
+    /// `src: logos.lang.option.Option<&str>` (key 46).
+    std::optional<std::string_view> src() const noexcept;
+    ::logos::expected<void> set_src(const std::optional<std::string_view>& v) noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
 /// The schema `memoria.sql.ir.l3.OutputRef`.
 struct OutputRef {
     static constexpr uint64_t idl_code = 0x3000000000018ull;
@@ -2302,40 +2368,6 @@ struct SubLink {
     /// `query: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Query>` (key 6, required).
     ::memoria::sql::ir::l3::Query query() const noexcept;
     ::logos::expected<void> set_query(const ::memoria::sql::ir::l3::Query& v) noexcept;
-    /// `pos: logos.lang.option.Option<u32>` (key 40).
-    std::optional<uint32_t> pos() const noexcept;
-    ::logos::expected<void> set_pos(const std::optional<uint32_t>& v) noexcept;
-    /// `parens: logos.lang.option.Option<u8>` (key 41).
-    std::optional<uint8_t> parens() const noexcept;
-    ::logos::expected<void> set_parens(const std::optional<uint8_t>& v) noexcept;
-    /// `src: logos.lang.option.Option<&str>` (key 46).
-    std::optional<std::string_view> src() const noexcept;
-    ::logos::expected<void> set_src(const std::optional<std::string_view>& v) noexcept;
-};
-}  // namespace memoria::sql::ir::l3
-
-namespace memoria::sql::ir::l3 {
-/// The schema `memoria.sql.ir.l3.ColName`.
-struct ColName {
-    static constexpr uint64_t idl_code = 0x300000000001eull;
-    static constexpr uint64_t idl_required = 0x4ull;
-    ::logos::writ::TinyMapView idl_map_;
-    /// A fresh document of this schema in `doc`, every field absent.
-    static ::logos::expected<::memoria::sql::ir::l3::ColName> make(::logos::writ::WritCtr& doc) noexcept;
-    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
-    static std::optional<::memoria::sql::ir::l3::ColName> view(const ::logos::writ::Object& o) noexcept;
-    /// This view borrowed: no ref on the document, which must outlive it.
-    struct Ref;
-    Ref idl_borrow() const noexcept;
-    /// `qual: logos.lang.option.Option<&str>` (key 1).
-    std::optional<std::string_view> qual() const noexcept;
-    ::logos::expected<void> set_qual(const std::optional<std::string_view>& v) noexcept;
-    /// `name: &str` (key 2, required).
-    std::string_view name() const noexcept;
-    ::logos::expected<void> set_name(const std::string_view& v) noexcept;
-    /// `star: logos.lang.option.Option<u8>` (key 3).
-    std::optional<uint8_t> star() const noexcept;
-    ::logos::expected<void> set_star(const std::optional<uint8_t>& v) noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40).
     std::optional<uint32_t> pos() const noexcept;
     ::logos::expected<void> set_pos(const std::optional<uint32_t>& v) noexcept;
@@ -5996,6 +6028,8 @@ struct Query::Ref {
     ::logos::idl::WireRef<std::optional<uint8_t>>::type is_return() const noexcept;
     /// `modify: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Modify>>` (key 24), borrowed.
     ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l3::Modify>>::type modify() const noexcept;
+    /// `locks: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.RowLock>>>` (key 25), borrowed.
+    ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>>::type locks() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
     ::logos::idl::WireRef<std::optional<uint32_t>>::type pos() const noexcept;
 };
@@ -7010,6 +7044,66 @@ struct ModifyWhen::Ref {
 }  // namespace memoria::sql::ir::l3
 
 namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.RowLock` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct RowLock::Ref {
+    static constexpr uint64_t idl_code = 0x3000000000084ull;
+    static constexpr uint64_t idl_required = 0x2ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::memoria::sql::ir::l3::RowLock idl_own() const noexcept;
+    /// `strength: u8` (key 1), borrowed.
+    ::logos::idl::WireRef<uint8_t>::type strength() const noexcept;
+    /// `wait: logos.lang.option.Option<u8>` (key 2), borrowed.
+    ::logos::idl::WireRef<std::optional<uint8_t>>::type wait() const noexcept;
+    /// `range: logos.lang.option.Option<u32>` (key 3), borrowed.
+    ::logos::idl::WireRef<std::optional<uint32_t>>::type range() const noexcept;
+    /// `of: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.ColName>>>` (key 4), borrowed.
+    ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>>::type of() const noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.ColName` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct ColName::Ref {
+    static constexpr uint64_t idl_code = 0x300000000001eull;
+    static constexpr uint64_t idl_required = 0x4ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::memoria::sql::ir::l3::ColName idl_own() const noexcept;
+    /// `qual: logos.lang.option.Option<&str>` (key 1), borrowed.
+    ::logos::idl::WireRef<std::optional<std::string_view>>::type qual() const noexcept;
+    /// `name: &str` (key 2), borrowed.
+    ::logos::idl::WireRef<std::string_view>::type name() const noexcept;
+    /// `star: logos.lang.option.Option<u8>` (key 3), borrowed.
+    ::logos::idl::WireRef<std::optional<uint8_t>>::type star() const noexcept;
+    /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
+    ::logos::idl::WireRef<std::optional<uint32_t>>::type pos() const noexcept;
+    /// `parens: logos.lang.option.Option<u8>` (key 41), borrowed.
+    ::logos::idl::WireRef<std::optional<uint8_t>>::type parens() const noexcept;
+    /// `src: logos.lang.option.Option<&str>` (key 46), borrowed.
+    ::logos::idl::WireRef<std::optional<std::string_view>>::type src() const noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
 /// The schema `memoria.sql.ir.l3.OutputRef` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
 /// document (which must outlive the view); a child it reads is borrowed too.
 struct OutputRef::Ref {
@@ -7086,38 +7180,6 @@ struct SubLink::Ref {
     ::logos::idl::WireRef<std::optional<uint8_t>>::type negated() const noexcept;
     /// `query: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Query>` (key 6), borrowed.
     ::logos::idl::WireRef<::memoria::sql::ir::l3::Query>::type query() const noexcept;
-    /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
-    ::logos::idl::WireRef<std::optional<uint32_t>>::type pos() const noexcept;
-    /// `parens: logos.lang.option.Option<u8>` (key 41), borrowed.
-    ::logos::idl::WireRef<std::optional<uint8_t>>::type parens() const noexcept;
-    /// `src: logos.lang.option.Option<&str>` (key 46), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type src() const noexcept;
-};
-}  // namespace memoria::sql::ir::l3
-
-namespace memoria::sql::ir::l3 {
-/// The schema `memoria.sql.ir.l3.ColName` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
-/// document (which must outlive the view); a child it reads is borrowed too.
-struct ColName::Ref {
-    static constexpr uint64_t idl_code = 0x300000000001eull;
-    static constexpr uint64_t idl_required = 0x4ull;
-    ::logos::writ::TinyMapRef idl_map_;
-    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
-    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
-    /// Whether a document is viewed (a default-constructed one is the null ref).
-    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
-    /// The viewed node's identity: its address in the document (null for the null ref).
-    const void* id() const noexcept { return idl_map_.ptr(); }
-    /// The same node.
-    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
-    /// The owning view (a ref on the document).
-    ::memoria::sql::ir::l3::ColName idl_own() const noexcept;
-    /// `qual: logos.lang.option.Option<&str>` (key 1), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type qual() const noexcept;
-    /// `name: &str` (key 2), borrowed.
-    ::logos::idl::WireRef<std::string_view>::type name() const noexcept;
-    /// `star: logos.lang.option.Option<u8>` (key 3), borrowed.
-    ::logos::idl::WireRef<std::optional<uint8_t>>::type star() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
     ::logos::idl::WireRef<std::optional<uint32_t>>::type pos() const noexcept;
     /// `parens: logos.lang.option.Option<u8>` (key 41), borrowed.
@@ -11532,7 +11594,7 @@ inline auto ::memoria::sql::ir::l3::JsonBehavior::set_pos(const std::optional<ui
     return ::logos::idl::set_field<std::optional<uint32_t>>(idl_map_, 40, v);
 }
 inline auto ::memoria::sql::ir::l3::Query::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Query> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(25));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(26));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l3::Query{std::move(m)};
 }
@@ -11764,6 +11826,15 @@ inline auto ::memoria::sql::ir::l3::Query::Ref::modify() const noexcept -> ::log
 }
 inline auto ::memoria::sql::ir::l3::Query::set_modify(const std::optional<::memoria::sql::ir::l3::Modify>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l3::Modify>>(idl_map_, 24, v);
+}
+inline auto ::memoria::sql::ir::l3::Query::locks() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>> {
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>>::read(idl_map_.at(25), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::Query::Ref::locks() const noexcept -> ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>>::type {
+    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>>::read(idl_map_.at(25), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::Query::set_locks(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::RowLock>>>(idl_map_, 25, v);
 }
 inline auto ::memoria::sql::ir::l3::Query::pos() const noexcept -> std::optional<uint32_t> {
     return ::logos::idl::Wire<std::optional<uint32_t>>::read(idl_map_.at(40), idl_map_.holder());
@@ -14150,6 +14221,132 @@ inline auto ::memoria::sql::ir::l3::ModifyWhen::Ref::overriding() const noexcept
 inline auto ::memoria::sql::ir::l3::ModifyWhen::set_overriding(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 5, v);
 }
+inline auto ::memoria::sql::ir::l3::RowLock::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::RowLock> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(4));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::sql::ir::l3::RowLock{std::move(m)};
+}
+inline auto ::memoria::sql::ir::l3::RowLock::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::RowLock> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::RowLock{*m};
+}
+inline auto ::memoria::sql::ir::l3::RowLock::idl_borrow() const noexcept -> ::memoria::sql::ir::l3::RowLock::Ref { return ::memoria::sql::ir::l3::RowLock::Ref{idl_map_.borrow()}; }
+inline auto ::memoria::sql::ir::l3::RowLock::Ref::idl_own() const noexcept -> ::memoria::sql::ir::l3::RowLock { return ::memoria::sql::ir::l3::RowLock{idl_map_.own()}; }
+inline auto ::memoria::sql::ir::l3::RowLock::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::RowLock::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::RowLock::Ref{m};
+}
+inline auto ::memoria::sql::ir::l3::RowLock::strength() const noexcept -> uint8_t {
+    return ::logos::idl::Wire<uint8_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::Ref::strength() const noexcept -> ::logos::idl::WireRef<uint8_t>::type {
+    return ::logos::idl::WireRef<uint8_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::set_strength(const uint8_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<uint8_t>(idl_map_, 1, v);
+}
+inline auto ::memoria::sql::ir::l3::RowLock::wait() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.at(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::Ref::wait() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.at(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::set_wait(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 2, v);
+}
+inline auto ::memoria::sql::ir::l3::RowLock::range() const noexcept -> std::optional<uint32_t> {
+    return ::logos::idl::Wire<std::optional<uint32_t>>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::Ref::range() const noexcept -> ::logos::idl::WireRef<std::optional<uint32_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint32_t>>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::set_range(const std::optional<uint32_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint32_t>>(idl_map_, 3, v);
+}
+inline auto ::memoria::sql::ir::l3::RowLock::of() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>> {
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>>::read(idl_map_.at(4), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::Ref::of() const noexcept -> ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>>::type {
+    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>>::read(idl_map_.at(4), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::RowLock::set_of(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::ColName>>>(idl_map_, 4, v);
+}
+inline auto ::memoria::sql::ir::l3::ColName::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::ColName> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(6));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::sql::ir::l3::ColName{std::move(m)};
+}
+inline auto ::memoria::sql::ir::l3::ColName::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::ColName> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::ColName{*m};
+}
+inline auto ::memoria::sql::ir::l3::ColName::idl_borrow() const noexcept -> ::memoria::sql::ir::l3::ColName::Ref { return ::memoria::sql::ir::l3::ColName::Ref{idl_map_.borrow()}; }
+inline auto ::memoria::sql::ir::l3::ColName::Ref::idl_own() const noexcept -> ::memoria::sql::ir::l3::ColName { return ::memoria::sql::ir::l3::ColName{idl_map_.own()}; }
+inline auto ::memoria::sql::ir::l3::ColName::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::ColName::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::ColName::Ref{m};
+}
+inline auto ::memoria::sql::ir::l3::ColName::qual() const noexcept -> std::optional<std::string_view> {
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::Ref::qual() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::set_qual(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 1, v);
+}
+inline auto ::memoria::sql::ir::l3::ColName::name() const noexcept -> std::string_view {
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::Ref::name() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::set_name(const std::string_view& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 2, v);
+}
+inline auto ::memoria::sql::ir::l3::ColName::star() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::Ref::star() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::set_star(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 3, v);
+}
+inline auto ::memoria::sql::ir::l3::ColName::pos() const noexcept -> std::optional<uint32_t> {
+    return ::logos::idl::Wire<std::optional<uint32_t>>::read(idl_map_.at(40), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::Ref::pos() const noexcept -> ::logos::idl::WireRef<std::optional<uint32_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint32_t>>::read(idl_map_.at(40), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::set_pos(const std::optional<uint32_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint32_t>>(idl_map_, 40, v);
+}
+inline auto ::memoria::sql::ir::l3::ColName::parens() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.at(41), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::Ref::parens() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.at(41), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::set_parens(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 41, v);
+}
+inline auto ::memoria::sql::ir::l3::ColName::src() const noexcept -> std::optional<std::string_view> {
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(46), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::Ref::src() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(46), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ColName::set_src(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 46, v);
+}
 inline auto ::memoria::sql::ir::l3::OutputRef::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::OutputRef> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
     m.set_schema_type_code(idl_code);
@@ -14319,78 +14516,6 @@ inline auto ::memoria::sql::ir::l3::SubLink::Ref::src() const noexcept -> ::logo
     return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(46), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::l3::SubLink::set_src(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 46, v);
-}
-inline auto ::memoria::sql::ir::l3::ColName::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::ColName> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(6));
-    m.set_schema_type_code(idl_code);
-    return ::memoria::sql::ir::l3::ColName{std::move(m)};
-}
-inline auto ::memoria::sql::ir::l3::ColName::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::ColName> {
-    auto m = o.try_tiny_map();
-    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
-    return ::memoria::sql::ir::l3::ColName{*m};
-}
-inline auto ::memoria::sql::ir::l3::ColName::idl_borrow() const noexcept -> ::memoria::sql::ir::l3::ColName::Ref { return ::memoria::sql::ir::l3::ColName::Ref{idl_map_.borrow()}; }
-inline auto ::memoria::sql::ir::l3::ColName::Ref::idl_own() const noexcept -> ::memoria::sql::ir::l3::ColName { return ::memoria::sql::ir::l3::ColName{idl_map_.own()}; }
-inline auto ::memoria::sql::ir::l3::ColName::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::ColName::Ref> {
-    if (!o.is_tiny_map()) return std::nullopt;
-    auto m = o.as_tiny_map_ref();
-    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
-    return ::memoria::sql::ir::l3::ColName::Ref{m};
-}
-inline auto ::memoria::sql::ir::l3::ColName::qual() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(1), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::Ref::qual() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(1), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::set_qual(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 1, v);
-}
-inline auto ::memoria::sql::ir::l3::ColName::name() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::Ref::name() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::set_name(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::string_view>(idl_map_, 2, v);
-}
-inline auto ::memoria::sql::ir::l3::ColName::star() const noexcept -> std::optional<uint8_t> {
-    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.at(3), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::Ref::star() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
-    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.at(3), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::set_star(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 3, v);
-}
-inline auto ::memoria::sql::ir::l3::ColName::pos() const noexcept -> std::optional<uint32_t> {
-    return ::logos::idl::Wire<std::optional<uint32_t>>::read(idl_map_.at(40), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::Ref::pos() const noexcept -> ::logos::idl::WireRef<std::optional<uint32_t>>::type {
-    return ::logos::idl::WireRef<std::optional<uint32_t>>::read(idl_map_.at(40), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::set_pos(const std::optional<uint32_t>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<uint32_t>>(idl_map_, 40, v);
-}
-inline auto ::memoria::sql::ir::l3::ColName::parens() const noexcept -> std::optional<uint8_t> {
-    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.at(41), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::Ref::parens() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
-    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.at(41), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::set_parens(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 41, v);
-}
-inline auto ::memoria::sql::ir::l3::ColName::src() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(46), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::Ref::src() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(46), idl_map_.holder());
-}
-inline auto ::memoria::sql::ir::l3::ColName::set_src(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 46, v);
 }
 inline auto ::memoria::sql::ir::l3::ParamRef::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::ParamRef> {

@@ -598,7 +598,27 @@ public:
         L2_TRY(opt(n.idl_map_, 18, q.limit));
         L2_TRY(opt(n.idl_map_, 19, q.offset));
         if (q.with_ties) { L2_TRY(n.set_with_ties(uint8_t(1))); }
-        if (q.locking) { L2_TRY(n.set_locking(uint8_t(1))); }
+        if (!q.locks.empty()) {
+            L2_LET(ls, logos::idl::Seq<l2w::RowLock>::make(d, q.locks.size()));
+            for (const auto& l: q.locks) {
+                L2_LET(x, l2w::RowLock::make(d));
+                L2_TRY(x.set_strength(l.strength));
+                if (l.wait) { L2_TRY(x.set_wait(l.wait)); }
+                if (!l.of.empty()) {
+                    L2_LET(of, logos::idl::Seq<l2w::ColName>::make(d, l.of.size()));
+                    for (const auto& name: l.of) {
+                        L2_LET(c, l2w::ColName::make(d));
+                        if (!name.schema.empty()) { L2_TRY(c.set_qual(std::string_view(name.schema))); }
+                        L2_TRY(c.set_name(std::string_view(name.name)));
+                        if (name.pos) { L2_TRY(c.set_pos(uint32_t(name.pos))); }
+                        L2_TRY(of.push_back(c));
+                    }
+                    L2_TRY(x.set_of(of));
+                }
+                L2_TRY(ls.push_back(x));
+            }
+            L2_TRY(n.set_locks(ls));
+        }
         if (q.is_return) { L2_TRY(n.set_is_return(uint8_t(1))); }
         if (q.modify) {
             L2_LET(m, modify(*q.modify));
