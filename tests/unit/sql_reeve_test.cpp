@@ -267,6 +267,15 @@ TEST_CASE("reeve: a captured query's names in statements that write", "[reeve]")
     CHECK(after(", d as (update t set a = x.v from $x x where x.k = t.k returning t.k) select count(*) from d") == "1:10 2:20 3:0");
 }
 
+TEST_CASE("reeve: a statement that writes knows its values' types", "[reeve]")
+{
+    auto db = memory();
+    exec(db, "create table t(n bigint)");
+    module(db, "module m; pub fn f(x) { let b = @{a: 10.5}; sql insert into t values (($b.a * 100)::bigint); sql insert into t select ($x.a * 100)::bigint; sql update t set n = n + ($b.a * 2)::int; sql delete from t where n < $b.a * 2; }");
+    exec(db, "select m.f('{\"a\": 10.5}')");
+    CHECK(rows(db, "select * from t") == "1071\n1071");
+}
+
 TEST_CASE("reeve: sets of rules", "[reeve]")
 {
     auto db = memory();

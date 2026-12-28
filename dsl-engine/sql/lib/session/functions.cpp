@@ -312,7 +312,7 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
             return a.id == b.id && a.elem == b.elem && a.mod == b.mod;
         })) {
         n.types.assign(types.begin(), types.end());
-        p.declared = n.types;
+        p.declared = p.param_types = n.types;       // a statement that writes binds as it runs, and starts from these
         p.plan.reset();
         n.bound = true;
     }
