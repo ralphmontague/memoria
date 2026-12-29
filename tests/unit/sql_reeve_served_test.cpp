@@ -599,7 +599,10 @@ pub fn dynamic() { return rows(sql_text("select 1 as a")); }
     exec(writer, "begin; insert into t values (100)");
     exec(db, "set lock_timeout = '200ms'");
     CHECK(rows(db, "select m.count_all(), m.add(1, 2)") == "2|3");
-    CHECK(rows(db, "select m.writes()") == "40P01 deadlock detected");      // both sessions are this thread's
+    // It waits: both sessions are this thread's, which the store in memory sees at once, and those in files do not.
+    const auto waited = rows(db, "select m.writes()");
+    INFO(waited);
+    CHECK((waited.starts_with("40P01") || waited.starts_with("55P03")));
     const auto asked = [&](const std::string& fn) {
         const auto image = describe_module(db, "memory.m");
         REQUIRE(image);
