@@ -96,6 +96,10 @@ So a call cost 160 to 190 instructions more than the machine's own (and 13 more 
 
 Where 190 instructions a level are too many, the frames can be made by hand with `make` and `drop`; JSON's parser needs one bit a level, whether it is in an array or in an object.
 
+**What instructions do not show** (Logos found it, with `check_image`): S4 gives chunks back as a walk returns, and glibc gives those of 128 KB and more back to the system, so that the next walk faults the pages in again. A walk of `Deep` functions 4000 levels deep takes 47 ns a level there and 94 page faults, one of 1000 levels 17 ns; one stack kept for all walks does not help. Memoria's programs have an allocator of their own, which keeps the pages: 400 conversions of a value 4000 schemas deep, in msql, have 600 faults together. So nothing is changed for it here.
+
+**A frame's size** with GCC 16 grows with each place that has a `co_await` and with the locals of every branch, which it does not lay over one another: about 1 KB for a function with nine calls, 0.3 KB when they are made one. That is what a limit in bytes is divided by.
+
 ## 6. Whose it is
 
 Writ is Logos's, and is used without Memoria. The header needs nothing but the standard library, so that Logos can have it as its own. Memoria keeps one too, as its minimum of Logos does not have it. When it does, Memoria's becomes the name of theirs.
