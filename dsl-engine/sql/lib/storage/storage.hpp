@@ -378,6 +378,11 @@ public:
     size_t view_rows(uint64_t view) const;
     // Told of each row this session changes (storage/keeper.hpp); null: nobody. Who it was before.
     ChangeListener* listen(ChangeListener* to) noexcept;
+    // `changes_of` (docs/sql-changes-design.md, 3): from here on the table's commits are heard, those after the view that is open then.
+    // Not in a transaction. `most`: the bytes that may wait.
+    Expected<std::shared_ptr<class ChangesEar>> listen_changes(const Table& t, size_t most);
+    uint64_t view_number() const noexcept;       // the commit that the view stands at
+    void leave_view() noexcept;                  // outside of a transaction; begin_statement() opens another
     // The rows' keys are given by who listens, as they are written (ChangeListener::keys): what a statement has there is no key yet.
     bool keys_given(const Table& t) const noexcept;
     // V-e (17): values of the branch, by numbers, that the keeper has there; they go with the transaction. Not for a store that no

@@ -302,6 +302,64 @@ Binder::CteDef* Binder::cte_of(RangeRef t) const
     return nullptr;
 }
 
+// docs/sql-changes-design.md: a project_set over one row, as a function's of many columns; what gives its rows is the statement's.
+Expected<RExpr> Binder::changes_of(RangeRef t, const std::vector<SExpr>& args)
+{
+    if (!may_listen || view_depth_) {
+        return sql_error_detail_hint("0A000", "changes_of does not end, so it can only be in a SELECT that is sent to its client", "",
+                                     "Listen to a materialized view WITH (incremental = true) that has the rest of the query.");
+    }
+    for (const auto& a: args) {
+        if (a->get_kind() != BK::constant || a->get_val().null) {
+            return sql_error("22023", "changes_of takes the relation's name and `start` as they are, not as values");
+        }
+    }
+    const std::string_view start = args.size() > 1 ? args[1]->get_val().s : "rows";
+    if (start != "rows" && start != "end") {
+        return sql_error_detail_hint("22023", std::format("changes_of cannot start with \"{}\"", start), "", "It starts with 'rows' or at the 'end'.");
+    }
+    const std::string name(args[0]->get_val().s);
+    const auto parts = name_parts(name);
+    if (parts.empty() || parts.size() > 2) return sql_error("42602", std::format("invalid name \"{}\"", name));
+    const std::string schema = parts.size() == 2 ? parts[0] : "", rel = parts.back();
+    const auto key = st_.catalog().resolve(schema, rel);
+    const auto tab = st_.catalog().table(key);
+    if (!tab) {
+        if (st_.catalog().view(key)) {
+            return sql_error_detail_hint("42809", std::format("\"{}\" is a view: it has no rows of its own that change", rel), "",
+                                         "Make it a materialized view WITH (incremental = true).");
+        }
+        if (st_.catalog().external(key)) return sql_error("42809", std::format("\"{}\" is a relation of the system: nobody is told of its changes", rel));
+        return sql_error("42P01", std::format("relation \"{}\" does not exist", name));
+    }
+    if (!schema.empty()) need_schema(tab->schema, uint32_t(t.pos()));
+    need_relation(tab->oid, 'r', tab->matview() ? "materialized view" : "table", tab->name, tab, nullptr);
+    if (!tab->populated) {
+        return sql_error_detail_hint("55000", std::format("materialized view \"{}\" has not been populated", tab->name), "",
+                                     "Use the REFRESH MATERIALIZED VIEW command.");
+    }
+    listens = true;
+    std::vector<RecordField> fields{{"change", SqlType{TypeId::int4}}, {"commit", SqlType{TypeId::int8}}};
+    for (const auto& c: tab->cols) fields.push_back({c.name, c.type});
+    const std::vector<SExpr> given{constant(Value::of_int(TypeId::int8, int64_t(tab->oid)), SqlType{TypeId::int8}),
+                                   constant(Value::of_bool(start == "rows"), SqlType{TypeId::boolean})};
+    const int32_t shape = record_shape(fields);
+    std::vector<SSrf> srfs;
+    std::vector<std::string> names;
+    for (size_t i = 0; i < fields.size(); i++) {
+        SSrf c;
+        c.kind = SSrf::Kind::json_record;
+        c.jrec = uint8_t(JrecChanges);
+        c.shape = shape;
+        c.col = int(i);
+        c.type = fields[i].type;
+        c.args = given;
+        srfs.push_back(std::move(c));
+        names.push_back(fields[i].name);
+    }
+    return make::project_set(make::one(), std::move(srfs), std::move(names));
+}
+
 Expected<RExpr> Binder::relation(RangeRef t, Scope& s)
 {
     const bool around = std::exchange(locks_.range, locks_.level || (locks_.ranges && std::ranges::contains(*locks_.ranges, t.id(), &LockedRange::range)));
@@ -502,6 +560,15 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 names.push_back(cols[i].name);
             }
             plan = make::project_set(make::one(), std::move(srfs), std::move(names));
+            if (alias.empty()) alias = t.name();
+        }
+        else if (t.name() == "changes_of" && (t.schema().empty() || t.schema() == "pg_catalog")) {
+            if (st_.in_step) [[unlikely]] { LOGOS_TRY_VOID(allowed_in_step(t.name())); }
+            const auto text = [](const SExpr& a) { return is_unknown(a) || is_string(a->get_type().id); };
+            if (args.empty() || args.size() > 2 || !std::ranges::all_of(args, text)) {
+                return missing_function(std::format("{}({})", t.name(), arg_types()), t.name(), args.size());
+            }
+            LOGOS_TRY(plan, changes_of(t, args));
             if (alias.empty()) alias = t.name();
         }
         else if (const int jr = json_record_fn(t.name()); jr >= 0 && (t.schema().empty() || t.schema() == "pg_catalog")) {

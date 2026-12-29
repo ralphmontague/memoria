@@ -3086,6 +3086,28 @@ static Expected<bool> run_window(const Plan& p, Ctx& ctx, const Sink& sink,
     return std::make_shared<const std::vector<std::vector<Value>>>(std::move(rows));
 }
 
+bool listens(const Plan& p) noexcept
+{
+    return p.kind == PK::project_set && !p.srfs.empty() && p.srfs[0].kind == SrfCall::Kind::json_record && p.srfs[0].jrec == JrecChanges;
+}
+
+// changes_of: its rows come as others commit them.
+[[gnu::cold, gnu::noinline]] static Expected<bool> run_changes(const Plan& p, Ctx& ctx, const Sink& sink)
+{
+    const auto& args = p.srfs[0].args;
+    LOGOS_TRY(const Value table, eval(*args.at(0), RowRef{}, ctx));
+    LOGOS_TRY(const Value rows, eval(*args.at(1), RowRef{}, ctx));
+    if (!ctx.session) return sql_error("0A000", "changes_of is not possible here");
+    Row out(p.srfs.size());
+    return ctx.session->changes_of(uint64_t(table.i), rows.b, ctx, [&](bool there, int64_t commit, RowRef row) -> Expected<bool> {
+        for (size_t k = 0; k < out.size(); k++) {
+            const int c = p.srfs[k].col;
+            out[k] = c == 0 ? Value::of_int(TypeId::int4, there ? 1 : -1) : c == 1 ? Value::of_int(TypeId::int8, commit) : row[size_t(c - 2)];
+        }
+        return give(sink, out, ctx);
+    });
+}
+
 Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
 {
     if (p.jit) [[unlikely]] {
@@ -3576,6 +3598,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
             // PostgreSQL's ProjectSet (docs/sql-pg-compat-design.md, P3): per input
             // row, the functions' rows side by side, as many as the longest's, the
             // others' NULL past their ends; none when every one is empty.
+            if (listens(p)) [[unlikely]] return run_changes(p, ctx, sink);
             const size_t w = p.in->types.size(), n = p.srfs.size();
             struct Gen {
                 bool live{};

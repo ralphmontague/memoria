@@ -1,6 +1,6 @@
 # Queues, channels and streaming in SQL
 
-**Status:** draft 2026-12-29. QS0 is built, the rest is not. Next is `changes_of`; queues themselves are put off, since actors do much of their work (sections 2 and 14). The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions and their answers. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
+**Status:** draft 2026-12-29. QS0 and `changes_of` for tables and materialized views (QS5a, [sql-changes-design.md](sql-changes-design.md)) are built, the rest is not. Next is `now()` in incremental views; queues themselves are put off, since actors do much of their work (sections 2 and 14). The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions and their answers. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
 
 ## 1. What it is for
 
@@ -224,7 +224,7 @@ The statement does not end by itself. It gives rows as they are committed and ar
 
 - **An incremental view is the useful case**: a screen that shows a query's result and is told of each change. Such a listener costs what changes, not what the view has.
 - An UPDATE is -1 and +1 of one commit.
-- A client reads it as any large result: psycopg's `stream()`, a portal or a cursor read a few rows at a time, `COPY (..) TO STDOUT`. A cancel or a LIMIT ends it. It holds no snapshot while it waits.
+- A client reads it as any large result: psycopg's `stream()`, `COPY (..) TO STDOUT`; not some rows at a time by a portal or a cursor, which would hold what is not read yet. A cancel or a LIMIT ends it. It holds no snapshot while it waits.
 - Over it are allowed a WHERE and computed columns, no joins and no groups at first: those belong in an incremental view.
 - A relation that nobody listens to pays nothing but one test a statement.
 
@@ -343,9 +343,10 @@ They are tested with random histories against a model, on the three stores, W3 w
 
 1. **QS0. Rows in an index's order under a LIMIT**, for plain tables, `FOR UPDATE` and subqueries too ([sql-top-n.md](sql-top-n.md), "An index's order").
 
+2. **QS5a. `changes_of` a table and a materialized view**, incremental ones of SQL and of Datalog among them: section 8 without queues and channels. W2, W7, W8. [sql-changes-design.md](sql-changes-design.md).
+
 **Next, none of it needs a queue**
 
-2. **QS5a. `changes_of` a table and a materialized view**, incremental ones of SQL and of Datalog among them: section 8 without queues and channels. W2, W7, W8.
 3. **QS6a. `now()` in incremental views** over tables, and the clock: section 9, "Time". W6. With QS5a a program is told when a row goes out of the last hour, though nobody wrote anything.
 4. **QS5b. Channels**, section 7, and `changes_of` them. NOTIFY does the simplest part of it today, so this may wait.
 

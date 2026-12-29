@@ -18,6 +18,7 @@
 #  - msqld.stress: mixed load with cancels and terminates (X-R3);
 #  - msqld.crash: SIGKILL under writers and DDL, recovery checked (X-R5);
 #  - msqld.views: incremental views under sessions, cancels, SIGKILL (R8 of docs/datalog-views-review.md);
+#  - msqld.changes: changes_of, its listeners' replicas of relations, cancels, SIGKILL (docs/sql-changes-design.md);
 #  - msqld.actors: modules' actors in shards, over restarts, SIGKILL and DDL of databases;
 #  - msqld.services: calls of services over HRPC, good ones and bad ones (msqld_test_service);
 #  - msqld.modules: modules as services, two msqld that call each other (msqld_test_client);
@@ -86,6 +87,12 @@ if (MSQLD_PYTHON)
     add_test(NAME msqld.views_${store}
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/views_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/views_${store} 12 2 ${store})
     set_tests_properties(msqld.views_${store} PROPERTIES LABELS "msqld;views" TIMEOUT 600)
+  endforeach()
+  # changes_of: what listeners are told, under writers, cancels, clients that go and SIGKILL (docs/sql-changes-design.md).
+  foreach (store oltp swmr memory)
+    add_test(NAME msqld.changes_${store}
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/changes_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/changes_${store} ${store})
+    set_tests_properties(msqld.changes_${store} PROPERTIES LABELS "msqld;changes" TIMEOUT 300)
   endforeach()
   # Actors (docs/reeve-actors-design.md, 8).
   add_test(NAME msqld.actors

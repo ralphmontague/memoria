@@ -233,6 +233,14 @@ public:
     // SV3: while a program waits for `what`, outside of the database, and holds nothing of the database: shown in pg_stat_activity and
     // told to who runs the session (Database::set_waiting). Empty: it goes on, which may take its time too.
     virtual void waits_for(std::string_view what) { (void)what; }
+    // The rows of a relation, unless only what comes is asked for, and then its changes, commit by commit, till `sink` says false. For the
+    // statement that the client waits for, and no other.
+    using ChangeSink = std::function<Expected<bool>(bool there, int64_t commit, RowRef row)>;
+    virtual Expected<bool> changes_of(uint64_t table, bool rows, Ctx& ctx, const ChangeSink& sink)
+    {
+        (void)table; (void)rows; (void)ctx; (void)sink;
+        return sql_error("0A000", "changes_of is not possible here");
+    }
     virtual Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d)
     {
         (void)of; (void)d;

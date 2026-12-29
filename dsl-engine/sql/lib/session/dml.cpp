@@ -330,7 +330,7 @@ Expected<void> bind(Prepared& p)
     p.version = st.version();
     p.writes_sequences = false;
     p.asks_services.clear();
-    p.locks_rows = false;
+    p.locks_rows = p.listens = false;
     p.perms.clear();
     p.snapshots.clear();
     const Stmt& s = *p.stmt;
@@ -360,7 +360,10 @@ Expected<void> bind(Prepared& p)
         Binder b(st, p.plan_pool, p.param_types);
         b.collect_relations = p.uses;
         b.resolutions = p.resolutions;
+        b.may_listen = !p.of_function;
         LOGOS_TRY(p.plan, compile(b.bind_query(*sq)));
+        p.listens = b.listens;
+        if (p.listens) [[unlikely]] { LOGOS_TRY_VOID(listens_alone(*p.plan)); }
         p.names = p.plan->names;
         p.types = p.plan->types;
         p.writes_sequences = b.writes_sequences;
@@ -424,7 +427,9 @@ Expected<void> bind(Prepared& p)
             // H-R7: an unpopulated materialized view is the executor's error
             // (ExecCheckRelationsScannable): EXPLAIN's plan has none.
             b.check_populated = false;
+            b.may_listen = true;
             LOGOS_TRY(q, compile(b.bind_query(*sq)));
+            if (b.listens) [[unlikely]] { LOGOS_TRY_VOID(listens_alone(*q)); }
             p.perms = std::move(b.perms);
         }
         auto v = std::make_shared<Plan>();

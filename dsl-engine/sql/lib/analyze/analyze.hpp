@@ -440,6 +440,9 @@ public:
     void need_relation(uint64_t rid, char kind, std::string_view what, std::string_view name, std::shared_ptr<const Table> t,
                        std::shared_ptr<std::vector<uint8_t>> read);
     void need_function(const Function& f);
+    // changes_of(relation, start): `listens` that there is one. Who runs the statement as it is, to its client, says that it may be there.
+    bool may_listen{}, listens{};
+    Expected<RExpr> changes_of(RangeRef t, const std::vector<SExpr>& args);
     // `reeve_state`'s: whoever may read the module's view of the state.
     Expected<void> need_state(const SExpr& name);
     void need_schema(uint64_t schema, uint32_t pos);

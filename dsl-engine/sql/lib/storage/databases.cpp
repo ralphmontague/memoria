@@ -1581,6 +1581,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         }
         nt->size_hint = std::max(new_next, old_next);
     }
+    if (values && !tmp) m.values_rewritten(nt->oid);
     if (values && m.sh->keeper && !tmp) m.sh->keeper->rewritten(nt->oid, ViewKeeper::Rewritten::values);
     const std::string schema = catalog().schema_name(nt->schema);
     for (auto& ix: kept) {

@@ -41,6 +41,7 @@
 #include <memoria/store/internal/writer.hpp>
 #include "../types/temporal_cells.hpp"
 #include "../types/settings.hpp"
+#include "changes.hpp"
 #include "keeper.hpp"
 #include <memoria/sql/parser.hpp>
 #include <array>
@@ -708,6 +709,8 @@ struct Storage::Shared {
     std::string name;      // current_database()'s, as its opener gave it (a server's); empty: the file's
     // V-b: the branch's incremental views; whose writer it is calls it.
     std::unique_ptr<ViewKeeper> keeper;
+    // Who listens to its relations (`changes_of`).
+    const std::shared_ptr<Changes> changes = std::make_shared<Changes>();
     bool dirty{};
     uint64_t next_tmp{};   // a save's own file's number
 
@@ -845,7 +848,10 @@ struct Storage::Shared {
     {
         if (heads.empty()) heads = open_heads();
         durable = seq;
-        for (auto& [b, h]: heads) b->durable_view = std::move(h);
+        for (auto& [b, h]: heads) {
+            b->durable_view = std::move(h);
+            b->changes->durable(seq);
+        }
     }
     std::vector<std::pair<std::shared_ptr<Shared>, SharedPtr<ISWMRStoreReadOnlySnapshot<P>>>> open_heads()
     {
@@ -1075,11 +1081,17 @@ struct Storage::Impl {
                     LOGOS_TRY_VOID(wait_durable(sh->commits));
                 }
                 LOGOS_TRY_VOID(acquire_writer_once());
-                if (sh->durable >= sh->commits) return {};
+                if (sh->durable >= sh->commits) break;
                 release_writer();
             }
         }
-        return acquire_writer_once();
+        else { LOGOS_TRY_VOID(acquire_writer_once()); }
+        // Who listens now does for the whole transaction, and nobody else.
+        if (auto l = sh->changes->log()) [[unlikely]] {
+            heard = std::move(l);
+            views_version = ~uint64_t{0};
+        }
+        return {};
     }
 
     Expected<void> acquire_writer_once()
@@ -1293,6 +1305,10 @@ struct Storage::Impl {
     void release_writer() noexcept
     {
         if (!holds_writer) return;
+        if (heard) [[unlikely]] {
+            heard.reset();
+            views_version = ~uint64_t{0};
+        }
         if (sh->keeper) sh->keeper->finish(committed_now);
         if (listener) listener->finish(committed_now);
         committed_now = false;
@@ -2457,6 +2473,18 @@ struct Storage::Impl {
     uint64_t views_version{~uint64_t{0}};
     bool views_on{};             // there are incremental views, by the catalog of views_version
     bool told_on{};              // the same, or somebody listens
+    std::unique_ptr<HeardLog> heard;   // what this transaction changed of relations that somebody listens to; null: nobody
+    std::vector<size_t> sp_told;       // the savepoints' places in it, as sp_views
+    // The transaction is commit `number`.
+    void tell_changes(uint64_t number, const SessionCatalog* changed)
+    {
+        if (heard) [[unlikely]] sh->changes->committed(number, *heard, changed);
+    }
+    // DDL wrote the table's rows anew, and they are others.
+    void values_rewritten(uint64_t table)
+    {
+        if (heard) heard->rewritten(table);
+    }
 
     // A listener stands before the views' keeper and passes on what it hears.
     ChangeListener* listener{};
@@ -2467,10 +2495,15 @@ struct Storage::Impl {
         Expected<void> before(Storage& st, const Table& t) override { return under() ? under()->before(st, t) : Expected<void>{}; }
         Expected<void> changed(Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) override
         {
-            m.listener->changed(st, t, old, rid, row, now);
+            if (m.listener) m.listener->changed(st, t, old, rid, row, now);
+            if (m.heard) m.heard->changed(t.oid, old, row);
             return under() ? under()->changed(st, t, old, rid, row, now) : Expected<void>{};
         }
-        Expected<bool> watches_now(Storage&, const Table&) override { return true; }
+        Expected<bool> watches_now(Storage& st, const Table& t) override
+        {
+            if (m.listener || (m.heard && m.heard->hears(t.oid))) return true;
+            return under() ? under()->watches_now(st, t) : Expected<bool>(false);
+        }
         // The rest is asked of the keeper itself.
         Expected<void> settle(Storage&, Fill) override { return {}; }
         Expected<void> keep(Storage&) override { return {}; }
@@ -2488,7 +2521,7 @@ struct Storage::Impl {
     ViewKeeper* keeper_for(const Table& t, uint64_t version)
     {
         if (views_version != version) [[unlikely]] find_views(version);
-        return told_on && !rebuilding && !temp_id(t.oid) ? listener ? &tap : sh->keeper.get() : nullptr;
+        return told_on && !rebuilding && !temp_id(t.oid) ? listener || heard ? &tap : sh->keeper.get() : nullptr;
     }
     [[gnu::cold]] void find_views(uint64_t version)
     {
@@ -2497,7 +2530,7 @@ struct Storage::Impl {
             return kv.second->matview() && kv.second->populated && kv.second->incremental();
         });
         if (views_on && !sh->keeper && view_keeping()) sh->keeper = view_keeping()->make();
-        told_on = views_on || listener;
+        told_on = views_on || listener || heard;
     }
     void mark_views(size_t savepoints)
     {
@@ -2505,11 +2538,14 @@ struct Storage::Impl {
         sp_views.push_back(sh->keeper && writing() ? std::optional(sh->keeper->mark()) : std::nullopt);
         sp_heard.resize(savepoints - 1);
         sp_heard.push_back(listener ? listener->mark() : 0);
+        sp_told.resize(savepoints - 1);
+        sp_told.push_back(heard ? heard->mark() : 0);
     }
     // ROLLBACK TO the last of sp_paths, the store's rows as they were then, but these at other RIDs.
     void views_back(Storage& st, std::span<const ViewKeeper::Relocated> rows)
     {
         if (listener && sp_heard.size() >= sp_paths.size()) listener->back(sp_heard[sp_paths.size() - 1]);
+        if (heard) heard->back(sp_told.size() >= sp_paths.size() ? sp_told[sp_paths.size() - 1] : 0);
         if (!sh->keeper || !holds_writer) return;
         const auto& m = sp_views.at(sp_paths.size() - 1);
         sh->keeper->back(st, m ? *m : sh->keeper->start(), rows);

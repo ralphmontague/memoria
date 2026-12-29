@@ -86,7 +86,7 @@ InStep in_step(std::string_view name) noexcept
     static constexpr std::string_view chance[] = {"random", "random_normal", "setseed", "gen_random_uuid", "uuidv4", "uuidv7", "uuid_generate_v4",
                                                   "gen_random_bytes", "array_shuffle", "array_sample"};
     static constexpr std::string_view outside[] = {"set_config", "nextval", "currval", "lastval", "setval", "pg_sleep", "pg_sleep_for", "pg_sleep_until", "pg_notify",
-                                                   "pg_cancel_backend", "pg_terminate_backend", "pg_reload_conf", "pg_export_snapshot"};
+                                                   "pg_cancel_backend", "pg_terminate_backend", "pg_reload_conf", "pg_export_snapshot", "changes_of"};
     static constexpr std::string_view families[] = {"pg_advisory_", "pg_try_advisory_", "reeve_", "memoria_", "msql_", "lo_"};
     if (name == "reeve_rows") return InStep::fine;         // the rows of a relation that is a value, in the texts that Reeve itself writes
     if (std::ranges::contains(chance, name)) return InStep::chance;
@@ -101,12 +101,12 @@ int json_record_fn(std::string_view name) noexcept
     }
     if (name == "reeve_rows") return 16;
     if (name == "reeve_state") return 48;
-    return -1;
+    return -1;    // changes_of has columns of its own (JrecChanges)
 }
 
 std::string_view json_record_fn_name(int code) noexcept
 {
-    return code == 48 ? "reeve_state" : code == 16 ? "reeve_rows" : code >= 0 && code < 8 ? json_record_names[code] : std::string_view();
+    return code == JrecChanges ? "changes_of" : code == 48 ? "reeve_state" : code == 16 ? "reeve_rows" : code >= 0 && code < 8 ? json_record_names[code] : std::string_view();
 }
 
 std::string_view json_srf_name(JsonSrf fn, TypeId t) noexcept

@@ -1015,6 +1015,7 @@ size_t Statement::column_count() const
     describe_dml(*p_);
     return p_->types.size();
 }
+bool Statement::listens() const { return p_->listens || (p_->copy_inner && p_->copy_inner->listens) || (p_->exec_target && p_->exec_target->listens); }
 bool Statement::returns_rows() const
 {
     describe_dml(*p_);

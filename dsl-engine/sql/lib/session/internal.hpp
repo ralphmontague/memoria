@@ -316,6 +316,8 @@ struct Prepared {
     ~Prepared();
     bool writes_sequences{};   // a SELECT that calls nextval or setval (it writes)
     std::vector<std::string> asks_services;   // Binder::asks_services (SV2)
+    bool listens{};            // changes_of: it does not end
+    bool of_function{};        // a statement of a function's body: its rows are not a client's
     bool locks_rows{};         // CC4: a locking SELECT of the database's tables (Binder::locks_rows)
     // Not owned (a statement's session is kept by its Statement, a named
     // one's or a cursor's by the session itself).
@@ -941,6 +943,9 @@ public:
     bool may_use(const ForeignServer& s) const override { return bool(check_any(e_, s.oid, 'S', priv::usage, "foreign server", s.name)); }
     Expected<std::shared_ptr<ServicePeer>> service_peer(const ForeignServer& s) override;
     void waits_for(std::string_view what) override;
+    Expected<bool> changes_of(uint64_t table, bool rows, Ctx& ctx, const ChangeSink& sink) override;
+    // The statement that its client waits for, if it listens: the only one that may.
+    void listener(Prepared& p) noexcept { listener_ = p.listens && e_.nested_stmts == 0 && e_.fn_depth == 0 ? &p : nullptr; }
     Expected<void> keep_description(const ForeignServer& of, std::shared_ptr<const ServiceDescription> d) override;
     Expected<void> at_commit(Ctx& ctx, std::shared_ptr<ActorHost> to, ToActor message) override;
     uint64_t at_commits() const override { return e_.at_commits; }
@@ -1394,6 +1399,7 @@ private:
     Engine& e_;
     StoreAccess* at_{};
     Session* prev_{};
+    Prepared* listener_{};
 };
 Expected<Value> param_value(const Value& v, SqlType t, TextPool& pool);
 Expected<void> settle_params(Prepared& p);
@@ -1404,6 +1410,8 @@ Expected<void> arm_interrupt(Engine& e, Ctx& ctx);
 Expected<void> check_shape(Prepared& p);
 
 Expected<void> check_perms(Engine& e, const std::vector<PermNeed>& needs, bool rls_first = true);
+// changes.cpp: whether the plan can pass on the rows of its changes_of as they come.
+Expected<void> listens_alone(const Plan& p);
 Expected<void> check_any(Engine& e, uint64_t rid, char kind, uint32_t privs, std::string_view what, std::string_view name);
 Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, Exprs args, std::string_view name, Prepared& target);
 Expected<void> bind(Prepared& p);

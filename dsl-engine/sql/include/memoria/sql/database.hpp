@@ -125,6 +125,8 @@ public:
     // Whether it gives rows (a RowDescription, PostgreSQL's), columns or none:
     // a query, a statement with RETURNING.
     bool returns_rows() const;
+    // It is changes_of (docs/sql-changes-design.md): its rows do not end by themselves.
+    bool listens() const;
     const std::string& column_name(size_t i) const;
     SqlType column_type(size_t i) const;
     ColumnOrigin column_origin(size_t i) const;
@@ -352,7 +354,7 @@ public:
     // Who is behind the database's foreign servers, the services that Reeve's modules call (docs/reeve-services-design.md): asked for
     // each call. Before the sessions. None set: 0A000.
     void set_service_peers(ServicePeers peers);
-    // Told by this session, on its fiber, that a program of it begins to wait for a service or an actor, with nothing of the database held
+    // Told by this session, on its fiber, that a program of it begins to wait for a service or an actor, or changes_of for a commit, with nothing of the database held
     // (true), and that it is to go on (false): who has a place for it among those that run gives it to another meanwhile.
     void set_waiting(std::function<void(bool waits)> fn);
 

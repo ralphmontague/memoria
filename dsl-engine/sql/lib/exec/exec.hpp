@@ -520,6 +520,8 @@ inline Expected<bool> give(const Sink& sink, RowRef r, Ctx& ctx)
 
 // Pushes the plan's rows into the sink; false when the sink stopped it.
 Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink);
+// It is changes_of.
+bool listens(const Plan& p) noexcept;
 
 Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx);
 

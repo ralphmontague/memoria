@@ -636,7 +636,10 @@ Expected<void> Storage::reset_branch(std::string_view name, std::string_view at,
     // (finish_resets, G-R5).
     const std::string hold = std::string("\x01reset ") + std::string(name);
     for (const auto& b: m.sh->open_branches()) {
-        if (b->branch == name) b->keeper.reset();   // V-b: its tables are others
+        if (b->branch == name) {
+            b->keeper.reset();   // V-b: its tables are others
+            b->changes->end_all();
+        }
     }
     return or_gone(m, name, at, store_commit(m, [&] {
         if (has_branch(*m.sh->swmr, hold)) remove_branch_now(m, hold);
@@ -932,6 +935,30 @@ ChangeListener* Storage::listen(ChangeListener* to) noexcept
     return std::exchange(impl_->listener, to);
 }
 
+Expected<std::shared_ptr<ChangesEar>> Storage::listen_changes(const Table& t, size_t most)
+{
+    auto& m = *impl_;
+    if (m.sh->pinned) return sql_error("0A000", "a point of the history does not change: there is nothing for changes_of to tell");
+    if (temp_id(t.oid)) return sql_error("0A000", "changes_of a temporary table is not supported");
+    if (t.part_spec || t.partition()) return sql_error("0A000", std::format("changes_of a partitioned table is not supported: \"{}\"", t.name));
+    if (!m.on_home()) return sql_error("0A000", "changes_of runs on the database's own thread");
+    m.drop_branch();
+    LOGOS_TRY_VOID(m.acquire_writer());
+    auto ear = m.sh->changes->listen(t, most, m.sh->fiber_waits);
+    const uint64_t last = m.sh->commits;
+    m.release_writer();
+    if (m.is_oltp()) { LOGOS_TRY_VOID(m.wait_durable(last)); }
+    LOGOS_TRY_VOID(begin_statement(false));
+    const auto now = catalog().table_of_rid(t.oid);
+    if (!now || HeardShape(*now) != ear->shape()) {
+        return sql_error("40001", std::format("\"{}\" was changed by another session as changes_of began", t.name));
+    }
+    ear->from(m.view_commits);
+    return ear;
+}
+uint64_t Storage::view_number() const noexcept { return impl_->view_commits; }
+void Storage::leave_view() noexcept { impl_->drop_branch(); }
+
 bool Storage::keys_given(const Table& t) const noexcept { return impl_->listener && t.cluster >= 0 && impl_->listener->keys(t); }
 
 size_t Storage::incremental_work_mem() const
@@ -1068,6 +1095,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         uint64_t seq = 0;
         if (r) {
             seq = ++m.sh->commits;
+            m.tell_changes(seq, catalog ? catalog_ : nullptr);
             if (no_sync && !point) m.sh->dirty = true;
             if (point || no_sync) {
                 auto h = catch_as_error([&]{ return m.sh->open_heads(); });
@@ -1078,6 +1106,8 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 m.sh->fiber_cv.notify_all();
             }
         }
+        // The database's commit is there and the session store's failed: it has no number, so who listens cannot be told of it.
+        else if (m.committed_now && m.heard) m.sh->changes->end_all();
         m.drop_branch();
         if (!r) {
             catalog_->version++;
@@ -1127,7 +1157,11 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 m.sh->drop_replaced(m.base, std::move(before));
             }
         });
-        if (r) m.committed_now = true;
+        if (r) {
+            m.committed_now = true;
+            m.tell_changes(m.sh->commits, m.catalog_changed(catalog_->version) ? catalog_ : nullptr);
+            m.sh->changes->durable(m.sh->commits);
+        }
         else m.sh->keeper.reset();
         if (r) r = m.tcommit();
         m.drop_branch();

@@ -812,7 +812,18 @@ Expected<void> run_exec_target(Prepared& p, Prepared& t, std::span<const BExprP>
         LOGOS_TRY_VOID(rebind(t));
     }
     LOGOS_TRY_VOID(settle_params(t));
+    // changes_of: its rows go on as they come, there is no end to keep them for.
+    if (t.listens && !p.sink) return sql_error("0A000", "EXECUTE of changes_of needs a client that takes its rows as they come");
+    const Statement::RowSink pass = [&]() -> Expected<void> {
+        p.current = t.current;
+        return (*p.sink)();
+    };
+    if (t.listens) {
+        t.sink = &pass;
+        t.streamed = 0;
+    }
     auto r = execute_prepared(t);
+    if (t.listens) t.sink = nullptr;
     // N-R4: after the EXECUTE's own (its arguments' parse analysis).
     std::ranges::move(t.notices, std::back_inserter(p.notices));
     t.notices.clear();
@@ -1486,7 +1497,7 @@ Expected<void> execute_statement(Prepared& p)
         }
     }
 
-    if (p.plan && !p.jit_tried && the_jit_mode != JitMode::off) {
+    if (p.plan && !p.listens && !p.jit_tried && the_jit_mode != JitMode::off) {
         p.runs++;
         if (the_jit_mode == JitMode::on || p.runs >= 2 || scanned(*p.plan) >= 10000) {
             p.jit_tried = true;
@@ -1513,6 +1524,7 @@ Expected<void> execute_statement(Prepared& p)
     LOGOS_TRY_VOID(st.begin_statement(writes && (p.cte_writes || !temp_only(st, s, p.writes_sequences))));
     Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
     EngineSession session(*p.engine);
+    session.listener(p);
     ctx.session = &session;
     ctx.notices = &p.notices;
     ctx.work_mem = work_mem_bytes(*p.engine);
@@ -1669,7 +1681,7 @@ void join_producer(Prepared& p)
 void drain_producer(Prepared& p)
 {
     if (!p.producer || p.producer->done) return;
-    p.producer->drain = true;
+    p.producer->drain = true;    // one that listens has no rest: it ends there
     join_producer(p);
 }
 

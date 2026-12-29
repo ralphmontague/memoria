@@ -391,6 +391,10 @@ template <class E> struct JsonTableSpecT {
     std::vector<E> cols;
 };
 
+// SrfCall::jrec of changes_of(relation, start): the columns `change`, `commit` and the relation's (docs/sql-changes-design.md). Its
+// arguments: the relation's RID, whether the rows there are come first.
+inline constexpr int JrecChanges = 64;
+
 template <class E> struct SrfCallT {
     using Kind = SrfKind;
     Kind kind{};

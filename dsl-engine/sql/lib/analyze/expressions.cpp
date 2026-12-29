@@ -1417,6 +1417,7 @@ const std::vector<NamedParams>& named_params()
         t.push_back({"json_strip_nulls", {{"target", ""}, {"strip_in_arrays", "b:false"}}});
         t.push_back({"make_interval", {{"years", "i:0"}, {"months", "i:0"}, {"weeks", "i:0"}, {"days", "i:0"}, {"hours", "i:0"},
                                        {"mins", "i:0"}, {"secs", "d:0.0"}}});
+        t.push_back({"changes_of", {{"relation", ""}, {"start", "s:rows"}}});
         return t;
     }();
     return table;

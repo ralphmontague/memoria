@@ -120,7 +120,8 @@ bool calls_sequence_write(std::string_view text)
     };
     // A store of branches' functions and views (docs/sql-branches-design.md):
     // the store's, its thread's.
-    return has("nextval") || has("setval") || has("memoria_") || has("reeve_");   // Reeve's runs are undone writes
+    return has("nextval") || has("setval") || has("memoria_") || has("reeve_")   // Reeve's runs are undone writes
+        || has("changes_of");           // it takes the writer for a moment, and hears of commits where they are made
 }
 
 bool ends_transaction(SK k) { return k == SK::commit || k == SK::rollback; }
@@ -455,11 +456,14 @@ private:
     std::shared_ptr<sql::Interrupt> interrupt_;
     // Of its statement that runs on its own thread, while it does.
     Admission* place_{};
+    bool listening_{};                   // the statement that runs is changes_of
     // `db_` is a new one.
     void made()
     {
         interrupt_ = db_->interrupt();
         db_->set_waiting([this](bool waits) {
+            // changes_of has given all it has: the client gets it now. One that is gone is seen by check_client().
+            if (waits && listening_ && !out_.empty() && !flush()) interrupt_->request();
             if (!place_ || reactor::engine().cpu() != cpu_) return;
             if (waits) place_->leave();
             else place_->come_back(*interrupt_);
@@ -1533,6 +1537,10 @@ Expected<bool> Session::step(sql::Statement& st)
 Expected<int64_t> Session::stream_rows(sql::Statement& st, const std::vector<int16_t>& formats)
 {
     int64_t sent = 0;
+    struct Listening {
+        bool& on;
+        ~Listening() { on = false; }
+    } const listening{listening_ = st.listens()};
     auto r = st.stream([&]() -> Expected<void> {
         LOGOS_TRY_VOID(data_row(st, formats));
         sent++;
@@ -2039,7 +2047,8 @@ Expected<void> Session::execute(std::string_view body)
         bool skip = false;
         // PostgreSQL's: a batch's first CALL or DO may COMMIT, it is in no transaction block yet.
         const bool commits = (p.kind == SK::call || p.kind == SK::do_block) && !implicit_ && db_->transaction_status() == 'I' && db_->ends_transactions(p.text);
-        if (!commits) { LOGOS_TRY_VOID(before_statement(p.kind, skip)); }
+        // changes_of is in none.
+        if (!commits && !(st.listens() && !implicit_ && db_->transaction_status() == 'I')) { LOGOS_TRY_VOID(before_statement(p.kind, skip)); }
         if (skip) {
             portal.done = true;
             pgwire::command_complete(out_, "BEGIN");
@@ -2053,6 +2062,9 @@ Expected<void> Session::execute(std::string_view body)
     int32_t sent = 0;
     // No row limit: streamed (rows not kept; a portal suspended before: the
     // rows left). A limit: the rows kept, the portal suspended at it.
+    if (m->max_rows > 0 && st.listens()) {
+        return sql_failure("0A000", "changes_of gives its rows as they come, not some at a time: ask for all of them (a driver's fetch size 0)");
+    }
     if (m->max_rows <= 0) {
         LOGOS_TRY(const int64_t n, stream_rows(st, portal.formats));
         sent = int32_t(n);

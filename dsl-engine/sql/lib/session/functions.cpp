@@ -112,6 +112,7 @@ Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, boo
         p->text = s->text;
         p->declared = types;
         p->described = false;
+        p->of_function = true;
         b->stmts.push_back(std::move(p));
     }
     return b;
@@ -294,6 +295,7 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& 
     }
     auto n = std::make_shared<NestedImpl>();
     n->p = std::make_shared<Prepared>();
+    n->p->of_function = true;
     n->p->engine = &e;
     n->p->stmt = s;
     n->p->text = s->text;

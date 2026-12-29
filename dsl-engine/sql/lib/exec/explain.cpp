@@ -127,7 +127,7 @@ std::string line(const Plan& p)
         case PK::range: return p.series ? std::format("Function Scan {}", p.names.empty() ? "" : p.names[0]) : "Range";
         case PK::apply: return "Apply (per row)";
         case PK::window: return std::format("Window ({} functions)", p.wins.size());
-        case PK::project_set: return "ProjectSet";
+        case PK::project_set: return listens(p) ? "Changes" : "ProjectSet";
         case PK::external: return external_line(p);
         case PK::bind_join: return p.join == JoinKind::left ? "Bind Left Join (per row)" : "Bind Join (per row)";
         case PK::lateral: return std::format("Lateral{} (per row)", p.join == JoinKind::left ? " Left" : "");

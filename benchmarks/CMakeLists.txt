@@ -135,6 +135,11 @@ add_executable(views_bench)
 target_link_libraries(views_bench PRIVATE MemoriaSql)
 target_sources(views_bench PRIVATE views_bench.cpp)
 
+# changes_of: what a writer pays for those who listen, and they (docs/sql-changes-design.md, 10).
+add_executable(changes_bench)
+target_link_libraries(changes_bench PRIVATE MemoriaSql)
+target_sources(changes_bench PRIVATE changes_bench.cpp)
+
 add_executable(datalog_bench)
 target_link_libraries(datalog_bench PRIVATE MemoriaSql)
 target_sources(datalog_bench PRIVATE datalog_bench.cpp)
