@@ -1,6 +1,6 @@
 # Queues, channels and streaming in SQL
 
-**Status:** draft 2026-12-29, for discussion; nothing of it is built. The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 12 has the questions.
+**Status:** draft 2026-12-29, for discussion; nothing of it is built. The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
 
 ## 1. What it is for
 
@@ -16,7 +16,7 @@ The middle is there: a view with `incremental = true` follows its tables inside 
 - a way for a program to wait for the next change, and to be told of it once;
 - time: a view of "the last hour" cannot be kept today, since `now()` is refused in it.
 
-**What is used from before.** One writer a branch, so commits have one order and it is known when they are made. A row's number (RID) grows with every row and is never given again. Readers see only what is durable. Transactions are meant to be short, and nothing is locked in tables **(user)**. Actors are the only thing that runs without a session.
+**What is used from before.** One writer a store, so commits have one order and it is known when they are made. A row's number (RID) grows with every row and is never given again. Readers see only what is durable. Transactions are meant to be short, and nothing is locked in tables **(user)**. Actors are the only thing that runs without a session, and they have a domain of their own already, with an outbox between it and the database ([reeve-actors-design.md](reeve-actors-design.md), section 8). Queues follow the same way.
 
 ## 2. What there is today, measured
 
@@ -34,6 +34,7 @@ Two things follow.
 
 - **Taking is slow for a reason that is no queue's.** `ORDER BY id LIMIT 100` over the primary key reads the whole table and sorts it (EXPLAIN: `Sort` over `Scan`). Whoever has such a queue pays for all rows that wait with each message. This is to be mended first, for plain tables (QS0).
 - **`SKIP LOCKED` cannot help.** A locking SELECT takes the writer, so takers follow one another, and one that calls a service before its COMMIT stops everybody's writes. A message under work must be held by something else than a transaction.
+- **Queue and data stand in each other's way** under one writer: 4,467 puts a second are all that the database commits then. The shards of actors, stores apart whose writer takes what all senders have in one transaction, take 65,000 durable messages a second in one store and 297,000 in 24 ([actors-shard-design.md](actors-shard-design.md), section 10).
 
 ## 3. The words
 
@@ -46,7 +47,52 @@ Two things follow.
 
 A queue with one reader is a queue of jobs. With many it is what others call a log or a topic. There is no need for two things.
 
-## 4. A queue
+## 4. Where they live: in the database, or in a domain of their own
+
+**(user)** A queue is an asynchronous mechanism. It may live in the same database, for simplicity. For performance it has to be in a transaction domain of its own.
+
+So there is **one contract and two places**. The contract is the asynchronous one, in both places, and a program cannot tell where its queue is but by the speed (law W10). Otherwise it would come to rely on what only the simple place gives, and could not move.
+
+| `queue_store =` | | Built |
+|---|---|---|
+| `'database'` | a table of the database, under its writer. One commit has the data, the messages and the readers' places, and nothing is carried anywhere | first |
+| `'apart'` | in `NAME.queues` beside `NAME.mdb`, with a writer of its own | after it |
+
+### The contract
+
+- What a transaction puts is in the queue after its COMMIT, for itself too. A rollback, ROLLBACK TO as well, takes it back.
+- Another session may see the transaction's rows in tables before its messages. The same session finds its own messages after the COMMIT.
+- Messages of one session are in the order of its commits. Those of different sessions are in the order in which they reached the queue, and from then on it is one order for everybody.
+- A message taken in a transaction counts once, together with what the transaction writes.
+- A statement that reads a queue and a table reads each by its own snapshot.
+
+In the database all this holds by itself, some of it better than promised. That a program does not rely on more is seen to by a test mode in which the messages arrive late.
+
+### The store apart
+
+`NAME.queues` is beside `NAME.mdb` as `NAME.actors` is; msqld runs all of them in its process, and a client sees one database.
+
+- **It is a store as the database's is**, with the same tables, indexes and views, and not a new format. So a queue is a table there, and an incremental view over a queue is kept there by a circuit under that writer. The load of a stream is no load of the database.
+- **The definitions are in the database's catalog**: names, columns, rights, dependencies. The rows are in the queues' store. A change of a definition goes there with the database's commit, in its place among the messages.
+- **One statement can read both**, as it reads a session's temporary tables today.
+- **The writer takes what waits from all sessions in one transaction**, as a shard's turn does, and one flush makes all of it durable.
+- **How many stores**: 1, or as `--queue-stores` said when the directory was made. A queue is in one of them, so its order is one.
+
+### A transaction over two domains
+
+There is one rule. **What touches one domain is committed there. What touches more is decided by the database's commit**, and the others are told of it as often as it takes.
+
+| A transaction | Where it commits |
+|---|---|
+| puts messages, and writes nothing in the database | in the queues' store. The COMMIT waits for its flush, the database's writer is not taken |
+| takes from one queue and puts into another | the same, one transaction there |
+| writes tables and puts messages | in the database. The messages go into its **outbox** with the same commit and from there to the queue, each once, by their numbers |
+| takes messages and writes tables | in the database, with the reader's **place** in the same commit. The queues' store is told after it |
+| any of these, and sends to actors | in the database |
+
+The outbox is there, for actors. The place is its mirror: **what says that a message was dealt with is where the outcome is.** After a crash the queues' store hears of the outbox and of the places before it gives anything to anybody. So a message counts once for the database, though two stores have a part in it, and no commit waits for the other store with its writer held.
+
+## 5. A queue
 
 ```sql
 CREATE TABLE orders_in (customer int, sku text, n int) WITH (queue = true, keep = '7 days');
@@ -55,18 +101,19 @@ INSERT INTO orders_in VALUES (7, 'nut', 2);                       -- put: there 
 SELECT queue_number, queue_time, * FROM orders_in;                -- look
 ```
 
-It is a table with an option, as an incremental view is a view with one **(user, for views)**. So INSERT, COPY, `RETURNING`, GRANT, `psql \d`, drivers and pg_dump work, and a PostgreSQL server refuses the option by name.
+It is written as a table with an option, as an incremental view is a view with one **(user, for views)**. So INSERT, COPY, GRANT, `psql \d`, drivers and pg_dump work, and a PostgreSQL server refuses the option by name.
 
-- **Two columns more**, not in `*`, as `ctid` is: `queue_number`, the row's RID, and `queue_time`. Both only grow. The time is taken when the transaction's first message is put, with the writer held.
-- **The order of the numbers is the order of the commits.** In PostgreSQL a sequence's numbers become visible out of order, and a reader that remembers one number loses messages. Here one number is a reader's whole memory.
-- **Not on a queue**: UPDATE, DELETE, foreign keys, a change that writes all rows anew (`ALTER COLUMN TYPE`). TRUNCATE is there.
-- **UNIQUE is there**, among the rows that are kept: with `ON CONFLICT DO NOTHING` a message that a client sends twice is put once.
+- **Two columns more**, not in `*`, as `ctid` is: `queue_number`, the row's RID, and `queue_time`. Both only grow, and are given when the row reaches the queue. So `RETURNING` does not have them.
+- **The number is a reader's whole memory.** In PostgreSQL a sequence's numbers become visible out of order, and a reader that remembers one number loses messages. Here a lower number never comes later.
+- **What the statement checks**: types, NOT NULL, CHECK, defaults, that there is room (`53400`, a queue is full). These are its errors, as nobody can be told of one after the COMMIT.
+- **Not on a queue**: UPDATE, DELETE, UNIQUE, foreign keys, AFTER triggers, a change that writes all rows anew (`ALTER COLUMN TYPE`). TRUNCATE is there.
+- **`once_by = 'request_id'`**: a message whose value a kept one has already is dropped when it arrives. So a client that is not sure may send twice.
 
 **When a row goes.** When all readers are done with it and it is older than `keep` (0 if not given). A queue without readers and without `keep` keeps all, as a table. `keep_at_most = '30 days'` takes rows away even from a reader that is behind; it is off by default, so nothing is lost without a word. A reader that lost rows so gets an error that says how many, once, and goes on after `queue_seek`.
 
-Rows are taken away by transactions that put or finish messages, a bounded number each, and by msqld's clock when nobody writes. They are a range at the table's beginning, so whole leaves go.
+Rows are taken away by the store's writer, a bounded number a transaction, and by the clock when nothing comes. They are a range at the table's beginning, so whole leaves go.
 
-## 5. A reader
+## 6. A reader
 
 ```sql
 CREATE VIEW billing WITH (reader = true) AS SELECT * FROM orders_in WHERE n > 0;
@@ -87,7 +134,7 @@ INSERT INTO bill (customer, n) SELECT customer, sum(n) FROM got GROUP BY custome
 ON CONFLICT (customer) DO UPDATE SET n = bill.n + excluded.n;
 ```
 
-Each message counts exactly once, whatever crashes when. It is a write, so it takes the writer, and is right for work that is in the database.
+Each message counts exactly once, whatever crashes when: the reader's place is in the same commit as `bill` (section 4). The messages are read before the database's writer is taken, and are held till the transaction is durable or gone.
 
 ### Work outside
 
@@ -107,7 +154,7 @@ COMMIT;
 - `queue_done(hold)` is part of the transaction that writes the outcome. **If the hold is over, it is an error (55000)**, so a worker that was too slow cannot write its outcome beside that of the one who came after.
 - `queue_extend(hold, '5 min')` holds longer. `queue_back(hold, after => '1 min', why => '..')` gives it back.
 - **Holds are in memory.** Taking writes nothing and waits for no flush. After a crash of the server all holds are over, the messages are given again, and a `queue_done` of before is the error above. A hold is not bound to a session, so it works through a connection pool.
-- **A hold ends when the outcome is durable**, not when its COMMIT is given: a taker reads the durable snapshot, where the message still waits until then. For the same reason a take without `hold` holds its messages too, until its transaction is durable or gone, and passes over what others hold.
+- **A hold ends when the outcome is durable**, not when its COMMIT is given: a taker reads the durable snapshot, where the message still waits until then. A take without `hold` passes over what others hold.
 
 So the outcome is written once, and the work outside may be done twice. More nobody can promise; the message's number is the key by which the other side can know it again.
 
@@ -121,26 +168,26 @@ So the outcome is written once, and the work outside may be done twice. More nob
 | `in_order = 'customer'` | those with the same value of the column one after the other, others beside them |
 | `in_order = 'none'` | any |
 
-The place of a reader is one number, and for the two latter ones the numbers above it that are done already.
+The place of a reader is one number, and for the two latter ones the numbers above it that are done already. The database has the place of a reader whose outcomes are written there, the queues' store that of any other, and what the database told it.
 
 ### What does not go
 
 With `tries = 5` (the default) a message that was given back or whose hold ran out five times is **refused**: set aside for this reader, with the last `why`. The reader goes on with the next one, as an actor does. It stays in the queue, so it has its columns and types; `memoria_queue_refused` shows it, `queue_again('billing', number)` gives it once more and `queue_drop('billing', number)` is done with it.
 
-`queue_back` writes the count of tries. That of a hold that ran out is written with the next transaction that touches the reader, so a crash of the server may forget one.
+`queue_back` writes the count of tries. That of a hold that ran out is written with the store's next transaction, so a crash of the server may forget one.
 
-## 6. Channels
+## 7. Channels
 
 ```sql
 CREATE TABLE cursor_moved (page uuid, who text, x int, y int) WITH (channel = true);
 INSERT INTO cursor_moved VALUES (..);
 ```
 
-A NOTIFY with columns, types and rights, and without its 8,000 bytes. What a transaction puts goes to the listeners at its COMMIT, in order, and a rollback drops it. Nothing is written, so a transaction that does nothing else needs neither the writer nor a flush. A SELECT from it is an error that names `changes_of`.
+A NOTIFY with columns, types and rights, and without its 8,000 bytes. What a transaction puts goes to the listeners at its COMMIT, in order, and a rollback drops it. Nothing is written, so a transaction that does nothing else needs no writer and no flush. A SELECT from it is an error that names `changes_of`.
 
 LISTEN and NOTIFY stay as they are.
 
-## 7. Changes: an endless SELECT
+## 8. Changes: an endless SELECT
 
 ```sql
 SELECT * FROM changes_of('per_minute');
@@ -167,21 +214,21 @@ The statement does not end by itself. It gives rows as they are committed and ar
 CREATE TABLE per_minute_log (LIKE per_minute) WITH (queue = true, changes_of = 'per_minute');
 ```
 
-It is written in the transaction that changed the relation; nobody else can put into it. `queue_change` is +1 or -1. Readers, holds and tries are those of any queue.
+A table's changes go with the transaction that made them, by the outbox; those of a view over a queue are written beside it, in one transaction. Nobody else can put into it. `queue_change` is +1 or -1. Readers, holds and tries are those of any queue.
 
-## 8. Streaming SQL
+## 9. Streaming SQL
 
-An incremental view over a queue is a view over a table. Two questions are special.
+A view that reads a queue lives where the queue is and is kept by the writer there: at each of its transactions, together with the messages, so that the two always agree. With a store apart the database's writer has nothing to do with it. Views over tables alone stay as they are, in the database and in its transaction.
 
 ### A row that leaves the queue
 
-**It leaves the view too.** The view is its query over the rows that are kept, as for any table (law V1 of the views), and `keep = '7 days'` is a window of seven days that slides. A view that went on counting rows that are gone could never be computed again, neither after an error nor by REFRESH, and nobody could check it.
+**It leaves the view too (user).** The view is its query over the rows that are kept, as for any table (law V1 of the views), and `keep = '7 days'` is a window of seven days that slides. A view that went on counting rows that are gone could never be computed again, neither after an error nor by REFRESH, and nobody could check it.
 
-What is to stay for good is written down by a reader, as in section 5, or comes out of a window that has closed, below.
+What is to stay for good is written down by a reader, as in section 6, or comes out of a window that has closed, below.
 
 ### Time
 
-`now()` is allowed in the WHERE of an incremental view where it is compared with an expression of the row's columns:
+`now()` is allowed **(user)** in the WHERE of an incremental view where it is compared with an expression of the row's columns:
 
 ```sql
 -- The last hour: a row goes out of it by itself.
@@ -204,12 +251,12 @@ Each row has a time from which on, or until which, it counts. The keeper has the
 
 ### A stream and a table
 
-- **In a view** the join is kept true: when a customer's city changes, so do yesterday's orders in the result.
+- **In a view** the join is kept true: when a customer's city changes, so do yesterday's orders in the result. With a store apart the table is in the other domain, and its changes come to the view as messages, by the outbox: in the order of the commits, each once. The circuit has the columns that it reads of a table in any case, so nothing is kept twice. The view is then a little behind the table, and says of which commit of the database it is.
 - **In a reader's statement** it is what it was then: the row is written with the city of this moment and stays.
 
-Both are wanted, and the place says which one it is.
+Both are wanted, and the place says which one it is. A write to a table that such a view reads costs the database a row in the outbox then, and not the view's step.
 
-## 9. Who runs it: consumers in Reeve
+## 10. Who runs it: consumers in Reeve
 
 A client can wait with `queue_take`. For work that needs no client a module has a consumer:
 
@@ -221,57 +268,65 @@ consumer bill on orders_in batch 100 {
 }
 ```
 
-msqld runs it when there are rows, one transaction a batch, with the rights of the module's owner, as actions are. The reader's place moves in the same transaction, and messages to actors go with it, so all of it happens once. It is a reader like others: `m.bill` in the same relations, with `tries` and refused messages. When a batch fails, its messages are tried one by one, so that one bad message does not take the others along.
+msqld runs it when there are rows, one transaction of the database a batch, with the rights of the module's owner, as actions are. The reader's place moves in the same transaction, and messages to actors and to other queues go with it, so all of it happens once. It is a reader like others: `m.bill` in the same relations, with `tries` and refused messages. When a batch fails, its messages are tried one by one, so that one bad message does not take the others along.
 
-It holds the writer, so a service cannot be called in it. For that it sends to an actor, whose action does it with `retry` or `once`. The other way an action puts into a queue by INSERT.
+It is a transaction, and one that writes holds the database's writer, so a service cannot be called in it. For that it sends to an actor, whose action does it with `retry` or `once`. The other way an action puts into a queue by INSERT.
 
-## 10. What can be looked at
+## 11. What can be looked at
 
 - `memoria_queues`: a queue, its rows and bytes, the first and the last number, the time of the first.
 - `memoria_queue_readers`: a reader, its place, how many messages wait and since when, how many are held and refused.
-- `memoria_queue_holds`: who holds what, until when. `memoria_queue_refused`: section 5.
+- `memoria_queue_holds`: who holds what, until when. `memoria_queue_refused`: section 6.
 - **Rights**: INSERT on the queue to put; SELECT on a reader, or any relation, to look and for `changes_of`; DELETE on a reader to take.
-- **A branch** has the queues and readers of its moment, and goes on by itself. Holds are of one branch. A point of history shows what waited then.
-- **pg_dump** has queues with their rows, and readers. The numbers begin anew, and a reader sees all rows that were kept, those too that it was done with. CREATE DATABASE from a template copies exactly.
+- `memoria_queue_stores`: each store apart, its writer's load, what waits in the outbox and since when.
+- **A branch and a point of history** have no queues (0A000), as they have no actors: a message is taken once, and not once a branch.
+- **DROP and RENAME DATABASE** take `NAME.queues` along, by the way that `NAME.actors` goes. A copy by CREATE DATABASE has the definitions and no messages. A database in memory has its queues in memory.
+- **pg_dump** has queues with their rows, and readers. The numbers begin anew, and a reader sees all rows that were kept, those too that it was done with.
 
-## 11. Laws
+## 12. Laws
 
-- **W1. Order.** A reader gets messages in the order of their commits; with `in_order` a column, those of each value.
+- **W1. Order.** All readers of a queue get its messages in one order, in which each session's are in the order of its commits; with `in_order` a column this holds for each value.
 - **W2. Nothing early.** What was given with `hold`, or by `changes_of`, is durable.
-- **W3. Once.** With crashes at any commit, each message is done for each reader once, together with what its transaction wrote, or refused once.
+- **W3. Once.** With crashes between any two writes of either store, each message is done for each reader once, together with what its transaction wrote, or refused once.
 - **W4. A hold is one's own.** No two holds of one message and reader are valid at a time, and only the valid one can finish it.
 - **W5. Nothing is lost silently.** A row goes only when all readers are done with it, or by `keep_at_most`, which its reader is told.
-- **W6. A view is its query** over the rows that the queue has. With `now()`: over the rows and the time of its last step.
+- **W6. A view is its query** over the rows that the queue has, the tables as of the commit that it names, and the time of its last step.
 - **W7. Changes add up.** What `changes_of` gave up to a commit, summed, is the relation at that commit.
-- **W8. Who does not use it does not pay**: `sql_bench` within 0.1 % where no queue is.
+- **W8. Who does not use it does not pay**: `sql_bench` within 0.1 % where no queue is; a database without queues has neither the files nor the threads.
+- **W9. The domains do not wait for each other** with a writer held.
+- **W10. The place does not show.** The same history gives the same messages to the same readers with either `queue_store`.
 
 They are tested with random histories against a model, on the three stores, W3 with the server killed.
 
-## 12. Questions
+## 13. Questions
 
 - **Q1. An option of CREATE TABLE and CREATE VIEW, or statements of its own** (`CREATE QUEUE`, `CREATE READER`)? *Recommended: options.* pg_dump, drivers and `\d` know tables and views. A statement of its own reads better, and all these tools would have to learn it.
-- **Q2. Are queues in the database, under its one writer?** *Recommended: yes.* A message that goes with the data's transaction is what they are for. The price is the limit of section 2: some thousands of small commits a second, 150,000 rows with batches. Who needs more puts them into a database of their own; the shards of actors take 300,000 messages a second, each durable, and stay what they are.
-- **Q3. A row that leaves the queue leaves the views**, section 8? *Recommended: yes.*
 - **Q4. Holds in memory, for a time, bound to no session?** *Recommended: yes.* In the store each take would cost a flush, and after a crash nobody could use the hold anyway.
 - **Q5. A channel as a relation with columns**, beside NOTIFY? *Recommended: yes.*
-- **Q6. `now()` in an incremental view, up to a second late?** *Recommended: yes.* The other way is to compute the condition when the view is read; that is right to the microsecond, but does not work under a group and gives nobody a change to be told of.
 - **Q7. Consumers only in Reeve**, no statement for plain SQL? *Recommended: yes.* A body in `sql` is one line there.
 - **Q8. `in_order = 'all'` and `tries = 5` if nothing is said?** *Recommended: yes*: the order that cannot surprise, and a bad message that stops nobody for ever.
+- **Q9. Where a queue is, if nothing is said?** *Recommended: `'apart'` in msqld, once it is built*, as speed is what most queues are for, and `'database'` in a program that has the engine linked in: one file, no threads.
+- **Q10. A view over a queue and a table follows the table a little behind**, section 9? *Recommended: yes*; it follows from the domains being apart. The other way, the queue's rows brought into the database first, would give its writer the stream's load again.
+- **Q11. One store apart, if nothing is said**, more by `--queue-stores`? *Recommended: yes.* One takes some ten thousand messages a second, and the views over its queues stand together with them. With one for each core a view over two queues would mostly have to follow one of them from afar.
+
+**Decided by the user, 2026-12-29**: Q2, both places: the same database for simplicity, a domain apart for performance, and the mechanism is asynchronous; Q3, a row that leaves the queue leaves the views; Q6, `now()` up to a second late.
 
 **Not now:** a message that is due later when it is put (a table and a view with `now()` do it), priorities (two queues), replies, and a change of a queue's columns that rewrites its rows.
 
-## 13. Steps
+## 14. Steps
 
 Each leaves the suite green and states its costs.
 
-1. **QS0. Rows in an index's order under a LIMIT**, for plain tables, `FOR UPDATE` and subqueries too. Section 2's last two rows again.
-2. **QS1. Queues and readers in the transaction**: the options, the two columns, `queue_take` without `hold`, `queue_seek`, `keep`, `memoria_queues`, `memoria_queue_readers`, pg_dump. W1, W3, W5, W8.
-3. **QS2. Holds**: `hold`, `wait`, `queue_done` and the rest, `in_order`, tries, refused messages. W2, W4.
-4. **QS3. `changes_of` and channels.** W7.
-5. **QS4. Streaming**: views over queues, `now()`, the clock, `changes_of = ..` into a queue. W6.
-6. **QS5. Consumers** in Reeve, in tests too, where `pass` runs them.
-7. **QS6. Between databases**: a queue that follows one of another database or server. Its last number is written with its rows, as the shards do it among themselves, so each comes once. Over HRPC, with a document of its own first.
+1. **QS0. Rows in an index's order under a LIMIT**, for plain tables, `FOR UPDATE` and subqueries too. Section 2's last two rows again. It does not depend on the rest.
+2. **QS1. Queues in the database**, with the contract of section 4: the options, the two columns, a put at the COMMIT, a SELECT, `keep`, `once_by`, `memoria_queues`, pg_dump, the test mode of late messages. W1, W5, W8.
+3. **QS2. Readers in a transaction**: the view with `reader = true`, `queue_take` without `hold`, `queue_seek`. W3, with the server killed.
+4. **QS3. Holds**: `hold`, `wait`, `queue_done` and the rest, `in_order`, tries, refused messages. W2, W4.
+5. **QS4. The store apart**: `NAME.queues`, its host and writer, a put straight and by the outbox, the place in either store, a SELECT over both, DROP and RENAME. All tests of QS1 to QS3 once more there, W3 with the server killed between the two commits, W9, W10.
+6. **QS5. `changes_of` and channels.** W7.
+7. **QS6. Streaming**: views over queues, `now()`, the clock, `changes_of = ..` into a queue; then tables of the database in views that stand apart. W6.
+8. **QS7. Consumers** in Reeve, in tests too, where `pass` runs them.
+9. **QS8. Between databases**: a queue that follows one of another database or server. Its last number is written with its rows, as the shards do it among themselves, so each comes once. Over HRPC, with a document of its own first.
 
-QS1 and QS2 are of use by themselves. QS3 and QS4 do not need each other, except for the changes that are kept.
+QS1 to QS3 are of use by themselves. After them QS4, QS5 and QS6 can come in any order.
 
-**Probes to state:** a put beside a plain INSERT; a take and a done, one and by 100, with 0, 1 and 10 readers, of 1,000 and of 1,000,000 messages that wait (the cost must not depend on it); a listener's cost for a commit; a step of the clock with 0, 10 and 10,000 rows due.
+**Probes to state:** a put beside a plain INSERT, straight and by the outbox, 1 and 64 clients; a take and a done, one and by 100, with 0, 1 and 10 readers, of 1,000 and of 1,000,000 messages that wait (the cost must not depend on it); what a stream of puts costs a client that only writes tables, and the other way round; a listener's cost for a commit; a step of the clock with 0, 10 and 10,000 rows due.
