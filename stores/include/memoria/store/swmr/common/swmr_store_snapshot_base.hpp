@@ -813,6 +813,16 @@ public:
                 blk_intf->for_each_child(block.block(), [&](const BlockID& child_id){
                     this->traverse_ctr(child_id, node_handler);
                 });
+
+                // A list, from its newest block back.
+                const SharedBlockConstPtr newest = block;
+                ChildRef<BlockID> previous = blk_intf->list_previous(newest.block(), block.block());
+                while (previous.id().is_set() && node_handler.proceed_with(previous.id()))
+                {
+                    block = get_block_legacy(previous.id(), previous.hash());
+                    node_handler.process_node(block.block());
+                    previous = blk_intf->list_previous(newest.block(), block.block());
+                }
             }
         }
     }
@@ -1573,6 +1583,14 @@ public:
                     }
                 });
                 std::reverse(stack_.begin() + static_cast<ptrdiff_t>(mark), stack_.end());
+
+                // A list's block, but the first (of its time).
+                if (blk_intf->list_previous(blk, blk).id().is_set()) {
+                    auto newest = snp_->get_block_legacy(roots_[item.root].id);
+                    if (const BlockID id = blk_intf->list_previous(newest.block(), blk); id.is_set()) {
+                        stack_.push_back(Item{id, item.root});
+                    }
+                }
             }
             catch (const std::exception& ex) {
                 out.error = U8String(std::string(ex.what()));

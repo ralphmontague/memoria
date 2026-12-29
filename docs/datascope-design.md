@@ -157,6 +157,7 @@ containers      (store_id, snapshot_id, ctr_id, system_kind, type_name, datatype
                  root_block_id, height, size, branch_nodes, leaf_nodes, bytes, error)
 ctr_properties  (store_id, snapshot_id, ctr_id, key, value)
 ctr_references  (store_id, snapshot_id, ctr_id, key, ref_ctr_id)
+log_entries     (store_id, snapshot_id, ctr_id, idx, term, txn, kind, more, cancel, size, data, error)
 nodes           (store_id, snapshot_id, ctr_id, block_id, parent_block_id, child_idx, level,
                  is_leaf, is_root, block_size, next_leaf_id, refcount, shared, error, block_uid)
 packed_structs  (store_id, snapshot_id, ctr_id, block_id, slot, struct_type, offset, size,

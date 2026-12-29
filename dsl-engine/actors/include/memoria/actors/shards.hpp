@@ -46,7 +46,7 @@ public:
         // The first of the CPU heaps that the threads bind to, one each (memory::start_heaps(), which is the program's to call); -1: they allocate from the
         // global heap, whose counters all threads share, and many shards are no faster than a few.
         int heaps{-1};
-        Shard::Settings shard{};        // of each; `index` and `shards` are given to them
+        Shard::Settings shard{};        // of each; `index` and `shards` are given to them, and `log` is for a new directory
         size_t memory{};                // what the actors of all of them may take together (Shard::Settings::memory, together); 0: as `shard` says
         std::function<int64_t()> clock; // none: the system's, in milliseconds
         // In each of the threads when its shards are closed and no body is left: what the maker keeps for a thread goes here. Its thread_local
@@ -119,15 +119,17 @@ public:
 
     size_t size() const noexcept;
     size_t threads() const noexcept;
-    // How often commits waited for a flush of the disk, two times each, and how many flushes were made for them.
+    // How often commits waited for a flush of the disk, once each (Shard::Settings::two_flushes; a large one twice), and how many flushes were made for them.
     struct Flushes {
         uint64_t asked{}, made{};
     };
-    Flushes flushes() const noexcept;
+    Flushes flushes() const noexcept;           // with those of the logs
     struct Stats {
         Shard::Stats shard;
-        uint64_t failed{};              // turns that were undone
+        uint64_t failed{};              // turns that were undone, and opens that failed after one of a shard with a log
         std::string why;                // the last of them
+        uint64_t opened_again{};        // after a turn that failed (docs/shard-log-design.md, 7)
+        std::string loss;               // Shard::loss(), the last one that there was. Not that of a write which failed here, and whose callers were told
     };
     std::vector<Stats> stats();
 

@@ -322,28 +322,41 @@ std::vector<uint8_t> make_image(const Kind& kind, Content& base, uint64_t store_
     return device.survivor(CrashDevice::Mode::kill);
 }
 
-// The phase a torn header write (kill at `k`) leaves when what it tore off
-// is only bytes that the slot already had (its superblock is shorter than a
-// half): the slot then reads as written whole. -1 when `k` is no header write.
+// The header slot write at log[c]: the last of the writes its consistency
+// point needs. They are its own flush's: a point of one flush
+// (docs/oltp-single-flush-design.md) writes its blocks beside the header.
+uint64_t last_write_of(const std::vector<LentDevice::Op>& log, uint64_t c)
+{
+    while (c + 1 < log.size() && log[c + 1].kind == 'w') {
+        c++;
+    }
+    return c;
+}
+
+// The phase a torn write (kill at `k`), the last one a header needs, leaves
+// when what it tore off is only bytes that the place already had (a header's
+// superblock is shorter than a half): it then reads as written whole. -1 when
+// `k` is no such write.
 int torn_header_phase(const std::vector<LentDevice::Op>& log, uint64_t k, CrashDevice::Mode mode)
 {
     if (mode == CrashDevice::Mode::kill && k >= 1 && k <= log.size()) {
-        const auto& op = log[k - 1];
-        if (op.kind == 'w' && op.pos < HEADER_END) {
-            return op.phase;
+        for (uint64_t c = k; c-- > 0 && log[c].kind == 'w';) {
+            if (log[c].pos < HEADER_END) {
+                return last_write_of(log, c) == k - 1 ? log[c].phase : -1;
+            }
         }
     }
     return -1;
 }
 
 // What a crash at operation `k` (1-based) must leave: the phase of the last
-// header slot write that survives whole, or 0.
+// header slot write that survives whole, with what it needs, or 0.
 int predict(const std::vector<LentDevice::Op>& log, uint64_t k, CrashDevice::Mode mode)
 {
     int phase = 0;
     if (mode == CrashDevice::Mode::kill) {
         for (uint64_t c = 0; c + 1 < k && c < log.size(); c++) {
-            if (log[c].kind == 'w' && log[c].pos < HEADER_END) {
+            if (log[c].kind == 'w' && log[c].pos < HEADER_END && last_write_of(log, c) + 1 < k) {
                 phase = log[c].phase;
             }
         }
@@ -477,8 +490,9 @@ void crash_gate(const Kind& kind, uint64_t store_size = STORE_SIZE, bool grows =
             CrashDevice device(image, k);
             {
                 int phase = 0;
-                auto store = with_trim(open_device_swmr_store(std::make_unique<LentDevice>(device, nullptr, &phase), kind.kind));
                 try {
+                    // An OLTP store's open flushes the device.
+                    auto store = with_trim(open_device_swmr_store(std::make_unique<LentDevice>(device, nullptr, &phase), kind.kind));
                     work.run(store, phase);
                 }
                 catch (...) {

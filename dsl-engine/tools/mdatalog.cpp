@@ -464,6 +464,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             return 1;
         }
         stored = std::move(*s);
+        mdatalog::tell_dropped_point(store, stored->dropped_point());
     }
     circuit::Machine& m = stored ? stored->machine() : *own;
     const auto kept = [&] {

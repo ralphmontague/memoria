@@ -42,6 +42,7 @@
 #include <memoria/store/swmr/common/allocation_pool.hpp>
 #include <memoria/store/swmr/common/eviction_tail.hpp>
 #include <memoria/store/swmr/common/hot_roots.hpp>
+#include <memoria/store/swmr/common/new_blocks.hpp>
 
 #include <charconv>
 #include <cstring>
@@ -93,8 +94,17 @@ public:
     // counters run (docs/oltp-eviction-queue-design.md).
     // 13 (2026-12-22): the roots of an OLTP store's hot containers in the
     // snapshot's superblock (docs/hot-roots.md).
+    // 14 (2026-12-28), OLTP stores only: a header slot lists the blocks its
+    // consistency point brought (docs/oltp-single-flush-design.md). One of
+    // 13 is a header without the list and opens; SWMR stores stay at 13.
     // Older files are refused (no migration).
     static constexpr uint64_t VERSION = 13;
+    static constexpr uint64_t QUEUE_VERSION = 14;
+
+    // What this build writes.
+    static constexpr uint64_t version_of(SWMRReclamation mode) noexcept {
+        return mode == SWMRReclamation::QUEUE ? QUEUE_VERSION : VERSION;
+    }
 
     // A counters run a growth replaced (G4): allocated until the prepare()
     // of consistency point `cp` frees it. Zero blocks: none.
@@ -128,6 +138,9 @@ public:
     static constexpr size_t EVC_TAIL_OFFSET = METADATA_SIZE - SWMREvictionTail::SIZE;
     static constexpr size_t QUEUE_METADATA_SIZE = EVC_TAIL_OFFSET - sizeof(HotRoots);
     static_assert(QUEUE_METADATA_SIZE % 8 == 0 && QUEUE_METADATA_SIZE < EVC_TAIL_OFFSET);
+    // The same place in a header slot: the list of the point's new blocks.
+    static constexpr size_t NEW_BLOCKS_OFFSET = METADATA_SIZE - SWMRNewBlocks::SIZE;
+    static_assert(NEW_BLOCKS_OFFSET % 8 == 0);
     static constexpr int32_t ALLOCATION_MAP_LEVELS = ICtrApi<AllocationMap, ApiProfile<Profile>>::LEVELS;
 
 private:
@@ -319,7 +332,10 @@ public:
 
 
     SWMRReclamation reclamation() const  {return reclamation_;}
-    void set_reclamation(SWMRReclamation value)  {reclamation_ = value;}
+    void set_reclamation(SWMRReclamation value)  {
+        reclamation_ = value;
+        version_ = version_of(value);
+    }
     bool is_queue_reclamation() const  {return reclamation_ == SWMRReclamation::QUEUE;}
 
     const RetiredRun& retired_run(size_t i) const  {return retired_[i];}
@@ -361,6 +377,45 @@ public:
         return hot_roots().entries();
     }
 
+    // QUEUE, in a header slot only: the list of the point's new blocks, or
+    // null: none (an older format's header, more blocks than there is room
+    // for, or a store's parameters that take the place).
+    const SWMRNewBlocks* new_blocks() const noexcept
+    {
+        if (!is_queue_reclamation() || version_ < QUEUE_VERSION || !has_room_for_new_blocks()) {
+            return nullptr;
+        }
+        const auto* blocks = ptr_cast<const SWMRNewBlocks>(metadata_ + NEW_BLOCKS_OFFSET);
+        return blocks->kind() != SWMRNewBlocks::Kind::NONE ? blocks : nullptr;
+    }
+
+    // A header slot being made, its document set already.
+    void set_new_blocks(const SWMRNewBlocks& blocks, SWMRNewBlocks::Kind kind) noexcept
+    {
+        if (is_queue_reclamation() && has_room_for_new_blocks() && !blocks.overflowed()) {
+            blocks.store(*ptr_cast<SWMRNewBlocks>(metadata_ + NEW_BLOCKS_OFFSET), kind);
+        }
+    }
+
+    // Its point is whole only if every block of its list is.
+    bool is_unflushed() const noexcept {
+        const auto* blocks = new_blocks();
+        return blocks && blocks->kind() == SWMRNewBlocks::Kind::UNFLUSHED;
+    }
+
+    // A header slot of version 13, for a rewrite in the current one: its
+    // bytes at the list's place are zeros, no list.
+    void upgrade_version() noexcept { version_ = version_of(reclamation_); }
+
+private:
+    bool has_room_for_new_blocks() const noexcept
+    {
+        uint64_t length;
+        std::memcpy(&length, metadata_, sizeof(length));
+        return length <= NEW_BLOCKS_OFFSET - sizeof(length);
+    }
+public:
+
     uint64_t evc_queue_size() const  {return evc_queue_size_;}
     // The tail has changed: the number of the queue's blocks, for a reader
     // of a header slot.
@@ -388,7 +443,12 @@ public:
     }
 
     bool match_version() const  {
-        return version_ == VERSION;
+        return version_ == VERSION || (version_ == QUEUE_VERSION && is_queue_reclamation());
+    }
+
+    // Of an OLTP store made or last written by a build before the list.
+    bool is_older_version() const  {
+        return version_ != version_of(reclamation_);
     }
 
     static constexpr size_t SLOT_SIZE = 4096;
@@ -519,7 +579,7 @@ public:
         magick1_ = other.magick1_;
         magick2_ = other.magick2_;
         profile_hash_ = other.profile_hash_;
-        version_ = other.version_;
+        version_ = version_of(other.reclamation_);
         check_word_ = 0;
 
         history_root_id_   = other.history_root_id_;

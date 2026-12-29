@@ -19,6 +19,7 @@
 #include <memoria/generator/enabled.hpp>
 
 #include <memoria/api/allocation_map/allocation_map_api.hpp>
+#include <memoria/api/entry_log/entry_log_api.hpp>
 #include <memoria/api/map/map_api.hpp>
 #include <memoria/api/sequence/sequence_api.hpp>
 
@@ -40,6 +41,8 @@ void init_store_containers()
     template for (constexpr generator::EnabledInstance i: generator::enabled_instances<generator::Group::store>) {
         InitCtrMetadata<typename [: i.type :], typename [: i.profile :]>();
     }
+    // Not a tree: written by hand, not one of the generator's instances.
+    InitCtrMetadata<EntryLog, CowLiteProfile>();
 }
 
 }

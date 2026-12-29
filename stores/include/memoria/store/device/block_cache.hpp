@@ -391,6 +391,12 @@ public:
     // its `done`; it never ran when this fails.
     Expected<void> flush(IoRequest* then = nullptr);
 
+    // Writes every dirty block and `header`, a plain write, in any order;
+    // one FLUSH follows when all these writes have ended. `header` may have
+    // landed when this fails, and when its own status does: whoever reads it
+    // checks the blocks. `barrier_failed` of it: the FLUSH did.
+    Expected<void> flush_with(IoRequest& header);
+
     // Waits until no write is in flight (TR: a discard submitted while a
     // write-back of a block of its range flies could be overtaken by it).
     void wait_writes();
@@ -494,6 +500,8 @@ private:
     void prefetch_done(PrefetchRead* read, Expected<void>&& status) noexcept;
     // Until the controller's writes and the prefetches in flight have ended.
     void wait_background();
+    // flush(), or flush_with() (`together`).
+    Expected<void> write_dirty(IoRequest* then, bool together);
     Expected<void> throttle();
     void erase(detail::CacheEntry* entry) noexcept;
     // A LOADING entry out of the map: its loader and its waiters hold it.

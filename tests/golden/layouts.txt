@@ -868,6 +868,57 @@ CowLiteProfile Map<UID256, ChildRef<CowBlockID<UID64> > >
   leaf struct 2 PackedDataTypeBuffer<PackedDataTypeBufferTypes<ChildRef<CowBlockID<UID64> >, false, 1ul, (DTOrdering)2> >: sizeof 24, alignof 8
     base @0 PackedAllocator: sizeof 24, alignof 8 (above)
 
+CowLiteProfile EntryLog
+  block entry_log::Block<CowLiteProfileT<void> >: sizeof 248, alignof 8
+    base @0 AbstractPage<CowBlockID<UID64>, UID256>: sizeof 120, alignof 8
+      header_ @0 BasicBlockHeader: sizeof 8, alignof 4
+        block_size_ @0 unsigned int: sizeof 4
+        cache_traits_ @4 CacheTraits: sizeof 2, alignof 1
+          group_ @0 unsigned char: sizeof 1
+          priority_ @1 unsigned char: sizeof 1
+        reserved_ @6 unsigned short: sizeof 2
+      ctr_type_hash_ @8 unsigned long: sizeof 8
+      block_type_hash_ @16 unsigned long: sizeof 8
+      next_block_pos_ @24 unsigned long: sizeof 8
+      target_block_pos_ @32 unsigned long: sizeof 8
+      references_ @40 std::atomic<long>: sizeof 8
+      log_sequence_number_ @48 unsigned long: sizeof 8
+      uid_ @56 CowBlockID<UID64>: sizeof 8, alignof 8
+        holder_ @0 UID64: sizeof 8, alignof 8
+          atom_ @0 unsigned long: sizeof 8
+      id_ @64 CowBlockID<UID64>: sizeof 8, alignof 8 (above)
+      snapshot_id_ @72 UID256: sizeof 32, alignof 8
+        atoms_ @0 unsigned long [4]: sizeof 32
+      seal_ @104 Hash128: sizeof 16, alignof 8
+        lo @0 unsigned long: sizeof 8
+        hi @8 unsigned long: sizeof 8
+    ctr_id @120 UID256: sizeof 32, alignof 8 (above)
+    previous @152 ChildRef<CowBlockID<UID64> >: sizeof 24, alignof 8
+      id_ @0 CowBlockID<UID64>: sizeof 8, alignof 8 (above)
+      hash_ @8 Hash128: sizeof 16, alignof 8 (above)
+    number @176 unsigned long: sizeof 8
+    first @184 unsigned long: sizeof 8
+    first_term @192 unsigned long: sizeof 8
+    open_from @200 unsigned long: sizeof 8
+    begin @208 unsigned long: sizeof 8
+    begin_number @216 unsigned long: sizeof 8
+    begin_term @224 unsigned long: sizeof 8
+    entries @232 unsigned int: sizeof 4
+    first_head @236 unsigned int: sizeof 4
+    used @240 unsigned int: sizeof 4
+    rows @244 unsigned int: sizeof 4
+  row LogTable::Row: sizeof 32, alignof 8
+    block @0 unsigned long: sizeof 8
+    first @8 unsigned long: sizeof 8
+    seal @16 Hash128: sizeof 16, alignof 8 (above)
+  entry head entry_log::Head: sizeof 32, alignof 8
+    index @0 unsigned long: sizeof 8
+    term @8 unsigned long: sizeof 8
+    txn @16 unsigned long: sizeof 8
+    size @24 unsigned long: 48 bits
+    kind @30 unsigned long: 8 bits
+    flags @31 unsigned long: 8 bits
+
 NoCowProfile
   block header AbstractPage<UID256, UID256>: sizeof 168, alignof 8
     header_ @0 BasicBlockHeader: sizeof 8, alignof 4

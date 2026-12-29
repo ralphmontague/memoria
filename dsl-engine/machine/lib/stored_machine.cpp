@@ -183,6 +183,8 @@ Expected<std::shared_ptr<const circuit::MachineType>> StoredMachine::type(const 
 
 circuit::Machine& StoredMachine::machine() noexcept { return *impl_->machine; }
 bool StoredMachine::is_new() const noexcept { return impl_->is_new; }
+
+std::string StoredMachine::dropped_point() const { return impl_->store->dropped_point().to_std_string(); }
 const circuit::MachineState::Stats& StoredMachine::stats() const noexcept { return impl_->state.stats(); }
 
 Expected<void> StoredMachine::commit()

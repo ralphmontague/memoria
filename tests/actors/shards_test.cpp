@@ -32,6 +32,10 @@
 #include <set>
 #include <thread>
 
+#include <csignal>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace memoria;
@@ -159,6 +163,9 @@ TEST_CASE("many threads, many shards: each message once and in order", "[shards]
     settings.shard.keep_entries = 20;
     settings.shard.turn = 50;
     settings.shard.cache_mb = 8;
+    settings.shard.log = GENERATE(false, true);
+    settings.shard.point_bytes = 10'000;
+    CAPTURE(settings.shard.log);
     std::mutex lock;
     std::set<std::pair<uint64_t, uint64_t>> out;            // (shard, number): what comes again is the same
     std::map<uint64_t, uint64_t> out_of;
@@ -174,6 +181,8 @@ TEST_CASE("many threads, many shards: each message once and in order", "[shards]
     auto shards = must(Shards::open(dir.path, settings, posts, take_out));
     CHECK(shards->size() == 5);
     CHECK(shards->threads() == 3);
+    CHECK(fs::exists(dir.path / "shards.log") == settings.shard.log);
+    uint64_t run_again = 0;
     std::vector<uint64_t> actors;
     for (int i = 0; i < 23; i++) actors.push_back(must(shards->make("post")));
     for (const uint64_t a: actors) must(shards->send(a, Post::book(actors)));
@@ -213,7 +222,9 @@ TEST_CASE("many threads, many shards: each message once and in order", "[shards]
         settings.threads = 1 + size_t(round) % 5;
         shards = must(Shards::open(dir.path, settings, posts, take_out));
         CHECK(shards->size() == 5);
+        for (const auto& s: shards->stats()) run_again += s.shard.run_again;
     }
+    CHECK(run_again == 0);              // a close makes a point: another version of the program finds no turns to run
     shards->rest();
     for (uint64_t c = 0; c < CLIENTS; c++) {
         for (const auto& [a, n]: numbers[c]) sent[{c + 1, a}] = n;
@@ -247,6 +258,7 @@ TEST_CASE("what was under way between shards at a stop comes after the next open
     settings.threads = 4;
     settings.pin = false;
     settings.shard.cache_mb = 4;
+    settings.shard.log = GENERATE(false, true);
     const auto none = [](uint64_t, const Shard::Out&) { return true; };
     for (int round = 0; round < 20; round++) {
         const std::string path = dir.path / std::to_string(round);
@@ -278,6 +290,517 @@ TEST_CASE("what was under way between shards at a stop comes after the next open
         s->rest();                              // of closed ones too
     }
     CHECK(broken == 0);
+}
+
+namespace {
+
+// No file of this process is written past `bytes`, as if the disk were full, or had a place that takes no writes.
+struct Full {
+    rlimit was{};
+    Full()
+    {
+        std::signal(SIGXFSZ, SIG_IGN);
+        REQUIRE(::getrlimit(RLIMIT_FSIZE, &was) == 0);
+    }
+    ~Full() { room(); }
+    void at(uint64_t bytes) const { set(bytes); }
+    void room() const { set(was.rlim_cur); }
+    void set(rlim_t n) const
+    {
+        const rlimit to{n, was.rlim_max};
+        (void)::setrlimit(RLIMIT_FSIZE, &to);
+    }
+};
+
+}
+
+// docs/shard-log-design.md, 7: a shard with a log whose turn fails is opened again. Whoever sent something for that turn is told whether it is there:
+// told that it is not, he sends it again under the same number, and an actor would see one that comes twice or is missing.
+TEST_CASE("a shard whose turn fails says what became of it", "[shards]")
+{
+    const Dir dir("fails");
+    const Full disk;
+    static std::atomic<uint64_t> writes, fail_one_of;
+    writes = 0;
+    fail_one_of = 0;
+    struct Fails final: Body {
+        Post post;
+        explicit Fails(uint64_t n): post(n) {}
+        Expected<bool> open(circuit::Shelf& s) override { return post.open(s); }
+        Expected<void> take(const Entry& e, std::vector<Message>& out) override { return post.take(e, out); }
+        std::optional<int64_t> wake() const override { return post.wake(); }
+        Expected<void> write(circuit::Shelf& s) override
+        {
+            const uint64_t of = fail_one_of;
+            if (of && ++writes % of == 0) return make_error(ErrorCode::IO, "no room for the state");
+            return post.write(s);
+        }
+        void done(bool) noexcept override {}
+    };
+    const Maker maker = [](std::string_view, uint64_t actor) -> Expected<std::unique_ptr<Body>> { return std::make_unique<Fails>(actor); };
+    Shards::Settings settings;
+    settings.shards = 3;
+    settings.pin = false;
+    settings.shard.keep_entries = 5;
+    settings.shard.cache_mb = 8;
+    settings.shard.log = GENERATE(false, true);
+    settings.shard.point_bytes = 1 << 20;
+    CAPTURE(settings.shard.log);
+    const auto none = [](uint64_t, const Shard::Out&) { return true; };
+    auto shards = must(Shards::open(dir.path, settings, maker, none));
+    std::vector<uint64_t> actors;
+    for (int i = 0; i < 12; i++) actors.push_back(must(shards->make("post")));
+    for (const uint64_t a: actors) must(shards->send(a, Post::book(actors)));
+    shards->rest();
+
+    constexpr uint64_t CLIENTS = 6;
+    std::vector<std::map<uint64_t, uint64_t>> numbers(CLIENTS);
+    std::atomic<uint64_t> not_there{};
+    std::atomic<bool> over{};
+    std::thread filler([&] {
+        // Now there is room, now there is none, or a write into the middle of a file fails.
+        std::mt19937_64 dice(1);
+        const auto size = [&](const char* f) { std::error_code ec; const auto n = fs::file_size(dir.path / f, ec); return ec ? 0 : n; };
+        while (!over) {
+            // The store of a shard without a log is not opened again, and after an error in its middle takes no writers.
+            const uint64_t all = size(dice() % 2 && settings.shard.log ? "shards.log" : "shards.data");
+            disk.at(dice() % 3 && settings.shard.log ? all / 16 * (dice() % 17) : all);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            disk.room();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+    });
+    fail_one_of = 23;
+    std::vector<std::thread> clients;
+    for (uint64_t c = 0; c < CLIENTS; c++) {
+        clients.emplace_back([&, c] {
+            std::mt19937_64 dice(c);
+            for (int i = 0; i < 150 || (not_there <= 20 && i < 2000); i++) {
+                const uint64_t a = actors[dice() % actors.size()];
+                Bytes m = Post::note(c + 1, numbers[c][a] + 1, dice() % 8);
+                m.resize(m.size() + dice() % 200'000);
+                for (int tries = 0;; tries++) {
+                    if (shards->send(a, m)) break;
+                    not_there++;
+                    if (tries > 1000) {
+                        broken++;
+                        return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                numbers[c][a]++;
+            }
+        });
+    }
+    for (auto& t: clients) t.join();
+    over = true;
+    filler.join();
+    fail_one_of = 0;
+    disk.room();
+    shards->rest();
+    uint64_t failed = 0, opened_again = 0;
+    for (const auto& s: shards->stats()) {
+        failed += s.failed;
+        opened_again += s.opened_again;
+        CHECK(s.loss == "");
+    }
+    CAPTURE(failed, opened_again, not_there.load());
+    CHECK(failed > 10);
+    CHECK((opened_again > 10) == settings.shard.log);
+    // What the receivers have is removed at the senders, with the next turn of each.
+    for (const uint64_t a: actors) must(shards->send(a, Post::note(CLIENTS + 1, 1, 0)));
+    shards->rest();
+    for (uint64_t i = 0; i < shards->size(); i++) {
+        std::promise<size_t> left;
+        shards->inside(i, [&](Shard& x) {
+            size_t n = 0;
+            must(x.outgoing(0, [&](const Shard::Out&) { return ++n, true; }));
+            left.set_value(n);
+        }, [](Expected<void>) {});
+        CHECK(left.get_future().get() == 0);
+    }
+    CHECK(not_there > 10);              // the others that failed were in the log, and their senders had an OK
+    for (int opened = 0; opened < 2; opened++) {
+        std::map<std::pair<uint64_t, uint64_t>, uint64_t> sent, got;
+        for (uint64_t c = 0; c < CLIENTS; c++) {
+            for (const auto& [a, n]: numbers[c]) if (n) sent[{c + 1, a}] = n;
+        }
+        for (const uint64_t a: actors) sent[{CLIENTS + 1, a}] = 1;
+        for (const uint64_t a: actors) {
+            must(shards->look(a, [&](Body& b) {
+                const auto& p = static_cast<const Fails&>(b).post;
+                for (const auto& [to, n]: p.sent) if (to != OUTSIDE) sent[{a, to}] = n;
+                for (const auto& [from, n]: p.got) got[{from, a}] = n;
+            }));
+        }
+        CHECK(sent == got);
+        CHECK(broken == 0);
+        shards.reset();
+        shards = must(Shards::open(dir.path, settings, maker, none));
+        shards->rest();
+    }
+}
+
+// The process goes at any moment, and the next one goes on: what a client was told is there, and between actors each message is there once.
+TEST_CASE("a directory whose process is killed", "[shards]")
+{
+    constexpr uint64_t CLIENTS = 6, ACTORS = 10;
+    struct Seen {                                                   // the memory of the clients, which live on
+        std::atomic<uint64_t> actors[ACTORS];
+        std::atomic<uint64_t> told[CLIENTS][ACTORS], tried[CLIENTS][ACTORS];
+        std::atomic<uint64_t> run_again, wrong, ready;
+    };
+    const Dir dir("killed");
+    Shards::Settings settings;
+    settings.shards = 3;
+    settings.pin = false;
+    settings.shard.cache_mb = 8;
+    settings.shard.keep_entries = 7;
+    settings.shard.log = GENERATE(false, true);
+    settings.shard.point_bytes = 200'000;
+    CAPTURE(settings.shard.log);
+    void* const memory = ::mmap(nullptr, sizeof(Seen), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(memory != MAP_FAILED);
+    Seen& seen = *new (memory) Seen{};
+    const auto none = [](uint64_t, const Shard::Out&) { return true; };
+
+    const auto life = [&](uint64_t round, bool last) {
+        auto opened = Shards::open(dir.path, settings, posts, none);
+        if (!opened) {
+            std::fprintf(stderr, "round %lu: %s\n", (unsigned long)round, std::string(opened.error().message()).c_str());
+            return 1;
+        }
+        Shards& shards = **opened;
+        for (const auto& s: shards.stats()) seen.run_again += s.shard.run_again;
+        std::vector<uint64_t> actors;
+        if (round == 0) {
+            for (uint64_t i = 0; i < ACTORS; i++) {
+                actors.push_back(must(shards.make("post")));
+                seen.actors[i] = actors.back();
+            }
+            for (const uint64_t a: actors) must(shards.send(a, Post::book(actors)));
+        }
+        else for (const auto& a: seen.actors) actors.push_back(a);
+        std::map<std::pair<uint64_t, uint64_t>, uint64_t> sent, got;
+        if (last) shards.rest();
+        for (uint64_t a = 0; a < ACTORS; a++) {
+            must(shards.look(actors[a], [&](Body& b) {
+                const auto& p = static_cast<const Post&>(b);
+                for (uint64_t c = 0; c < CLIENTS; c++) {
+                    const auto at = p.got.find(c + 1);
+                    const uint64_t n = at == p.got.end() ? 0 : at->second;
+                    if (n < seen.told[c][a] || n > seen.tried[c][a]) {
+                        std::fprintf(stderr, "round %lu: the actor %lu has %lu of the client %lu, who was told %lu and sent %lu\n", (unsigned long)round,
+                                     (unsigned long)a, (unsigned long)n, (unsigned long)c, (unsigned long)seen.told[c][a].load(), (unsigned long)seen.tried[c][a].load());
+                        seen.wrong++;
+                    }
+                    seen.told[c][a] = seen.tried[c][a] = n;
+                }
+                for (const auto& [to, n]: p.sent) if (to != OUTSIDE) sent[{actors[a], to}] = n;
+                for (const auto& [from, n]: p.got) if (from > CLIENTS) got[{from, actors[a]}] = n;
+            }));
+        }
+        if (last) {
+            if (sent != got || got.empty()) seen.wrong++;
+            return broken == 0 ? 0 : 2;
+        }
+        seen.ready = round + 1;
+        std::vector<std::thread> clients;
+        for (uint64_t c = 0; c < CLIENTS; c++) {
+            clients.emplace_back([&, c] {
+                std::mt19937_64 dice(round * 100 + c);
+                while (broken == 0) {
+                    const uint64_t a = dice() % ACTORS;
+                    const uint64_t n = ++seen.tried[c][a];
+                    Bytes m = Post::note(c + 1, n, dice() % 12);
+                    m.resize(m.size() + dice() % 3000);
+                    if (!shards.send(actors[a], std::move(m))) std::_Exit(3);
+                    seen.told[c][a] = n;
+                }
+                std::_Exit(2);
+            });
+        }
+        for (auto& t: clients) t.join();
+        return 0;
+    };
+    // At least so many times, and until the clients were told enough: a build with checks is slow.
+    constexpr uint64_t ROUNDS = 40, MOST = 400, ENOUGH = 1000;
+    const auto told = [&] {
+        uint64_t n = 0;
+        for (const auto& c: seen.told) for (const auto& x: c) n += x;
+        return n;
+    };
+    std::mt19937_64 dice(settings.shard.log);
+    for (uint64_t round = 0;; round++) {
+        const bool last = round == MOST || (round >= ROUNDS && told() > ENOUGH);
+        const pid_t child = ::fork();                               // no thread but this one is here
+        REQUIRE(child >= 0);
+        if (child == 0) std::_Exit(life(round, last));
+        int status = 0;
+        if (!last) {
+            // A third of them are killed at the open or a little after it, once there is something.
+            if (round == 0 || dice() % 3) {
+                while (seen.ready != round + 1 && ::waitpid(child, &status, WNOHANG) == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(dice() % 60'000));
+            ::kill(child, SIGKILL);
+        }
+        if (::waitpid(child, &status, 0) == child) {
+            CAPTURE(round, status);
+            if (last) REQUIRE((WIFEXITED(status) && WEXITSTATUS(status) == 0));
+            else REQUIRE((WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL));
+        }
+        else REQUIRE(seen.ready == round + 1);
+        REQUIRE(seen.wrong == 0);
+        if (last) break;
+    }
+    CAPTURE(told(), seen.run_again.load());
+    CHECK(told() > ENOUGH);
+    CHECK((seen.run_again > 20) == settings.shard.log);
+    ::munmap(memory, sizeof(Seen));
+}
+
+// Nothing can be written for a while: the shard is not open, says so, tries now and then, and forgets nothing that it was told.
+TEST_CASE("a shard that cannot be opened for a while", "[shards]")
+{
+    using namespace std::chrono_literals;
+    const Dir dir("outage");
+    const Full disk;
+    std::mutex lock;
+    std::vector<uint64_t> went;                                     // the numbers of what went out
+    const auto keeps = [&](uint64_t, const Shard::Out& o) {
+        const std::lock_guard guard(lock);
+        went.push_back(o.number);
+        return false;                                               // it says later that it took it
+    };
+    Shards::Settings settings;
+    settings.shards = 1;
+    settings.pin = false;
+    settings.shard.log = true;
+    settings.shard.cache_mb = 8;
+    auto shards = must(Shards::open(dir.path, settings, posts, keeps));
+    const uint64_t a = must(shards->make("post"));
+    must(shards->send(a, Post::book({})));
+    const auto sends = [&](uint64_t actor, Bytes m) {
+        auto p = std::make_shared<std::promise<Expected<void>>>();
+        shards->send(actor, std::move(m), [p](Expected<void> st) { p->set_value(std::move(st)); });
+        return p->get_future();
+    };
+    // The shard after a turn that got nowhere.
+    const auto out = [&] {
+        disk.at(0);
+        auto f = sends(a, Post::note(1, 1, 0));
+        while (shards->stats()[0].failed < 2) std::this_thread::sleep_for(1ms);
+        return f;
+    };
+    const auto got = [&](uint64_t actor) {
+        uint64_t n = 0;
+        must(shards->look(actor, [&](Body& b) { n = static_cast<Post&>(b).got[1]; }));
+        return n;
+    };
+
+    SECTION("it tries now and then, others are told, and rest() waits")
+    {
+        auto first = out();
+        const uint64_t failed = shards->stats()[0].failed;
+        const auto began = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(300ms);
+        const uint64_t tries = shards->stats()[0].failed - failed;
+        CHECK(tries >= 1);
+        CHECK(int64_t(tries) <= (std::chrono::steady_clock::now() - began) / 50ms + 1);
+        auto second = sends(a, Post::note(1, 1, 0));
+        REQUIRE(second.wait_for(10s) == std::future_status::ready);
+        CHECK_THAT(message_of(second.get()), ContainsSubstring("the shard 0 is not open"));
+        CHECK_THAT(message_of(shards->look(a, [](Body&) {})), ContainsSubstring("the shard 0 is not open"));
+        CHECK(first.wait_for(0s) == std::future_status::timeout);    // nobody knows
+        disk.room();
+        shards->rest();                                             // nobody asks for anything
+        REQUIRE(first.wait_for(0s) == std::future_status::ready);
+        CHECK_FALSE(first.get());
+        CHECK(shards->stats()[0].opened_again == 1);
+        CHECK(got(a) == 0);
+        must(shards->send(a, Post::note(1, 1, 0)));
+        CHECK(got(a) == 1);
+    }
+    SECTION("a stop that comes at once has nothing to complain of")
+    {
+        auto first = out();
+        disk.room();
+        REQUIRE(first.wait_for(10s) == std::future_status::ready);
+        auto late = sends(a, Post::note(1, 1, 0));                   // the shard waits a little before its next turn
+        must(shards->stop());
+        REQUIRE(late.wait_for(0s) == std::future_status::ready);
+        const bool done = bool(late.get());
+        shards.reset();
+        shards = must(Shards::open(dir.path, settings, posts, keeps));
+        CHECK(got(a) == done);
+    }
+    SECTION("what waits for it hears of the end")
+    {
+        auto first = out();
+        std::promise<Expected<void>> followed;
+        auto f = followed.get_future();
+        shards->follow("post", [&](Expected<void> st) { followed.set_value(std::move(st)); });
+        std::this_thread::sleep_for(100ms);
+        CHECK(f.wait_for(0s) == std::future_status::timeout);
+        shards.reset();
+        REQUIRE(f.wait_for(0s) == std::future_status::ready);
+        CHECK_THAT(message_of(f.get()), ContainsSubstring("the shards are closed"));
+        REQUIRE(first.wait_for(0s) == std::future_status::ready);
+        CHECK_FALSE(first.get());
+        disk.room();
+    }
+    SECTION("an actor that a message made is there after the turn that failed")
+    {
+        std::promise<Expected<uint64_t>> reserved;
+        shards->reserve(1, [&](Expected<uint64_t> first) { reserved.set_value(std::move(first)); });
+        const uint64_t made = must(reserved.get_future().get());
+        disk.at(0);
+        std::promise<void> carried;
+        shards->carry(1, {made, Post::note(1, 1, 0), "post"}, [&] { carried.set_value(); });
+        while (shards->stats()[0].failed < 2) std::this_thread::sleep_for(1ms);
+        disk.room();
+        std::string why;
+        do {
+            why = message_of(shards->send(made, Post::note(1, 2, 0)));
+        } while (why.find("is not open") != std::string::npos);
+        CHECK(why == "no error");
+        REQUIRE(carried.get_future().wait_for(10s) == std::future_status::ready);
+        CHECK(got(made) == 2);
+    }
+    SECTION("what was taken stays taken")
+    {
+        must(shards->send(a, Post::book({a})));
+        uint64_t n = 0;
+        for (; went.empty(); n++) {
+            must(shards->send(a, Post::note(1, n + 1, 1)));
+            shards->rest();
+        }
+        REQUIRE(went.size() == 1);
+        disk.at(0);
+        std::promise<Expected<void>> taken;
+        shards->taken(0, went[0], [&](Expected<void> st) {
+            // The power goes when it is said to be durable.
+            disk.room();
+            fs::create_directories(dir.path / "after");
+            for (const char* const f: {"shards.data", "shards.log"}) fs::copy_file(dir.path / f, dir.path / "after" / f);
+            taken.set_value(std::move(st));
+        });
+        while (shards->stats()[0].failed < 2) std::this_thread::sleep_for(1ms);
+        disk.room();
+        must(taken.get_future().get());
+        shards.reset();
+        went.clear();
+        shards = must(Shards::open(dir.path / "after", settings, posts, keeps));
+        shards->rest();
+        CHECK(went.empty());
+    }
+    CHECK(broken == 0);
+}
+
+// The disk lied: an entry that the log was told of is gone when the shard is opened again. That is said, and the shard goes on from what it has.
+TEST_CASE("a log that goes back while its shard is open", "[shards]")
+{
+    const Dir dir("back");
+    static std::string file, before;
+    static std::atomic<bool> lies;
+    file = dir.path / "shards.log";
+    lies = false;
+    const auto read = [] {
+        std::ifstream f(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    struct Lies final: Body {
+        Post post;
+        explicit Lies(uint64_t n): post(n) {}
+        Expected<bool> open(circuit::Shelf& s) override { return post.open(s); }
+        Expected<void> take(const Entry& e, std::vector<Message>& out) override { return post.take(e, out); }
+        std::optional<int64_t> wake() const override { return post.wake(); }
+        Expected<void> write(circuit::Shelf& s) override
+        {
+            if (lies.exchange(false)) {
+                std::fstream f(file, std::ios::in | std::ios::out | std::ios::binary);
+                f.write(before.data(), std::streamsize(before.size()));
+                return make_error(ErrorCode::IO, "no room for the state");
+            }
+            return post.write(s);
+        }
+        void done(bool) noexcept override {}
+    };
+    const Maker maker = [](std::string_view, uint64_t actor) -> Expected<std::unique_ptr<Body>> { return std::make_unique<Lies>(actor); };
+    const auto none = [](uint64_t, const Shard::Out&) { return true; };
+    Shards::Settings settings;
+    settings.shards = 1;
+    settings.pin = false;
+    settings.shard.log = true;
+    settings.shard.cache_mb = 8;
+    auto shards = must(Shards::open(dir.path, settings, maker, none));
+    const uint64_t a = must(shards->make("post"));
+    uint64_t n = 0;
+    const auto note = [&](size_t more = 0) {
+        Bytes m = Post::note(1, n + 1, 0);
+        m.resize(m.size() + more);
+        return shards->send(a, std::move(m));
+    };
+    for (; n < 3; n++) must(note());
+    shards->rest();
+    before = read();
+    for (; n < 6; n++) must(note());
+    CHECK(shards->stats()[0].loss == "");
+    lies = true;
+    CHECK_THAT(message_of(note(settings.shard.keep_bytes)), ContainsSubstring("no room for the state"));       // so much that the state is written
+    CHECK(!lies);
+    const auto stats = shards->stats()[0];
+    CHECK(stats.opened_again == 1);
+    CHECK(stats.loss != "");
+    for (; n < 9; n++) must(note());
+    for (int opened = 0; opened < 2; opened++) {
+        must(shards->look(a, [&](Body& b) { CHECK(static_cast<const Lies&>(b).post.got.at(1) == n); }));
+        must(shards->stop());
+        shards.reset();
+        shards = must(Shards::open(dir.path, settings, maker, none));
+        CHECK(shards->stats()[0].loss == "");
+    }
+    CHECK(broken == 0);
+}
+
+TEST_CASE("the logs of a directory", "[shards]")
+{
+    const Dir dir("logs");
+    Shards::Settings with, without;
+    with.shards = without.shards = 2;
+    with.pin = without.pin = false;
+    with.shard.cache_mb = without.shard.cache_mb = 4;
+    with.shard.log = true;
+    const auto none = [](uint64_t, const Shard::Out&) { return true; };
+    const auto logged = [](Shards& s) {
+        std::promise<bool> p;
+        s.inside(1, [&](Shard& x) { p.set_value(x.logged()); }, [](Expected<void>) {});
+        return p.get_future().get();
+    };
+    const fs::path a = dir.path / "a", b = dir.path / "b", c = dir.path / "c";
+    CHECK(logged(*must(Shards::open(a, with, posts, none))));
+    CHECK(logged(*must(Shards::open(a, without, posts, none))));        // it keeps what it has
+    CHECK_FALSE(logged(*must(Shards::open(b, without, posts, none))));
+    CHECK_FALSE(logged(*must(Shards::open(b, with, posts, none))));
+    CHECK_FALSE(fs::exists(b / "shards.log"));
+    // One of a making that was cut, which the next makes without logs.
+    const fs::path d = dir.path / "d";
+    must(Shards::open(d, with, posts, none));
+    fs::remove(d / "shards.data");
+    CHECK_FALSE(logged(*must(Shards::open(d, without, posts, none))));
+    CHECK_FALSE(fs::exists(d / "shards.log"));
+    CHECK_FALSE(logged(*must(Shards::open(d, without, posts, none))));
+    // Another directory's, and none.
+    with.shards = 3;
+    must(Shards::open(c, with, posts, none));
+    fs::rename(a / "shards.log", dir.path / "kept");
+    fs::copy_file(c / "shards.log", a / "shards.log");
+    CHECK_THAT(message_of(Shards::open(a, with, posts, none)), ContainsSubstring("has 2 shards, and"));
+    fs::remove(a / "shards.log");
+    CHECK_THAT(message_of(Shards::open(a, with, posts, none)), ContainsSubstring("has a log, and is opened without it"));
+    fs::rename(dir.path / "kept", a / "shards.log");
+    CHECK(logged(*must(Shards::open(a, with, posts, none))));
 }
 
 TEST_CASE("how many shards there are", "[shards]")
@@ -344,7 +867,7 @@ TEST_CASE("shards that commit together share flushes", "[shards]")
     }
     for (auto& t: clients) t.join();
     const auto f = s->flushes();
-    CHECK(f.asked >= 1200);                     // two for each message that somebody waited for
+    CHECK(f.asked >= 600);                      // one for each message that somebody waited for
     CHECK(f.made <= f.asked);
     CHECK(f.made > 0);
     CHECK(broken == 0);
@@ -477,6 +1000,7 @@ struct Logs {
         settings.shards = 3;
         settings.pin = false;
         settings.shard.cache_mb = 8;
+        settings.shard.log = GENERATE(false, true);         // each of these tests in both ways
     }
     void open()
     {

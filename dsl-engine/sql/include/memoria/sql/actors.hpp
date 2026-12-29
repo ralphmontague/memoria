@@ -39,6 +39,7 @@ public:
         bool pin{true};
         std::vector<int> cpus;              // none: those that the calling thread may use
         bool durable{true};
+        bool two_flushes{};                 // Database::set_commit_flushes(2) for the shards
         uint64_t cache_mb{16};              // a shard's
         size_t memory_mb{1024};             // of all actors that are awake, about; those idle longest sleep. 0: any
         uint64_t longest{1'000'000};        // messages that wait for one actor
@@ -71,6 +72,9 @@ public:
         std::string why;
     };
     virtual Expected<std::vector<Refused>> refused() = 0;
+
+    // The shards whose stores left their last commits at the open, and why (Database::dropped_point()).
+    virtual std::vector<std::pair<size_t, std::string>> dropped_points() const = 0;
 
     // Waits till the actors have nothing to do but wait for the time, or for their actions.
     virtual void rest() = 0;

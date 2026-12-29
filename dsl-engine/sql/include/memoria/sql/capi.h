@@ -65,6 +65,12 @@ MSQL_API const char* msql_version(void) MSQL_NOEXCEPT;
  * close it. */
 MSQL_API int msql_open(const char* path, msql_db** db) MSQL_NOEXCEPT;
 
+/* Why msql_open left the last commit of the file and took the one before; ""
+ * when it did not. The process or the machine stopped while that commit was
+ * written, or the file was damaged later, and then the commit is lost
+ * (docs/oltp-single-flush-design.md, 4). Valid until msql_close. */
+MSQL_API const char* msql_dropped_point(const msql_db* db) MSQL_NOEXCEPT;
+
 /* A file database is written (a transaction open is rolled back first), then
  * the handle released; the engine lives on while its statements do. An error
  * of the write is returned (MSQL_ERROR), the handle released all the same.

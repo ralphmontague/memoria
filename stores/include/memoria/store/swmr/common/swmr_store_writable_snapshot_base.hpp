@@ -408,6 +408,8 @@ public:
 
     ArenaBuffer<AllocationMetadataT>& evc_young_queued() {return evc_young_queued_;}
     ArenaBuffer<AllocationMetadataT>& evc_young_spilled() {return evc_young_spilled_;}
+    // QUEUE: after the prepare's M1, without the superblock.
+    const SWMRNewBlocks& new_blocks() const noexcept {return state_of_blocks_->new_blocks;}
     // The consistency point the young blocks were born after (CC1: the last
     // one at the prepare, follow_consistency_point()).
     uint64_t young_after() const {
@@ -440,6 +442,14 @@ public:
         if (queue_mode_) {
             queue_refs_[block_id].moved = true;
         }
+    }
+
+    // The containers' code calls it: a block of a list, finished.
+    Expected<Hash128> seal_finished(const BlockID& block_id) override
+    {
+        return catch_as_error([&]{
+            return this->seal_tree(block_id);
+        });
     }
 
     // What a QUEUE store can't do: it has one linear branch and no history
@@ -2078,6 +2088,8 @@ private:
             if (ii)
             {
                 if (ii->complete) {
+                    // Its children, if any, are older snapshots' (R1).
+                    note_new_block(block_id, ii->seal);
                     return ii->seal;
                 }
                 m2_rereads_++;
@@ -2100,6 +2112,7 @@ private:
             if (node->snapshot_id() == snapshot_id()) {
                 seal_node(node);
                 pin.mark_sealed_and_attested();
+                note_new_block(block_id, node->seal());
             }
             return node->seal();
         }
@@ -2112,7 +2125,17 @@ private:
         BlockType* node = const_cast<BlockType*>(block.block());
         seal_node(node);
         mark_sealed(block);
+        note_new_block(block_id, node->seal());
         return node->seal();
+    }
+
+    // SF3 (docs/oltp-single-flush-design.md): M1 comes to each own block the
+    // trees reach once, as a block of an OLTP store has one parent.
+    void note_new_block(const BlockID& block_id, const Hash128& seal)
+    {
+        if (queue_mode_) {
+            state_of_blocks_->new_blocks.add(this->resolve_block_allocation(block_id).raw_data(), seal.lo);
+        }
     }
 
     // An own node, held by the caller: its children sealed, then itself.
@@ -3349,6 +3372,10 @@ public:
 
         if (queue_mode_)
         {
+            // Sealed before the commit (seal_finished()), and dropped after.
+            if (MMA_UNLIKELY(born && !state_of_blocks_->new_blocks.entries().empty())) {
+                state_of_blocks_->new_blocks.remove(block_alc.raw_data());
+            }
             // A committed block waits in the eviction queue until no live
             // snapshot reaches it; one born in this snapshot is free now.
             // (The head's map can't tell: it has the blocks of the pool the
@@ -3506,6 +3533,13 @@ public:
         BlockID root_id = root_ref.id();
         if (root_id.is_null()) {
             MEMORIA_MAKE_GENERIC_ERROR("Container {} has no root to copy", ctr_id).do_throw();
+        }
+
+        {
+            const uint64_t type = src.get_block_legacy(root_id, root_ref.hash())->ctr_type_hash();
+            if (ProfileMetadata<Profile>::local()->get_container_operations(type)->copy_into(ctr_id, src.self_ptr(), this->self_ptr())) {
+                return;
+            }
         }
 
         // The source's blocks are got through their parents' references

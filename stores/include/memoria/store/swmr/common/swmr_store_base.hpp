@@ -136,6 +136,7 @@ protected:
     bool read_only_{false};
     // An OLTP store's read context's (SWMRParams::read_context()).
     bool read_context_{false};
+    uint64_t context_head_pos_{};       // set_context_head(); 0: the header's
 
     // CL2 (docs/msqld-cluster-design.md): the open drops the last
     // consistency point (SWMRParams::rollback_last_consistency_point()), and
@@ -145,6 +146,14 @@ protected:
     SWMRParams::InDoubtResolver in_doubt_resolver_;
 
 public:
+    // A read context's open (before do_open_store()): the snapshot of the
+    // published point it starts at. The header slots give the store's own
+    // parameters only: the writer may be at a later point, and one of a
+    // single flush has its header on the device before its blocks.
+    void set_context_head(uint64_t superblock_pos) noexcept {
+        context_head_pos_ = superblock_pos;
+    }
+
     // CL2: the options of an open (before do_open_store()).
     void set_open_options(const SWMRParams& params)
     {
@@ -234,6 +243,19 @@ protected:
     // O7: the blocks committed since the last consistency point, by raw
     // allocation metadata. Empty after an open: every block is old then.
     ska::flat_hash_set<uint64_t> born_since_cp_;
+
+    // QUEUE: of these the ones the head reaches, with their seals, and not
+    // the snapshots' superblocks (docs/oltp-single-flush-design.md, SF3).
+    SWMRNewBlocks new_since_cp_{};
+    // An open found a header slot of an older format: the first consistency
+    // point after it writes the other slot in the current one.
+    bool older_slots_{false};
+    // SWMRParams::single_flush().
+    bool single_flush_{false};
+    // The last consistency point an open left, and why; empty: none.
+    U8String dropped_point_;
+    // The point an open that says so is at; 0: none was left.
+    uint64_t left_at_point_{};
 
     // CC1 (docs/msqld-concurrency-design.md): a writer between the start
     // of its prepare and its commit or rollback, and a flush_head()
@@ -792,7 +814,9 @@ public:
 
     // Every dirty block written and durable, then `header` (a private copy,
     // copy_superblock()) written to the slot and durable. When it throws, the
-    // header may have landed only if every block did.
+    // header may have landed only if every block did. With a header whose
+    // list is UNFLUSHED all are written in any order, then durable, and the
+    // header may have landed without the blocks: the list tells.
     virtual void store_consistency_point(SuperblockT* header, uint64_t sb_slot) = 0;
 
     // A rollback after prepare() wrote a consistency point's header: the
@@ -801,6 +825,11 @@ public:
     // consistency point before it, which the allocator still protects.
     virtual void invalidate_header_slot(uint64_t sb_slot) = 0;
     virtual SharedSBPtr<SuperblockT> get_superblock(uint64_t file_pos) = 0;
+    // What is wrong with a block of a header's list, read from the device
+    // past the cache, or empty (docs/oltp-single-flush-design.md, 3).
+    virtual U8String listed_block_problem(const SWMRNewBlocks::Entry& entry, bool is_superblock) = 0;
+    // What the device has taken is durable when this returns.
+    virtual void flush_device() = 0;
     // A private copy of a superblock: a header slot's bytes to be (A5).
     virtual SharedSBPtr<SuperblockT> copy_superblock(const SuperblockT* superblock) = 0;
     virtual SharedSBPtr<CounterBlockT> get_counter_block(uint64_t file_pos) = 0;
@@ -831,6 +860,10 @@ public:
         else {
             return ReadOnlySnapshotPtr{};
         }
+    }
+
+    U8String dropped_point() const override {
+        return dropped_point_;
     }
 
     // CC1 (docs/msqld-concurrency-design.md): the last commit made durable
@@ -904,7 +937,10 @@ public:
 
             auto sb0 = copy_superblock(sb.get());
             set_header_metadata(sb0.get());
+            SWMRNewBlocks blocks = new_since_cp_;
+            list_new_blocks(sb0.get(), sb.get(), blocks, single_flush_);
             store_consistency_point(sb0.get(), sb_slot);
+            upgrade_other_slot(sb_slot);
         }
         catch (const std::exception& ex) {
             // The header may or may not have landed: the blocks the
@@ -915,6 +951,7 @@ public:
 
         // The blocks committed up to the head are durable: none is young.
         born_since_cp_.clear();
+        new_since_cp_.clear();
         {
             LockGuard lock(history_mutex_);
             history_tree_.make_consistency_point(head);
@@ -1444,6 +1481,59 @@ public:
 
 
 
+    // `blocks`, the new ones up to the head, made those up to `snapshot`. The
+    // young it queued are the head's blocks born after the last point (O7):
+    // no other block of the list can go.
+    static void follow_new_blocks(SWMRNewBlocks& blocks, WritableSnapshotT* snapshot)
+    {
+        if (blocks.entries().size() > 0) {
+            for (auto* young: {&snapshot->evc_young_queued(), &snapshot->evc_young_spilled()}) {
+                for (const auto& alc: young->span()) {
+                    blocks.remove(alc.raw_data());
+                }
+            }
+        }
+        blocks.add(snapshot->new_blocks());
+    }
+
+    static uint64_t superblock_allocation(const SuperblockT* sb) noexcept
+    {
+        return AllocationMetadataT::from_ln(
+            sb->superblock_file_pos() / BASIC_BLOCK_SIZE, 1,
+            std::countr_zero(sb->superblock_size() / BASIC_BLOCK_SIZE)
+        ).raw_data();
+    }
+
+    // The list of a consistency point's new blocks into its header: `blocks`
+    // and the snapshot's superblock `sb`, which changes no more. The check
+    // word is the one the cache will write it with. `one_flush`: the header
+    // goes with the blocks, if they are all listed.
+    static void list_new_blocks(SuperblockT* header, const SuperblockT* sb, SWMRNewBlocks& blocks, bool one_flush)
+    {
+        const std::span<const uint8_t> bytes(ptr_cast<const uint8_t>(sb), SuperblockT::SLOT_SIZE);
+        blocks.add(superblock_allocation(sb), SuperblockT::slot_hash(bytes));
+        header->set_new_blocks(blocks, one_flush ? SWMRNewBlocks::Kind::UNFLUSHED : SWMRNewBlocks::Kind::FLUSHED);
+    }
+
+    // After the first consistency point in the current format the other slot,
+    // one before it, is written in it too: a build that reads the older
+    // format only would take that slot for the store's last point. Torn, it
+    // leaves the point just made, so that one is final: committed, or the
+    // head's. A prepared one may be rolled back to the slot rewritten here.
+    void upgrade_other_slot(uint64_t sb_slot)
+    {
+        if (MMA_LIKELY(!older_slots_)) {
+            return;
+        }
+        const uint64_t other = 1 - sb_slot;
+        auto sb = get_superblock(other * BASIC_BLOCK_SIZE);
+        if (header_slot_problem(sb.get(), "").is_empty() && sb->is_older_version()) {
+            sb->upgrade_version();
+            store_superblock(sb.get(), other);
+        }
+        older_slots_ = false;
+    }
+
     virtual void do_prepare(
             CDescrPtr snapshot_descriptor,
             ConsistencyPoint cp,
@@ -1486,6 +1576,11 @@ public:
             auto sb0 = copy_superblock(sb.get());
 
             set_header_metadata(sb0.get());
+            if (is_queue_mode()) {
+                SWMRNewBlocks blocks = new_since_cp_;
+                follow_new_blocks(blocks, snapshot);
+                list_new_blocks(sb0.get(), sb.get(), blocks, single_flush_ && cp != ConsistencyPoint::FULL);
+            }
             store_consistency_point(sb0.get(), sb_slot);
         }
         // Without a consistency point the superblock has no description: it
@@ -1530,8 +1625,10 @@ public:
             // is young after it.
             if (do_consistency_point) {
                 born_since_cp_.clear();
+                new_since_cp_.clear();
             }
             else {
+                follow_new_blocks(new_since_cp_, snapshot);
                 for (const auto& alc: snapshot->born().span()) {
                     born_since_cp_.insert(alc.raw_data());
                 }
@@ -1585,6 +1682,19 @@ public:
 
             for (const auto& branch_name: snapshot->removing_branches()) {
                 history_tree_.remove_branch(branch_name);
+            }
+        }
+
+        if (do_consistency_point && MMA_UNLIKELY(older_slots_))
+        {
+            // The commit is done and durable. The slot is torn or an older
+            // format's now: no commit may follow that an older build loses.
+            try {
+                upgrade_other_slot(snapshot_descriptor->consistency_point_sequence_id() % 2);
+            }
+            catch (const std::exception& ex) {
+                refuse_writers(fmt::format(
+                    "the older header could not be written in the current format ({}); open the store again", ex.what()));
             }
         }
 
@@ -2059,6 +2169,8 @@ protected:
             check_apart(young, "in the eviction queue");
         }
 
+        check_new_blocks(consumer);
+
         // R-durable and O7 (docs/oltp-store-design.md): a block the last
         // consistency point reaches, which a crash reopens, is reached by
         // the head or waits in the queue of P3, never in the young entries:
@@ -2087,6 +2199,58 @@ protected:
             cp_counters.for_each([&](const BlockID& block_id, uint64_t) {
                 check_cp_block(cp->resolve_block_allocation(block_id));
             });
+        }
+    }
+
+    // SF3 (docs/oltp-single-flush-design.md): the last consistency point's
+    // header lists the blocks this point reaches and the one before it does
+    // not, each once, and they are what was written.
+    void check_new_blocks(const CheckResultConsumerFn& consumer)
+    {
+        auto cp1 = history_tree_.consistency_point1();
+        auto cp2 = history_tree_.consistency_point2();
+        if (!cp1 || !cp2) {
+            return;
+        }
+        const uint64_t sequence = cp1->consistency_point_sequence_id();
+        auto header = get_superblock((sequence % 2) * BASIC_BLOCK_SIZE);
+        const SWMRNewBlocks* blocks = header->new_blocks();
+        if (!header_slot_problem(header.get(), "").is_empty() ||
+            header->consistency_point_sequence_id() != sequence || !blocks) {
+            return;
+        }
+        if (auto problem = listed_blocks_problem(header.get()); !problem.is_empty()) {
+            consumer(CheckSeverity::ERROR, format_u8("Consistency point {}: {}", sequence, problem));
+            return;
+        }
+
+        auto reached = [&](const CDescrPtr& descr) {
+            std::unordered_set<uint64_t> raws;
+            auto snapshot = do_open_readonly(descr);
+            SWMRBlockCounters<Profile> counters;
+            snapshot->build_block_refcounters(counters);
+            counters.for_each([&](const BlockID& block_id, uint64_t) {
+                raws.insert(snapshot->resolve_block_allocation(block_id).raw_data());
+            });
+            raws.insert(superblock_allocation(get_superblock(descr->superblock_ptr()).get()));
+            return raws;
+        };
+        const auto before = reached(cp2);
+        auto expected = reached(cp1);
+        std::erase_if(expected, [&](uint64_t raw) { return before.count(raw) > 0; });
+
+        auto finding = [&](uint64_t raw, const char* what) {
+            const auto alc = AllocationMetadataT::from_raw(raw);
+            consumer(CheckSeverity::ERROR, format_u8(
+                "Block at {} (level {}) {} of consistency point {}", alc.position(), alc.level(), what, sequence));
+        };
+        for (const auto& entry: blocks->entries()) {
+            if (expected.erase(entry.block) == 0) {
+                finding(entry.block, "is listed twice, or is no new one, in the header");
+            }
+        }
+        for (uint64_t raw: expected) {
+            finding(raw, "is new and not listed in the header");
         }
     }
 
@@ -2448,19 +2612,48 @@ protected:
                 LockGuard rlock(history_mutex_);
                 clean_history = history_tree_.is_clean();
             }
-            bool clean_header = true;
+            // SF6 (docs/oltp-single-flush-design.md): FULL is two flushes, so
+            // the next open takes damage for damage, not for a point that
+            // never ended.
+            bool clean_header = true, unflushed = false;
             if (CDescrPtr cp = history_tree_.consistency_point1()) {
                 auto sb_slot = cp->consistency_point_sequence_id() % 2;
-                clean_header = get_superblock(sb_slot * BASIC_BLOCK_SIZE)->is_clean();
+                auto header = get_superblock(sb_slot * BASIC_BLOCK_SIZE);
+                clean_header = header->is_clean();
+                unflushed = header->is_unflushed();
             }
-            if (!clean_history || !clean_header) {
-                auto snp = create_system_snapshot();
-                ::memoria::store::internal::commit(snp, is_queue_mode() ? ConsistencyPoint::YES : ConsistencyPoint::FULL);
+            // SF5: with nothing committed since, the other slot stays as it
+            // is, and the next open says once more that a point was left.
+            if (clean_history && dropped_point_stays()) {
+                clean_header = true;
+                unflushed = false;
+            }
+            if (!clean_history || !clean_header || unflushed) {
+                try {
+                    auto snp = create_system_snapshot();
+                    ::memoria::store::internal::commit(snp, ConsistencyPoint::FULL);
+                }
+                catch (const ErrorException& ex) {
+                    // A full store whose commits are all durable closes at
+                    // its last point as it is.
+                    if (!(clean_history && clean_header && has_error_code(ex.error(), ErrorCode::OUT_OF_SPACE))) {
+                        throw;
+                    }
+                }
             }
             block_counters_.clear();
         }
     }
 
+
+    // An open left the last point, or could not read a slot, and no point was
+    // made since: the next one takes that slot.
+    bool dropped_point_stays()
+    {
+        if (!left_at_point_) return false;
+        const CDescrPtr cp = history_tree_.consistency_point1();
+        return cp && cp->consistency_point_sequence_id() == left_at_point_;
+    }
 
     // Why a header slot can't be used, or empty when it can: its magic,
     // profile hash, format version and check word.
@@ -2476,12 +2669,66 @@ protected:
         }
         if (!sb->match_version()) {
             return format_u8("{} SWMR store header has format version {}, this build reads version {} only "
-                             "(no migration: recreate the store)", which, sb->version(), SuperblockT::VERSION);
+                             "(no migration: recreate the store)", which, sb->version(), SuperblockT::version_of(sb->reclamation()));
         }
         if (!SuperblockT::sealed(Span<const uint8_t>(ptr_cast<const uint8_t>(sb), SuperblockT::SLOT_SIZE))) {
             return format_u8("{} SWMR store header fails its check word (a torn write)", which);
         }
         return U8String{};
+    }
+
+    // What is wrong with the blocks a header lists, or empty.
+    U8String listed_blocks_problem(const SuperblockT* header)
+    {
+        const SWMRNewBlocks* blocks = header->new_blocks();
+        if (!blocks) {
+            return {};
+        }
+        // The file grew for it, and its new size was lost with the crash.
+        if (header->file_size() > buffer_size()) {
+            return format_u8("it records {} bytes of the store's {}", header->file_size(), buffer_size());
+        }
+        if (MMA_UNLIKELY(!blocks->valid())) {
+            return format_u8("its header's list of new blocks is not one");
+        }
+        const uint64_t superblock = superblock_allocation(header);
+        for (const auto& entry: blocks->entries()) {
+            if (auto problem = listed_block_problem(entry, entry.block == superblock); !problem.is_empty()) {
+                return problem;
+            }
+        }
+        return {};
+    }
+
+    // SF1 (docs/oltp-single-flush-design.md): a point that one flush followed
+    // is taken only whole. Else the open goes back to the one before, which
+    // was durable before the first write of this one. Its slot is unusable,
+    // durably, before a write can make the point look whole again (SF4).
+    void leave_unfinished_point(SharedSBPtr<SuperblockT>& sb0, SharedSBPtr<SuperblockT>& sb1, bool& one_slot)
+    {
+        const bool newer0 = sb0->consistency_point_sequence_id() > sb1->consistency_point_sequence_id();
+        SharedSBPtr<SuperblockT>& newer = newer0 ? sb0 : sb1;
+        SharedSBPtr<SuperblockT>& older = newer0 ? sb1 : sb0;
+
+        const SWMRNewBlocks* blocks = newer->new_blocks();
+        if (!blocks || (blocks->valid() && blocks->kind() != SWMRNewBlocks::Kind::UNFLUSHED)) {
+            return;
+        }
+        const bool writes = !read_only_;
+        if (auto problem = listed_blocks_problem(newer.get()); !problem.is_empty())
+        {
+            dropped_point_ = format_u8("consistency point {} is not whole: {}",
+                                       newer->consistency_point_sequence_id(), problem);
+            if (one_slot || !older->snapshot_id().is_set()) {
+                throw_error(make_error(ErrorCode::CORRUPT_DATA,
+                    "The store's {}, and there is no point before it", dropped_point_));
+            }
+            if (writes) {
+                invalidate_header_slot(newer->consistency_point_sequence_id() % 2);
+            }
+            newer = older;
+            one_slot = true;
+        }
     }
 
     virtual void do_open_store()
@@ -2511,6 +2758,28 @@ protected:
             sb1 = sb0;
         }
         bool one_slot = !problem0.is_empty() || !problem1.is_empty();
+
+        // A read context begins at a published point, which is whole; the
+        // slots may name one being written (set_context_head()).
+        if (!read_context_) {
+            if (one_slot && sb0->is_queue_reclamation()) {
+                // The slot of a point that never ended, most often; or an
+                // open before this one left it (leave_unfinished_point()),
+                // or it was damaged. The slot does not say which.
+                dropped_point_ = format_u8("the last consistency point may be gone: {}",
+                                           problem0.is_empty() ? problem1 : problem0);
+            }
+            leave_unfinished_point(sb0, sb1, one_slot);
+            if (!dropped_point_.is_empty()) {
+                left_at_point_ = std::max(sb0->consistency_point_sequence_id(), sb1->consistency_point_sequence_id());
+            }
+        }
+        // SF4: a process that died may have left the point, or its header
+        // alone, in the disk's cache. What this open shows is durable.
+        if (!read_only_ && sb0->is_queue_reclamation()) {
+            flush_device();
+        }
+        older_slots_ = sb0->is_older_version() || sb1->is_older_version();
 
         // CL2 (docs/msqld-cluster-design.md): the last consistency point
         // dropped, by the open's option or by the decision on a head a
@@ -2586,17 +2855,42 @@ protected:
             }
         }
 
+        // A header slot is a copy of its point's superblock. A lost write
+        // leaves another snapshot's superblock at that position, whose tree
+        // passes every check: the store opened as that snapshot (as M-R12 in
+        // the history), or had two descriptors of it. The last point is
+        // damaged then; the one before it is left out. A read context's
+        // slots may name a point being written.
+        const auto has_its_superblock = [&](const SharedSBPtr<SuperblockT>& header) {
+            return get_superblock(header->superblock_file_pos())->snapshot_id() == header->snapshot_id();
+        };
+        if (!read_context_) {
+            const bool newer0 = sb0->consistency_point_sequence_id() > sb1->consistency_point_sequence_id();
+            const auto& newer = newer0 ? sb0 : sb1;
+            const auto& older = newer0 ? sb1 : sb0;
+            if (MMA_UNLIKELY(!has_its_superblock(newer))) {
+                throw_error(make_error(ErrorCode::CORRUPT_DATA,
+                    "the last consistency point is snapshot {}, and block {} has the superblock of snapshot {}",
+                    newer->snapshot_id(), newer->superblock_file_pos() / BASIC_BLOCK_SIZE,
+                    get_superblock(newer->superblock_file_pos())->snapshot_id()));
+            }
+            one_slot = one_slot || (older->snapshot_id().is_set() && !has_its_superblock(older));
+        }
+
         CDescrPtr consistency_point1_ptr;
         CDescrPtr consistency_point2_ptr;
         SharedSBPtr<SuperblockT> main_sb;
+        const auto point_position = [&](const SharedSBPtr<SuperblockT>& header) {
+            return context_head_pos_ ? context_head_pos_ : header->superblock_file_pos();
+        };
 
         if (sb0->consistency_point_sequence_id() > sb1->consistency_point_sequence_id())
         {
             main_sb = sb0;
 
             consistency_point1_ptr = history_tree_.new_snapshot_descriptor(
-                        sb0->superblock_file_pos(),
-                        get_superblock(sb0->superblock_file_pos()).get(),
+                        point_position(sb0),
+                        get_superblock(point_position(sb0)).get(),
                         ""
             );
 
@@ -2620,8 +2914,8 @@ protected:
             main_sb = sb1;
 
             consistency_point1_ptr = history_tree_.new_snapshot_descriptor(
-                        sb1->superblock_file_pos(),
-                        get_superblock(sb1->superblock_file_pos()).get(),
+                        point_position(sb1),
+                        get_superblock(point_position(sb1)).get(),
                         ""
             );
 

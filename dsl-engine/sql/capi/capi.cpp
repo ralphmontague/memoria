@@ -103,6 +103,7 @@ struct Busy {
 struct msql_db {
     std::optional<sql::Database> db;
     std::string path;
+    std::string dropped_point;
     ErrorState err;
     std::shared_ptr<Busy> busy = std::make_shared<Busy>();
     int home{-1};
@@ -354,8 +355,14 @@ int msql_open(const char* path, msql_db** out) noexcept
         auto db = h->path.empty() ? sql::Database::open() : sql::Database::open(h->path);
         if (!db) return h->err.set(db.error(), {});
         h->db.emplace(std::move(*db));
+        h->dropped_point = h->db->dropped_point();
         return MSQL_OK;
     });
+}
+
+const char* msql_dropped_point(const msql_db* h) noexcept
+{
+    return h ? h->dropped_point.c_str() : "";
 }
 
 int msql_close(msql_db* h) noexcept

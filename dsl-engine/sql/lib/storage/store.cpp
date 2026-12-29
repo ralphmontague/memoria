@@ -197,10 +197,12 @@ namespace storage_impl {
 
 std::atomic<bool> no_sync_stores{false};
 std::atomic<bool> no_sync_points{false};
-// The stores' parameters with the process's no_sync.
+std::atomic<int> commit_flushes{0};     // 0: as SWMRParams has it
+// The stores' parameters with the process's settings.
 SWMRParams store_params(SWMRParams p)
 {
     if (no_sync_stores.load(std::memory_order_relaxed)) p.no_sync();
+    if (const int n = commit_flushes.load(std::memory_order_relaxed)) p.single_flush(n == 1);
     return p;
 }
 }   // namespace storage_impl
@@ -211,6 +213,7 @@ void set_store_no_sync(bool on, bool points) noexcept
     no_sync_points.store(on && points, std::memory_order_relaxed);
 }
 bool store_no_sync_points() noexcept { return no_sync_points.load(std::memory_order_relaxed); }
+void set_store_commit_flushes(int n) noexcept { commit_flushes.store(n, std::memory_order_relaxed); }
 bool store_no_sync() noexcept { return no_sync_stores.load(std::memory_order_relaxed); }
 
 Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool oltp_temp, StoreKind kind)
@@ -426,6 +429,11 @@ void Storage::close_thread_reads_of() const noexcept
     if (!key) return;
     auto r = catch_as_error([&]{ std::erase_if(thread_readers, [&](const auto& t) { return t->key == key; }); });
     (void)r;
+}
+
+std::string Storage::dropped_point() const
+{
+    return impl_->sh->oltp ? impl_->sh->oltp->dropped_point().to_std_string() : std::string();
 }
 
 Expected<void> Storage::copy_to(const std::string& path)

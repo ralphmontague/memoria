@@ -89,6 +89,19 @@ if (MSQLD_PYTHON)
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/views_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/views_${store} 12 2 ${store})
     set_tests_properties(msqld.views_${store} PROPERTIES LABELS "msqld;views" TIMEOUT 600)
   endforeach()
+  # The last commit damaged: left and told, or an error (docs/oltp-single-flush-design.md, 4).
+  add_executable(memoria_last_point last_point.cpp)
+  set_target_properties(memoria_last_point PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
+  target_link_libraries(memoria_last_point PRIVATE AppInit Stores)
+  # The C library with a sanitizer's runtime is no library for Python.
+  set(FLUSHES_LIBMSQL $<TARGET_FILE:MemoriaSqlC>)
+  if (USE_ASAN OR USE_USAN OR USE_TSAN)
+    set(FLUSHES_LIBMSQL "none")
+  endif()
+  add_test(NAME msqld.flushes
+    COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/flushes_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msql> $<TARGET_FILE:mdatalog>
+            $<TARGET_FILE:memoria_last_point> ${FLUSHES_LIBMSQL} ${CMAKE_CURRENT_BINARY_DIR}/flushes)
+  set_tests_properties(msqld.flushes PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
   # changes_of: what listeners are told, under writers, cancels, clients that go and SIGKILL (docs/sql-changes-design.md).
   foreach (store oltp swmr memory)
     add_test(NAME msqld.changes_${store}

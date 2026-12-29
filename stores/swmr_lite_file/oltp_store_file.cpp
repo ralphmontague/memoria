@@ -64,6 +64,10 @@ public:
         return store_->check(consumer);
     }
 
+    U8String dropped_point() const override {
+        return store_->dropped_point();
+    }
+
     U8String describe() const override {
         return format_u8("OLTPStore<{}>", TypeNameFactory<Profile>::name());
     }
@@ -428,10 +432,12 @@ public:
         Opening opening{opening_};
         const auto head = announce();
         // The file's header may name a later consistency point (written, not
-        // yet published) or one rolled back: the published one is followed.
+        // yet published, its blocks perhaps not there) or one rolled back:
+        // the store opens at the published one.
         SWMRParams inspect = params;
         inspect.read_context();
         store_ = MakeShared<StoreT>(U8String(hub_->path()), inspect);
+        store_->set_context_head(head.superblock_pos);
         store_->do_open_store();
         const uint64_t of_file = store_->head_sequence_id();
         // No later than the published one: a point rolled back gives its

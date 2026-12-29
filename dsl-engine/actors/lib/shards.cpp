@@ -64,6 +64,8 @@ std::unexpected<Error> closed() { return make_error(ErrorCode::CLOSED, "the shar
 
 // All shards of a directory, one flush for all of them (docs/shared-device-design.md).
 constexpr const char* DATA = "shards.data";
+// Their logs, if they have some, likewise. In a file of its own, so that a directory without logs is one without this file.
+constexpr const char* LOGS = "shards.log";
 
 // What each shard begins with, as a store of its own would.
 constexpr uint64_t FIRST_SIZE = 4 << 20;
@@ -194,6 +196,12 @@ struct Shards::Impl {
         std::chrono::steady_clock::time_point not_before{};         // after a turn that failed
         uint64_t failed{};
         std::string why;
+        // A shard with a log is opened again after a turn that failed. Until it is, `shard` is not there, and nobody knows whether that turn was.
+        uint64_t tried{};                       // its entry
+        uint64_t last{};                        // that the log was known to have then, 0: no shard was open before
+        std::vector<Task> held;                 // that came meanwhile and may not be refused
+        uint64_t opened_again{};
+        std::string loss;
     };
     struct Worker {
         size_t number;
@@ -207,7 +215,8 @@ struct Shards::Impl {
     Settings settings;
     Out out;
     FileLock lock;                              // let go after the stores, which are closed when the workers have ended
-    std::shared_ptr<store::SharedDevice> device;
+    std::shared_ptr<store::SharedDevice> device, logs;          // `logs`: none if the shards have no logs
+    Maker maker;
     bool fresh{};                               // the device has no stores yet
     std::vector<std::unique_ptr<Node>> nodes;
     std::vector<std::unique_ptr<Worker>> workers;
@@ -228,16 +237,16 @@ struct Shards::Impl {
         }
     }
 
-    static void refuse(Task& t)
+    static void refuse(Task& t, const std::function<std::unexpected<Error>()>& why = closed)
     {
-        std::visit([](auto& x) {
+        std::visit([&](auto& x) {
             using T = std::remove_cvref_t<decltype(x)>;
             if constexpr (std::is_same_v<T, Tell>) {
                 x.then({});
             }
-            else if constexpr (requires { x.then(closed()); }) {
+            else if constexpr (requires { x.then(why()); }) {
                 if (x.then) {
-                    x.then(closed());
+                    x.then(why());
                 }
             }
         }, t);
@@ -368,7 +377,23 @@ struct Shards::Impl {
                 wait_for(n, std::move(x.then), Expected<void>());
             }
             else {
-                x.then({n.shard->stats(), n.failed, n.why});
+                x.then({n.shard->stats(), n.failed, n.why, n.opened_again, n.loss});
+            }
+        }, t);
+    }
+    // Without its shard. What others count on waits for it, the rest is refused.
+    static void take_not(Node& n, Task& t)
+    {
+        std::visit([&](auto& x) {
+            using T = std::remove_cvref_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, Tell>) {
+                x.then({{}, n.failed, n.why, n.opened_again, n.loss});
+            }
+            else if constexpr (std::is_same_v<T, Link> || std::is_same_v<T, Taken> || std::is_same_v<T, Took> || std::is_same_v<T, Lose> || std::is_same_v<T, Follow>) {
+                n.held.push_back(std::move(x));
+            }
+            else {
+                refuse(t, [&] { return make_error(ErrorCode::CONFLICT, "the shard {} is not open: {}", n.index, n.why); });
             }
         }, t);
     }
@@ -457,7 +482,7 @@ struct Shards::Impl {
     {
         return n.hands || !n.links.empty() || !n.waiting.empty() || n.shard->busy() || (!n.took.empty() && n.took.begin()->first <= n.let_go);
     }
-    bool has_work(const Node& n) const { return !n.looks.empty() || wants_turn(n); }        // a look that waits for actors to follow has turns to wait for
+    bool has_work(const Node& n) const { return !n.shard || !n.looks.empty() || wants_turn(n); }        // a look that waits for actors to follow has turns to wait for
 
     static void failed(Node& n, const Error& e)
     {
@@ -475,6 +500,54 @@ struct Shards::Impl {
                 st = std::unexpected(std::move(r.error()));
             }
         }
+        if (!st && !n.shard->broken().empty()) {
+            n.why = std::string(st.error().message());
+            n.failed++;
+            n.tried = n.shard->tried();
+            n.last = n.shard->last();
+            n.shard.reset();
+            open_again(n);
+            return;
+        }
+        ended(n, std::move(st), forgotten);
+    }
+
+    // The turn that failed may be in the log. Whoever waits for it is told when that is known.
+    void open_again(Node& n)
+    {
+        auto s = open_shard(n, false);
+        if (!s) {
+            failed(n, s.error());
+            return;
+        }
+        n.shard = std::move(*s);
+        n.opened_again++;
+        const bool there = n.shard->has(n.tried);
+        let_go(n);                              // it does not know what was taken, unless that turn said so
+        ended(n, there ? Expected<void>() : make_error(ErrorCode::IO, "{}", n.why), 0);
+    }
+    Expected<std::unique_ptr<Shard>> open_shard(Node& n, bool fresh)
+    {
+        Shard::Settings of = settings.shard;
+        of.index = n.index;
+        of.shards = nodes.size();
+        of.log = bool(logs);
+        const auto part = [&](store::SharedDevice& in) { return fresh ? in.make_part(n.index, FIRST_SIZE) : Expected<store::BlockDevicePtr>(in.part(n.index)); };
+        LOGOS_TRY(auto data, part(*device));
+        store::BlockDevicePtr log;
+        if (logs) {
+            LOGOS_TRY(log, part(*logs));
+        }
+        LOGOS_TRY(auto shard, Shard::open(std::move(data), fresh, of, maker, std::move(log)));
+        // A log that has what it had when its shard broke has lost nothing that anybody was told of.
+        if (!shard->loss().empty() && !(n.last && shard->has(n.last))) {
+            n.loss = shard->loss();
+        }
+        return shard;
+    }
+
+    void ended(Node& n, Expected<void> st, uint64_t forgotten)
+    {
         for (const auto& then: std::exchange(n.waiting, {})) {
             then(st ? nullptr : &st.error());
         }
@@ -537,7 +610,7 @@ struct Shards::Impl {
                 if (has_work(*n)) {
                     wait_till(n->not_before);
                 }
-                if (const auto t = n->shard->wake()) {
+                if (const auto t = n->shard ? n->shard->wake() : std::nullopt) {
                     wait_till(std::max(n->not_before, Clock::now() + std::chrono::milliseconds(settings.clock ? 1 : std::clamp<int64_t>(*t - at, 0, 60'000))));
                 }
             }
@@ -560,21 +633,34 @@ struct Shards::Impl {
                     tasks.swap(n->inbox);
                 }
                 const bool had = has_work(*n);
+                if (!n->shard && !(stops && !keeps) && Clock::now() >= n->not_before) {
+                    open_again(*n);
+                }
+                if (n->shard) {
+                    for (Task& t: std::exchange(n->held, {})) {
+                        take(*n, t);
+                    }
+                }
                 for (Task& t: tasks) {
                     if (stops && !keeps) {
                         refuse(t);
+                    }
+                    else if (!n->shard) {
+                        take_not(*n, t);
                     }
                     else {
                         take(*n, t);
                     }
                 }
-                if (!(stops && !keeps) && Clock::now() >= n->not_before) {
+                if (n->shard && !(stops && !keeps) && Clock::now() >= n->not_before) {
                     const int64_t time = now();
                     const auto wake = n->shard->wake();
                     if (wants_turn(*n) || (wake && *wake <= time)) {
                         turn(*n, time);
                     }
-                    look(*n);
+                    if (n->shard) {
+                        look(*n);
+                    }
                 }
                 // What a node has to do counts once, whatever it is.
                 more_work(int64_t(has_work(*n)) - int64_t(had) - int64_t(tasks.size()));
@@ -591,14 +677,10 @@ struct Shards::Impl {
     }
 
     // A store is its thread's, from the open to the close.
-    Expected<void> begin(Worker& w, const Maker& maker)
+    Expected<void> begin(Worker& w)
     {
         for (Node* const n: w.nodes) {
-            Shard::Settings of = settings.shard;
-            of.index = n->index;
-            of.shards = nodes.size();
-            LOGOS_TRY(auto part, fresh ? device->make_part(n->index, FIRST_SIZE) : Expected<store::BlockDevicePtr>(device->part(n->index)));
-            LOGOS_TRY(n->shard, Shard::open(std::move(part), fresh, of, maker));
+            LOGOS_TRY(n->shard, open_shard(*n, fresh));
             const uint64_t had = n->shard->received(CARRIER);
             for (uint64_t was = carried; was < had && !carried.compare_exchange_weak(was, had);) {}
             more_work(has_work(*n));
@@ -617,10 +699,12 @@ struct Shards::Impl {
                 const std::lock_guard guard(w.lock);
                 tasks.swap(n->inbox);
             }
-            for (Task& t: tasks) {
-                refuse(t);
+            for (auto* const l: {&n->held, &tasks}) {
+                for (Task& t: *l) {
+                    refuse(t);
+                }
+                l->clear();
             }
-            tasks.clear();
             for (auto& l: std::exchange(n->looks, {})) {
                 std::visit([](auto& x) { x.then(closed()); }, l);
             }
@@ -634,7 +718,7 @@ struct Shards::Impl {
                 then(closed());
             }
             if (w.keeps && n->shard) {
-                if (auto st = n->shard->keep(); !st) {
+                if (auto st = n->shard->keep(); !st && error_code(st.error()) != ErrorCode::CONFLICT) {     // that: something came after its last turn
                     const std::lock_guard guard(rest_lock);
                     stop_errors.push_back(std::format("shard {}: {}", n->index, st.error().message()));
                 }
@@ -682,13 +766,14 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
     auto impl = std::make_unique<Impl>();
     impl->settings = settings;
     impl->out = std::move(out);
+    impl->maker = std::move(maker);
     std::error_code ec;
     fs::create_directories(directory, ec);
     if (ec) {
         return make_error(ErrorCode::IO, "{}: {}", directory, ec.message());
     }
     const auto cpus = settings.cpus.empty() ? usable_cpus() : settings.cpus;
-    const fs::path file = fs::path(directory) / DATA;
+    const fs::path file = fs::path(directory) / DATA, log = fs::path(directory) / LOGS;
     LOGOS_TRY_VOID(impl->lock.take(file));
     {
         LOGOS_TRY(auto base, store::FileDevice::open(file, {}));
@@ -701,6 +786,13 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
         }
     }
     impl->fresh = !impl->device;
+    if (!impl->fresh && fs::exists(log, ec)) {
+        LOGOS_TRY(auto base, store::FileDevice::open(log, {}));
+        LOGOS_TRY(impl->logs, store::SharedDevice::open(std::move(base)));
+        if (impl->logs->parts() != impl->device->parts()) {
+            return make_error(ErrorCode::CORRUPT_DATA, "{} has {} shards, and {} has {}", file.string(), impl->device->parts(), log.string(), impl->logs->parts());
+        }
+    }
     if (impl->fresh && !settings.make) {
         return make_error(ErrorCode::CORRUPT_DATA, "{} is gone or empty, and there were actors in it", file.string());
     }
@@ -723,6 +815,11 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
     if (impl->fresh) {
         LOGOS_TRY(auto base, store::FileDevice::open(file, {.create = true}));
         LOGOS_TRY(impl->device, store::SharedDevice::make(std::move(base), count));
+        fs::remove(log, ec);                    // of a making that was cut
+        if (settings.shard.log) {
+            LOGOS_TRY(auto of_logs, store::FileDevice::open(log, {.create = true}));
+            LOGOS_TRY(impl->logs, store::SharedDevice::make(std::move(of_logs), count));
+        }
     }
     for (size_t i = 0; i < threads; i++) {
         impl->workers.push_back(std::make_unique<Impl::Worker>());
@@ -739,12 +836,12 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
     const std::shared_future<bool> go = all_open.get_future().share();
     for (size_t i = 0; i < threads; i++) {
         Impl::Worker& w = *impl->workers[i];
-        w.thread = std::thread([of = impl.get(), &w, opened, &maker, go] {
+        w.thread = std::thread([of = impl.get(), &w, opened, go] {
             std::optional<memory::CpuBinding> heap;
             if (of->settings.heaps >= 0) {
                 heap.emplace(of->settings.heaps + int(w.number), memory::Routing::MALLOC);
             }
-            auto st = of->begin(w, maker);
+            auto st = of->begin(w);
             const bool ok = bool(st);
             (*opened)[w.number].set_value(std::move(st));          // the caller's things are not touched after `go`
             if (go.get() && ok) {
@@ -771,7 +868,10 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
         }
     }
     if (st && impl->fresh) {
-        st = impl->device->seal();
+        st = impl->logs ? impl->logs->seal() : Expected<void>();        // before the shards, which say that they have logs
+        if (st) {
+            st = impl->device->seal();
+        }
     }
     all_open.set_value(bool(st));
     if (!st) {
@@ -981,8 +1081,8 @@ size_t Shards::threads() const noexcept { return impl_->workers.size(); }
 
 Shards::Flushes Shards::flushes() const noexcept
 {
-    const auto s = impl_->device->stats();
-    return {s.barriers, s.flushes};
+    const auto s = impl_->device->stats(), l = impl_->logs ? impl_->logs->stats() : store::SharedDevice::Stats{};
+    return {s.barriers + l.barriers, s.flushes + l.flushes};
 }
 
 std::vector<Shards::Stats> Shards::stats()

@@ -47,6 +47,14 @@ using sql::SK;
 
 namespace {
 
+// docs/oltp-single-flush-design.md, 4: an open that left the last commit of a store. The open can't tell which of the two it was.
+void tell_dropped_point(const std::string& whose, const std::string& why)
+{
+    if (why.empty()) return;
+    std::fprintf(stderr, "msqld: %s: the last commit was left when the store was opened: %s. If the server stopped while it wrote that commit, nobody was "
+                         "told that it had ended. Else the commit is lost, and the disk is to be checked\n", whose.c_str(), why.c_str());
+}
+
 Unexpected sql_failure(std::string_view state, std::string message)
 {
     return make_error(ErrorCode::INVALID_ARGUMENT, "{} (SQLSTATE {})", message, state);
@@ -2368,6 +2376,7 @@ Expected<void> Server::open_cluster()
     };
     auto c = sql::Database::open_cluster(path, decided);
     if (!c) return make_error(ErrorCode::IO, "{}: {}", path, to_string(c.error()));
+    tell_dropped_point("the cluster's system database", c->dropped_point());
     cluster_ = std::make_shared<sql::Database>(std::move(*c));
     const int home = main_;
     cluster_->set_cluster_runner([home](const std::function<void ()>& fn) { on(home, [&] { fn(); return 0; }); });
@@ -2532,6 +2541,7 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
             return make_error(ErrorCode::CONFLICT, "{} has the actors of another database: move it away or remove it", dir);
         }
         LOGOS_TRY(auto db, h->path.empty() ? sql::Database::open() : sql::Database::open(h->path, options_.store));
+        tell_dropped_point("database " + h->name, db.dropped_point());
         if (many()) db.set_name(h->name);
         if (oid) {
             LOGOS_TRY_VOID(db.set_database_oid(oid));
@@ -2865,11 +2875,13 @@ Expected<std::shared_ptr<sql::ActorHost>> Server::actors_of(const std::shared_pt
         s.shards = size_t(options_.actor_shards);
         s.cpus = cpus_allowed_;
         s.durable = options_.actor_durable;
+        s.two_flushes = options_.commit_flushes == 2;
         s.step_limit = std::chrono::milliseconds(options_.actor_step_limit);
         s.memory_mb = size_t(options_.actor_memory);
         // It reads and flushes files, and waits for the threads that it starts.
         auto host = reactor::engine().run_in_thread_pool([&] { return sql::ActorHost::open(dir, s); });
         if (!host) return sql_failure("58030", std::format("the actors in {} cannot be opened: {}", dir, to_string(host.error())));
+        for (const auto& [shard, why]: (*host)->dropped_points()) tell_dropped_point(std::format("the actors of database {}: shard {}", h->name, shard), why);
         {
             auto session = h->db->session();
             if (auto r = (*host)->resume(session); !r) {

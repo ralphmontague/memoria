@@ -29,6 +29,7 @@ int  msql_prepare_typed(msql_db* db, const char* sql, size_t len, int ntypes, co
                         msql_stmt** st, const char** tail);
 int  msql_checkpoint(msql_db* db);
 char msql_transaction_status(const msql_db* db);     // 'I', 'T', 'E'
+const char* msql_dropped_point(const msql_db* db);   // the open left the last commit: why (oltp-single-flush-design.md, 4); or ""
 
 int  msql_bind_null(msql_stmt*, int i);              // 1-based, $1.. or ?
 int  msql_bind_int64(msql_stmt*, int i, int64_t v);

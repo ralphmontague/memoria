@@ -60,12 +60,20 @@ public:
         size_t follow{64};              // actors that a turn goes over to give them a new type
         size_t refused_kept{};          // the last ones stay, about so many; 0: all, till they are forgotten
         bool durable{true};             // each turn is on the disk when it returns
+        bool two_flushes{};             // of the disk for each commit of the store (docs/oltp-single-flush-design.md, 4): damage of the last one is an error, not a loss()
+        // A new shard gets a log (docs/shard-log-design.md): each turn is there first, and the store's commits are on the disk now and then. A shard
+        // that was made keeps what it has, a log or none.
+        bool log{};
+        uint64_t log_cache_mb{8};
+        uint64_t point_bytes{16 << 20}; // of the log, after which the store's commit is on the disk
+        std::chrono::milliseconds point_time{10'000};   // or so long after the last one. The shards of a directory make theirs at different times
     };
 
-    // The shard of this file; a new one, and the file, if it is not there. INVALID_ARGUMENT: a store with something else in it.
+    // The shard of this file; a new one, and the file, if it is not there. Its log is in a file beside it, `PATH.log`. INVALID_ARGUMENT: a store with something else in it.
     static Expected<std::unique_ptr<Shard>> open(const std::string& path, const Settings& settings, Maker maker);
     // The same on a device that it takes, a part of a shared one (docs/shared-device-design.md): `fresh`: a store is made there.
-    static Expected<std::unique_ptr<Shard>> open(store::BlockDevicePtr device, bool fresh, const Settings& settings, Maker maker);
+    // `log`: the device of its log, if it has one or is to have one.
+    static Expected<std::unique_ptr<Shard>> open(store::BlockDevicePtr device, bool fresh, const Settings& settings, Maker maker, store::BlockDevicePtr log = {});
     ~Shard() noexcept;                  // as a crash does: what the last turn left is there; keep() makes the next open shorter
     Shard(const Shard&) = delete;
     Shard& operator=(const Shard&) = delete;
@@ -105,12 +113,23 @@ public:
 
     // Gives actors their entries, and writes what came of it, in one transaction. How many were taken. After an error nothing of this turn has been,
     // and the shard goes on from the last one: what was sent since then has to be sent again.
+    // Not so a shard with a log. The turn may be in the log, and is done then when the shard is opened again. Until that is so, broken() says why, and
+    // the shard does nothing more: CONFLICT.
     Expected<size_t> turn(int64_t now);
+    const std::string& broken() const noexcept;     // empty: it is not
+    // The entry of the turn that broke it, and whether the shard, opened again, has that turn: then all that was sent for it is there, and none else.
+    uint64_t tried() const noexcept;
+    bool has(uint64_t entry) const noexcept;
+    uint64_t last() const noexcept;                 // the last entry that the log was known to have
+    bool logged() const noexcept;                   // it has a log
+    // What the log had lost when the shard was opened, and why; empty: nothing. Turns that others were told of may be among it. The same of the store of
+    // a shard without a log: the open left its last commit. A log has the turns that its store lost.
+    const std::string& loss() const noexcept;
     // Whether a turn would have something to do, but for the time. To cut off what was taken of what went out waits for a turn that has more to do.
     bool busy() const noexcept;
     // The nearest time that an actor waits for.
     std::optional<int64_t> wake() const noexcept;
-    // The states of all actors in memory, now.
+    // The states of all actors in memory, now. CONFLICT: a turn has to come first, for what was sent and made since the last one.
     Expected<void> keep();
     // An actor as it is after the entries it took; it is loaded for that, and takes those that the store had. NOT_FOUND: there is no such actor here.
     // After another error it is as after a turn's.
@@ -146,6 +165,9 @@ public:
         uint64_t loads{}, states{};     // bodies made, states written
         uint64_t followed{};            // that went over to a new type
         uint64_t refused{};
+        uint64_t run_again{};           // turns of the log, when the shard was opened
+        // Of a shard with a log: turns of which it says what came of them; commits that are on the disk; the entries that the log has now.
+        uint64_t outcomes{}, points{}, logged{};
         size_t loaded{};
         size_t bytes{};                 // of the bodies, as they tell it
     };
@@ -153,7 +175,7 @@ public:
 
 private:
     struct Impl;
-    static Expected<std::unique_ptr<Shard>> start(std::unique_ptr<Impl> impl, const std::string& name);
+    static Expected<std::unique_ptr<Shard>> start(std::unique_ptr<Impl> impl, const std::string& name, const std::function<Expected<store::BlockDevicePtr>(bool fresh)>& log);
     explicit Shard(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
 };

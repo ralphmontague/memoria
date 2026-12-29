@@ -204,6 +204,11 @@ public:
     static Expected<Database> open(std::string_view path, StoreKind kind);
     // The store the database is in.
     StoreKind store_kind() const;
+    // Why the open of its OLTP store left the last consistency point and took
+    // the one before; empty: it did not. The point had not ended when the
+    // process or the machine stopped, or it was damaged later, and then a
+    // commit is lost that its client was told of.
+    std::string dropped_point() const;
     // A new session of the same database (P1, docs/msqld-parallelism-design.md):
     // its own transactions, settings, search path, temporary schema, prepared
     // statements and cursors, over the same store and committed catalog. It
@@ -493,6 +498,11 @@ public:
     // flush), for readers of other threads, which open the points only. A
     // commit is not durable: PostgreSQL's fsync = off. For measurements.
     static void set_no_sync(bool on, bool points = false) noexcept;
+    // How many flushes of the disk a commit takes in the OLTP stores opened
+    // after it (docs/oltp-single-flush-design.md, 4): 1, SWMRParams's default,
+    // or 2, with which damage of the last commit is always an error, and the
+    // open never goes back (dropped_point()). 0: the default again.
+    static void set_commit_flushes(int n) noexcept;
     // Set on the database's thread, outside a statement; false: the store has
     // no caches (a memory store: its image is the database).
     Expected<bool> set_cache_bounds(const CacheBounds& bounds);

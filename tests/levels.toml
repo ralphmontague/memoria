@@ -57,7 +57,7 @@ tests = ["label:containers", "label:packed", "label:model", "label:proto", "labe
 under = ["stores"]
 
 [area.stores]
-src = ["stores/", "stores-api/", "tests/write_txn/", "tests/unit/test_partition.hpp", "tests/unit/read_context_pin_law.hpp"]
+src = ["stores/", "stores-api/", "tests/write_txn/", "tests/unit/test_partition.hpp", "tests/unit/power_cut_disk.hpp", "tests/unit/last_point.hpp", "tests/unit/read_context_pin_law.hpp"]
 tests = ["label:stores", "^write_txn\\.", "unit:block_cache", "unit:block_device", "unit:block_seal", "unit:corrupt_store", "unit:shared_device",
          "unit:cow_blockmap", "unit:eviction_tail", "unit:hot_roots", "unit:oltp_*", "unit:partition_store", "unit:version_mark",
          "unit:store_inspect", "unit:superblock_metadata", "unit:swmr_*", "unit:trim", "unit:write_txn_law"]
@@ -102,10 +102,15 @@ src = ["dsl-engine/circuit/", "dsl-engine/machine/", "tests/circuit/"]
 tests = ["label:circuit"]
 under = ["datalog", "actors"]
 
+# The core of a replicated group (docs/raft-core-design.md).
+[area.replication]
+src = ["dsl-engine/replication/", "tests/replication/"]
+tests = ["label:replication"]
+
 # Actors in a store (docs/actors-shard-design.md).
 [area.actors]
 src = ["dsl-engine/actors/", "tests/actors/"]
-tests = ["label:actors"]
+tests = ["label:actors", "^msqld\\.flushes$"]
 under = ["reeve"]
 
 [area.datalog]

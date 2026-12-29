@@ -4,7 +4,7 @@
 
 ## 1. Why
 
-A shard of actors is a store of its own, with its own writer ([actors-shard-design.md](actors-shard-design.md)). A commit flushes the disk twice: after the data, and after the header. With a file for each shard every flush is asked for apart, and a disk does not do them side by side. The NVMe disk of the measurements makes about 1,100 flushes a second in all, from 4 files or from 24. So 24 shards with 64 waiting clients gave 1,130 answers a second, and one shard gave 7,800.
+A shard of actors is a store of its own, with its own writer ([actors-shard-design.md](actors-shard-design.md)). A commit flushes the disk twice (once since [oltp-single-flush-design.md](oltp-single-flush-design.md), F3): after the data, and after the header. With a file for each shard every flush is asked for apart, and a disk does not do them side by side. The NVMe disk of the measurements makes about 1,100 flushes a second in all, from 4 files or from 24. So 24 shards with 64 waiting clients gave 1,130 answers a second, and one shard gave 7,800.
 
 The probe before this design, commits of 64 KB with two flushes, a thread for each writer:
 

@@ -118,6 +118,7 @@ public:
         const uint64_t mb = params.max_file_size();
         this->set_max_file_size(mb > std::numeric_limits<uint64_t>::max() / MB ? 0 : mb * MB);
         this->trim_ = params.trim();
+        this->single_flush_ = swmr_single_flush(params.is_single_flush());
     }
 
     void attach(Span<uint8_t> buffer)
@@ -246,7 +247,8 @@ public:
 
     static bool is_my_block(Span<uint8_t> block)  {
         if (block.size() > BASIC_BLOCK_SIZE * 2) {
-            return Base::is_my_block(block.data());
+            // Either header slot (swmr_file_store.hpp, is_my_file()).
+            return Base::is_my_block(block.data()) || Base::is_my_block(block.data() + BASIC_BLOCK_SIZE);
         }
         return false;
     }

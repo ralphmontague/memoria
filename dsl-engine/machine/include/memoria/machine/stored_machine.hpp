@@ -50,6 +50,8 @@ public:
     circuit::Machine& machine() noexcept;
     // Whether the file had no machine.
     bool is_new() const noexcept;
+    // Why the open left the last commit and took the one before (docs/oltp-single-flush-design.md, 4); empty: it did not.
+    std::string dropped_point() const;
 
     // What was done to the machine since the last commit, in one transaction that is on the disk when this returns. After an error the file has the last commit, the
     // machine is what it was, and the next commit has all of it. What is supposed is not kept until `keep`.

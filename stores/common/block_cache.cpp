@@ -553,7 +553,15 @@ void BlockCache::hold(uint64_t pos, bool held) noexcept
     }
 }
 
-Expected<void> BlockCache::flush(IoRequest* then)
+Expected<void> BlockCache::flush(IoRequest* then) {
+    return write_dirty(then, false);
+}
+
+Expected<void> BlockCache::flush_with(IoRequest& header) {
+    return write_dirty(&header, true);
+}
+
+Expected<void> BlockCache::write_dirty(IoRequest* then, bool together)
 {
     Use use(*this);
     collect_background();
@@ -595,7 +603,10 @@ Expected<void> BlockCache::flush(IoRequest* then)
         requests.push_back(&item.request);
     }
 
-    if (then && queue_.start_chain(requests, *then))
+    if (together) {
+        requests.push_back(then);
+    }
+    else if (then && queue_.start_chain(requests, *then))
     {
         // It completes last.
         queue_.wait(*then);
@@ -636,7 +647,13 @@ Expected<void> BlockCache::flush(IoRequest* then)
     for (CacheEntry* e: dirty) {
         unpin(e);
     }
-    if (then && result) {
+    if (together) {
+        if (result) {
+            result = queue_.flush(IoClass::CHECKPOINT);
+            then->barrier_failed = !result;
+        }
+    }
+    else if (then && result) {
         then->cancelled = false;
         queue_.submit(*then);
         queue_.wait(*then);

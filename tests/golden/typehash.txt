@@ -420,6 +420,10 @@ CowLiteProfile Map<UID256, ChildRef<CowBlockID<UID64> > >
   branch[0]       0xa0f737a14dc48f74
   leaf  [0]       0x1662023c09877ebc
 
+CowLiteProfile EntryLog
+  container       0x001d24b0c417ff7f
+  block           0x49b4a2417c59b48f
+
 NoCowProfile
   profile         0x5508da87b22c2fde
   api profile     0x00021d003bcbe803
@@ -650,6 +654,8 @@ Registry CowLiteProfile
   0x00141eeac6e921a2 memoria::AllocationMap
     block 0x9dfd8b86e4def06f
     block 0xa251e660b7ebe5d3
+  0x001d24b0c417ff7f memoria::EntryLog
+    block 0x49b4a2417c59b48f
   0x1350c0798710fd5b memoria::Map<memoria::UID256, memoria::UID256>
     block 0x7fcf7e18a7c3e19b
     block 0xdfd9d3b4597be42d

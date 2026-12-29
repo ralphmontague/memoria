@@ -164,4 +164,11 @@ std::string Teller::diagnosis(const circuit::Diagnosis& d)
     return out.str();
 }
 
+void tell_dropped_point(const std::string& store, const std::string& why)
+{
+    if (!why.empty()) {
+        std::fprintf(stderr, "mdatalog: the open of %s left its last commit: %s. If that commit had ended, it is lost\n", store.c_str(), why.c_str());
+    }
+}
+
 }

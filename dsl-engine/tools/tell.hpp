@@ -143,4 +143,7 @@ private:
     circuit::Machine& machine_;
 };
 
+// On the standard error, if `why` is not empty (StoredMachine::dropped_point()).
+void tell_dropped_point(const std::string& store, const std::string& why);
+
 }

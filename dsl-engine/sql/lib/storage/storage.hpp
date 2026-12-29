@@ -26,6 +26,9 @@ namespace memoria::sql {
 // Database::set_no_sync: the process's setting (lib/storage).
 void set_store_no_sync(bool on, bool points) noexcept;
 
+// Database::set_commit_flushes: the process's setting (lib/storage).
+void set_store_commit_flushes(int n) noexcept;
+
 bool store_no_sync() noexcept;
 
 bool store_no_sync_points() noexcept;
@@ -100,6 +103,8 @@ public:
     // transaction. Nothing to do for a database without a file.
     Expected<void> save();
     const std::string& path() const noexcept override;
+    // Database::dropped_point().
+    std::string dropped_point() const;
     // A server's database (docs/msqld-databases-design.md, D2): its name as
     // the server gave it (empty: the file's), its OID among the server's
     // databases (5 until one is written; the database object's datoid,

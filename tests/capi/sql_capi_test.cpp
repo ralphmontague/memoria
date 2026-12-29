@@ -422,6 +422,18 @@ TEST_CASE("capi: review Q-R10", "[capi]")
     }
 }
 
+// One that left it is in tests/msqld/flushes_test.py: this API makes no OLTP store.
+TEST_CASE("capi: an open that left no commit", "[capi]")
+{
+    CHECK(std::string(msql_dropped_point(nullptr)).empty());
+    Db db;
+    CHECK(std::string(msql_dropped_point(db.db)).empty());
+    msql_db* bad = nullptr;
+    CHECK(msql_open("/nonexistent-q10/dir/x.mdb", &bad) != MSQL_OK);
+    CHECK(std::string(msql_dropped_point(bad)).empty());
+    msql_close(bad);
+}
+
 // Review Q-R10: databases on threads of their own are independent, the JIT
 // they share too (compiles at once crashed in LLVM).
 TEST_CASE("capi: databases on eight threads compile at once", "[capi]")

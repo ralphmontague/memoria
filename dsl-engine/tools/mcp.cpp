@@ -935,6 +935,7 @@ int run_mcp(const std::string& program, const std::string& file, const std::stri
             return 1;
         }
         stored = std::move(*s);
+        tell_dropped_point(store, stored->dropped_point());
     }
     const bool is_new = !stored || stored->is_new();
     MachineService service(std::move(stored));

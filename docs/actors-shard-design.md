@@ -22,7 +22,7 @@ A shard is a file, an OLTP store with one writer. It has three containers, for a
 
 | Container | Key | Value |
 |---|---|---|
-| actors | actor | its type, and the number of the last one that it was given; `done`, `said`; the time of the last entry done; when it wants to be woken |
+| actors | actor | of its state: its type, `done`, the time of the last entry done; of the actor itself: `reached`, `said`, when it wants to be woken, its place among those that wait, the last type that it was given |
 | queues | (actor, number) | an entry: its time, what it is, its bytes |
 | states | (actor, part) | a part of its state |
 
@@ -37,7 +37,9 @@ An actor is a function of its state and its entries. So a step needs no write of
 - **`done`**: the state in the store has the entries up to this number. They are cut off the queue in the transaction that writes the state.
 - **`said`**: what the actor sent when it took the entries up to this number is in the queues of the receivers.
 
-A step that sends nothing writes nothing. One that sends writes its messages and `said`, in one transaction, and not the state. After a crash the entries behind `done` are taken again; what those up to `said` send is dropped, since it was sent.
+- **`reached`**: the actor took the entries up to this number.
+
+A turn writes the rows of the actors that took something, and what they sent, in one transaction, and not their states. An actor whose body is made anew, after an open too, takes the entries from `done` to `reached` once more at that moment, and what those send is dropped, since it was sent. So a row says what the actor is, whether it is in memory or not ([shard-log-design.md](shard-log-design.md), section 3).
 
 **The state is written** when the actor has taken so many entries or bytes since it last was, when it leaves the memory, and when the shard is closed. How a machine writes it, an image or the record of the entries since the last, is its own matter ([datalog-state-design.md](datalog-state-design.md)).
 
@@ -88,7 +90,7 @@ Reeve's `actor` (ML5) is a body as well, or this one with handlers.
 
 ## 8. Many shards
 
-A directory has one file, `shards.data`, in which each shard has its part, and the commits of all share its flushes ([shared-device-design.md](shared-device-design.md)). **How many**: as many as there are CPUs that the process may use, times a setting, 1 if not given. It is decided when the directory is made. Later all of them are opened, on a machine with fewer cores too: threads are as many as there are CPUs, but no more than shards,
+A directory has one file, `shards.data`, in which each shard has its part, and the commits of all share its flushes ([shared-device-design.md](shared-device-design.md)). With `Shard::Settings::log` there is a second one, `shards.log` ([shard-log-design.md](shard-log-design.md)). **How many**: as many as there are CPUs that the process may use, times a setting, 1 if not given. It is decided when the directory is made. Later all of them are opened, on a machine with fewer cores too: threads are as many as there are CPUs, but no more than shards,
 and each thread has its shards in turn.
 
 A thread sleeps when none of its shards has work, until something is sent or the next timer is due.
@@ -110,7 +112,9 @@ And since RA5, for types that change (`kind@version`):
 
 - `follow(type)`: from now on this is the type of the kind's actors. The shard numbers what it is told and keeps the list, without such actors too, so that all shards say the same after a start; an actor's row has the number of the last one it was given. One that is behind gets an entry TYPE for each version in between, before the next message that it is sent; a turn goes over 64 others. When all have been asked, the list is cut down to the last type of each kind.
 - `Body::follow(before, ..)` makes the new body out of the old one, or says no, and the old one stays. Taken again after a crash the entry gives the same.
-- `bring` gives it to one actor now, `types` and `told` say what the shard has. The format of a shard is 2, and one of format 1 is refused.
+- `bring` gives it to one actor now, `types` and `told` say what the shard has. The format of a shard was 2 then, and one of format 1 is refused.
+
+Format 3 has `reached`, the place and the shard's time. A shard of format 2 opens, and is of format 3 after its first turn; the rows change when their actors do.
 
 ## 9. Laws
 
@@ -119,6 +123,7 @@ And since RA5, for types that change (`kind@version`):
 - **B3. A refused entry leaves nothing** but its copy in queue 1, once.
 - **B4. Alone.** An actor's shelf shows its own parts and nothing else.
 - **B5. An idle actor costs its rows** and no memory.
+- **B6. A turn is a function** of what the shard was given (SL3 of [shard-log-design.md](shard-log-design.md)).
 
 B1 to B4 are tested with random histories (`ctest -L actors`), copies of the file after a commit among them; a crash in the middle of a commit is the store's law and is not tested again here.
 
@@ -134,7 +139,7 @@ B1 to B4 are tested with random histories (`ctest -L actors`), copies of the fil
 | a message, 1,000 in a turn | 287,000 instructions, 31 us |
 | a message, a turn for each | 325,000 instructions, 39 us |
 | 100,000 actors, 10,000 of them in memory: a message | 821,000 instructions, 110 us, nine of ten load an actor and write another's state |
-| an open after a crash with 155,651 entries behind | 2.2 s |
+| an open after a crash with 155,651 entries behind | 2.2 s; since format 3 each actor's part is taken when it is needed, and the open is below 1 ms |
 | an open after `keep()` | 0.5 ms; with 100,000 actors 7 ms |
 
 Of a turn with 1,000 messages the machines' steps take 71 % of the time, and what is written to the store and committed takes 24 %.

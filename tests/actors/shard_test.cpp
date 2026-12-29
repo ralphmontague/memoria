@@ -17,12 +17,20 @@
 
 #include <memoria/actors/shard.hpp>
 
+#include <memoria/api/common/ctr_ranges.hpp>
+#include <memoria/api/multimap/multimap_api.hpp>
+#include <memoria/api/store/swmr_store_api.hpp>
+#include <memoria/machine/entry_bytes.hpp>
+#include <memoria/memoria.hpp>
+#include <memoria/store/swmr/device_swmr_store.hpp>
+
 #include <memoria/circuit/packed.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "seeds.hpp"
+#include "teller.hpp"
 
 #include <filesystem>
 #include <format>
@@ -30,12 +38,14 @@
 #include <map>
 #include <random>
 #include <set>
+#include <tuple>
 
 #include <unistd.h>
 
 using namespace memoria;
 using namespace memoria::actors;
 using Catch::Matchers::ContainsSubstring;
+using test::Teller;
 using circuit::PackReader;
 using circuit::PackWriter;
 namespace fs = std::filesystem;
@@ -76,7 +86,7 @@ struct World {
 enum: uint8_t { SEND, BAD, SLEEP };
 
 // To a ledger: who sent it, its number among those from there to here, how many more are to be sent for it, and what is special about it.
-Bytes note(uint64_t from, uint64_t number, uint64_t hops, uint8_t is)
+actors::Bytes note(uint64_t from, uint64_t number, uint64_t hops, uint8_t is)
 {
     PackWriter w;
     w.number(from);
@@ -586,7 +596,7 @@ TEST_CASE("messages between shards come once", "[shard]")
         uint64_t last = 0;
         must(shards[from]->outgoing(0, [&](const Shard::Out& o) {
             last = o.number;
-            if (o.to != OUTSIDE) twice += !must(shards[to]->receive(from, o.number, o.to, Bytes(o.bytes.begin(), o.bytes.end())));
+            if (o.to != OUTSIDE) twice += !must(shards[to]->receive(from, o.number, o.to, actors::Bytes(o.bytes.begin(), o.bytes.end())));
             else if (o.number > seen[from]) outside++;
             seen[from] = std::max(seen[from], o.number);
             return true;
@@ -876,4 +886,224 @@ TEST_CASE("a type told once more is tried once more", "[shard][versions]")
     CHECK(must(shard->type(a)) == "v@2");
     shard->follow("v@2");
     CHECK_FALSE(shard->busy());
+}
+
+// docs/shard-log-design.md: two shards that are given the same do the same, in the same order, whatever is in their memory and however often they
+// are opened.
+TEST_CASE("a turn does the same in each shard (SL3)", "[shard][same]")
+{
+    size_t opened = 0, waited = 0, refused = 0, ticks = 0, crossed = 0, unmade = 0, out = 0;
+    const Dir dir("same");
+    for (const uint64_t seed: seeds(100)) {
+        INFO("seed " << seed);
+        std::mt19937_64 dice(seed);
+        const auto pick = [&](uint64_t n) { return dice() % n; };
+        std::vector<uint64_t> all;
+        const Maker maker = [&all](std::string_view type, uint64_t actor) -> Expected<std::unique_ptr<Body>> {
+            return std::make_unique<Teller>(all, actor, type);
+        };
+        Shard::Settings one, two;
+        one.cache_mb = two.cache_mb = 8;
+        one.durable = two.durable = false;
+        one.turn = two.turn = 1 + pick(seed % 3 ? 40 : 300);
+        one.follow = two.follow = 1 + pick(4);
+        one.refused_kept = two.refused_kept = pick(2) * 5;
+        two.keep_entries = 1 + pick(6);
+        two.loaded = pick(6);
+        const std::string path = dir / std::format("a{}", seed), other = dir / std::format("b{}", seed);
+        auto a = must(Shard::open(path, one, maker));
+        auto b = must(Shard::open(other, two, maker));
+        const auto both = [&](const auto& fn) {
+            const auto x = fn(*a), y = fn(*b);
+            REQUIRE(x == y);
+            return x;
+        };
+        uint64_t version = 1, seen = 0;
+        const auto make = [&](uint64_t v) {
+            all.push_back(both([&](Shard& s) { return must(s.make(std::format("t@{}", v))); }));
+        };
+        for (int i = 0; i < 6; i++) make(1);
+        int64_t now = 1;
+        for (int i = 0; i < 60; i++) {
+            now += int64_t(pick(4));
+            for (uint64_t n = pick(8); n; n--) {
+                const uint64_t to = all[pick(all.size())];
+                switch (pick(16)) {
+                case 0:
+                    version++;
+                    a->follow(std::format("t@{}", version));
+                    b->follow(std::format("t@{}", version));
+                    break;
+                case 1:
+                    make(1 + pick(version));
+                    break;
+                case 2:
+                    if (both([&](Shard& s) { return bool(s.unmake(to)); })) unmade++;       // others write to it as before
+                    break;
+                case 3:
+                    both([&](Shard& s) { return s.forward(77, {1, 2}); });
+                    break;
+                case 4:
+                    a->lose(5, now, "lost", {});
+                    b->lose(5, now, "lost", {});
+                    break;
+                default: {
+                    PackWriter w;
+                    w.number(pick(4));
+                    w.number(pick(12));
+                    both([&](Shard& s) { return message_of(s.send(to, actors::Bytes(w.out))); });
+                }
+                }
+            }
+            both([&](Shard& s) { return bool(s.turn(now)); });
+            waited += a->busy();
+            uint64_t last = seen;
+            const auto went = both([&](Shard& s) {
+                std::vector<std::string> l;
+                must(s.outgoing(seen, [&](const Shard::Out& o) {
+                    std::string t;
+                    if (o.to == OUTSIDE && o.from != OUTSIDE) {
+                        PackReader r(o.bytes);
+                        const uint64_t entry = r.number(), at = r.fixed(), hash = r.fixed();
+                        t = std::format(" entry {} at {}, {:x} {}", entry, at, hash, r.text());
+                    }
+                    l.push_back(std::format("{}: {} to {}{}", o.number, o.from, o.to, t));
+                    last = o.number;
+                    return true;
+                }));
+                return l;
+            });
+            seen = last;
+            out += went.size();
+            both([&](Shard& s) {
+                std::vector<std::string> l;
+                must(s.refused([&](const Shard::Refused& r) { l.push_back(std::format("{}: {}.{} at {}: {}", r.number, r.actor, r.entry, r.time, r.why)); return true; }));
+                return l;
+            });
+            both([&](Shard& s) { return s.wake(); });
+            both([&](Shard& s) { return s.types(); });
+            both([&](Shard& s) { return s.following(); });
+            if (pick(4) == 0) {
+                a->taken(seen);
+                b->taken(seen);
+            }
+            if (pick(5) == 0) (void)b->look(all[0], [](Body&) {});
+            if (pick(6) == 0) must(b->keep());
+            if (pick(3) == 0) {
+                b.reset();
+                two.keep_entries = 1 + pick(6);
+                two.loaded = pick(6);
+                b = must(Shard::open(other, two, maker));
+                opened++;
+            }
+        }
+        refused += a->stats().refused;
+        crossed += a->stats().followed;
+        for (const uint64_t n: all) {
+            both([&](Shard& s) {
+                std::string t;
+                (void)s.look(n, [&](Body& x) { const auto& l = static_cast<Teller&>(x); t = std::format("{} {} {}", l.type, l.hash, l.alarm.value_or(-1)); });
+                return t;
+            });
+        }
+        CHECK(a->stuck().empty());
+        CHECK(b->stuck().empty());
+        ticks += a->wake().has_value();
+        a.reset();
+        b.reset();
+        fs::remove(path);
+        fs::remove(other);
+    }
+    CAPTURE(opened, waited, refused, ticks, crossed, unmade, out);
+    CHECK(opened > 1000);
+    CHECK(waited > 500);
+    CHECK(refused > 1000);
+    CHECK(crossed > 500);
+    CHECK(unmade > 100);
+    CHECK(out > 10'000);
+}
+
+namespace {
+
+// The shard at `path`, closed, in format 2: a row ends before what the actor took beyond its state, and the shard's own before the time.
+void make_old(const std::string& path)
+{
+    using Values = Multimap<UUID, UTinyInt>;
+    const auto store = open_oltp_store(U8String(path), SWMRParams());
+    must(store->write([&](auto& txn) {
+        txn.set_consistency_point(ConsistencyPoint::YES);
+        ApiProfileCtrID<CoreApiProfile> id(1, 0x4d41, 0x4143, 1);
+        id.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
+        const auto rows = find<Values>(txn, id);
+        std::vector<std::pair<UUID, actors::Bytes>> all;
+        actors::Bytes buf;
+        for (auto cur = ctr::lower_bound(*rows, UUID::make(0, 0)); cur; cur.advance()) {
+            const auto bytes = machine::entry_bytes(cur, buf);
+            PackReader r(bytes);
+            const UUID key = cur.key();
+            if (key.hi() == 2) {                    // the shard's own
+                (void)r.number();
+                PackWriter w;
+                w.number(2);
+                w.number(r.number());
+                all.emplace_back(key, w.out);
+            }
+            else if (key.hi() >= uint64_t{2} << SHARD_BITS) {
+                (void)r.text();
+                for (int i = 0; i < 3; i++) (void)r.number();       // done, said, the time
+                (void)r.byte();
+                for (int i = 0; i < 2; i++) (void)r.number();       // when it wakes, the types seen
+                const size_t size = bytes.size() - r.left();
+                REQUIRE(r.number() == 0);                           // its state has all that it took
+                all.emplace_back(key, actors::Bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size)));
+            }
+        }
+        for (const auto& [key, v]: all) rows->upsert(key, Span<const uint8_t>(v.data(), v.size()));
+    }));
+    store->close();
+}
+
+}
+
+TEST_CASE("a shard of format 2 goes on", "[shard]")
+{
+    const Dir dir("old");
+    size_t waited = 0;
+    for (const uint64_t seed: seeds(20)) {
+        INFO("seed " << seed);
+        std::mt19937_64 dice(seed);
+        World world;
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.turn = 1 + dice() % 6;
+        const std::string path = dir / std::format("shard{}", seed);
+        auto shard = must(Shard::open(path, settings, ledgers(world)));
+        for (int i = 0; i < 8; i++) world.actors.push_back(must(shard->make("ledger")));
+        std::map<uint64_t, uint64_t> sent;
+        for (int i = 0; i < 10; i++) {
+            for (int n = 0; n < 4; n++) {
+                const uint64_t to = world.actors[dice() % 8];
+                must(shard->send(to, note(OUTSIDE, ++sent[to], dice() % 6, dice() % 3 ? SEND : SLEEP)));
+            }
+            must(shard->turn(i));
+        }
+        must(shard->keep());
+        shard.reset();
+        make_old(path);
+        for (int opened = 0; opened < 3; opened++) {            // rows of both formats
+            shard = must(Shard::open(path, settings, ledgers(world)));
+            waited += shard->busy();
+            must(shard->turn(20));
+            shard.reset();
+        }
+        shard = must(Shard::open(path, settings, ledgers(world)));
+        for (int64_t now = 20; shard->busy() || shard->wake(); ) {
+            if (shard->wake()) now = std::max(now, *shard->wake());
+            must(shard->turn(now));
+        }
+        uint64_t out = 0;
+        must(shard->outgoing(0, [&](const Shard::Out&) { out++; return true; }));
+        check_ledgers(*shard, world, sent, out);
+    }
+    CHECK(waited > 20);
 }

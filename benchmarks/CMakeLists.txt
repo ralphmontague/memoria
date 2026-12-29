@@ -63,6 +63,11 @@ target_link_libraries(session_spill_bench PRIVATE AppInit Stores Containers)
 target_sources(session_spill_bench PRIVATE session_spill_bench.cpp)
 set_target_properties(session_spill_bench PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
 
+add_executable(log_bench)
+target_link_libraries(log_bench PRIVATE AppInit Stores Containers)
+target_sources(log_bench PRIVATE log_bench.cpp)
+set_target_properties(log_bench PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
+
 add_executable(io_queue_bench)
 target_link_libraries(io_queue_bench PRIVATE Stores)
 target_sources(io_queue_bench PRIVATE io_queue_bench.cpp)

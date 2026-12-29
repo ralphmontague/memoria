@@ -40,6 +40,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 namespace memoria::tests::model {
@@ -346,6 +347,22 @@ TEST_CASE("model.store.oltp.unsupported")
         auto store = create_oltp_store(path, SWMRParams(64));
         store->close();
         CHECK(is_oltp_store(U8String(path)));
+
+        // One header slot is enough to know it, either of them.
+        for (int slot = 0; slot < 2; slot++) {
+            const std::string other = path + ".slot";
+            std::filesystem::copy_file(path, other, std::filesystem::copy_options::overwrite_existing);
+            {
+                std::fstream f(other, std::ios::in | std::ios::out | std::ios::binary);
+                f.seekp(slot * 4096);
+                const std::string zeros(4096, '\0');
+                f.write(zeros.data(), std::streamsize(zeros.size()));
+            }
+            CHECK(is_oltp_store(U8String(other)));
+            CHECK(is_lite_swmr_store(U8String(other)));
+            open_oltp_store(other)->close();
+            remove_file(other);
+        }
 
         // Opened as an SWMR store, it keeps its mode: one branch.
         auto swmr = open_lite_swmr_store(path);

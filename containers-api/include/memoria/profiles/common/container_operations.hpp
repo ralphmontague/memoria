@@ -230,6 +230,17 @@ struct ContainerOperationsBase {
         ROAllocatorBasePtr allocator
     ) const = 0;
 
+    // Container `name` of `from` made anew in `to`, a writer that has none of
+    // that name, where the container has its own way to do it. False: its
+    // blocks are to be copied, a tree's.
+    virtual bool copy_into(const CtrID& name, ROAllocatorBasePtr from, ROAllocatorBasePtr to) const
+    {
+        (void)name;
+        (void)from;
+        (void)to;
+        return false;
+    }
+
     virtual CtrBlockDescription<ApiProfileT> describe_block1(
         const BlockID& block_id,
         ROAllocatorBasePtr allocator

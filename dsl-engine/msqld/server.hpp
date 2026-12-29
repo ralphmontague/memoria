@@ -100,6 +100,8 @@ struct ServerOptions {
     std::chrono::milliseconds service_idle{300'000};
     ServedSettings served;                  // --hrpc-listen and its kin
     bool actor_durable{true};
+    // Of the disk, for each commit of an OLTP store: 1 or 2 (docs/oltp-single-flush-design.md, 4).
+    int commit_flushes{1};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a
     // --data directory's DIR/pg_hba.conf when there is one. No file: the
     // implicit rules (role passwords and --passwords, else trust).

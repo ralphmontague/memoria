@@ -496,6 +496,7 @@ public:
         s.clock = settings.clock;
         s.leaving = [this] { shops().erase(this); };
         s.shard.durable = settings.durable;
+        s.shard.two_flushes = settings.two_flushes;
         s.shard.cache_mb = settings.cache_mb;
         s.shard.longest = settings.longest;
         s.shard.refused_kept = KeptRefused;
@@ -505,6 +506,10 @@ public:
             [this](std::string_view type, uint64_t actor) { return body(type, actor); },
             [this](uint64_t shard, const actors::Shard::Out& o) { return went_out(shard, o); }));
         if (fresh) { LOGOS_TRY_VOID(rename_file(first, key)); }
+        const auto stats = shards_->stats();
+        for (size_t i = 0; i < stats.size(); i++) {
+            if (!stats[i].loss.empty()) dropped_points_.emplace_back(i, stats[i].loss);
+        }
         // What its actors were told, or are.
         std::promise<Expected<actors::Shards::Types>> all;
         shards_->types([&](Expected<actors::Shards::Types> t) { all.set_value(std::move(t)); });
@@ -518,6 +523,8 @@ public:
         told_.merge(only);
         return {};
     }
+
+    std::vector<std::pair<size_t, std::string>> dropped_points() const override { return dropped_points_; }
 
     // ---- Names
 
@@ -1048,6 +1055,7 @@ private:
     std::set<uint64_t> on_way_;
     std::mutex telling_;                                      // before lock_: the shards hear of types in the order of the commits
     Types told_;
+    std::vector<std::pair<size_t, std::string>> dropped_points_;
     std::map<std::string, uint64_t, std::less<>> told_by_;    // the transactions' numbers
     uint64_t types_given_{};
     uint64_t carried_{};

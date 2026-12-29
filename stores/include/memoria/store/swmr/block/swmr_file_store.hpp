@@ -155,6 +155,7 @@ public:
         this->set_reclamation(params.reclamation());
         this->set_max_file_size(max_file_bytes(params.max_file_size()));
         this->trim_ = params.trim();
+        this->single_flush_ = swmr_single_flush(params.is_single_flush());
         open_ = true;
 
     }
@@ -183,6 +184,7 @@ public:
         this->attach_device(std::move(device), swmr_cache_bound(params.cache_size()));
         this->set_max_file_size(max_file_bytes(params.max_file_size()));
         this->trim_ = params.trim();
+        this->single_flush_ = swmr_single_flush(params.is_single_flush());
         open_ = true;
 
     }
@@ -261,18 +263,20 @@ public:
         if (!ec && std::filesystem::exists(st)){
             if (device || std::filesystem::file_size(name) > BASIC_BLOCK_SIZE * 2)
             {
-                auto memblock = allocate_system<uint8_t>(BASIC_BLOCK_SIZE);
+                // Either header slot: a crash may have torn one, and an open or
+                // a rollback that takes a point out leaves zeros there.
+                auto memblock = allocate_system<uint8_t>(BASIC_BLOCK_SIZE * 2);
 
                 int fd = ::open(name.c_str(), O_RDONLY);
                 if (fd < 0) return false;
-                int rr = ::read(fd, memblock.get(), BASIC_BLOCK_SIZE);
+                const ssize_t rr = ::read(fd, memblock.get(), BASIC_BLOCK_SIZE * 2);
                 ::close(fd);
 
-                if (rr < BASIC_BLOCK_SIZE) {
+                if (rr < ssize_t(BASIC_BLOCK_SIZE * 2)) {
                     return false;
                 }
 
-                return Base::is_my_block(memblock.get());
+                return Base::is_my_block(memblock.get()) || Base::is_my_block(memblock.get() + BASIC_BLOCK_SIZE);
             }
         }
 

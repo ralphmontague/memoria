@@ -242,15 +242,17 @@ and zeroed only by `invalidate_header_slot()` (a FUA write of zeros).
 Invariants:
 
 - **HS1** A slot is written only whole (one 4 KiB write) and sealed.
-- **HS2 openable** A slot is openable iff its magic numbers, profile hash, `VERSION` (6) and
-  check word match. A slot of another version is refused with a message naming it (no
-  migration).
+- **HS2 openable** A slot is openable iff its magic numbers, profile hash, version and
+  check word match. The version is 13 in COUNTERS, 14 or 13 in QUEUE (HS12). A slot of
+  another version is refused with a message naming it (no migration).
 - **HS3** The store opens the openable slot with the higher CP sequence; if neither is
   openable it does not open (the error names both slots' problems); if one is openable it
   opens that one and CP2 is unknown.
 - **HS4 write order (A5)** A CP's header is written only after every block the CP reaches
   (and its counters area or queue blocks) is durable: dirty blocks flushed, then the header's
   PREFLUSH | FUA write (IQ3), entered after them or chained to them (docs/io-stack-design.md, Q5).
+  A header whose list is `UNFLUSHED` (HS11) is the exception: a plain write beside the
+  blocks', and one FLUSH after all of them (`SWMRParams::single_flush()`, the default).
 - **HS5 no regression** Once CP c's header is durable, no write may make a CP older than c
   openable again, nor make CP c unopenable before a CP newer than c is durable. In
   particular a durable newest header MUST NOT be rewritten in place.
@@ -268,13 +270,26 @@ Invariants:
   that changed counters after its last stored counters is UNCLEAN.
 - **HS10 metadata** The header's metadata area holds the store's parameters document
   (`store_params_`), a Writ image with its length first, within 1536 bytes.
+- **HS11 new blocks** (QUEUE, version 14) The last 1424 bytes of the area may hold a list
+  (`SWMRNewBlocks`, docs/oltp-single-flush-design.md): the blocks CP c reaches and CP c-1
+  does not, each once, with the low half of its seal, the snapshot's superblock with its
+  check word. There is none (`NONE`) when there are more than 88, or when the document takes
+  the place. `FLUSHED`: HS4 held. `UNFLUSHED`: one barrier followed the blocks and the
+  header; such a CP is opened only if every listed block is the one written and the device
+  is not smaller than the header's `file_size`. A FULL CP is never `UNFLUSHED`.
+- **HS12 version 13** (QUEUE) A slot of version 13 has no list. The first CP after an open
+  that found one also rewrites the other slot in version 14, once the CP is final (its
+  commit is attached, or `flush_head()` has written it) and before the call returns: a build
+  of version 13 would open that slot as the newest. If the rewrite fails, HS8's refusal. A
+  prepared CP MUST NOT touch the other slot: a rollback returns to it.
 
-Durability: a CP is durable exactly when its header's FUA write completed. A commit
-without a CP writes nothing to the header and is lost by a crash (P2, ADR 0040 D3).
+Durability: a CP is durable exactly when its header's FUA write completed, or, with an
+`UNFLUSHED` list, the FLUSH after it. A commit without a CP writes nothing to the header and
+is lost by a crash (P2, ADR 0040 D3).
 
 ## A6. Snapshot superblock
 
-Representation (`SWMRSuperblock<Profile>`, ≤ 4 KiB, format 13): magic1/2, profile hash,
+Representation (`SWMRSuperblock<Profile>`, ≤ 4 KiB, format 13, in QUEUE 14): magic1/2, profile hash,
 version, check word, `sequence_id`, `consistency_point_sequence_id`, `snapshot_id`,
 `file_size`, `superblock_file_pos`, `superblock_size`, the counters run
 (`global_block_counters_file_pos/size/blocks`), the roots (`history_root_id`,
@@ -684,7 +699,12 @@ completes the initialization; an inspection open refuses ("partially initialized
 
 **Steps**:
 1. Read both slots directly through the queue (not the cache); classify by HS2; choose by
-   HS3.
+   HS3. If the newer one's list is `UNFLUSHED` (HS11), read every listed block past the
+   cache. One wrong: the slot is zeroed (HS7's write; an inspection writes nothing), the
+   older slot is chosen, CP2 is unknown and `dropped_point()` says why; with no older one
+   `CORRUPT_DATA`. A read context skips this: it takes the published point, not a slot's.
+   Then a FLUSH (QUEUE, writable): a process that died may have left the chosen CP in the
+   device's cache only.
 2. Both snapshot IDs null: partial create → B1's initialization (writable) or refusal
    (inspection).
 3. CP1 = the newer slot's snapshot; CP2 = the older's if both openable and set.
@@ -858,6 +878,10 @@ completes), CR1 (the counters/queue go to the new slot's area as dirty blocks of
 previous CP or this one, never a mixture (the crash gate's prediction: the last header write
 that survived whole; a torn header fails HS2).
 
+With an `UNFLUSHED` list: (a) and the header as a plain write in one plug; (b) wait for all; if every
+block was written, (c) FLUSH. A failed FLUSH refuses writers as today. A crash may leave the header
+without some blocks: the open sees it by the list (B2).
+
 ## B10. Commit
 
 **Pre**: ACTIVE (prepare runs) or PREPARED.
@@ -952,11 +976,12 @@ that became CP1, not from its commit; the docs say "commits since the last".
 
 `flush()`: if history not clean, a system snapshot on the head's branch commits with YES.
 `close()` (writer mutex): if no writer is active and the history or the CP1 header is not
-clean, one system snapshot on the head's branch commits with FULL (COUNTERS: the counters stored, the
-header CLEAN) or YES (QUEUE) as a new CP into the other slot (HS5: nothing is rewritten in
+clean, or the CP1 header's list is `UNFLUSHED`, one system snapshot on the head's branch commits with FULL
+(COUNTERS: the counters stored, the header CLEAN; QUEUE: two flushes) as a new CP into the other slot (HS5: nothing is rewritten in
 place); then `release_file()`: drop the cache (dirty blocks lost), the device,
 the lock. With a writer active, close skips the CP: the store reopens at its last CP. The
-destructor closes; a failing final CP releases the file without it.
+destructor closes; a failing final CP releases the file without it. An `OUT_OF_SPACE` of a final CP
+that was made for the list alone is no error: CP1 is durable and the head.
 
 - **CL1** After a successful `close()` with no writer, the reopened store is at the last
   commit and CLEAN (no counter rebuild).

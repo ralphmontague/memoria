@@ -16,6 +16,8 @@
 #include <memoria/introspect/store/relations.hpp>
 #include <memoria/introspect/store/nodes.hpp>
 
+#include <memoria/api/entry_log/entry_log_api.hpp>
+
 #include <algorithm>
 #include <stdexcept>
 
@@ -260,6 +262,22 @@ struct PropertyRow {
     Identifier ctr_id;
     std::string key;
     std::string value;
+};
+
+// An entry of a log, or what stopped the reading.
+struct LogEntryRow {
+    std::string store_id;
+    Identifier snapshot_id;
+    Identifier ctr_id;
+    std::optional<std::int64_t> idx;
+    std::optional<std::int64_t> term;
+    std::optional<std::int64_t> txn;
+    std::optional<std::int64_t> kind;
+    std::optional<bool> more;
+    std::optional<bool> cancel;
+    std::optional<std::int64_t> size;
+    std::optional<Bytes> data;
+    std::optional<std::string> error;
 };
 
 struct ReferenceRow {
@@ -717,6 +735,92 @@ Catalog make_store_catalog(RegistryPtr registry, Levels levels) {
                     // The containers relation reports it.
                 }
                 for (auto& r: rows) co_yield r;
+            }
+        }));
+
+    c.add(RowRelation<LogEntryRow>("log_entries",
+            "The entries of the logs (containers of the type EntryLog, OLTP stores), by their indexes. A log is read "
+            "forward: bind idx for one entry. Where a block is damaged the last row has the error and no entry.")
+        .column("store_id", &LogEntryRow::store_id, "Store name.")
+        .column("snapshot_id", &LogEntryRow::snapshot_id, "Snapshot id.")
+        .column("ctr_id", &LogEntryRow::ctr_id, "Container id of the log.")
+        .column("idx", &LogEntryRow::idx, "The entry's index.")
+        .column("term", &LogEntryRow::term, "Its term.")
+        .column("txn", &LogEntryRow::txn, "The transaction it is a piece of; NULL for an entry by itself.")
+        .column("kind", &LogEntryRow::kind, "The kind the log's user gave it.")
+        .column("more", &LogEntryRow::more, "1: other pieces of the transaction follow.")
+        .column("cancel", &LogEntryRow::cancel, "1: the transaction's pieces before it do not count.")
+        .column("size", &LogEntryRow::size, "Bytes of its data.")
+        .column("data", &LogEntryRow::data, "The data, 4096 bytes at most.")
+        .column("error", &LogEntryRow::error, "Why the log can't be read on; NULL for an entry.")
+        .pattern({"store_id", "snapshot_id", "ctr_id", "idx"}, 5, 1)
+        .pattern({"store_id", "snapshot_id", "ctr_id"}, 1000, 1000)
+        .pattern({"store_id", "snapshot_id"}, 2000, 1000)
+        .pattern({"store_id"}, 20000, 10000)
+        .pattern({}, 60000, 30000)
+        .build([reg](const Bindings& b) -> std::generator<LogEntryRow> {
+            using Log = ICtrApi<EntryLog, Profile>;
+            const auto idx = bound(b, 3);
+            for (auto&& v: visit_containers(reg, b))
+            {
+                if (!v.ctr->is_castable_to(TypeHashV<EntryLog>)) continue;
+                const Log& log = static_cast<const Log&>(*v.ctr);
+                const LogEntryRow place{v.st->name(), Identifier{v.snp->id()}, Identifier{v.e->ctr_id_text}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+
+                // Some entries at a time.
+                constexpr std::size_t STEP = 256;
+                std::vector<LogEntryRow> rows;
+                std::string error;
+                std::uint64_t next = 0, end = 0;
+                try {
+                    next = value_or_throw(log.begin());
+                    end = value_or_throw(log.end());
+                    // idx IS NULL: the row of an error, the cursor finds it.
+                    if (idx.bound && idx.integer) {
+                        const auto at = static_cast<std::uint64_t>(*idx.integer);
+                        end = at >= next && at < end ? at + 1 : next;
+                        next = std::min(std::max(at, next), end);
+                    }
+                }
+                catch (...) {
+                    error = error_text(std::current_exception());
+                }
+                while (next < end && error.empty())
+                {
+                    try {
+                        value_or_throw(log.read_pieces(next, [&](const LogEntry& e, std::uint64_t at, std::span<const std::uint8_t> piece) {
+                            constexpr std::size_t DATA = 4096;
+                            if (at == 0) {
+                                if (rows.size() == STEP || e.index >= end) return false;
+                                LogEntryRow row = place;
+                                row.idx = static_cast<std::int64_t>(e.index);
+                                row.term = static_cast<std::int64_t>(e.term);
+                                if (e.txn) row.txn = static_cast<std::int64_t>(e.txn);
+                                row.kind = e.kind;
+                                row.more = (e.flags & LogFlags::MORE) != 0;
+                                row.cancel = (e.flags & LogFlags::CANCEL) != 0;
+                                row.size = static_cast<std::int64_t>(e.size);
+                                row.data.emplace();
+                                rows.push_back(std::move(row));
+                                next = e.index + 1;
+                            }
+                            auto& data = *rows.back().data;
+                            const auto part = piece.first(std::min(piece.size(), DATA - std::min(data.size(), DATA)));
+                            data.insert(data.end(), part.begin(), part.end());
+                            return true;
+                        }));
+                    }
+                    catch (...) {
+                        error = error_text(std::current_exception());
+                    }
+                    for (auto& row: rows) co_yield row;
+                    rows.clear();
+                }
+                if (!error.empty()) {
+                    LogEntryRow row = place;
+                    row.error = error;
+                    co_yield row;
+                }
             }
         }));
 

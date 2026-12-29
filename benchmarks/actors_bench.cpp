@@ -19,6 +19,9 @@
 //   actors_bench many ACTORS [SECONDS=3] [SHARDS=0] [CLIENTS=0] [DIR=/dev/shm] [WARM=0]
 //     all shards with their threads, one for each CPU: messages a second, each durable; CLIENTS: so many wait for one answer each at a time;
 //     WARM: seconds before the measurement, in which the file gets its size (on ext4 the first write of a block makes its flush dearer)
+//
+// With ACTORS_BENCH_LOG in the environment the shards have logs (docs/shard-log-design.md); its number, if not 0, is the MB of a log after which a
+// store makes a point.
 
 #include <memoria/actors/machine_body.hpp>
 #include <memoria/actors/shard.hpp>
@@ -128,6 +131,14 @@ Took took(const Counter& c, uint64_t n, Fn&& fn)
     return {double(c.now() - a) / double(n), std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t).count() / double(n)};
 }
 
+void log_or_not(Shard::Settings& settings)
+{
+    if (const char* const mb = std::getenv("ACTORS_BENCH_LOG")) {
+        settings.log = true;
+        if (const uint64_t n = std::strtoull(mb, nullptr, 10)) settings.point_bytes = n << 20;
+    }
+}
+
 int one(uint64_t actors, uint64_t messages, uint64_t a_turn, uint64_t keep, uint64_t loaded, const fs::path& file)
 {
     const Counter counter;
@@ -137,6 +148,7 @@ int one(uint64_t actors, uint64_t messages, uint64_t a_turn, uint64_t keep, uint
     settings.keep_entries = keep;
     settings.loaded = loaded;
     settings.turn = a_turn;
+    log_or_not(settings);
     auto shard = must(Shard::open(file, settings, maker));
     std::vector<uint64_t> all(actors), sent(actors);
     const double before = memory_mb();
@@ -188,6 +200,7 @@ int one(uint64_t actors, uint64_t messages, uint64_t a_turn, uint64_t keep, uint
     std::printf("  an open after keep(): %.1f ms\n", clean.us / 1e3);
     shard.reset();
     fs::remove(file);
+    fs::remove(file.string() + ".log");
     return 0;
 }
 
@@ -198,6 +211,7 @@ int many(uint64_t actors, double seconds, size_t count, uint64_t clients, const 
     settings.shards = count;
     settings.shard.cache_mb = 64;
     settings.heaps = 0;
+    log_or_not(settings.shard);
     memory::start_heaps({.cpus = uint32_t(usable_cpus().size())});
     auto shards = must(Shards::open(directory, settings, clerks(), [&](uint64_t, const Shard::Out&) { went.fetch_add(1, std::memory_order_relaxed); return true; }));
     std::vector<uint64_t> all(actors);
@@ -250,10 +264,11 @@ int many(uint64_t actors, double seconds, size_t count, uint64_t clients, const 
     stop.store(true);
     for (auto& t: senders) t.join();
     shards->rest();
-    uint64_t turns = 0, taken = 0;
+    uint64_t turns = 0, taken = 0, points = 0;
     for (const auto& st: shards->stats()) {
         turns += st.shard.commits;
         taken += st.shard.taken;
+        points += st.shard.points;
     }
     struct stat file{};
     (void)::stat((directory / "shards.data").c_str(), &file);
@@ -264,10 +279,12 @@ int many(uint64_t actors, double seconds, size_t count, uint64_t clients, const 
         std::vector<double> w;
         for (auto& x: waits) w.insert(w.end(), x.begin(), x.end());
         std::ranges::sort(w);
-        std::printf("; %llu clients, one waits %.0f us, 99 %%: %.0f us", (unsigned long long)clients, w[w.size() / 2], w[w.size() * 99 / 100]);
+        std::printf("; %llu clients, one waits %.0f us, 99 %%: %.0f us, 99.9 %%: %.0f us, at most %.0f us", (unsigned long long)clients, w[w.size() / 2], w[w.size() * 99 / 100],
+                    w[w.size() * 999 / 1000], w.back());
     }
     std::printf("; %.0f flushes a second, each for %.1f; the file %.0f MB; %llu went out\n", double(f.made - f0.made) / s, double(f.asked - f0.asked) / double(std::max<uint64_t>(f.made - f0.made, 1)),
                 on_disk / 1e6, (unsigned long long)went.load());
+    if (settings.shard.log) std::printf("  with logs; %llu points\n", (unsigned long long)points);
     must(shards->stop());
     shards.reset();
     fs::remove_all(directory);

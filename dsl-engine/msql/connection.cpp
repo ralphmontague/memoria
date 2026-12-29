@@ -19,6 +19,7 @@
 #include <memoria/sql/parser.hpp>
 #include <memoria/sql/types.hpp>
 
+#include <cstdio>
 #include <filesystem>
 
 namespace memoria::msql {
@@ -244,6 +245,9 @@ std::unique_ptr<Connection> open_embedded(const std::string& path, std::optional
     };
     if (home < 0 || !sql::embedded::run(home, [&](auto&) { open(); })) open();
     if (!db) return nullptr;
+    if (const auto why = db->dropped_point(); !why.empty()) {
+        std::fprintf(stderr, "msql: the open of %s left its last commit: %s. If that commit had ended, it is lost\n", path.c_str(), why.c_str());
+    }
     return std::make_unique<Embedded>(home, std::move(db), path);
 }
 

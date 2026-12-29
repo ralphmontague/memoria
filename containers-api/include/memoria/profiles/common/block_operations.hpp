@@ -170,6 +170,18 @@ struct IBlockOperationsBase {
             BlockType* block,
             std::function<void (ChildRef<BlockID>&)> fn
     ) const = 0;
+
+    // A container may be a list of blocks (docs/log-list-design.md): its root
+    // is the newest one, `newest`, and `block` names the one before it. No
+    // call above gives that one: a walk that must see all blocks of a store
+    // goes on from here, in a loop. Null: `block` is the first that counts,
+    // or a node of a tree.
+    virtual ChildRef<BlockID> list_previous(const BlockType* newest, const BlockType* block) const
+    {
+        (void)newest;
+        (void)block;
+        return ChildRef<BlockID>{BlockID{}};
+    }
 };
 
 template <typename Profile>

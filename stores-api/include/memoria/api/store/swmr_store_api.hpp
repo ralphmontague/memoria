@@ -236,6 +236,13 @@ struct IBasicSWMRStore {
 
     virtual U8String describe() const = 0;
 
+    // An OLTP store's open that left the last consistency point, as not all
+    // of its blocks are what was written, says which and why; empty: it is
+    // at the last one (docs/oltp-single-flush-design.md, SF5). Each open says
+    // it until a commit made a point. A slot of the header that can't be read
+    // is told of as well: nobody knows whether that point had ended.
+    virtual U8String dropped_point() const { return {}; }
+
 protected:
     friend struct WriterAccess;
     virtual WritableSnapshotPtr begin_writer() = 0;
@@ -545,6 +552,7 @@ class SWMRParams {
     uint64_t max_file_size_{};  // in MB, 0: no bound
     SWMRTrimPolicy trim_{};
     bool no_sync_{false};
+    bool single_flush_{true};
 public:
     SWMRParams(uint64_t file_size) noexcept :
         file_size_(file_size)
@@ -666,6 +674,24 @@ public:
 
     bool is_no_sync() const noexcept {
         return no_sync_;
+    }
+
+    // An OLTP store's consistency points take one flush of the disk, the
+    // default (docs/oltp-single-flush-design.md): the blocks and the header
+    // are written in any order, and an open that finds a point not whole
+    // goes back to the one before (dropped_point()). A point of more blocks
+    // than the header lists, a ConsistencyPoint::FULL one and the one a close
+    // makes take two. False: all take two, the blocks durable before the
+    // header, and damage of the last point is always an error. Not kept in
+    // the file; the environment variable MEMORIA_SWMR_SINGLE_FLUSH (0 or 1)
+    // overrides it. Stores with block counters (SWMR) take no notice of it.
+    SWMRParams& single_flush(bool on = true) noexcept {
+        single_flush_ = on;
+        return *this;
+    }
+
+    bool is_single_flush() const noexcept {
+        return single_flush_;
     }
 
     bool is_shared_lock() const noexcept {

@@ -320,6 +320,12 @@ int serve()
     so.actor_actions = opts["actor-actions"].as<int>();
     so.actor_shards = opts["actor-shards"].as<int>();
     so.actor_durable = !opts.count("no-sync");
+    so.commit_flushes = opts["commit-flushes"].as<int>();
+    if (so.commit_flushes != 1 && so.commit_flushes != 2) {
+        std::cerr << "msqld: --commit-flushes " << so.commit_flushes << ": 1 or 2\n";
+        return 2;
+    }
+    if (so.commit_flushes == 2) sql::Database::set_commit_flushes(2);
     so.actor_step_limit = opts["actor-step-limit"].as<int64_t>();
     so.actor_memory = opts["actor-memory"].as<int64_t>();
     so.actor_waiting = opts["actor-waiting"].as<int>();
@@ -582,6 +588,9 @@ int main(int argc, char** argv)
         ("hrpc-login", boost::program_options::value<int>()->default_value(60),
          "seconds after which a connection over HRPC is closed if nobody has logged in over it")
         ("no-sync", "no fdatasync and FUA writes: a commit is not durable (PostgreSQL's fsync = off); for measurements")
+        ("commit-flushes", boost::program_options::value<int>()->default_value(1),
+         "flushes of the disk for each commit of an OLTP store. 1: if the last commit before a crash is damaged, the server goes back to the one "
+         "before and says so in its log; 2: such damage is always an error, and commits take longer")
         ("lock-timeout", boost::program_options::value<int64_t>()->default_value(30000), "ms a statement waits for another session's transaction (a session's lock_timeout overrides)")
         ("checkpoint-interval", boost::program_options::value<int64_t>()->default_value(60), "s between writes of a changed database file")
         ("tsearch-data", boost::program_options::value<std::string>(),

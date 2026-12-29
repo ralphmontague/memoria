@@ -16,6 +16,7 @@
 
 #include <memoria/core/tools/block_hash.hpp>
 #include <memoria/profiles/common/child_ref.hpp>
+#include <memoria/store/swmr/common/new_blocks.hpp>
 #include <memoria/store/swmr/common/allocation_pool.hpp>
 #include <memoria/store/swmr/common/per_block.hpp>
 #include <memoria/store/swmr/common/handle_pool.hpp>
@@ -54,6 +55,9 @@ struct WriterState {
 
     PerBlock<BlockID, QueueRefs> queue_refs;
     PerBlock<BlockID, WrittenSeal> written;
+    // QUEUE: the blocks of this snapshot its trees reach, with their seals,
+    // once it is sealed (docs/oltp-single-flush-design.md, 2).
+    SWMRNewBlocks new_blocks{};
     // The pool at the writer's begin, for its rollback.
     AllocationPoolT pool_checkpoint{0};
 
@@ -116,6 +120,7 @@ struct WriterState {
     {
         queue_refs.clear();
         written.clear();
+        new_blocks.clear();
         for (Extents* extents: {&evc_queued, &evc_young_queued, &evc_young_spilled,
                                 &evicting, &recycled, &not_recycled}) {
             extents->clear();

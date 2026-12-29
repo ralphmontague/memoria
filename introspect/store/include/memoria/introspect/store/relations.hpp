@@ -18,7 +18,7 @@
 // the stores of a Registry:
 //
 //   stores, superblocks, branches, snapshots, containers, ctr_properties,
-//   ctr_references, checks, edges, objects, and the block relations
+//   ctr_references, log_entries, checks, edges, objects, and the block relations
 //
 // Every relation has a store_id column (the registry name); a read with store_id
 // free iterates all open stores, so the relations are registered once and opening

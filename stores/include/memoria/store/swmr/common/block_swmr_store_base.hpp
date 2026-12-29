@@ -82,6 +82,16 @@ inline size_t swmr_cache_bound(uint64_t from_params)
     return static_cast<size_t>(from_params);
 }
 
+// SWMRParams::single_flush(), unless MEMORIA_SWMR_SINGLE_FLUSH is set: the
+// tests run the stores with it.
+inline bool swmr_single_flush(bool from_params)
+{
+    if (const char* env = std::getenv("MEMORIA_SWMR_SINGLE_FLUSH")) {
+        return env[0] != '0' && env[0] != '\0';
+    }
+    return from_params;
+}
+
 template <typename Profile>
 class BlockSWMRStoreBase: public SWMRStoreBase<Profile> {
     using Base = SWMRStoreBase<Profile>;
@@ -186,7 +196,9 @@ protected:
 public:
     using Base::do_open_store;
 
-    BlockSWMRStoreBase(): Base() {}
+    BlockSWMRStoreBase(): Base() {
+        this->single_flush_ = swmr_single_flush(false);
+    }
 
     store::BlockCache& block_cache() noexcept { return *cache_; }
     BlockPlacementCache& placement_cache() noexcept { return placement_cache_; }
@@ -292,9 +304,11 @@ public:
     // A consistency point's I/O (A5): the dirty blocks, a barrier, the
     // header, a barrier. The blocks go in any order among themselves; the
     // header only after all of them are written, in the same submission where
-    // the driver chains them.
+    // the driver chains them. A header whose list is UNFLUSHED goes with
+    // the blocks, and one barrier follows them all.
     void store_consistency_point(SuperblockT* header, uint64_t sb_slot) override
     {
+        const bool together = header->is_unflushed();
         this->check_if_open();
         const std::span<uint8_t> bytes(ptr_cast<uint8_t>(header), BASIC_BLOCK_SIZE);
         SuperblockT::seal(bytes);
@@ -302,12 +316,23 @@ public:
         Expected<void> status;
         store::IoRequest request{
             .op = store::IoOp::WRITE, .cls = store::IoClass::CHECKPOINT,
-            .flags = store::IO_PREFLUSH | store::IO_FUA, .pos = sb_slot * BASIC_BLOCK_SIZE, .buffer = bytes,
+            .flags = uint8_t(together ? store::IO_NONE : store::IO_PREFLUSH | store::IO_FUA),
+            .pos = sb_slot * BASIC_BLOCK_SIZE, .buffer = bytes,
             .done = [](store::IoRequest& r, Expected<void>&& result) noexcept {
                 *static_cast<Expected<void>*>(r.context) = std::move(result);
             },
             .context = &status
         };
+        if (together)
+        {
+            auto all = cache_->flush_with(request);
+            if (MMA_UNLIKELY(request.barrier_failed)) {
+                refuse_writers_after_barrier(all);
+            }
+            ok_or_throw(std::move(all));
+            ok_or_throw(std::move(status));
+            return;
+        }
         ok_or_throw(cache_->flush(&request));
         if (MMA_UNLIKELY(!status))
         {
@@ -327,6 +352,46 @@ public:
         this->refuse_writers(fmt::format(
             "a barrier failed ({}): writes before it may be lost; reopen the store",
             std::string(barrier.error().message())));
+    }
+
+    U8String listed_block_problem(const SWMRNewBlocks::Entry& entry, bool is_superblock) override
+    {
+        const auto alc = AllocationMetadata<ApiProfile<Profile>>::from_raw(entry.block);
+        const uint64_t pos = uint64_t(alc.position()) * BASIC_BLOCK_SIZE;
+        const uint64_t size = uint64_t(alc.size1()) * BASIC_BLOCK_SIZE;
+        const char* what = is_superblock ? "the snapshot's superblock" : "the block";
+        // Loaded data: nothing is taken for granted.
+        if (pos < HEADER_SIZE || size == 0 || size > MAX_BLOCK_SIZE ||
+            pos > device_->size() || size > device_->size() - pos) {
+            return format_u8("{} at {} of {} bytes is outside of the store", what, pos, size);
+        }
+        store::AlignedBuffer bytes(size);
+        if (auto status = cache_->queue().read(pos, bytes.span()); !status) {
+            return format_u8("{} at {} can't be read: {}", what, pos, memoria::to_string(status.error()));
+        }
+        uint64_t stored, actual;
+        if (is_superblock) {
+            stored = actual = SuperblockT::slot_hash(bytes.span());
+            if (!SuperblockT::sealed(bytes.span())) {
+                return format_u8("{} at {} fails its check word", what, pos);
+            }
+        }
+        else {
+            const auto* block = ptr_cast<const ProfileBlockType<Profile>>(bytes.data());
+            stored = block->seal().lo;
+            actual = block->seal_hash(size).lo;
+        }
+        if (stored != actual) {
+            return format_u8("the bytes of {} at {} do not hash to its seal", what, pos);
+        }
+        if (stored != entry.seal) {
+            return format_u8("{} at {} is not the one that was written there", what, pos);
+        }
+        return {};
+    }
+
+    void flush_device() override {
+        ok_or_throw(cache_->queue().flush(store::IoClass::CHECKPOINT));
     }
 
     // Zeros: no magic, so an open takes the other slot.

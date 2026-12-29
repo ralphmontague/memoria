@@ -1,0 +1,634 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Consistency points of one flush (docs/oltp-single-flush-design.md, step F2)
+// over a disk that loses, at a power cut, any of the writes since its last
+// flush. A workload is cut at each of its device operations; what may be left
+// on the disk is opened, cut again, and opened again. The laws: SF1 (the last
+// point whole, or the one before), SF2 (a point whose commit has returned
+// stays), SF4 (what an open has shown stays), SF6 (a store at rest is never
+// taken back).
+
+#include <memoria/store/internal/writer.hpp>
+#include <memoria/api/map/map_api.hpp>
+#include <memoria/api/store/swmr_store_api.hpp>
+#include <memoria/introspect/store/registry.hpp>
+#include <memoria/profiles/impl/cow_lite_profile.hpp>
+#include <memoria/store/device/block_device.hpp>
+#include <memoria/store/swmr/common/superblock.hpp>
+#include <memoria/store/swmr/device_swmr_store.hpp>
+
+#include "power_cut_disk.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <malloc.h>
+
+using namespace memoria;
+using namespace memoria::store;
+using test::Disk;
+using test::DiskDevice;
+using test::Raw;
+
+namespace {
+
+using MapT       = Map<BigInt, BigInt>;
+using CtrID      = ApiProfileCtrID<CoreApiProfile>;
+using Entries    = std::map<int64_t, int64_t>;
+using StoreP     = SharedPtr<IOLTPStore<CoreApiProfile>>;
+using Superblock = SWMRSuperblock<CowLiteProfile>;
+using Kind       = SWMRNewBlocks::Kind;
+
+constexpr uint64_t MB = 1ull << 20;
+constexpr uint64_t Slot = 4096;
+
+// `n` 1: the container that fills the store, which only check() reads.
+CtrID map_id(uint64_t n = 0) {
+    UID256 id(0x0fb6000000000003ull, 0x0fb6000000000003ull, 0x0fb6000000000003ull, 0x0fb6000000000003ull + (n << 8));
+    id.set_type(UID256::Type::TYPE1);
+    return id;
+}
+
+// Fails the operation `at` from now, and only it.
+class FailingDevice final: public BlockDevice {
+    DiskDevice device_;
+    uint64_t& at_;
+    ErrorCode code_;
+    Expected<void> step() {
+        if (at_ && --at_ == 0) return make_error(code_, "a failure");
+        return {};
+    }
+public:
+    FailingDevice(Disk& disk, uint64_t& at, ErrorCode code = ErrorCode::IO): device_(disk), at_(at), code_(code) {}
+    size_t alignment() const noexcept override { return DEVICE_ALIGNMENT; }
+    uint64_t size() const noexcept override { return device_.size(); }
+    std::string describe() const override { return "failing"; }
+    Expected<void> read(uint64_t pos, std::span<uint8_t> out) override { return device_.read(pos, out); }
+    Expected<void> write(uint64_t pos, std::span<const uint8_t> in) override { LOGOS_TRY_VOID(step()); return device_.write(pos, in); }
+    Expected<void> barrier() override { LOGOS_TRY_VOID(step()); return device_.barrier(); }
+    Expected<void> grow(uint64_t size) override { return device_.grow(size); }
+};
+
+struct Setup {
+    uint64_t cache{64 * MB};
+    uint64_t max_mb{0};
+    int large{20000};       // keys of a commit with more blocks than a header lists
+
+    SWMRParams params(bool one_flush = true) const {
+        return SWMRParams().cache_size(cache).max_file_size(max_mb).single_flush(one_flush);
+    }
+};
+
+StoreP open_store(Disk& disk, const SWMRParams& params) {
+    return open_oltp_store(std::make_unique<DiskDevice>(disk), params);
+}
+
+StoreP create_store(Disk& disk, const SWMRParams& params)
+{
+    introspect::store::init_memoria();
+    auto st = create_oltp_store(std::make_unique<DiskDevice>(disk), params);
+    value_or_throw(st->write([&](auto& snp) {
+        snp.set_consistency_point(ConsistencyPoint::YES);
+        create(snp, MapT(), map_id());
+    }));
+    return st;
+}
+
+Entries read(const StoreP& st)
+{
+    Entries out;
+    auto snp = st->open();
+    auto map = find<MapT>(snp, map_id());
+    REQUIRE(map);
+    map->for_each([&](auto k, auto v) { out[k] = v; });
+    return out;
+}
+
+std::string check(const StoreP& st)
+{
+    std::string errors;
+    st->check([&](CheckSeverity sev, const U8String& msg) {
+        if (sev == CheckSeverity::ERROR) errors += msg.to_std_string() + "; ";
+    });
+    return errors;
+}
+
+template <typename Snp>
+void change(Snp& snp, Entries& model, int seed, int keys)
+{
+    auto map = find<MapT>(snp, map_id());
+    for (int64_t k = 0; k < keys; k++) {
+        const int64_t key = (k * 7919 + seed * 104729) % 60000;
+        map->upsert_key(key, key + seed);
+        model[key] = key + seed;
+    }
+}
+
+void commit(const StoreP& st, ConsistencyPoint cp, Entries& model, int seed, int keys)
+{
+    value_or_throw(st->write([&](auto& snp) {
+        snp.set_consistency_point(cp);
+        change(snp, model, seed, keys);
+    }));
+}
+
+const Superblock* slot(const Raw& bytes, int n) {
+    return ptr_cast<const Superblock>(bytes.data() + n * Slot);
+}
+
+// The last point's header.
+const Superblock* header(const Raw& bytes) {
+    return slot(bytes, slot(bytes, 0)->consistency_point_sequence_id() > slot(bytes, 1)->consistency_point_sequence_id() ? 0 : 1);
+}
+
+// The one flush may be forced on or off for a whole run.
+bool one_flush_is_forced_off() {
+    const char* env = std::getenv("MEMORIA_SWMR_SINGLE_FLUSH");
+    return env && env[0] == '0';
+}
+
+// What a store may be found with after a cut at any moment: the last point
+// whose call has returned, and the one being made.
+struct Work {
+    int large{Setup{}.large};
+    std::vector<Entries> allowed{};
+
+    void making(const Entries& next) { allowed.push_back(next); }
+    void made(const Entries& last) { allowed.assign(1, last); }
+
+    // `barriers`: how many each step took.
+    void run(const StoreP& st, Entries model, Disk& disk, std::map<std::string, uint64_t>* barriers = nullptr)
+    {
+        namespace internal = ::memoria::store::internal;
+        uint64_t before = disk.barriers;
+        auto count = [&](const char* what) {
+            if (barriers) (*barriers)[what] = disk.barriers - before;
+            before = disk.barriers;
+        };
+        auto point = [&](const char* what, ConsistencyPoint cp, int seed, int keys, int fill = 0) {
+            value_or_throw(st->write([&](auto& snp) {
+                snp.set_consistency_point(cp);
+                change(snp, model, seed, keys);
+                auto map = find<MapT>(snp, map_id(1));
+                for (int64_t k = 0; k < fill; k++) map->upsert_key(k * 7919 % 60000, seed);
+                making(model);
+            }));
+            made(model);
+            count(what);
+        };
+
+        made(model);
+        point("a point", ConsistencyPoint::YES, 11, 3);
+        commit(st, ConsistencyPoint::NO, model, 12, 3);
+        commit(st, ConsistencyPoint::NO, model, 13, 2);
+        count("no point");
+        point("after two commits", ConsistencyPoint::YES, 14, 3);
+        {
+            // Prepared and rolled back.
+            Entries never = model;
+            auto snp = internal::begin(*st);
+            change(snp, never, 15, 3);
+            making(never);
+            internal::prepare(snp, ConsistencyPoint::YES);
+            made(never);
+            count("a prepare");
+            making(model);
+            internal::rollback(snp);
+            made(model);
+            count("its rollback");
+        }
+        point("after a rollback", ConsistencyPoint::YES, 16, 2);
+        {
+            // The head made a point under an open writer.
+            commit(st, ConsistencyPoint::NO, model, 17, 3);
+            auto snp = internal::begin(*st);
+            Entries next = model;
+            change(snp, next, 18, 2);
+            making(model);
+            before = disk.barriers;
+            st->flush_head();
+            made(model);
+            count("flush_head");
+            change(snp, next, 19, 2);
+            making(next);
+            internal::commit(snp, ConsistencyPoint::YES);
+            made(next);
+            model = next;
+            count("the writer's");
+        }
+        point("a full point", ConsistencyPoint::FULL, 20, 2);
+        // More blocks than the header lists; the store grows.
+        point("a large point", ConsistencyPoint::YES, 21, 3, large);
+        point("after the large one", ConsistencyPoint::YES, 22, 2);
+        point("and another", ConsistencyPoint::YES, 23, 2);
+        commit(st, ConsistencyPoint::NO, model, 24, 3);
+        making(model);
+        st->close();
+        made(model);
+        count("close");
+    }
+};
+
+// The store's file before the work, and what is in it. A container that the
+// work does not touch fills it, so that it has to grow in the work.
+Raw base_image(Entries& model)
+{
+    Disk disk(Raw(2 * MB, 0));
+    auto st = create_store(disk, Setup{}.params());
+    commit(st, ConsistencyPoint::YES, model, 1, 1500);
+    commit(st, ConsistencyPoint::YES, model, 2, 3);
+    commit(st, ConsistencyPoint::YES, model, 3, 3);
+    value_or_throw(st->write([&](auto& snp) {
+        snp.set_consistency_point(ConsistencyPoint::YES);
+        create(snp, MapT(), map_id(1));
+    }));
+    Raw image;
+    for (int64_t c = 0; disk.now.size() == 2 * MB; c++) {
+        REQUIRE(disk.pending.empty());
+        image = disk.durable;
+        value_or_throw(st->write([&](auto& snp) {
+            snp.set_consistency_point(ConsistencyPoint::YES);
+            auto map = find<MapT>(snp, map_id(1));
+            for (int64_t k = 0; k < 400; k++) map->upsert_key(c * 400 + k, k);
+        }));
+    }
+    st->close();
+    return image;
+}
+
+// Some of the subsets of `n` writes: all of them when there are few, else
+// none, all, each one alone, each one missing, and some at random.
+std::vector<std::vector<char>> subsets(size_t n, std::mt19937& rnd)
+{
+    std::vector<std::vector<char>> out;
+    if (n <= 3) {
+        for (size_t bits = 0; bits < (size_t{1} << n); bits++) {
+            std::vector<char> kept(n);
+            for (size_t c = 0; c < n; c++) kept[c] = (bits >> c) & 1;
+            out.push_back(std::move(kept));
+        }
+        return out;
+    }
+    out.emplace_back(n, 0);
+    out.emplace_back(n, 1);
+    for (size_t c = 0; c < std::min<size_t>(n, 8); c++) {
+        const size_t at = n <= 8 ? c : rnd() % n;
+        out.emplace_back(n, 0);
+        out.back()[at] = 1;
+        out.emplace_back(n, 1);
+        out.back()[at] = 0;
+    }
+    for (int c = 0; c < 4; c++) {
+        std::vector<char> kept(n);
+        for (auto& k: kept) k = rnd() & 1;
+        out.push_back(std::move(kept));
+    }
+    return out;
+}
+
+bool is_one_of(const Entries& found, const std::vector<Entries>& allowed) {
+    return std::ranges::find(allowed, found) != allowed.end();
+}
+
+void cut_everywhere(const Setup& setup)
+{
+    // Thousands of images of a few MB: from the heap, not each from the
+    // system (three times as fast).
+    ::mallopt(M_MMAP_THRESHOLD, 64 << 20);
+    ::mallopt(M_TRIM_THRESHOLD, 1 << 30);
+
+    Entries model;
+    const Raw image = base_image(model);
+    uint64_t total;
+    std::vector<char> cuts;
+    {
+        Disk disk(image);
+        Work work{.large = setup.large};
+        work.run(open_store(disk, setup.params()), model, disk);
+        total = disk.operations;
+        // Every operation near a flush, and a part of a long row of writes.
+        cuts.resize(total + 1);
+        for (uint64_t k = 1; k <= total; k++) cuts[k] = k % std::max<uint64_t>(41, total / 40) == 0;
+        for (uint64_t at: disk.flushed_at) {
+            for (uint64_t k = at > 16 ? at - 16 : 1; k <= std::min(at + 4, total); k++) cuts[k] = 1;
+        }
+        // The store has grown.
+        CHECK(disk.durable.size() > image.size());
+    }
+
+    std::mt19937 rnd(3);
+    size_t opened = 0, went_back = 0;
+    for (uint64_t k = 1; k <= total; k++)
+    {
+        if (!cuts[k]) continue;
+        Disk disk(image);
+        disk.cut_at = k;
+        Work work{.large = setup.large};
+        {
+            StoreP st;
+            try {
+                st = open_store(disk, setup.params());
+                work.run(st, model, disk);
+            }
+            catch (const std::exception&) {}
+            st.reset();
+        }
+        REQUIRE(disk.cut);
+        if (work.allowed.empty()) work.made(model);
+
+        const auto cases = subsets(disk.pending.size(), rnd);
+        for (size_t c = 0; c < cases.size(); c++)
+        {
+            INFO("cut at " << k << " of " << total << ", " << disk.pending.size() << " writes at risk, case " << c);
+            const Raw left = disk.after(cases[c]);
+            Disk again(left);
+            auto st = open_store(again, setup.params());
+            const Entries found = read(st);
+            REQUIRE(is_one_of(found, work.allowed));        // SF1, SF2
+            opened++;
+            went_back += !st->dropped_point().is_empty();
+            if (c % 4 == 0) CHECK(check(st) == "");
+            if (c % 8 == 0) {
+                // It goes on from there.
+                Entries more = found;
+                commit(st, ConsistencyPoint::YES, more, 30, 4);
+                commit(st, ConsistencyPoint::NO, more, 31, 4);
+                commit(st, ConsistencyPoint::YES, more, 32, 4);
+                CHECK(check(st) == "");
+                st->close();
+                st = open_store(again, setup.params());
+                CHECK(st->dropped_point().is_empty());
+                CHECK(read(st) == more);
+            }
+            st->close();
+        }
+
+        // The process died, the disk did not: the writes are in its cache.
+        // An open shows a state, then the power goes. The state stays.
+        for (uint64_t second = 0; second < 4; second++)
+        {
+            INFO("cut at " << k << " of " << total << ", the process only; the open cut at " << second);
+            Disk alive = disk;
+            alive.go_on();
+            alive.operations = 0;
+            alive.cut_at = second;
+            Entries found;
+            bool shown = false;
+            {
+                StoreP st;
+                try {
+                    st = open_store(alive, setup.params());
+                    found = read(st);
+                    shown = true;
+                    REQUIRE(is_one_of(found, work.allowed));
+                }
+                catch (const std::exception&) {}
+                alive.cut = true;       // no close
+                st.reset();
+            }
+            if (second == 0) REQUIRE(shown);
+            for (const auto& kept: subsets(alive.pending.size(), rnd)) {
+                Disk last(alive.after(kept));
+                auto st = open_store(last, setup.params());
+                const Entries now = read(st);
+                if (shown) {
+                    REQUIRE(now == found);                  // SF4
+                }
+                else {
+                    REQUIRE(is_one_of(now, work.allowed));
+                }
+                st->close();
+            }
+        }
+    }
+    // The cuts did what the mode is about.
+    CHECK(opened > 500);
+    if (!one_flush_is_forced_off()) CHECK(went_back > 100);
+}
+
+}
+
+TEST_CASE("single flush: how many flushes there are", "[store][swmr][oltp][single-flush]")
+{
+    Entries model;
+    const Raw image = base_image(model);
+    for (bool one: {true, false})
+    {
+        if (std::getenv("MEMORIA_SWMR_SINGLE_FLUSH")) break;
+        INFO("one flush: " << one);
+        Disk disk(image);
+        std::map<std::string, uint64_t> n;
+        Work work;
+        auto st = open_store(disk, Setup{}.params(one));
+        work.run(st, model, disk, &n);
+        const uint64_t small = one ? 1 : 2;
+        CHECK(n["a point"] == small);
+        CHECK(n["no point"] == 0);
+        CHECK(n["after two commits"] == small);
+        CHECK(n["a prepare"] == small);
+        CHECK(n["its rollback"] == 1);
+        CHECK(n["after a rollback"] == small);
+        CHECK(n["flush_head"] == small);
+        CHECK(n["the writer's"] == small);
+        CHECK(n["a full point"] == 2);
+        CHECK(n["a large point"] == 2);
+        CHECK(n["after the large one"] == small);
+        CHECK(n["close"] == 2);
+        CHECK(!header(disk.durable)->is_unflushed());
+    }
+}
+
+TEST_CASE("single flush: a cut at every operation", "[store][swmr][oltp][single-flush]")
+{
+    cut_everywhere(Setup{});
+}
+
+// Blocks are written before their commit, and the cache keeps none.
+TEST_CASE("single flush: any cut with no cache", "[store][swmr][oltp][single-flush]")
+{
+    cut_everywhere(Setup{.cache = 0, .large = 2500});
+}
+
+// SF6: a clean close leaves a point that was flushed before its header.
+TEST_CASE("single flush: a store at rest is never taken back", "[store][swmr][oltp][single-flush]")
+{
+    Entries model;
+    Disk disk(base_image(model));
+    if (!one_flush_is_forced_off()) REQUIRE(header(disk.durable)->is_unflushed());
+    // Opened and closed with nothing done: the last commit was a point.
+    open_store(disk, Setup{}.params())->close();
+    CHECK(disk.pending.empty());
+    REQUIRE_FALSE(header(disk.durable)->is_unflushed());
+
+    // Once more: nothing is left to do but the flush of an open.
+    const uint64_t operations = disk.operations, barriers = disk.barriers;
+    open_store(disk, Setup{}.params())->close();
+    CHECK(disk.operations == operations + 1);
+    CHECK(disk.barriers == barriers + 1);
+
+    const auto* sb = header(disk.durable);
+    REQUIRE(sb->new_blocks());
+    for (const auto& entry: sb->new_blocks()->entries())
+    {
+        const auto alc = AllocationMetadata<CoreApiProfile>::from_raw(entry.block);
+        INFO("a damaged block at " << alc.position() * Slot);
+        Disk damaged(disk.durable);
+        damaged.now[alc.position() * Slot + 300] ^= 0xFF;
+        std::string error;
+        try {
+            auto st = open_store(damaged, SWMRParams().inspect());
+            CHECK(st->dropped_point().is_empty());
+            error = check(st);
+            st->close();
+        }
+        catch (const std::exception& ex) {
+            error = ex.what();
+        }
+        CHECK(error != "");
+    }
+}
+
+// The point of a close needs room; without it the store closes at its last
+// point, which is durable.
+TEST_CASE("single flush: a store with no room left closes", "[store][swmr][oltp][single-flush]")
+{
+    Setup setup{.max_mb = 2};
+    Disk disk(Raw(2 * MB, 0));
+    auto st = create_store(disk, setup.params());
+    Entries model;
+    // By large commits, then by small ones into what these left.
+    int keys = 200;
+    bool full = false;
+    for (int c = 0; c < 8000 && !full; c++) {
+        Entries next = model;
+        // New keys only: nothing is freed for the next ones.
+        auto r = catch_as_error([&] {
+            value_or_throw(st->write([&](auto& snp) {
+                snp.set_consistency_point(ConsistencyPoint::YES);
+                auto map = find<MapT>(snp, map_id());
+                for (int64_t k = 0; k < keys; k++) {
+                    map->upsert_key(c * 200 + k, c);
+                    next[c * 200 + k] = c;
+                }
+            }));
+        });
+        if (r) {
+            model = next;
+        }
+        else {
+            REQUIRE(has_error_code(r.error(), ErrorCode::OUT_OF_SPACE));
+            full = keys == 1;
+            keys = 1;
+        }
+    }
+    REQUIRE(full);
+    CHECK_NOTHROW(st->close());
+    st = open_store(disk, setup.params());
+    CHECK(st->dropped_point().is_empty());
+    CHECK(read(st) == model);
+    CHECK(check(st) == "");
+    st->close();
+}
+
+// The disk under the store's file is full: every commit is durable, and so the
+// close is good.
+TEST_CASE("single flush: a close that finds no room on the disk", "[store][swmr][oltp][single-flush]")
+{
+    Entries model;
+    const Raw image = base_image(model);
+    for (uint64_t k = 1; ; k++)
+    {
+        INFO("operation " << k << " of the close fails");
+        Disk disk(image);
+        uint64_t at = 0;
+        auto st = open_oltp_store(std::make_unique<FailingDevice>(disk, at, ErrorCode::OUT_OF_SPACE), Setup{}.params());
+        Entries now = model;
+        commit(st, ConsistencyPoint::YES, now, 50, 3);
+        at = k;
+        CHECK_NOTHROW(st->close());
+        const bool all = at > 0;
+        st = open_store(disk, Setup{}.params());
+        CHECK(read(st) == now);
+        CHECK(check(st) == "");
+        st->close();
+        if (all) {
+            CHECK((k > 3 || one_flush_is_forced_off()));
+            break;
+        }
+    }
+}
+
+// A write or the flush fails: the commit does, and what is opened later is
+// the point before or this one.
+TEST_CASE("single flush: a device that fails once", "[store][swmr][oltp][single-flush]")
+{
+    Entries model;
+    const Raw image = base_image(model);
+    size_t refused = 0;
+    for (uint64_t k = 1; ; k++)
+    {
+        INFO("operation " << k << " fails");
+        Disk disk(image);
+        uint64_t at = 0;
+        auto st = open_oltp_store(std::make_unique<FailingDevice>(disk, at), Setup{}.params());
+        at = k;
+        Entries next = model;
+        std::string error;
+        try {
+            commit(st, ConsistencyPoint::YES, next, 40, 3);
+        }
+        catch (const std::exception& ex) {
+            error = ex.what();
+        }
+        if (error.empty()) {
+            CHECK(at > 0);
+            CHECK(k > 4);
+            break;
+        }
+        CHECK(read(st) == model);
+
+        // Another commit goes, or the store takes no writers: a flush that
+        // failed may have lost any write before it.
+        Entries more = model;
+        bool went = true;
+        try {
+            commit(st, ConsistencyPoint::YES, more, 41, 3);
+        }
+        catch (const std::exception& ex) {
+            went = false;
+            refused++;
+            CHECK(std::string(ex.what()).find("takes no writers") != std::string::npos);
+        }
+        disk.cut = true;
+        st.reset();
+        disk.cut = false;
+
+        Disk later(disk.durable);
+        auto again = open_store(later, Setup{}.params());
+        const Entries found = read(again);
+        CHECK((went ? found == more : found == model || found == next));
+        CHECK(check(again) == "");
+        again->close();
+    }
+    CHECK(refused == 1);
+}

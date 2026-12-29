@@ -22,5 +22,5 @@ target_sources(MemoriaActors PRIVATE ${MEMORIA_ACTORS_SOURCES})
 target_include_directories(MemoriaActors PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
-target_link_libraries(MemoriaActors PUBLIC MemoriaMachine MemoriaCircuit AppInit Stores Containers)
+target_link_libraries(MemoriaActors PUBLIC MemoriaMachine MemoriaCircuit AppInit Stores Containers PRIVATE MemoriaReplication)
 set_target_properties(MemoriaActors PROPERTIES OUTPUT_NAME memoria_actors)

@@ -26,6 +26,7 @@
 #include <memoria/datascope/mcp.hpp>
 #include <memoria/datascope/shell.hpp>
 
+#include <memoria/api/entry_log/entry_log_api.hpp>
 #include <memoria/api/set/set_api.hpp>
 #include <memoria/api/store/memory_store_api.hpp>
 #include <memoria/core/tools/sha256.hpp>
@@ -732,4 +733,100 @@ TEST_CASE("store_relations.oltp_store", "[datascope][store]") {
     // The nodes of the head read, and the store checks clean.
     CHECK(*env.one("SELECT count(*) FROM nodes WHERE store_id = 's' AND snapshot_id = " + q(head)).as_integer() > 3);
     CHECK(env.sql("SELECT * FROM checks WHERE store_id = 's'").empty());
+}
+
+// The entries of logs (docs/log-list-design.md).
+TEST_CASE("store_relations.log_entries", "[datascope][store]") {
+    TempDir dir;
+    const auto path = dir / "log.mma";
+    const auto log_id = [](std::uint64_t n) {
+        UID256 id(0x10610000000000a1ull, 0x10610000000000a1ull, 0x10610000000000a1ull, 0x10610000000000a1ull + (n << 8));
+        id.set_type(UID256::Type::TYPE1);
+        return id;
+    };
+    const std::string large(9000, 'x');
+    {
+        auto st = create_oltp_store(U8String(path.string()), SWMRParams(2));
+        value_or_throw(st->write([&](auto& snp) {
+            const auto bytes = [](const std::string& s) {
+                return std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
+            };
+            auto log = create(snp, EntryLog(), log_id(0));
+            log->set_new_block_size(4096);
+            value_or_throw(log->restart(10, 1));
+            value_or_throw(log->append(LogRecord{2, bytes("ten"), 0, 7, 0}));
+            value_or_throw(log->append(LogRecord{2, bytes(large), 5, 0, LogFlags::MORE}));
+            value_or_throw(log->append(LogRecord{3, {}, 5, 0, LogFlags::CANCEL}));
+            for (int c = 0; c < 1000; c++) value_or_throw(log->append(LogRecord{4, bytes(std::to_string(c) + std::string(300, '.'))}));
+            create(snp, EntryLog(), log_id(1));
+        }));
+        st->close();
+    }
+    std::int64_t damaged = 0;
+    {
+        Env env;
+        env.open("s", path);
+        const std::string at = " FROM log_entries WHERE store_id = 's' AND ctr_id = " + q(store::to_text(log_id(0)));
+        auto rows = env.sql("SELECT idx, term, txn, kind, more, cancel, size, error" + at + " AND idx < 13 ORDER BY idx");
+        const Value null;
+        CHECK(rows == Rows{
+            {Value(10), Value(2), null, Value(7), Value(0), Value(0), Value(3), null},
+            {Value(11), Value(2), Value(5), Value(0), Value(1), Value(0), Value(9000), null},
+            {Value(12), Value(3), Value(5), Value(0), Value(0), Value(1), Value(0), null}});
+        CHECK(env.sql("SELECT CAST(data AS TEXT)" + at + " AND idx = 1012") == Rows{{Value("999" + std::string(300, '.'))}});
+        CHECK(env.one("SELECT length(data)" + at + " AND idx = 11").as_integer() == 4096);
+        CHECK(env.sql("SELECT idx" + at + " AND idx IN (9, 1013, -1)").empty());
+        CHECK(env.sql("SELECT idx" + at + " AND error IS NOT NULL").empty());
+
+        // The other log has no entries, the other relations take a log as a
+        // container of blocks.
+        const auto head = env.one("SELECT head_snapshot_id FROM branches").to_display();
+        CHECK(env.sql("SELECT count(*), min(idx), max(idx), count(DISTINCT ctr_id) FROM log_entries WHERE snapshot_id = " + q(head)) ==
+              Rows{{Value(1003), Value(10), Value(1012), Value(1)}});
+        CHECK(env.sql("SELECT size, error FROM containers WHERE snapshot_id = " + q(head) + " AND ctr_id = " +
+                      q(store::to_text(log_id(0)))) == Rows{{Value(1003), null}});
+        CHECK(env.sql("SELECT * FROM checks").empty());
+        const auto blocks = env.sql("SELECT file_pos FROM blocks WHERE error IS NULL AND snapshot_id = " + q(head) +
+                                    " AND ctr_id = " + q(store::to_text(log_id(0))));
+        CHECK(blocks.size() > 64);
+        // Every relation reads such a store.
+        for (auto& rel: env.catalog.relations()) {
+            if (!rel->pattern_for({})) continue;
+            INFO(rel->name());
+            const auto error = rel->column_index("error");
+            for (auto& row: read_all(*rel, {})) {
+                if (error) CHECK(row[*error].is_null());
+            }
+        }
+
+        // Point reads are the filtered scan.
+        const auto rel = env.catalog.get("log_entries");
+        const auto full = read_all(*rel, {});
+        for (std::size_t i = 0; i < full.size(); i += 97) {
+            Bindings b;
+            for (std::size_t c = 0; c < 4; c++) b.bind(c, full[i][c]);
+            CHECK(read_all(*rel, b) == Rows{full[i]});
+        }
+        damaged = *blocks[blocks.size() / 2][0].as_integer();
+    }
+    {
+        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+        f.seekp(damaged + 2000);
+        f.write("damaged", 7);
+    }
+    Env env;
+    env.open("s", path);
+    const auto rows = env.sql("SELECT idx, error FROM log_entries WHERE ctr_id = " + q(store::to_text(log_id(0))) +
+                              " AND snapshot_id = (SELECT head_snapshot_id FROM branches)");
+    // The way to the first block goes past the damaged one: a block has the
+    // places of the 32 before it.
+    INFO(rows.back()[1].to_display());
+    REQUIRE(rows.size() > 1);
+    CHECK(rows.size() < 1003);
+    for (std::size_t i = 0; i + 1 < rows.size(); i++) {
+        CHECK(rows[i][0] == Value(std::int64_t(10 + i)));
+        CHECK(rows[i][1].is_null());
+    }
+    CHECK(rows.back()[0].is_null());
+    CHECK_FALSE(rows.back()[1].is_null());
 }

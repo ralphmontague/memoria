@@ -63,6 +63,7 @@ before it choose the pattern (SQLite's `EXPLAIN QUERY PLAN` in a core-only build
 | `containers(store_id, snapshot_id, ctr_id, system_kind, type_name, datatype, type_hash, root_block_id, height, size, branch_nodes, leaf_nodes, bytes, error)` | `{store_id}`, `{store_id, snapshot_id}`, `{store_id, snapshot_id, ctr_id}` |
 | `ctr_properties(store_id, snapshot_id, ctr_id, key, value)` | as containers |
 | `ctr_references(store_id, snapshot_id, ctr_id, key, ref_ctr_id)` | as containers |
+| `log_entries(store_id, snapshot_id, ctr_id, idx, term, txn, kind, more, cancel, size, data, error)` | as containers, `{store_id, snapshot_id, ctr_id, idx}` |
 | `checks(store_id, snapshot_id, ctr_id, block_id, severity, message)` | as containers |
 | `edges(store_id, parent_kind, parent_id, child_kind, child_id, ord)` | `{store_id}`, `{store_id, parent_id}`, `{store_id, parent_kind, parent_id}`, `{store_id, child_id}`, `{store_id, child_kind, child_id}` |
 | `objects(store_id, kind, id, label)` | `{store_id}`, `{store_id, kind}`, `{store_id, id}`, `{store_id, kind, id}` |

@@ -367,6 +367,16 @@ void Database::set_no_sync(bool on, bool points) noexcept
     set_store_no_sync(on, points);
 }
 
+void Database::set_commit_flushes(int n) noexcept
+{
+    set_store_commit_flushes(n);
+}
+
+std::string Database::dropped_point() const
+{
+    return e_->st->dropped_point();
+}
+
 Database::CacheBounds Database::default_cache_bounds() noexcept
 {
     CacheBounds b;

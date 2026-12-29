@@ -315,6 +315,15 @@ struct ICowStore: IStoreBase<Profile> {
     virtual void content_moved_from(const BlockID& block_id) noexcept {
         (void)block_id;
     }
+
+    // A block of this snapshot that changes no more, whose references all
+    // have their hashes: it is sealed now, and its seal returned for the
+    // reference to it. The commit's sealing does not come to it. For a list
+    // of blocks (docs/log-list-design.md); only a store where
+    // cow_has_counters() is false does it.
+    virtual Expected<Hash128> seal_finished(const BlockID& block_id) {
+        return make_error(ErrorCode::UNSUPPORTED, "This store does not seal block {} before the commit", block_id);
+    }
 };
 
 
