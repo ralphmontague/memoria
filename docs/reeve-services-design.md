@@ -20,6 +20,8 @@
 
 **Logos's HRPC and ours have grown apart** (found by reading both, 2026-12-28; not tried). Ours is protocol version 2, says so in the first message, and refuses a peer that does not; Logos's does not. Field 2 of SESSION_START is the features' bits here and a list of schemas there, field 3 a number of calls here and a refusal there. So a service is built on Memoria's HRPC, and Logos's is to follow it (Q6).
 
+**Tried against each other, 2026-12-29**, over TCP, with Logos's programs `examples/idl_interop`: a server whose interface is Logos code, and a client. msqld as the client of the one, and a service on Memoria's HRPC for the other: values, sums, schemas, `Err`, streams of numbers and of bytes both ways, objects and their release, calls left in the middle, a peer that is silent or killed, 4096 levels and one more. What has no stream agreed at once; the codes of a channel's end were the other way round in Logos ([hrpc-transport.md](hrpc-transport.md), "Messages"), and with these four numbers changed in a copy of its sources all of it agrees.
+
 ## 2. A service in the catalog
 
 A service is a **foreign server** of PostgreSQL's, of the wrapper `hrpc`:

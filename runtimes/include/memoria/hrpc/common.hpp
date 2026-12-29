@@ -98,16 +98,20 @@ enum class MessageType: uint8_t {
     SESSION_CLOSE,
     CALL,
     RETURN,
+    // Of what is about a channel, CALL_ is sent by the call's side and
+    // CONTEXT_ by the context's. The channel in the name of a close is the
+    // receiver's: CLOSE_INPUT ends what the sender wrote, CLOSE_OUTPUT says
+    // that it reads no more (docs/hrpc-transport.md, "Messages").
     CALL_CHANNEL_MESSAGE,
     CONTEXT_CHANNEL_MESSAGE,
     CALL_CLOSE_INPUT_CHANNEL,
     CONTEXT_CLOSE_INPUT_CHANNEL,
     CALL_CLOSE_OUTPUT_CHANNEL,
     CONTEXT_CLOSE_OUTPUT_CHANNEL,
-    // The receiver of a call's output channel (CALL_) or of a context's
-    // output channel (CONTEXT_) grants credit: a message of only a header
-    // whose CREDIT field is the total of framed bytes (message_size()) the
-    // receiver has taken out of the channel so far. Codes 10 and 11 were
+    // The reader of a context's output channel (CALL_) or of a call's output
+    // channel (CONTEXT_) grants credit: a message of only a header whose
+    // CREDIT field is the total of framed bytes (message_size()) that it has
+    // taken out of the channel so far. Codes 10 and 11 were
     // BUFFER_RESET in protocol version 1.
     CALL_CHANNEL_CREDIT,
     CONTEXT_CHANNEL_CREDIT,

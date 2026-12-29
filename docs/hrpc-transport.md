@@ -209,6 +209,21 @@ A method's streams are the call's channels: its `Out<T>` number k is the caller'
 
 An interface's endpoint ID is a hash of its name and has any bits. As a value in a document such an ID is most often no UID256, whose reader refuses the whole document; so the answer to a call of an endpoint that is not there (`INVALID_ENDPOINT`) has the field `endpoint_id` only if the ID is a valid UID256, and the description names it always. Until 2026-12-28 it was put in any case, and the caller's side ended the session, with all its calls.
 
+**Messages**, the codes in a header's `message_type`, for who writes another implementation. Of those about a channel, the ones named `CALL_` are sent by the side that made the call, the ones named `CONTEXT_` by the side that serves it.
+
+| Code | | Says |
+|---|---|---|
+| 0, 1 | `SESSION_START`, `SESSION_CLOSE` | |
+| 2, 3 | `CALL`, `RETURN` | the request, the response |
+| 4, 5 | `CALL_CHANNEL_MESSAGE`, `CONTEXT_CHANNEL_MESSAGE` | a message of a stream of the sender's |
+| 6, 7 | `CALL_CLOSE_INPUT_CHANNEL`, `CONTEXT_CLOSE_INPUT_CHANNEL` | the sender's stream has ended: the *receiver's input* channel closes |
+| 8, 9 | `CALL_CLOSE_OUTPUT_CHANNEL`, `CONTEXT_CLOSE_OUTPUT_CHANNEL` | the sender reads no more: the *receiver's output* channel closes |
+| 10, 11 | `CALL_CHANNEL_CREDIT`, `CONTEXT_CHANNEL_CREDIT` | what the sender has read of the receiver's stream, in bytes, from its beginning |
+| 12 | `CANCEL_CALL` | from the call's side |
+| 13 | `SESSION_DRAIN` | to a peer that announced that it knows it |
+
+So a service's `Out<T>` ends with a 7 and a caller's `In<T>` with a 6. In a CALL the numbers of channels, `INPUT_CHANNELS` and `OUTPUT_CHANNELS`, are the caller's. Neither was written here before 2026-12-29, and Logos's side had both the other way round, which two peers of one implementation never notice.
+
 **SESSION_START's fields**: 1 `channel_buffer_size`, 2 `features`, 3 `max_concurrent_calls`. Reserved for Logos's side, which takes over protocol version 2 (agreed 2026-12-28): 4 `schemas`, an array of descriptions of types, and 5 `refused`, from a server, a text with a reason on each line. Memoria reads neither and passes over fields that it does not know; since it checks the whole document, these may hold Writ's own types only.
 
 ## HTTP/2 and HTTP/3
