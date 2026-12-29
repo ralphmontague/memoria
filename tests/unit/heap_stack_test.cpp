@@ -264,15 +264,19 @@ TEST_CASE("heap stack: what was made last is destroyed first", "[heap_stack]")
 TEST_CASE("heap stack: the system's stack does not grow with the depth", "[heap_stack]")
 {
     std::optional<size_t> deep, over{1};
-    std::vector<int> log;
+    std::string error;
     on_small_stack([&] {
         HeapStack large({}, size_t(512) << 20);
         deep = down(large, 1000000).run();
         HeapStack small({}, size_t(32) << 20);
         over = down(small, 1000000).run();          // undone from as deep
+        std::vector<int> log;
+        error = marks(large, log, 1, 300000, true).run()->error();       // and ended from there
+        error += nested(log) ? "" : ", in another order";
     });
     REQUIRE(deep == 1000000u);
     REQUIRE_FALSE(over);
+    REQUIRE(error == "end");
 }
 
 namespace {
@@ -339,6 +343,14 @@ struct Counts {
         const int r = co_await leaf(s, 3) * 10 + co_await leaf(s, 4);
         co_return r;
     }
+    Deep<int> held(HeapStack& s)
+    {
+        auto first = leaf(s, 1);
+        auto second = leaf(s, 2);                 // above the one that ends before it
+        const int a = co_await std::move(first);
+        const int b = co_await std::move(second);
+        co_return a * 10 + b;
+    }
 };
 
 }
@@ -356,4 +368,79 @@ TEST_CASE("heap stack: calls are made as written", "[heap_stack]")
     REQUIRE(c.calls == 7);
     REQUIRE(c.two(s).run() == 34);
     REQUIRE(c.calls == 9);
+    REQUIRE(c.held(s).run() == 12);
+    REQUIRE(c.calls == 11);
+}
+
+namespace {
+
+// An expected of its own, as Logos has one.
+template <typename T>
+struct Own: std::expected<T, std::string> {
+    using std::expected<T, std::string>::expected;
+};
+Deep<Own<int>> own(HeapStack& stack, int n, int bad)
+{
+    if (n == bad) co_return std::unexpected("bad");
+    if (n == 0) co_return 0;
+    const int below = co_await co_await own(stack, n - 1, bad);
+    co_return below + 1;
+}
+
+int64_t sum_of(const Node& n)
+{
+    int64_t sum = n.value;
+    for (auto& c: n.children) sum += sum_of(*c);
+    return sum;
+}
+// A tree's sum, a loop with its frames in the heap; none: they do not fit.
+std::optional<int64_t> sum_by_loop(const Node& root, size_t limit = HeapStack::DefaultLimit)
+{
+    struct Part {
+        const Node* of;
+        size_t next;
+    };
+    HeapFrames<Part> in(limit);
+    int64_t sum = 0;
+    if (!in.push(&root, size_t(0))) return std::nullopt;
+    while (!in.empty()) {
+        auto& at = in.top();
+        if (at.next == 0) sum += at.of->value;
+        if (at.next == at.of->children.size()) in.pop();
+        else if (!in.push(at.of->children[at.next++].get(), size_t(0))) return std::nullopt;
+    }
+    return sum;
+}
+
+}
+
+TEST_CASE("heap stack: an expected of another class ends a function as well", "[heap_stack]")
+{
+    HeapStack stack;
+    REQUIRE(own(stack, 1000, -1).run()->value() == 1000);
+    REQUIRE(own(stack, 1000, 7).run()->error() == "bad");
+}
+
+TEST_CASE("heap stack: a loop with its frames", "[heap_stack]")
+{
+    std::mt19937 rng(12);
+    for (int i = 0; i < 200; ++i) {
+        auto tree = random_tree(rng, 1 + int(rng() % 400));
+        REQUIRE(sum_by_loop(*tree) == sum_of(*tree));
+    }
+    // What is left at the end is destroyed, the last one first.
+    std::vector<int> log;
+    {
+        HeapFrames<std::unique_ptr<Mark>> in;
+        for (int i = 1; i <= 100; i++) REQUIRE(in.push(std::make_unique<Mark>(log, i)));
+        in.pop();
+        REQUIRE(in.top()->n == 99);
+    }
+    REQUIRE(nested(log));
+    // The limit.
+    HeapFrames<int> small(5000);
+    int n = 0;
+    while (small.push(n)) n++;
+    REQUIRE(n > 100);
+    REQUIRE(small.top() == n - 1);
 }

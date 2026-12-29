@@ -51,6 +51,10 @@ template <typename T> class Deep;
 
 namespace detail {
 
+// Takes what is a std::expected, or a class of its own made of one.
+template <typename V, typename E>
+void as_expected(const std::expected<V, E>&);
+
 // What a function in progress is known by, whatever it returns.
 struct DeepFrame {
     HeapStack* stack;
@@ -235,6 +239,38 @@ private:
     }
 };
 
+// The frames of a walk that is a loop: it looks at the last one, puts another on it, takes it off. A shallow walk allocates
+// nothing. C++26 fills a local with zeros where nothing is written: declare it `[[indeterminate]] HeapFrames<F> in;`.
+template <typename F>
+class HeapFrames {
+    struct Node {
+        Node* below;
+        F frame;
+    };
+
+public:
+    explicit HeapFrames(size_t limit = HeapStack::DefaultLimit) noexcept: stack_(std::span<std::byte>(first_), limit) {}
+    ~HeapFrames() { while (last_) pop(); }
+
+    // False: past the limit, or there is no memory.
+    template <typename... A>
+    [[nodiscard]] bool push(A&&... a)
+    {
+        Node* n = stack_.template make<Node>(last_, F{std::forward<A>(a)...});
+        if (!n) [[unlikely]] return false;
+        last_ = n;
+        return true;
+    }
+    void pop() noexcept { stack_.drop(std::exchange(last_, last_->below)); }
+    F& top() noexcept { return last_->frame; }
+    bool empty() const noexcept { return !last_; }
+
+private:
+    alignas(HeapStack::Align) std::byte first_[64 + 8 * ((sizeof(Node) + HeapStack::Align - 1) / HeapStack::Align * HeapStack::Align)];
+    HeapStack stack_;
+    Node* last_{};
+};
+
 // The result of a function whose frame is in a HeapStack, its first parameter (the first after the object, for a member):
 //
 //   Deep<Expected<int>> depth_of(HeapStack& stack, const Node& n)
@@ -251,13 +287,13 @@ private:
 // and in the conditions of `while` and `for`, and the recursion has no end. Use `if`. scripts/check-deep.py looks for them.
 template <typename T>
 class [[nodiscard("a Deep function does nothing before `co_await` or run()")]] Deep {
-    static constexpr size_t Head = HeapStack::Align;         // before a frame: its stack
+    struct Place { HeapStack* stack; std::byte* end; };      // before a frame
+    static constexpr size_t Head = HeapStack::Align;
+    static_assert(sizeof(Place) <= Head);
     using Value = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
 
-    template <typename E>
-    static constexpr bool is_expected = false;
-    template <typename V, typename E>
-    static constexpr bool is_expected<std::expected<V, E>> = true;
+    template <typename X>
+    static constexpr bool is_expected = requires (const X& x) { detail::as_expected(x); };
 
     struct Result: detail::DeepFrame {
         std::optional<Value> value;
@@ -290,7 +326,7 @@ public:
         static void operator delete(void* frame) noexcept
         {
             auto* p = static_cast<std::byte*>(frame) - Head;
-            (*reinterpret_cast<HeapStack**>(p))->give_back(p);
+            reinterpret_cast<Place*>(p)->stack->give_back(p);
         }
         static Deep get_return_object_on_allocation_failure() noexcept { return Deep(nullptr); }
         Deep get_return_object() noexcept { return Deep(this); }
@@ -362,7 +398,7 @@ public:
         {
             auto* p = static_cast<std::byte*>(s.take(size + Head));
             if (!p) return nullptr;
-            *reinterpret_cast<HeapStack**>(p) = &s;
+            ::new (p) Place{&s, s.at_};
             return p + Head;
         }
     };
@@ -393,8 +429,20 @@ private:
     detail::DeepFrame* frame_;
 
     explicit Deep(promise_type* p) noexcept: frame_(p) { if (p) p->owner = &frame_; }
+    // What the call has returned. Its frame goes at once: were it left to the end of the caller's expression, a caller that ends
+    // there with an error would keep it, and its own caller that one, and all of them would be destroyed one within another.
     T take()
     {
+        struct Leaves {
+            Deep& callee;
+            ~Leaves()
+            {
+                auto* p = static_cast<std::byte*>(callee.frame_->self.address()) - Head;
+                auto* place = reinterpret_cast<Place*>(p);
+                if (place->end != place->stack->at_) return;         // there is one above it, held by a variable
+                std::exchange(callee.frame_, nullptr)->self.destroy();
+            }
+        } leaves{*this};
         if constexpr (!std::is_void_v<T>) return *std::move(static_cast<promise_type*>(frame_)->value);
     }
     // From the last to the outermost, each by itself: one that is destroyed destroys the call that it waits for, and so on.
