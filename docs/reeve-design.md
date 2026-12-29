@@ -202,6 +202,7 @@ A module is an object of the catalog with an owner, rights, a version and depend
 - **Tests are in the module**: `test "a late order" { .. }`. A test runs in a transaction that is rolled back.
 - **An actor is tested with a clock and with services of the test's own** *(trial)*: `pass(interval("12 days"));` moves the time and makes all steps and actions that are due on the way; `stub mail { fn send(m) { .. } }` takes the service's place. Both are a `Host` (section 9). `error_of(f)` undoes what `f` wrote, as `try` does.
 - **Rights**: a function has the caller's rights if nothing is said, as in PostgreSQL. An actor's handlers have the owner's.
+- **A function is the same whoever calls it** *(2026-12-29)*: from SQL, from another module and over HRPC. The caller needs `USAGE` on the module and `EXECUTE` on the function, asked at each call, and `SECURITY DEFINER` and `ALTER FUNCTION .. SET` hold. Within one module functions call each other as code does: without rights and with the settings that there are. A task commits, so it has no settings of its own: one that `ALTER PROCEDURE` has given some is refused when it is called, `2D000`.
 
 ```
 test "an order without stock" {

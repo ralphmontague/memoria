@@ -136,6 +136,13 @@ public:
     std::map<std::string, std::string> settings;   // SET's, by lower-case name (settings.hpp)
     int definer_depth{};   // G7c: SECURITY DEFINER calls running (SET ROLE refused)
     std::vector<FnFrame*> fn_frames;   // G7c: the calls' settings to put back
+    // The functions of other modules that `who` may call, by module and name (EngineSession::open_function), as the catalog's
+    // version has them: a call in a loop asks for its rights once.
+    struct {
+        uint64_t version{};
+        std::string who;
+        std::map<std::pair<std::string, std::string>, FunctionP, std::less<>> all;
+    } opened;
     // `settings` changed since the session's entry took its user and
     // application_name from them (pg_stat_activity; kept off each statement's cost).
     bool identity_stale{true};
@@ -883,6 +890,7 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_v
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& s);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);
+std::vector<SqlType> nested_param_types_in(Engine& e, NestedStmt& s, std::span<const SqlType> types);
 Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& s, const ParamScope* scope,
                                                                   std::span<const SqlType> types);
 
@@ -926,6 +934,8 @@ public:
     Expected<std::unique_ptr<Bench>> bench(std::string_view setup) override { return make_bench(setup); }
     SqlRows held_rows(int64_t number) const override { return reeve::held_rows(e_.pl_caches, number); }
     Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx) override { return reeve::state_rows(state, actor, ctx); }
+    Expected<FunctionP> open_function(std::string_view module, std::string_view name) override;
+    Expected<void> with_settings(const Function& f, const std::function<Expected<void>()>& run) override;
     Expected<std::shared_ptr<ActorHost>> actor_host(bool make) override;
     Expected<std::shared_ptr<const ForeignServer>> service(std::string_view name) override;
     bool may_use(const ForeignServer& s) const override { return bool(check_any(e_, s.oid, 'S', priv::usage, "foreign server", s.name)); }
@@ -1058,6 +1068,7 @@ public:
         if (auto it = m.find(ca); it != m.end()) r.check_asserts = it->second != "off";
         return r;
     }
+    std::vector<SqlType> nested_param_types(NestedStmt& s, std::span<const SqlType> types) override { return nested_param_types_in(e_, s, types); }
     Expected<std::pair<FunctionP, ExprRef>> nested_callee(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types) override
     {
         return nested_callee_in(e_, s, scope, types);

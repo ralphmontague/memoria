@@ -694,6 +694,7 @@ Expected<void> Run::step(Frame& f, const Ins& i)
             const auto &m = p.strings[size_t(i.a)], &n = p.strings[size_t(i.b)];
             LOGOS_TRY(auto q, module_named(ctx_, m));
             const Program& o = hold(std::move(q));
+            LOGOS_TRY_VOID(session_.open_function(m, {}));      // the module's right alone
             for (size_t k = 0; k < o.module->consts.size(); k++) {
                 const Fn& c = *o.module->consts[k];
                 if (c.name != n) continue;
@@ -730,13 +731,25 @@ Expected<void> Run::call_module(const std::string& module, const std::string& na
         if (f.name != name) continue;
         if (!f.pub) return closed();
         if (f.kind == FnKind::task && !task) return fail("2D000", std::format("`{}.{}` is a task, and a function does not start one", module, name), "a task is started by a client (CALL), an action or a task");
-        return enter(p, int(i), args);
+        LOGOS_TRY(const auto is, session_.open_function(module, name));
+        if (!is || !has_settings(*is)) return enter(p, int(i), args);
+        LOGOS_TRY_VOID(settings_fit(*is));
+        auto given = take(args);
+        Val v;
+        LOGOS_TRY_VOID(session_.with_settings(*is, [&]() -> Expected<void> {
+            LOGOS_TRY(v, nested(p, int(i), std::move(given)));
+            if (v.is(VT::relation)) { LOGOS_TRY(v, rows(v)); }      // read with the function's rights, not later with the caller's
+            return {};
+        }));
+        push(std::move(v));
+        return {};
     }
     for (size_t i = 0; i < p.module->rules.size(); i++) {
         const Rules& r = p.module->rules[i];
         if (r.pub) open.push_back(r.name);
         if (r.name != name) continue;
         if (!r.pub) return closed();
+        LOGOS_TRY_VOID(session_.open_function(module, name));
         LOGOS_TRY(auto v, ruleset(p, int(i), take(args)));
         push(std::move(v));
         return {};

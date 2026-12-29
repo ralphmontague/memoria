@@ -377,8 +377,9 @@ private:
     void start(F f)
     {
         fibers_++;
-        fibers::fiber(fibers::attributes{"msqld service"}, [this, f = std::move(f)] {
-            f();
+        fibers::fiber(fibers::attributes{"msqld service"}, [this, f = std::optional<F>(std::move(f))]() mutable {
+            (*f)();
+            f.reset();                    // it may have a session's last reference, and close() waits for that too
             if (--fibers_ == 0) ended_.notify_all();
         }).detach();
     }
@@ -864,7 +865,8 @@ private:
     void cancel(const JobP& job)
     {
         const auto link = job->link;
-        const auto call = job->call;
+        // The call has the job, which it tells its answer: a job that kept its call would keep both, and the session's socket.
+        const auto call = std::exchange(job->call, {});
         if (call && job->outs && !call->input_channel(0)->is_closed()) (void)call->input_channel(0)->close();
         if (job->answered) return;
         if (call) (void)call->cancel();

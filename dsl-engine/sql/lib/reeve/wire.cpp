@@ -419,6 +419,7 @@ private:
                 if (s.type.id == TypeId::bytea) return octets(s.v.s);
                 if (s.type.id == TypeId::numeric) {
                     const Numeric& n = s.v.n;
+                    if (n.is_special()) return fail("22003", std::format("{}: {} is no number of a document of any form", at(path), n.text()), "\"${x}\" is its text");
                     const bool minus = n.is_short() && n.coef < 0;
                     const auto coef = n.is_short() ? (minus ? -(unsigned __int128)n.coef : (unsigned __int128)n.coef) : 0;
                     if (!n.is_short() || n.scale < 0 || coef > UINT64_MAX) {

@@ -221,6 +221,44 @@ TEST_CASE("fibers: detached fibers free themselves", "[fibers]")
     CHECK(live_fibers() == 0);
 }
 
+// What a fiber's function holds goes on the fiber's own stack, before it counts as finished: a destructor may wait there,
+// for another fiber too. It went on the stack of whoever ran next, which could be the one it waits for.
+TEST_CASE("fibers: what a fiber's function holds goes in the fiber", "[fibers]")
+{
+    struct Joins {
+        fiber other;
+        fiber::id& where;
+        bool& gone;
+        ~Joins()
+        {
+            if (!other.joinable()) return;       // moved from
+            where = this_fiber::get_id();
+            require_ok(other.join());
+            gone = true;
+        }
+        Joins(fiber f, fiber::id& w, bool& g): other(std::move(f)), where(w), gone(g) {}
+        Joins(Joins&&) = default;
+    };
+    for (const bool detached: {false, true}) {
+        INFO(detached);
+        fiber::id where, mine;
+        bool gone = false, stop = false;
+        fiber other([&] { while (!stop) this_fiber::sleep_for(1ms); });
+        fiber f([held = Joins(std::move(other), where, gone), &mine] { mine = this_fiber::get_id(); });
+        if (detached) f.detach();
+        this_fiber::sleep_for(5ms);
+        CHECK(!gone);
+        stop = true;
+        if (detached) { while (!gone) this_fiber::sleep_for(1ms); }
+        else {
+            require_ok(f.join());
+            CHECK(gone);
+        }
+        CHECK(where == mine);
+        CHECK(where != this_fiber::get_id());
+    }
+}
+
 TEST_CASE("fibers: join returns the error of the fiber's function", "[fibers]")
 {
     fiber ff([]() -> Expected<void> {

@@ -413,6 +413,115 @@ TEST_CASE("sql reeve served: rights", "[sql][reeve][served]")
     CHECK(ask("divide") == "{\"kind\": \"42501\"");
 }
 
+// By SQL, from another module and as a service: the same rights, and what ALTER FUNCTION has said of it holds.
+TEST_CASE("sql reeve served: a function is the same whoever calls it", "[sql][reeve][served]")
+{
+    auto other = open_db();
+    exec(other, "create table secret(s text); insert into secret values ('top'); create table t(n int); create role robot login");
+    module(other, R"(module shop;
+pub const Most = 7;
+pub schema Row { s: text }
+pub fn peek() { return value(sql select s from secret); }
+pub fn some() { return sql select s from secret; }
+pub fn list() -> [Row] { return sql select s from secret; }
+pub fn who() { return value(sql select current_user || ' ' || session_user); }
+pub fn mem() { return value(sql select current_setting('work_mem')); }
+pub fn within() { return peek(); }
+pub fn never() { return 1; }
+pub task puts() { sql insert into t values (1); return value(sql select current_user); }
+)");
+    module(other, R"(module front;
+use shop;
+pub fn peek() { return shop.peek(); }
+pub fn some() { let r = shop.some(); return value(sql select max(s) from $r); }
+pub fn list() -> [shop.Row] { return shop.list(); }
+pub fn who() { return "${shop.who()}, ${value(sql select current_user)}"; }
+pub fn mem() { return "${shop.mem()}, ${value(sql select current_setting('work_mem'))}"; }
+pub fn never() { return shop.never(); }
+pub fn most() { return shop.Most; }
+pub task puts() { return shop.puts(); }
+)");
+    exec(other, "grant usage on schema front to robot");
+    auto robot = other.session();
+    exec(robot, "set session authorization robot; set work_mem = '9MB'");
+    Shown shown{robot};
+    auto db = caller_of(shown);
+    const auto service = [&](const std::string& fn) {
+        const auto r = value(db, "shop." + fn + "(@{})");
+        return r.starts_with("[\"") ? r.substr(2, r.find('"', 2) - 2) : r;
+    };
+    // No USAGE on the module: none of the three ways.
+    CHECK(rows(robot, "select shop.never()") == "42501 permission denied for schema shop");
+    CHECK(rows(robot, "select front.never()") == "42501 permission denied for schema shop");
+    CHECK(rows(robot, "select front.most()") == "42501 permission denied for schema shop");
+    CHECK(service("never") == "unavailable: permission denied for schema shop");
+    exec(other, "grant usage on schema shop to robot; revoke execute on function shop.never() from public");
+    CHECK(rows(robot, "select front.most()") == "7");
+    CHECK(rows(robot, "select shop.never()") == "42501 permission denied for function never");
+    CHECK(rows(robot, "select front.never()") == "42501 permission denied for function never");
+    CHECK(service("never") == "42883: the service `shop` has no method `never`");
+    // Asked anew for each role, and after each change, within one run too.
+    module(other, "module turns; use shop; pub fn go() { let k = 0; for i in 0..3 { k = k + shop.within2(); } return k; } "
+                  "pub task both() { let a = shop.within2(); sql set role other; let e = \"\"; try { shop.within2(); } catch x { e = x.message; } sql reset role; return \"${a} ${e} ${shop.within2()}\"; }");
+    exec(other, "create role other; grant other to robot; grant usage on schema turns to public; grant usage on schema shop to other");
+    module(other, rows(other, "select shop.module()") + "pub fn within2() { return 1; }");
+    exec(other, "revoke execute on function shop.within2() from public; grant execute on function shop.within2() to robot; revoke execute on function shop.never() from public");
+    CHECK(rows(robot, "select turns.go()") == "3");
+    exec(robot, "create temp table told(s text); do $reeve$ use turns; let r = turns.both(); sql insert into told values ($r); $reeve$ language reeve");
+    CHECK(rows(robot, "select s from told") == "1 permission denied for function within2 1");
+    exec(robot, "begin; set local role other");
+    CHECK(rows(robot, "select turns.go()") == "42501 permission denied for function within2");
+    exec(robot, "rollback");
+    CHECK(rows(robot, "select turns.go()") == "3");
+    exec(other, "revoke execute on function shop.within2() from robot");
+    CHECK(rows(robot, "select turns.go()") == "42501 permission denied for function within2");
+    // The caller's rights and settings, if nothing is said.
+    const std::string No = "42501 permission denied for table secret";
+    for (const std::string fn: {"peek", "some"}) {
+        INFO(fn);
+        CHECK(rows(robot, "select shop." + fn + "()") == No);
+        CHECK(rows(robot, "select front." + fn + "()") == No);
+        CHECK(service(fn) == "42501: shop." + fn + ": permission denied for table secret");
+    }
+    CHECK(rows(robot, "select front.who()") == "\"robot robot, robot\"");
+    CHECK(rows(robot, "select front.mem()") == "\"9MB, 9MB\"");
+    // And the function's own.
+    exec(other, "alter function shop.peek() security definer; alter function shop.some() security definer; alter function shop.list() security definer; "
+                "alter function shop.who() security definer; alter function shop.mem() set work_mem = '5MB'");
+    const std::string owner = rows(other, "select current_user");
+    CHECK(rows(robot, "select shop.peek()") == "\"top\"");
+    CHECK(rows(robot, "select front.peek()") == "\"top\"");
+    CHECK(service("peek") == "\"top\"");
+    CHECK(rows(robot, "select front.some()") == "\"top\"");         // rows that are read later
+    CHECK(rows(robot, "select * from shop.list()") == "top");
+    CHECK(rows(robot, "select * from front.list()") == "[{\"s\": \"top\"}]");      // a schema of another module has no columns here
+    CHECK(value(db, "rows(shop.list(@{}))") == "[{\"s\": \"top\"}]");
+    CHECK(rows(robot, "select shop.who()") == "\"" + owner + " robot\"");
+    CHECK(rows(robot, "select front.who()") == "\"" + owner + " robot, robot\"");
+    CHECK(service("who") == "\"" + owner + " robot\"");
+    CHECK(rows(robot, "select shop.mem()") == "\"5MB\"");
+    CHECK(rows(robot, "select front.mem()") == "\"5MB, 9MB\"");
+    CHECK(service("mem") == "\"5MB\"");
+    CHECK(rows(robot, "select current_user || current_setting('work_mem')") == "robot9MB");
+    CHECK(rows(robot, "select shop.within()") == No);              // within a module it is code
+    // An error in it gives the rights back too.
+    exec(other, "drop table secret");
+    CHECK(rows(robot, "select front.peek()").starts_with("42P01 "));
+    CHECK(rows(robot, "select current_user || current_setting('work_mem')") == "robot9MB");
+    // A task commits, so it has none of them.
+    exec(other, "grant all on t to robot");
+    exec(robot, "call shop.puts(); call front.puts()");
+    CHECK(service("puts") == "\"robot\"");
+    exec(other, "alter procedure shop.puts() security definer");
+    const std::string Task = "the task `puts` has its owner's rights (SECURITY DEFINER), and a task commits, which ends them";
+    CHECK(rows(robot, "call shop.puts()") == "2D000 " + Task);
+    CHECK(rows(robot, "call front.puts()") == "2D000 " + Task);
+    CHECK(service("puts") == "2D000: shop.puts: " + Task);
+    exec(other, "alter procedure shop.puts() security invoker; alter procedure shop.puts() set work_mem = '5MB'");
+    CHECK(rows(robot, "call shop.puts()") == "2D000 the task `puts` has settings of its own (SET), and a task commits, which ends them");
+    CHECK(rows(other, "select count(*) from t") == "3");
+}
+
 TEST_CASE("sql reeve served: an interface as a text, and what its old clients misread", "[sql][reeve][served]")
 {
     auto db = open_db();

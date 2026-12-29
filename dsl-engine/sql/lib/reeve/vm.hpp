@@ -94,6 +94,9 @@ const SessionState* state_in(const std::unordered_map<const void*, std::shared_p
 
 // A module of the database compiled; an error if there is none.
 Expected<std::shared_ptr<const Program>> module_named(Ctx& ctx, std::string_view name);
+// SECURITY DEFINER, or SET: it runs within Session::with_settings. A task does not, as it commits.
+inline bool has_settings(const Function& f) noexcept { return f.definer || !f.config.empty(); }
+Expected<void> settings_fit(const Function& f);
 Expected<std::shared_ptr<const Program>> module_in(const SessionCatalog& cat, SessionState& state, std::string_view name);
 
 // "is `orders` meant?" of an error that says that a table or a column of `query` is not there.
@@ -296,6 +299,7 @@ private:
     Expected<ShapeP> columns(const Val& relation);
     // Runs it: its rows are the iterator's.
     static std::string key_of(const Text& t);
+    Expected<void> type_empties(Text& t);
     Expected<Val> run(Text& t, size_t max_rows, bool reads);
     Expected<Val> open(const Val& relation, size_t max_rows);
     Expected<Val> gathered(Iter& it);

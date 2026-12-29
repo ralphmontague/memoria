@@ -93,6 +93,8 @@ A scheduler installs it for its thread unless `SchedulerOptions::report_stack_ov
   fiber at the back of the ready queue. `fiber(launch::dispatch, ...)` runs the new fiber
   immediately and puts the creator into the ready queue. `fiber(attributes{...}, fn, ...)` sets the
   name and stack size.
+- The callable and the arguments go at the end of the fiber, on its own stack, before the fiber counts
+  as finished: their destructors may block, and `join()` returns after them.
 - `join()` blocks the calling fiber until the fiber finishes. `detach()` gives up the handle; the
   fiber then owns itself and frees its stack when it finishes.
 - Destroying a joinable handle terminates, like `std::thread`. A silent join in a destructor

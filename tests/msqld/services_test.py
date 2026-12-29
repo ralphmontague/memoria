@@ -1063,6 +1063,13 @@ def objects():
     check(value(c, "o_tcp.named(5, 1)") == "u1@5", "and the next one is well")
     check(int(value(c, "o_tcp.many(5000, 10)")) >= 10, "a loop that is left")
     soon("the rest of its objects", lambda: held() == 0, 10)
+    # Each of these loops ends its session; its socket and its call go with it.
+    files = lambda: len(os.listdir("/proc/%d/fd" % s.p.pid))
+    was = files()
+    for i in range(10):
+        for scheme in ("tcp", "h2c", "quic"):
+            value(c, "o_%s.many(5000, 10)" % scheme)
+    soon("the sockets of loops that were left are closed: %d files before them" % was, lambda: files() <= was + 2, 10)
     # The session breaks under an object.
     # Two threads have a session each, and a connection is of one of them: two that have an object, and one call that breaks one's.
     y = connect(s)

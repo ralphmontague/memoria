@@ -362,18 +362,49 @@ Expected<void> Run::rules_query(const RulesetO& r, int derived, Text& out)
 
 // ---- Runs
 
-// `@[]` says nothing of its elements, and `unnest` has to know: where a statement was not
-// taken with one of no type, it is one of texts. False: the statement has none.
-static bool empties_as_texts(auto& t)
+// `@[]` says nothing of its elements. The statement is asked what it takes at this place: an array of some type, and it is
+// one of these; anything else, and it is an array of texts, as `@["a"]` would be. Before it runs: one that was run to see
+// whether it takes it would have run twice.
+Expected<void> Run::type_empties(Text& t)
 {
-    bool any = false;
-    for (size_t i = 0; i < t.types.size(); i++) {
-        if (t.types[i].id != TypeId::unknown || t.params[i].null || t.params[i].s != "{}") continue;
-        t.types[i] = SqlType::array_of(SqlType{TypeId::text});
-        t.params[i] = ArrayBuilder(TypeId::text).value(t.pool);
-        any = true;
+    auto empty = [&](size_t i) { return t.types[i].id == TypeId::unknown && !t.params[i].null && t.params[i].s == "{}"; };
+    size_t at = 0;
+    while (at < t.types.size() && !empty(at)) at++;
+    if (at == t.types.size()) return {};
+    std::string key = key_of(t);
+    auto stmt = state_.take(key);
+    if (!stmt) {
+        auto s = session_.nested_prepare(t.text);
+        if (!s) return {};                      // the run says it
+        stmt = std::move(*s);
+        stmt->closed.at = t.closed;
     }
-    return any;
+    const SqlType texts = SqlType::array_of(SqlType{TypeId::text});
+    const auto found = session_.nested_param_types(*stmt, t.types);
+    auto types = t.types;
+    for (size_t i = at; i < types.size(); i++) {
+        if (!empty(i)) continue;
+        if (i < found.size() && found[i].id == TypeId::array) types[i] = found[i];
+        else if (i >= found.size() || found[i].id != TypeId::unknown) types[i] = texts;
+    }
+    // One that nothing was found for: INSERT .. SELECT $x converts it by its text as it runs, which is right for a column
+    // of arrays. Where a document stands the text would be an empty object.
+    for (size_t i = at; i < types.size(); i++) {
+        if (!empty(i) || types[i].id != TypeId::unknown) continue;
+        auto binds = [&](SqlType as) {
+            types[i] = as;
+            return !session_.nested_param_types(*stmt, types).empty();
+        };
+        const bool array = !binds(texts) && !binds(SqlType{TypeId::jsonb});
+        types[i] = array ? SqlType{} : texts;
+    }
+    state_.put(std::move(key), std::move(stmt));
+    for (size_t i = at; i < types.size(); i++) {
+        if (!empty(i) || types[i].id == TypeId::unknown) continue;
+        LOGOS_TRY(t.params[i], parse_value("{}", types[i], t.pool));
+        t.types[i] = types[i];
+    }
+    return {};
 }
 
 // What a statement is kept by.
@@ -394,6 +425,7 @@ std::string Run::key_of(const Text& t)
 Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
 {
     if (!ctx_.session) return fail("0A000", "a module is run where there is no session");
+    LOGOS_TRY_VOID(type_empties(t));
     std::string key = key_of(t);
     auto* it = new Iter(state_);
     Val r = Val::of(VT::bound, it);
@@ -444,10 +476,7 @@ Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
         const Frame& f = frames_.back();
         step(f, f.pc ? f.code->code[f.pc - 1].pos : 0, "sql", t.text.substr(0, 4000), brief(held), !got ? -1 : got->dml ? int64_t(got->changes) : int64_t(got->rows.size()), microseconds() - began);
     }
-    if (!got) {
-        if (stmt->bind_failed && empties_as_texts(t)) return run(t, max_rows, reads);
-        return placed(std::move(got.error()));
-    }
+    if (!got) return placed(std::move(got.error()));
     it->stmt = std::move(stmt);
     it->key = std::move(key);
     it->r = *got;

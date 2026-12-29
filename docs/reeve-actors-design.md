@@ -80,6 +80,8 @@ The body has a ledger: number, action, arguments, tries made, when to try next, 
 
 An executor that dies says nothing. The one that comes after it is asked by the actor (section 8, Actions): a try that nobody makes any more has ended with an error of which it is not known how far it got. So a `retry` goes on and a `once` is `unknown`.
 
+What an action sends goes when it is sent, not with its end. A server that is killed between the two leaves an event, `send self.done(k)`, and an end that nobody told: the actor gets `done` and then `unknown`. A handler of `unknown` looks first whether it has the event already.
+
 ## 6. Who may what
 
 | | from the module | from elsewhere |

@@ -676,3 +676,34 @@ test "a deep message" { let b = basket.new(); send b.put(arrays(2000)); pass(int
     CHECK(refused("select d.wide(40)").starts_with("54000 "));
     CHECK(rows(db, "select ok, error->>'message' from d.test()") == "t|null");
 }
+
+// `@[]` is an array of what the statement takes at its place, and the statement runs once.
+TEST_CASE("reeve: an empty array in SQL", "[reeve]")
+{
+    auto db = memory();
+    exec(db, "create table j(n int, v jsonb); create table a(n int, v int[]); create table t(n int, v text)");
+    auto told = [&](std::string_view body) -> std::string {
+        auto r = db.exec("do $r$ let x = @[]; " + std::string(body) + " $r$ language reeve");
+        return r ? "" : sqlstate(r.error()) + " " + sql_message(r.error());
+    };
+    CHECK(told("sql insert into j select 1, to_jsonb($x); sql insert into j values (2, jsonb_build_object('a', $x)), (3, jsonb_build_array($x, 1));") == "");
+    CHECK(rows(db, "select v from j order by n") == "[]\n{\"a\": []}\n[[], 1]");
+    // As with an array that has something: it is no document by itself. It was `{}`.
+    CHECK(told("sql insert into j values (4, $x);") == "42804 column \"v\" is of type jsonb but expression is of type text[]");
+    CHECK(told("sql insert into j select 4, $x;") == "42804 column \"v\" is of type jsonb but expression is of type text[]");
+    CHECK(told("sql update j set v = $x;") == "42804 column \"v\" is of type jsonb but expression is of type text[]");
+    CHECK(told("sql insert into a values (1, $x); sql insert into a select 2, $x; sql update a set v = $x where n = 2;") == "");
+    CHECK(rows(db, "select n, v, cardinality(v) from a order by n") == "1|{}|0\n2|{}|0");
+    CHECK(told("let n = value(sql select count(*) from a where n = any($x)); let c = count(sql select * from unnest($x) u); let k = value(sql select cardinality($x || $x)); let s = \"${n} ${c} ${k}\"; sql insert into t values (1, $s);") == "");
+    CHECK(rows(db, "select v from t") == "0 0 0");
+
+    // One run, whatever it ends with: what failed was run once more, with an array of texts, and that run went well.
+    exec(db, "create sequence s; create table log(n int); create table w(n int, v text[]);"
+             "create function touch() returns trigger language plpgsql as $$ begin insert into log values (new.n); if nextval('s') = 2 then raise exception 'the second'; end if; return new; end $$;"
+             "create trigger tr before insert on w for each row execute function touch()");
+    CHECK(told("sql insert into w select g, $x from generate_series(1, 3) g;") == "P0001 the second");
+    CHECK(rows(db, "select (select count(*) from w), (select count(*) from log), (select last_value from s)") == "0|0|1");
+    exec(db, "create procedure pay(v int[]) language plpgsql as $$ begin insert into log values (cardinality(v)); if nextval('s') = 1 then raise exception 'paid'; end if; end $$");
+    CHECK(told("sql call pay($x);") == "P0001 paid");
+    CHECK(rows(db, "select (select count(*) from log), (select last_value from s)") == "0|1");
+}

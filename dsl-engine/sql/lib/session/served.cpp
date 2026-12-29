@@ -139,6 +139,39 @@ uint64_t code_of(std::span<const uint8_t> command)
 
 namespace session_impl {
 
+Expected<FunctionP> EngineSession::open_function(std::string_view module, std::string_view name)
+{
+    const auto& cat = e_.st->catalog();
+    auto& known = e_.opened;
+    const auto who = cat.has_roles() ? current_user_of(e_) : std::string();
+    if (known.version != cat.version || known.who != who) {
+        known.version = cat.version;
+        known.who = who;
+        known.all.clear();
+    }
+    if (const auto it = known.all.find(std::pair(module, name)); it != known.all.end()) return it->second;
+    LOGOS_TRY_VOID(schema_usage(e_, std::string(module)));
+    FunctionP r;
+    if (const auto oid = cat.schema_oid(module)) {         // none: a module that is only tried
+        for (auto& f: cat.functions(*oid, name)) {
+            if (f->language != "reeve") continue;
+            LOGOS_TRY_VOID(check_perms(e_, {need_of(*f)}));
+            r = std::move(f);
+            break;
+        }
+    }
+    known.all.emplace(std::pair(std::string(module), std::string(name)), r);
+    return r;
+}
+
+Expected<void> EngineSession::with_settings(const Function& f, const std::function<Expected<void>()>& run)
+{
+    const NonAtomic na(e_, false);
+    FnSettings fs(e_);
+    LOGOS_TRY_VOID(fs.enter(f));
+    return pl_call(e_, run);
+}
+
 Expected<std::string> module_interface(Engine& e, std::string_view module)
 {
     if (!reeve::is_module(e.st->catalog(), module)) return sql_error_detail_hint("3F000", std::format("there is no module `{}`", module), "", "CREATE MODULE makes one");
@@ -235,9 +268,17 @@ Expected<std::optional<ModuleAnswer>> call_module(Database& session, const Modul
                 return {};
             }
             LOGOS_TRY_VOID(may_call(e, module, *m.sql));
+            const auto serve = [&]() -> Expected<void> {
+                LOGOS_TRY(a, reeve::serve(*s, m, self, call.command, ctx, done));
+                return {};
+            };
+            const bool own = m.by == ServedBy::function || m.by == ServedBy::task;      // the rest is said to an actor
+            if (own && reeve::has_settings(*m.sql)) {
+                LOGOS_TRY_VOID(reeve::settings_fit(*m.sql));
+                return EngineSession(e).with_settings(*m.sql, serve);
+            }
             const NonAtomic na(e, waits);
-            LOGOS_TRY(a, reeve::serve(*s, m, self, call.command, ctx, done));
-            return {};
+            return serve();
         });
         if (later && r) continue;
         ModuleAnswer to;

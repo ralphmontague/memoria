@@ -190,6 +190,13 @@ Expected<std::string> module_with(const SessionCatalog& c, std::string_view name
 
 bool is_module(const SessionCatalog& c, std::string_view name) { return source_of(c, name) != nullptr; }
 
+Expected<void> settings_fit(const Function& f)
+{
+    if (f.kind != 'p' || !has_settings(f)) return {};
+    return fail("2D000", std::format("the task `{}` has {}, and a task commits, which ends them", f.name, f.definer ? "its owner's rights (SECURITY DEFINER)" : "settings of its own (SET)"),
+                f.definer ? "ALTER PROCEDURE .. SECURITY INVOKER; a function that the task calls may be SECURITY DEFINER" : "ALTER PROCEDURE .. RESET ALL; the task can `sql set ..` itself");
+}
+
 Expected<std::shared_ptr<const Program>> module_named(Ctx& ctx, std::string_view name)
 {
     return module_in(ctx.st->catalog(), state_of(*ctx.session), name);
@@ -445,6 +452,7 @@ Expected<Called> called(const Function& f, Ctx& ctx)
 
 Expected<Val> result_of(const Function& f, std::span<const Value> args, Ctx& ctx, Run& run)
 {
+    LOGOS_TRY_VOID(settings_fit(f));
     const size_t dot = f.body.find('.');
     Called c;
     if (dot == std::string::npos) { LOGOS_TRY(c, called(f, ctx)); }

@@ -195,6 +195,15 @@ public:
         (void)f; (void)a; (void)b; (void)ctx;
         return sql_error("0A000", "a session is needed here");
     }
+    // `m.f(..)` of another module: what SQL knows of it, null for what it has no function for (one that takes a function, or a set of
+    // rules); an error if the session's role may not call it.
+    virtual Expected<FunctionP> open_function(std::string_view module, std::string_view name)
+    {
+        (void)module; (void)name;
+        return FunctionP();
+    }
+    // `run` with what the function has of its own: its owner's rights, its settings.
+    virtual Expected<void> with_settings(const Function& f, const std::function<Expected<void>()>& run) { (void)f; return run(); }
     // The database's actors; null: it has none, and `make` does not say that it is to have.
     virtual Expected<std::shared_ptr<ActorHost>> actor_host(bool make)
     {
@@ -271,6 +280,14 @@ public:
         return sql_error("0A000", "nested statements need a session");
     }
     // A nested CALL's procedure, bound and not run; its call.
+    // The types that the statement finds for its parameters, `unknown` those of `types` that it is to find: it is bound as
+    // it would run, and does not run. Empty: it does not bind so.
+    virtual std::vector<SqlType> nested_param_types(NestedStmt& s, std::span<const SqlType> types)
+    {
+        (void)s;
+        (void)types;
+        return {};
+    }
     virtual Expected<std::pair<FunctionP, ExprRef>> nested_callee(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types)
     {
         (void)s; (void)scope; (void)types;

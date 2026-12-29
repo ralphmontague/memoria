@@ -87,13 +87,13 @@ protected:
 
 template <typename T, typename Fn, typename... Args>
 class FiberImpl final: public ResultContext<T> {
-    std::tuple<std::decay_t<Fn>, std::decay_t<Args>...> call_;
+    std::optional<std::tuple<std::decay_t<Fn>, std::decay_t<Args>...>> call_;
 
 public:
     template <typename F, typename... A>
     FiberImpl(Scheduler* scheduler, std::string_view name, F&& fn, A&&... args):
         ResultContext<T>(scheduler, name),
-        call_(std::forward<F>(fn), std::forward<A>(args)...)
+        call_(std::in_place, std::forward<F>(fn), std::forward<A>(args)...)
     {}
 
     ~FiberImpl() noexcept override = default;
@@ -117,6 +117,9 @@ private:
 #else
         invoke();
 #endif
+        // Here, on the fiber's own stack: its destructors may wait. With the control block it would go on the stack of
+        // whoever runs next.
+        call_.reset();
     }
 
     void invoke()
@@ -127,10 +130,10 @@ private:
         };
 
         if constexpr (std::is_void_v<R>) {
-            std::apply(call, call_);
+            std::apply(call, *call_);
         }
         else {
-            R result = std::apply(call, call_);
+            R result = std::apply(call, *call_);
             if constexpr (ExpectedTraits<R>::is_expected) {
                 if (!result) {
                     this->set_error(std::move(result.error()));

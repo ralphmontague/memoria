@@ -259,6 +259,9 @@ struct NestedImpl final: NestedStmt {
     std::vector<std::string> search_path;   // the names resolved by it: bound again when it changes
     std::vector<Value> one;                 // a simple expression's row (run_fn_statement's)
     bool bound{};
+    // nested_param_types' answers, of the catalog's version `found_at`: a loop asks the same at each turn.
+    uint64_t found_at{};
+    std::vector<std::pair<std::vector<SqlType>, std::vector<SqlType>>> found;
 };
 
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql)
@@ -367,6 +370,57 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
     }
     r.changes = r.dml ? p.changes : p.rows.size();
     return r;
+}
+
+std::vector<SqlType> nested_param_types_in(Engine& e, NestedStmt& ns, std::span<const SqlType> types)
+{
+    auto& n = static_cast<NestedImpl&>(ns);
+    auto& st = *e.st;
+    const SK k = n.p->stmt->kind;
+    const bool dml = k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge;
+    if ((!dml && k != SK::select && k != SK::call) || stack_too_deep()) return {};
+    if (n.found_at != st.version() || n.found.size() >= 16) n.found.clear();
+    n.found_at = st.version();
+    for (const auto& [asked, answer]: n.found) {
+        if (std::ranges::equal(asked, types, [](SqlType a, SqlType b) { return a == b && a.coll == b.coll; })) return answer;
+    }
+    if (!n.closed.at.empty()) n.closed.doc = n.p->stmt->item.m.holder();
+    struct Restore {
+        Storage& st;
+        const ParamScope* scope;
+        const ClosedTexts* closed;
+        ~Restore()
+        {
+            st.catalog().param_scope = scope;
+            st.catalog().closed_texts = closed;
+        }
+    } restore{st, std::exchange(st.catalog().param_scope, nullptr),
+              std::exchange(st.catalog().closed_texts, n.closed.at.empty() ? nullptr : &n.closed)};
+    // A Prepared of its own: a statement that is only described leaves nothing in the one that runs.
+    Prepared p;
+    p.engine = &e;
+    p.stmt = n.p->stmt;
+    p.text = n.p->text;
+    p.declared.assign(types.begin(), types.end());
+    p.param_types = p.declared;
+    p.described = true;
+    auto bound = [&]() -> Expected<void> {
+        if (k == SK::select) return bind(p);
+        Ctx ctx{e.st.get(), p.run_pool, p.params, {}, {}, {}};
+        EngineSession session(e);
+        ctx.session = &session;
+        ctx.notices = &p.notices;
+        if (k == SK::call) {
+            Binder b(st, p.plan_pool, p.param_types);
+            if (auto c = b.bind_call(*UtilRef(*p.stmt).call()); !c) return Unexpected(std::move(c.error()));
+            return {};
+        }
+        p.describing = true;
+        return run_dml(p, ctx);
+    }();
+    if (!bound) p.param_types.clear();
+    n.found.emplace_back(std::move(p.declared), p.param_types);
+    return std::move(p.param_types);
 }
 
 Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& ns, const ParamScope* scope,
