@@ -314,10 +314,11 @@ struct Circuit::Impl {
         Arrangement table;              // (group, which, part)
         std::vector<Arrangement> extremes;      // (group, value)
         Rows change;                    // of the rows found, in this step
+        Rows touched;                   // groups to be asked, though none of their rows changed
 
         static GrpHas on(const GrpHas& base)
         {
-            GrpHas h{Arrangement::on(base.table), {}, Rows(base.change.columns())};
+            GrpHas h{Arrangement::on(base.table), {}, Rows(base.change.columns()), Rows(base.touched.columns())};
             for (const auto& e: base.extremes) {
                 h.extremes.push_back(Arrangement::on(e));
             }
@@ -1028,7 +1029,10 @@ struct Circuit::Impl {
             a.change.clear();
             a.touched.clear();
         });
-        grp_has.each_own([](size_t, GrpHas& g) { g.change.clear(); });
+        grp_has.each_own([](size_t, GrpHas& g) {
+            g.change.clear();
+            g.touched.clear();
+        });
         for (auto& t: new_tokens) {
             t.clear();
         }
@@ -2307,7 +2311,7 @@ struct Circuit::Impl {
         Relation values{grouping.name, {rels[found].is.kinds.begin(), rels[found].is.kinds.begin() + ptrdiff_t(g)}};
         values.kinds.append_range(grouping.values);
         const size_t v = add_relation(std::move(values), outside.size());
-        GrpHas a{table(g + 2), {}, Rows(rels[found].is.kinds.size())};
+        GrpHas a{table(g + 2), {}, Rows(rels[found].is.kinds.size()), Rows(g)};
         for (size_t e = 0; e < grouping.extremes.size(); e++) {
             a.extremes.push_back(table(g + 1));
         }
@@ -4340,10 +4344,15 @@ struct Circuit::Impl {
         GrpNodes& nodes = grp_nodes(id);
         const size_t g = a.is.group, n = rels[relation].is.kinds.size(), k = h.extremes.size();
         const Rows change = std::exchange(h.change, Rows(h.change.columns()));
-        Rows touched(g);
+        Rows touched = std::exchange(h.touched, Rows(g));
+        const bool asked = !touched.empty();
         LOGOS_TRY_VOID(groups_in(change, g, touched));
         if (touched.empty()) {
             return {};
+        }
+        if (asked) {
+            LOGOS_TRY(touched, run.sort(std::move(touched)));
+            touched.once();
         }
         LOGOS_TRY(auto old, run.join(nodes.before, touched, values.orders[0].rows, g, range(g, g + n)));
         old.negate();
@@ -5266,6 +5275,72 @@ void Circuit::set_grouping(size_t values, Grouping grouping)
 {
     impl_->grps.change(*impl_->rels[impl_->outside[values]].groups_of).is = std::move(grouping);
 }
+Expected<void> Circuit::touch(size_t values, Word above, Word upto)
+{
+    if (impl_->frozen) {
+        return make_error(ErrorCode::CONFLICT, "{}", Impl::FROZEN);
+    }
+    const size_t relation = impl_->outside[values], id = *impl_->rels[relation].groups_of;
+    const size_t g = impl_->grps[id].is.group;
+    Rows found(g);
+    std::vector<Word> group(g);
+    for (const auto& run: impl_->grp_has[id].table.runs()) {
+        const Word* const first = run.rows.column(0);
+        const size_t n = run.rows.rows();
+        for (size_t i = size_t(std::upper_bound(first, first + n, above) - first); i < n && first[i] <= upto; i++) {
+            bool same = !found.empty();
+            for (size_t c = 0; c < g; c++) {
+                same = same && group[c] == run.rows.column(c)[i];
+                group[c] = run.rows.column(c)[i];
+            }
+            if (!same) {
+                LOGOS_TRY_VOID(found.append(group, 1));
+            }
+        }
+    }
+    if (!found.empty()) {
+        impl_->grp_has.change(id).touched.take(std::move(found));
+        impl_->wake(relation);
+    }
+    return {};
+}
+
+std::optional<Word> Circuit::next_group(size_t values, Word above) const
+{
+    const size_t id = *impl_->rels[impl_->outside[values]].groups_of;
+    const Arrangement& a = impl_->grp_has[id].table;
+    while (true) {
+        std::optional<Word> least;
+        for (const auto& run: a.runs()) {
+            const Word* const first = run.rows.column(0);
+            const Word* const at = std::upper_bound(first, first + run.rows.rows(), above);
+            if (at != first + run.rows.rows() && (!least || *at < *least)) {
+                least = *at;
+            }
+        }
+        if (!least) {
+            return std::nullopt;
+        }
+        // Its parts may have gone since.
+        std::map<std::vector<Word>, int64_t> sums;
+        std::vector<Word> row(a.columns());
+        for (const auto& run: a.runs()) {
+            const Word* const first = run.rows.column(0);
+            const size_t n = run.rows.rows();
+            for (size_t i = size_t(std::lower_bound(first, first + n, *least) - first); i < n && first[i] == *least; i++) {
+                for (size_t c = 0; c < row.size(); c++) {
+                    row[c] = run.rows.column(c)[i];
+                }
+                sums[row] += run.rows.weights()[i];
+            }
+        }
+        if (std::ranges::any_of(sums, [](const auto& x) { return x.second != 0; })) {
+            return least;
+        }
+        above = *least;
+    }
+}
+
 size_t Circuit::add_function(OutsideFunction function)
 {
     impl_->world.outside.push_back(std::move(function));

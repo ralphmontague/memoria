@@ -1650,7 +1650,7 @@ TEST_CASE("incremental views: what of SQL is refused", "[sql][incremental-views]
              {"SELECT a, g FROM t, generate_series(1, 3) g", "return sets of rows", "generate_ser"},
              {"WITH RECURSIVE r AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM r WHERE x < 5) SELECT * FROM r", "WITH RECURSIVE", "r AS (SELECT"},
              {"SELECT relname FROM pg_class", "a relation of the system", "pg_class"},
-             {"SELECT a, now() AS w FROM t", "not of its arguments alone", "now() AS w F"},
+             {"SELECT a, now() AS w FROM t", "cannot have now() but in a condition", "now() AS w F"},
              {"SELECT a FROM t WHERE random() < 0.5", "not of its arguments alone", "random() < 0"},
              {"SELECT at::text FROM t", "not of its arguments alone", ""},
              {"SELECT at::date FROM t", "not of its arguments alone", ""},

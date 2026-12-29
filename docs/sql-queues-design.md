@@ -1,6 +1,6 @@
 # Queues, channels and streaming in SQL
 
-**Status:** draft 2026-12-29. QS0 and `changes_of` for tables and materialized views (QS5a, [sql-changes-design.md](sql-changes-design.md)) are built, the rest is not. Next is `now()` in incremental views; queues themselves are put off, since actors do much of their work (sections 2 and 14). The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions and their answers. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
+**Status:** draft 2026-12-29. QS0, `changes_of` for tables and materialized views (QS5a, [sql-changes-design.md](sql-changes-design.md)) and `now()` in incremental views (QS6a, [sql-views-time-design.md](sql-views-time-design.md)) are built, the rest is not. Queues themselves are put off, since actors do much of their work (sections 2 and 14). The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions and their answers. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
 
 ## 1. What it is for
 
@@ -14,7 +14,7 @@ The middle is there: a view with `incremental = true` follows its tables inside 
 
 - a place where a message waits until it was dealt with, after a crash too, and that others than actors can read: an actor has such a queue, for itself alone (section 2);
 - a way for a program to wait for the next change, and to be told of it once;
-- time: a view of "the last hour" cannot be kept today, since `now()` is refused in it.
+- time: a view of "the last hour" could not be kept, since `now()` was refused in it (built since, QS6a).
 
 **What is used from before.** One writer a store, so commits have one order and it is known when they are made. A row's number (RID) grows with every row and is never given again. Readers see only what is durable. Transactions are meant to be short, and nothing is locked in tables **(user)**. Actors are the only thing that runs without a session, and they have a domain of their own already, with an outbox between it and the database ([reeve-actors-design.md](reeve-actors-design.md), section 8). Queues follow the same way.
 
@@ -267,7 +267,7 @@ Each row has a time from which on, or until which, it counts. The keeper has the
 
 - **This is all there is of windows and late rows.** Other systems have watermarks, triggers and kinds of windows. Here a window is a grouping by a computed column (`date_bin` works in such views today), a sliding one is the first form, and "only when it is over" the second. A row that comes later than allowed changes its minute, and `changes_of` says so by -1 and +1.
 - **When the step is made.** With each transaction that writes to the view's tables, and by msqld's clock when the next row is due, not more often than once a second. So a reader sees the view as of its last step, at most about a second old; `memoria_view_circuit` tells the time of it. In a program that has the engine linked in, the clock is a call, `Database::tick(now)`.
-- `now()` elsewhere in such a view is refused as before. So is `clock_timestamp()`.
+- `now()` elsewhere in such a view is refused as before.
 
 ### A stream and a table
 
@@ -344,10 +344,10 @@ They are tested with random histories against a model, on the three stores, W3 w
 1. **QS0. Rows in an index's order under a LIMIT**, for plain tables, `FOR UPDATE` and subqueries too ([sql-top-n.md](sql-top-n.md), "An index's order").
 
 2. **QS5a. `changes_of` a table and a materialized view**, incremental ones of SQL and of Datalog among them: section 8 without queues and channels. W2, W7, W8. [sql-changes-design.md](sql-changes-design.md).
+3. **QS6a. `now()` in incremental views** over tables, and the clock: section 9, "Time". W6. [sql-views-time-design.md](sql-views-time-design.md), which goes before section 9 where they differ. With QS5a a program is told when a row goes out of the last hour, though nobody wrote anything.
 
-**Next, none of it needs a queue**
+**Next, needs no queue**
 
-3. **QS6a. `now()` in incremental views** over tables, and the clock: section 9, "Time". W6. With QS5a a program is told when a row goes out of the last hour, though nobody wrote anything.
 4. **QS5b. Channels**, section 7, and `changes_of` them. NOTIFY does the simplest part of it today, so this may wait.
 
 **Put off, until there are takers outside of the database, or several readers of one stream**

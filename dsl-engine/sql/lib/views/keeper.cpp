@@ -32,6 +32,7 @@
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 
+#include <cctype>
 #include <charconv>
 #include <format>
 #include <map>
@@ -108,6 +109,7 @@ struct Loaded {
     std::vector<uint64_t> programs;              // that it reads
     std::vector<std::pair<std::vector<Kind>, size_t>> own;      // the circuit's relations that are its own
     std::vector<Groups> groups;                  // and those of groupings
+    std::vector<std::pair<size_t, int64_t>> dues;               // of these the ones whose rows go by the time: their relations, and shifts (views::Due)
     std::string key;                             // what it is, the same after an open
     size_t made{};                               // relations of its own that have a key
     std::optional<RowPlaces> ids;                // of an incremental view: where its rows are
@@ -308,11 +310,27 @@ public:
         return {};
     }
 
-    Expected<void> settle(Storage& st, Fill how) override
+    Expected<void> settle(Storage& st, Fill how, std::optional<int64_t> now) override
+    {
+        if (how != Fill::due) {
+            return settle_at(st, how, now);
+        }
+        auto r = settle_at(st, how, now);
+        failed_ = r ? std::string() : std::string(sql_message(r.error()));
+        return r;
+    }
+    bool due(int64_t now) const noexcept override
+    {
+        return circuit_ ? next_ && *next_ <= now : !seen_ || shape_.timed;
+    }
+    std::optional<int64_t> next_due() const noexcept override { return next_; }
+
+    Expected<void> settle_at(Storage& st, Fill how, std::optional<int64_t> now)
     {
         LOGOS_TRY_VOID(look(st));
         if (how == Fill::anew) {
             chill();
+            time_ = TS_NOBEGIN;                  // the clock may have been far ahead
         }
         if (!circuit_) {
             if (shape_.wanted.empty()) {
@@ -324,7 +342,13 @@ public:
                     return {};
                 }
             }
-            return fill(st, how != Fill::anew && !anew());
+            if (how == Fill::due && !shape_.timed) {
+                return {};
+            }
+            LOGOS_TRY_VOID(fill(st, how != Fill::anew && !anew(), now));
+            if (how != Fill::due) {
+                return {};
+            }
         }
         if (shape_.wanted.empty()) {
             chill();
@@ -333,10 +357,11 @@ public:
         if (!reconciled_) {
             LOGOS_TRY_VOID(reconcile(st));
         }
-        if (!pending_) {
+        now = now.value_or(view_clock());
+        if (!pending_ && !(how == Fill::due && due(*now))) {
             return {};
         }
-        LOGOS_TRY_VOID(step(st));
+        LOGOS_TRY_VOID(step(st, now));
         return write(st);
     }
 
@@ -379,6 +404,9 @@ public:
                     LOGOS_TRY(marks[t], mark(t));
                 }
             }
+            if (timed()) {
+                marks[TIME_MARK] = time_mark();
+            }
         }
         std::vector<views::StoredState::Beside> beside;
         for (auto& [oid, p]: programs_) {
@@ -405,6 +433,11 @@ public:
         c.bytes = bytes();
         c.stored = saved_.stored();
         c.journal = saved_.journal();
+        if (timed()) {
+            c.time = time_;
+            c.next_due = next_;
+        }
+        c.error = failed_;
         return c;
     }
 
@@ -422,8 +455,8 @@ public:
         return !writing_ && watched_.contains(t.oid);
     }
 
-    Mark start() const override { return {done_, 0, 0, 0}; }
-    Mark mark() const override { return {epoch_, circuit_ ? circuit_->history() : 0, moved_.size(), relocated_.size()}; }
+    Mark start() const override { return {done_, 0, 0, 0, done_time_}; }
+    Mark mark() const override { return {epoch_, circuit_ ? circuit_->history() : 0, moved_.size(), relocated_.size(), circuit_ ? time_ : TS_NOBEGIN}; }
 
     void rewritten(uint64_t table, Rewritten what) noexcept override
     {
@@ -491,7 +524,14 @@ public:
         relocated_.clear();
         moved_cells_.clear();
         done_ = epoch_;
+        done_time_ = circuit_ ? time_ : TS_NOBEGIN;
         forget_draft();
+    }
+
+    // Whether there is something that the store does not have.
+    bool unsaved() const noexcept override
+    {
+        return circuit_ && (circuit_->history() || !moved_.empty() || !touched_.empty() || saved_epoch_ != epoch_);
     }
 
     static Expected<void> check(Storage& st, const Table& view, QueryRef query);
@@ -501,6 +541,7 @@ private:
 
     // What of a catalog says which rows the incremental views have.
     struct Shape {
+        bool timed{};                            // some may have now() in it: a look at the text
         std::map<uint64_t, Wanted> wanted;       // by the views' RIDs: the incremental ones, and what they read of others
         std::map<uint64_t, std::vector<uint64_t>> leaves;       // of the tables read: those with rows
     };
@@ -554,12 +595,19 @@ private:
     uint64_t touching_{};
     bool restoring_{};                           // the bases get their rows from the store
     Storage::ViewCircuit fills_;                 // of it the counts
+    // The views' time, of the last step. That of the last transaction's end, and that which the circuit was made with: if there was
+    // none at a mark, it goes back to this.
+    int64_t time_{TS_NOBEGIN}, done_time_{TS_NOBEGIN}, made_time_{TS_NOBEGIN};
+    std::optional<int64_t> next_;                // when the next row comes or goes by the time
+    std::string failed_;                         // the last step by the clock
 
-    // Whether there is something that the store does not have.
-    bool unsaved() const noexcept
+    bool timed() const noexcept
     {
-        return circuit_ && (circuit_->history() || !moved_.empty() || !touched_.empty() || saved_epoch_ != epoch_);
+        return std::ranges::any_of(programs_, [](const auto& p) { return !p.second.dues.empty(); });
     }
+    // Among the tables' marks: the time that the state is of. No relation has this RID.
+    static constexpr uint64_t TIME_MARK = 0;
+    Hash128 time_mark() const noexcept { return {uint64_t(time_), 0}; }
 
     static Name places_name(const Loaded& p) { return name_of("rows of " + p.key); }
     static Name name_of(std::string_view text) { return block_hash({reinterpret_cast<const uint8_t*>(text.data()), text.size()}); }
@@ -581,6 +629,9 @@ private:
             if (p.ids && !over.marks.contains(oid)) {
                 LOGOS_TRY(over.marks[oid], mark(oid));
             }
+        }
+        if (timed()) {
+            over.marks[TIME_MARK] = time_mark();
         }
         return over;
     }
@@ -627,6 +678,7 @@ private:
             epoch_++;
         }
         circuit_.reset();
+        next_.reset();
         scalars_.reset();
         programs_.clear();
         bases_.clear();
@@ -663,8 +715,9 @@ private:
     bool rewind(const Mark& m, bool elsewhere) noexcept
     {
         if (!circuit_) {
-            return false;
+            return false;                        // what is computed next is of a later time
         }
+        time_ = m.time == TS_NOBEGIN ? made_time_ : m.time;
         bool ok = m.epoch == epoch_;
         if (ok && held_) {
             ok = bool(circuit_->drop());
@@ -703,6 +756,7 @@ private:
             chill();
             return false;
         }
+        find_next();
         return true;
     }
 
@@ -773,7 +827,7 @@ private:
             if (!pending_) {
                 return {};
             }
-            LOGOS_TRY_VOID(step(st));
+            LOGOS_TRY_VOID(step(st, {}));
             return write(st);
         };
         return bool(all());
@@ -861,6 +915,12 @@ private:
             std::set<uint64_t> through;
             LOGOS_TRY_VOID(reads(l, w, *is, through));
         }
+        s.timed = std::ranges::any_of(s.wanted, [](const auto& w) {
+            constexpr std::string_view names[] = {"now(", "current_timestamp", "transaction_timestamp", "clock_timestamp"};
+            std::string text = w.second.stamp;
+            std::ranges::transform(text, text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            return std::ranges::any_of(names, [&](std::string_view n) { return text.contains(n); });
+        });
         return s;
     }
 
@@ -1115,7 +1175,7 @@ private:
                 b = bases_.erase(b);
             }
             index_uses();
-            return step(st);
+            return step(st, view_clock());
         };
         if (auto r = change(); !r) {
             chill();
@@ -1243,14 +1303,46 @@ private:
                                      "Raise incremental_work_mem, or make a view that is filled by REFRESH MATERIALIZED VIEW.");
     }
 
-    Expected<void> step(Storage& st)
+    // `now`: the views' time, if it has gone on; what is due by then is of this step. None: it stands.
+    Expected<void> step(Storage& st, std::optional<int64_t> now)
     {
         const Runs runs(*this, st);
+        const int64_t was = time_;
+        if (now && *now > time_) {
+            for (const auto& [oid, p]: programs_) {
+                for (const auto& [relation, shift]: p.dues) {
+                    if (!held_) {
+                        circuit_->hold();
+                        held_ = true;
+                    }
+                    LOGOS_TRY_VOID(circuit_->touch(relation, flow::word_of_int(views::come_by(time_, shift)), flow::word_of_int(views::come_by(*now, shift))));
+                }
+            }
+            time_ = *now;
+        }
         held_ = pending_ = false;                // an error takes back what was given too
         polled_ = 0;
         const Scalars::Running on(*scalars_, st);
-        LOGOS_TRY_VOID(circuit_->step());
+        if (auto r = circuit_->step(); !r) {
+            time_ = was;
+            return r;
+        }
+        find_next();
         return go_on(size_t(circuit_->stats().rows) - polled_);
+    }
+    void find_next()
+    {
+        next_.reset();
+        for (const auto& [oid, p]: programs_) {
+            for (const auto& [relation, shift]: p.dues) {
+                const auto w = circuit_->next_group(relation, flow::word_of_int(views::come_by(time_, shift)));
+                const int64_t moment = w ? flow::int_of_word(*w) : TS_NOEND;
+                int64_t at;
+                if (moment != TS_NOEND && !__builtin_sub_overflow(moment, shift, &at) && (!next_ || at < *next_)) {
+                    next_ = at;
+                }
+            }
+        }
     }
 
     // ---- Values and words
@@ -1677,6 +1769,8 @@ private:
                 return run_program(std::move(*v), from, w, p);
             },
             .rule = [&](ee::Rule rule) { return take(p, w, std::move(rule)); },
+            .time = time_,
+            .due = [&](size_t relation, views::Due due) { p.dues.emplace_back(relation, due.shift); },
             .scalars = *scalars_,
             .view = oid,
             .name = w.name,
@@ -1757,7 +1851,10 @@ private:
     // As the last commit left it, if the tables are what they were then: the rules, then the rows that the store has.
     Expected<bool> restore(Storage& st)
     {
+        const int64_t before = time_;
         const auto unused = [&](std::string why) {
+            const auto was = saved_.over().marks.find(TIME_MARK);
+            time_ = was == saved_.over().marks.end() ? before : std::max(before, int64_t(was->second.lo));      // it does not go back
             fills_.unused = std::move(why);
             chill();
             return false;
@@ -1786,6 +1883,8 @@ private:
                 return unused(std::format("the table {} has other rows", name(t)));
             }
         }
+        const auto time = saved_.over().marks.find(TIME_MARK);
+        time_ = time == saved_.over().marks.end() ? TS_NOBEGIN : int64_t(time->second.lo);
         LOGOS_TRY(const bool made, make(st, true));
         if (!made) {
             return unused("its texts cannot be read");
@@ -1800,7 +1899,7 @@ private:
             }
         }
         index_uses();
-        LOGOS_TRY_VOID(step(st));
+        LOGOS_TRY_VOID(step(st, {}));
         for (const auto& [key, b]: bases_) {
             const auto was = saved_.over().leaves.find(key);
             if (was == saved_.over().leaves.end() || !std::ranges::equal(was->second, b.leaves, {}, {}, &Base::Leaf::table)) {
@@ -1828,6 +1927,8 @@ private:
             epoch_++;                            // as in fill()
         }
         saved_epoch_ = epoch_;
+        made_time_ = time_;
+        find_next();
         fills_.from_state++;
         fills_.unused.clear();
         LOGOS_TRY_VOID(measure(st.incremental_work_mem()));
@@ -1835,12 +1936,14 @@ private:
     }
 
     // Everything from the tables, then the views' rows compared with what they have; or from the store (`saved`).
-    Expected<void> fill(Storage& st, bool saved = true)
+    Expected<void> fill(Storage& st, bool saved = true, std::optional<int64_t> now = {})
     {
+        const int64_t before = time_;
         const Runs runs(*this, st);
         if (saved && st.keeps_view_state()) {
             auto is = restore(st);
             if (!is) {
+                time_ = before;
                 chill();
                 return Unexpected(std::move(is.error()));
             }
@@ -1854,7 +1957,7 @@ private:
                 LOGOS_TRY_VOID(load(st, oid));
             }
             index_uses();
-            LOGOS_TRY_VOID(step(st));
+            LOGOS_TRY_VOID(step(st, now.value_or(view_clock())));
             circuit_->set_history(true);
             return write(st);
         };
@@ -1865,6 +1968,7 @@ private:
         if (st.catalog_changed()) {
             epoch_++;                            // what it was filled for may be rolled back
         }
+        made_time_ = time_;
         rewritten_.clear();
         fills_.from_tables++;
         return {};

@@ -914,12 +914,46 @@ std::atomic<const ViewKeeping*> keeping{};
 void set_view_keeping(const ViewKeeping* k) noexcept { keeping.store(k, std::memory_order_relaxed); }
 const ViewKeeping* view_keeping() noexcept { return keeping.load(std::memory_order_relaxed); }
 
-Expected<void> Storage::settle_views(ViewFill fill)
+namespace {
+std::atomic<int64_t (*)()> clock_of_views{};
+}
+void set_view_clock(int64_t (*clock)()) noexcept { clock_of_views.store(clock, std::memory_order_relaxed); }
+int64_t view_clock()
+{
+    if (auto* const other = clock_of_views.load(std::memory_order_relaxed)) [[unlikely]] return other();
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch());
+    return int64_t(us.count()) - int64_t(946684800) * 1'000'000;   // from 2000-01-01
+}
+
+Expected<void> Storage::settle_views(ViewFill fill, std::optional<int64_t> now)
 {
     auto& m = *impl_;
     if (m.views_version != catalog_->version) [[unlikely]] m.find_views(catalog_->version);
     if (!m.sh->keeper || !m.writing()) return {};
-    return m.sh->keeper->settle(*this, fill);
+    return m.sh->keeper->settle(*this, fill, now);
+}
+
+Expected<std::optional<int64_t>> Storage::tick_views(int64_t now)
+{
+    auto& m = *impl_;
+    if (in_transaction()) return sql_error("25001", "the views' clock cannot run inside a transaction block");
+    const auto due = [&] {
+        if (m.views_version != catalog_->version) m.find_views(catalog_->version);
+        return m.views_on && m.sh->keeper && m.sh->keeper->due(now);
+    };
+    LOGOS_TRY_VOID(begin_statement());
+    const bool is = due();
+    LOGOS_TRY_VOID(end_statement(true, false));
+    if (is) {
+        LOGOS_TRY_VOID(begin_statement(true));
+        // Another session's step may have been the one, while the writer was waited for.
+        auto r = due() ? settle_views(ViewFill::due, now) : Expected<void>{};
+        const bool wrote = r && m.sh->keeper && m.sh->keeper->unsaved();
+        auto e = end_statement(bool(r), wrote);
+        LOGOS_TRY_VOID(std::move(r));
+        LOGOS_TRY_VOID(std::move(e));
+    }
+    return m.views_on && m.sh->keeper ? m.sh->keeper->next_due() : std::nullopt;
 }
 
 std::optional<StoreAccess::ViewCircuit> Storage::view_circuit() const

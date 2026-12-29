@@ -174,6 +174,44 @@ size_t nodes(const SExpr& e, const std::vector<size_t>& columns)
     return n;
 }
 
+// The interval that `e` is, whatever the row; none: it is not known here.
+std::optional<Interval> constant_interval(const SExpr& e)
+{
+    if (e->get_type().id != TypeId::interval) {
+        return std::nullopt;
+    }
+    if (e->get_kind() == BK::constant) {
+        return e->get_val().null ? std::nullopt : std::optional(e->get_val().iv);
+    }
+    if (e->get_kind() != BK::call) {
+        return std::nullopt;
+    }
+    const auto of = [&](size_t i) { return constant_interval(e->get_args()[i]); };
+    const auto value = [](Expected<Interval> x) { return x ? std::optional(*x) : std::nullopt; };
+    switch (e->get_fn()) {
+        case Fn::iv_neg: {
+            const auto a = of(0);
+            return a ? value(interval_neg(*a)) : std::nullopt;
+        }
+        case Fn::iv_pl: case Fn::iv_mi: {
+            const auto a = of(0), b = of(1);
+            if (!a || !b) {
+                return std::nullopt;
+            }
+            const auto more = e->get_fn() == Fn::iv_pl ? b : value(interval_neg(*b));
+            return more ? value(interval_plus(*a, *more)) : std::nullopt;
+        }
+        case Fn::iv_mul: {
+            const auto a = of(0);
+            const SExpr& by = e->get_args()[1];
+            return a && by->get_kind() == BK::constant && !by->get_val().null ? value(interval_mul(*a, by->get_val().f)) : std::nullopt;
+        }
+        default: return std::nullopt;
+    }
+}
+
+bool is_now(const SExpr& e) { return e->get_kind() == BK::call && (e->get_fn() == Fn::now_fn || e->get_fn() == Fn::stmt_now); }
+
 // Why the function has not the same value each time for the same arguments; empty: it has. Beside what immutable_expr says, which
 // lets pass what the catalog's functions read, and what a session's settings change.
 bool steady(const SExpr& e)
@@ -201,6 +239,11 @@ bool steady(const SExpr& e)
             case Fn::least: case Fn::ts_mi: case Fn::isfinite_fn: case Fn::date_bin: case Fn::range_fn: case Fn::range_ctor: case Fn::multirange_ctor:
             case Fn::array_ctor: case Fn::subscript: case Fn::array_length: case Fn::cardinality: case Fn::array_append: case Fn::array_cat:
                 break;
+            case Fn::ts_pl_iv: case Fn::ts_mi_iv: {
+                // A day or a month is another length by the zone.
+                const auto by = constant_interval(e->get_args()[1]);
+                return by && !by->days && !by->months && iv_finite(*by);
+            }
             case Fn::timezone_fn:
                 if (e->get_args().size() < 2) {
                     return false;
@@ -375,6 +418,7 @@ Expected<std::unique_ptr<Query>> Query::read(StoreAccess& st, QueryRef q, std::o
     const BindScope in(is->binder_.document());
     LOGOS_TRY(auto bs, is->branches(r));
     is->close({.branches = std::move(bs), .types = r->get_types()});
+    LOGOS_TRY_VOID(is->by_time());
     is->forget_unread();
     return is;
 }
@@ -606,6 +650,13 @@ Expected<void> Query::check(const SExpr& e) const
             if (e->get_fn() == Fn::user) {
                 return here(std::format("an incremental materialized view cannot call a user function yet: {}()", e->get_ufn()->name), "");
             }
+            if (is_now(e)) {
+                const auto at = places_.find(node_id(e));
+                return refused("an incremental materialized view cannot have now() but in a condition that compares it with a time of the row",
+                               e->get_type().id == TypeId::timestamptz ? "The condition stands alone or beside others by AND, and says <, <=, > or >=."
+                                                                       : "What day it is depends on the time zone, and a view has none.",
+                               "For example: WHERE at > now() - interval '1 hour'.", at == places_.end() ? 0 : at->second);
+            }
             break;
         default: break;
     }
@@ -628,6 +679,319 @@ Expected<void> Query::check(const SExpr& e) const
     }
     if (e->get_kind() == BK::cast && e->get_args()[0]->get_type().id == TypeId::enum_ && e->get_type().id != TypeId::enum_) {
         return here("an incremental materialized view cannot have the text of an enum's value", "ALTER TYPE .. RENAME VALUE would change it, while no table changes.");
+    }
+    return {};
+}
+
+// ---- The time (docs/sql-views-time-design.md)
+
+int64_t come_by(int64_t time, int64_t shift) noexcept
+{
+    int64_t at;
+    if (__builtin_add_overflow(time, shift, &at)) {
+        at = shift < 0 ? TS_NOBEGIN : TS_NOEND;
+    }
+    return std::clamp(at, TS_NOBEGIN + 1, TS_NOEND - 1);         // no time comes to the infinite ones
+}
+
+namespace {
+
+bool has_now(const SExpr& e) { return any_node(e, is_now); }
+
+// The microseconds of an interval that is the same each day; none: it is not a constant, or it has months.
+std::optional<int64_t> micros(const SExpr& e)
+{
+    const auto iv = constant_interval(e);
+    int64_t days, all;
+    if (!iv || iv->months || !iv_finite(*iv) || __builtin_mul_overflow(int64_t(iv->days), USECS_PER_DAY, &days) || __builtin_add_overflow(iv->us, days, &all)) {
+        return std::nullopt;
+    }
+    return all;
+}
+
+bool moves(const SExpr& e) { return e->get_kind() == BK::call && (e->get_fn() == Fn::ts_pl_iv || e->get_fn() == Fn::ts_mi_iv); }
+
+// `e` without the constant intervals that are added to it: `by` has them.
+Expected<SExpr> unmoved(const SExpr& e, int64_t& by)
+{
+    SExpr x = e;
+    while (moves(x)) {
+        const auto us = micros(x->get_args()[1]);
+        if (!us) {
+            break;
+        }
+        const bool over = x->get_fn() == Fn::ts_pl_iv ? __builtin_add_overflow(by, *us, &by) : __builtin_sub_overflow(by, *us, &by);
+        if (over) {
+            return sql_error("22008", "interval out of range");
+        }
+        x = x->get_args()[0];
+    }
+    return x;
+}
+
+bool is_present(const SExpr& e) { return e->get_kind() == BK::call && e->get_fn() == Fn::now_fn && e->get_type().id == TypeId::timestamptz; }
+
+}
+
+Expected<std::optional<Query::Timed>> Query::timed(const SExpr& c) const
+{
+    if (c->get_kind() != BK::call || c->get_args().size() != 2) {
+        return std::nullopt;
+    }
+    Fn fn = c->get_fn();
+    if (fn != Fn::lt && fn != Fn::le && fn != Fn::gt && fn != Fn::ge) {
+        return std::nullopt;
+    }
+    const auto turned = [](Fn f) { return f == Fn::lt ? Fn::gt : f == Fn::gt ? Fn::lt : f == Fn::le ? Fn::ge : Fn::le; };
+    SExpr a = c->get_args()[0], b = c->get_args()[1];
+    int64_t left = 0, right = 0;                 // a + left OP b + right
+    if (a->get_type().id == TypeId::interval && b->get_type().id == TypeId::interval) {
+        // The difference to a time and an interval: x - y < i.
+        if (micros(a)) {
+            std::swap(a, b);
+            fn = turned(fn);
+        }
+        const auto i = micros(b);
+        if (!i || a->get_kind() != BK::call || a->get_fn() != Fn::ts_mi || a->get_args()[0]->get_type().id != TypeId::timestamptz) {
+            return std::nullopt;
+        }
+        right = *i;
+        const std::vector<SExpr> xy = a->get_args();
+        a = xy[0];
+        b = xy[1];
+    }
+    if (a->get_type().id != TypeId::timestamptz || b->get_type().id != TypeId::timestamptz) {
+        return std::nullopt;
+    }
+    LOGOS_TRY(a, unmoved(a, left));
+    LOGOS_TRY(b, unmoved(b, right));
+    if (is_present(a)) {
+        std::swap(a, b);
+        std::swap(left, right);
+        fn = turned(fn);
+    }
+    if (!is_present(b) || has_now(a)) {
+        return std::nullopt;
+    }
+    Timed t{a, {}};
+    int64_t& shift = t.due.shift;
+    // a > now + shift: until then; a <= now + shift: from then on.
+    t.due.until = fn == Fn::gt || fn == Fn::ge;
+    if (__builtin_sub_overflow(right, left, &shift) || ((fn == Fn::ge || fn == Fn::lt) && __builtin_sub_overflow(shift, 1, &shift))) {
+        return sql_error("22008", "interval out of range");
+    }
+    return t;
+}
+
+// Those of WHERE, ON and HAVING.
+Expected<void> Query::check_conditions(const SExpr& pred) const
+{
+    std::vector<SExpr> all;
+    conjuncts_of<SExpr>(pred, all);
+    for (const auto& c: all) {
+        if (!has_now(c)) {
+            LOGOS_TRY_VOID(check(c));
+            continue;
+        }
+        LOGOS_TRY(const auto t, timed(c));
+        // A cast between the two kinds of a time is by the session's zone.
+        SExpr zoneless;
+        any_node(t ? t->moment : c, [&](const SExpr& e) {
+            const auto id = [&](size_t i) { return i ? e->get_args()[0]->get_type().id : e->get_type().id; };
+            const auto one = [](TypeId x) { return x == TypeId::timestamptz; };
+            const auto other = [](TypeId x) { return x == TypeId::timestamp || x == TypeId::date; };
+            if (!zoneless && e->get_kind() == BK::cast && ((one(id(0)) && other(id(1))) || (other(id(0)) && one(id(1))))) {
+                zoneless = e;
+            }
+            return false;
+        });
+        if (zoneless) {
+            const auto of = [&](const SExpr& e) { return places_.find(node_id(e)); };
+            auto at = of(zoneless);
+            at = at == places_.end() ? of(c) : at;
+            return refused("an incremental materialized view cannot compare now() with a time without time zone",
+                           "Which moment it is depends on the time zone, and a view has none.",
+                           "Say the zone: WHERE at AT TIME ZONE 'UTC' > now().", at == places_.end() ? 0 : at->second);
+        }
+        if (t) {
+            LOGOS_TRY_VOID(check(t->moment));
+            continue;
+        }
+        // An interval with months, or one of the row; else a use that check() names.
+        SExpr bad;
+        any_node(c, [&](const SExpr& e) {
+            if (!bad && moves(e) && has_now(e->get_args()[0])) {
+                bad = micros(e->get_args()[1]) ? bad : e;
+            }
+            return false;
+        });
+        if (bad) {
+            const auto at = places_.find(node_id(bad));
+            const auto iv = constant_interval(bad->get_args()[1]);
+            const uint32_t place = at == places_.end() ? 0 : at->second;
+            if (iv && iv->months) {
+                return refused("an incremental materialized view cannot add months to now()", "They are of different lengths: a row would come in twice.",
+                               "Say how many days: interval '30 days'.", place);
+            }
+            return refused("an incremental materialized view cannot add to now() an interval that is not the same for all rows", "",
+                           "Add it on the other side, to the row's time: WHERE at + lasts > now().", place);
+        }
+        LOGOS_TRY_VOID(check(c));
+        return refused("an incremental materialized view cannot have this condition with now()", "", "For example: WHERE at > now() - interval '1 hour'.", 0);
+    }
+    return {};
+}
+
+namespace {
+
+SExpr is_there(const SExpr& e)
+{
+    auto x = mk(BK::is_null, SqlType{TypeId::boolean});
+    x->set_args({e});
+    x->set_negated(true);
+    set_key(*x);
+    return x;
+}
+
+bool same_exprs(const std::vector<SExpr>& a, const std::vector<SExpr>& b)
+{
+    return std::ranges::equal(a, b, [](const SExpr& x, const SExpr& y) { return same_node(*x, *y); });
+}
+bool same_branch(const Branch& a, const Branch& b)
+{
+    return std::ranges::equal(a.from, b.from, [](const Source& x, const Source& y) {
+        return x.rid == y.rid && x.part == y.part && x.group_of == y.group_of && same_exprs(x.given, y.given);
+    }) && same_exprs(a.conds, b.conds) && same_exprs(a.outs, b.outs);
+}
+
+}
+
+// The moments that the rows of `b` have: of those of its sources that these are computed from, with the conditions that are of them alone.
+size_t Query::moments_of(const Branch& b, const Timed& t)
+{
+    std::vector<size_t> source;                  // of a column
+    for (size_t s = 0; s < b.from.size(); s++) {
+        source.insert(source.end(), b.from[s].types.size(), s);
+    }
+    std::vector<uint8_t> in(b.from.size());
+    std::vector<size_t> todo;
+    const auto need = [&](size_t s) {
+        if (!in[s]) {
+            in[s] = 1;
+            todo.push_back(s);
+        }
+    };
+    const auto read_by = [&](const SExpr& e) {
+        std::vector<int> slots;
+        slots_of(*e, slots);
+        return slots;
+    };
+    const auto need_all = [&](const SExpr& e) {
+        for (const int x: read_by(e)) {
+            need(source[size_t(x)]);
+        }
+    };
+    need_all(t.moment);
+    while (!todo.empty()) {
+        const Source& s = b.from[todo.back()];
+        todo.pop_back();
+        std::ranges::for_each(s.given, need_all);
+        if (s.group_of) {
+            need(*s.group_of);
+        }
+    }
+    Branch m;
+    std::vector<SExpr> columns(source.size());
+    std::vector<size_t> place(b.from.size());
+    size_t from = 0, to = 0;
+    for (size_t s = 0; s < b.from.size(); s++) {
+        const auto& types = b.from[s].types;
+        for (size_t c = 0; c < types.size() && in[s]; c++) {
+            columns[from + c] = slot(int(to++), types[c]);
+        }
+        from += types.size();
+        if (in[s]) {
+            place[s] = m.from.size();
+            m.from.push_back(b.from[s]);
+        }
+    }
+    for (Source& s: m.from) {
+        for (auto& g: s.given) {
+            g = over(g, columns);
+        }
+        if (s.group_of) {
+            s.group_of = place[*s.group_of];
+        }
+    }
+    for (const auto& c: b.conds) {
+        const auto slots = read_by(c);
+        if (!slots.empty() && std::ranges::all_of(slots, [&](int x) { return in[source[size_t(x)]]; })) {
+            m.conds.push_back(over(c, columns));
+        }
+    }
+    m.outs.push_back(over(t.moment, columns));
+    m.conds.push_back(is_there(m.outs[0]));
+    // A branch may have been copied: for those rows of an outer join that have others, and for those that have none.
+    for (size_t p = 0; p < parts.size(); p++) {
+        if (parts[p].kind == Part::moments && parts[p].due == t.due && same_branch(parts[p].branches[0], m)) {
+            return p;
+        }
+    }
+    Part p{.kind = Part::moments, .types = {SqlType{TypeId::timestamptz}}, .due = t.due};
+    p.branches.push_back(std::move(m));
+    parts.push_back(std::move(p));
+    return parts.size() - 1;
+}
+
+// A condition with the time is a source more, the moments that are open, and an equality with it.
+Expected<void> Query::by_time()
+{
+    const auto timely = [](const Part& p) {
+        const auto has = [](const Branch& b) { return std::ranges::any_of(b.conds, has_now); };
+        return std::ranges::any_of(p.branches, has) || std::ranges::any_of(p.always, has);
+    };
+    if (std::ranges::none_of(parts, timely)) {
+        return {};
+    }
+    std::vector<size_t> now;                     // where a part is
+    for (Part& p: std::exchange(parts, {})) {
+        for (size_t& t: p.tables) {
+            t = now[t];
+        }
+        for (auto* of: {&p.branches, &p.always}) {
+            for (Branch& b: *of) {
+                for (Source& s: b.from) {
+                    s.part = s.rid ? s.part : now[s.part];
+                }
+                for (Match& m: b.matches) {
+                    m.part = now[m.part];
+                }
+                std::vector<SExpr> of_time;
+                std::erase_if(b.conds, [&](const SExpr& c) {
+                    const bool is = has_now(c);
+                    if (is) {
+                        of_time.push_back(c);
+                    }
+                    return is;
+                });
+                std::vector<std::pair<size_t, SExpr>> open;
+                for (const auto& c: of_time) {
+                    LOGOS_TRY(const auto t, timed(c));
+                    if (!t) {
+                        return sql_error("XX000", "a condition with now() that is no comparison with it any more");
+                    }
+                    open.emplace_back(moments_of(b, *t), t->moment);
+                }
+                for (const auto& [part, moment]: open) {
+                    const SqlType type{TypeId::timestamptz};
+                    auto is = slot(int(b.width()), type);
+                    b.from.push_back({.part = part, .types = {type}});
+                    b.conds.push_back(call(Fn::eq, SqlType{TypeId::boolean}, {is, moment}));
+                }
+            }
+        }
+        parts.push_back(std::move(p));
+        now.push_back(parts.size() - 1);
     }
     return {};
 }
@@ -1007,7 +1371,7 @@ Expected<std::vector<Branch>> Query::branches(const RExpr& r)
         }
         case PK::external: return refused(Not::system);
         case PK::filter: {
-            LOGOS_TRY_VOID(check(r->get_pred()));
+            LOGOS_TRY_VOID(check_conditions(r->get_pred()));
             LOGOS_TRY(auto in, branches(r->get_in()));
             std::vector<SExpr> all;
             conjuncts_of<SExpr>(r->get_pred(), all);
@@ -1270,7 +1634,7 @@ Expected<std::vector<Branch>> Query::joined(const RExpr& r)
         preds.push_back(r->get_pred());
     }
     for (const auto& p: preds) {
-        LOGOS_TRY_VOID(check(p));
+        LOGOS_TRY_VOID(check_conditions(p));
         conjuncts_of<SExpr>(p, conds);
     }
     const std::vector<RExpr> inputs = r->get_inputs();
@@ -1323,7 +1687,7 @@ Expected<std::vector<Branch>> Query::lateral(const RExpr& r)
 {
     std::vector<SExpr> conds;
     if (r->get_pred()) {
-        LOGOS_TRY_VOID(check(r->get_pred()));
+        LOGOS_TRY_VOID(check_conditions(r->get_pred()));
         conjuncts_of<SExpr>(r->get_pred(), conds);
     }
     for (const auto& e: r->get_exprs()) {

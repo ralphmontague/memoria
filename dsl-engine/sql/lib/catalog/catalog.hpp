@@ -1265,6 +1265,9 @@ public:
         std::string unused{};    // why the last time it was not
         uint64_t bytes{};        // in memory
         uint64_t stored{}, journal{};            // in the store: runs, and what is added to them
+        // docs/sql-views-time-design.md, 2: of the views with now(), a timestamptz each.
+        std::optional<int64_t> time{}, next_due{};
+        std::string error{};                     // why the last step by the clock was not made
     };
     virtual std::optional<ViewCircuit> view_circuit() const = 0;
 

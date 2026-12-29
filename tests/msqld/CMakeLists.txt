@@ -18,6 +18,7 @@
 #  - msqld.stress: mixed load with cancels and terminates (X-R3);
 #  - msqld.crash: SIGKILL under writers and DDL, recovery checked (X-R5);
 #  - msqld.views: incremental views under sessions, cancels, SIGKILL (R8 of docs/datalog-views-review.md);
+#  - msqld.clock: the incremental views' clock, with a writer in its way, errors, SIGKILL (docs/sql-views-time-design.md);
 #  - msqld.changes: changes_of, its listeners' replicas of relations, cancels, SIGKILL (docs/sql-changes-design.md);
 #  - msqld.actors: modules' actors in shards, over restarts, SIGKILL and DDL of databases;
 #  - msqld.services: calls of services over HRPC, good ones and bad ones (msqld_test_service);
@@ -93,6 +94,12 @@ if (MSQLD_PYTHON)
     add_test(NAME msqld.changes_${store}
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/changes_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/changes_${store} ${store})
     set_tests_properties(msqld.changes_${store} PROPERTIES LABELS "msqld;changes" TIMEOUT 300)
+  endforeach()
+  # The clock of the incremental views: rows that go and come with nobody writing (docs/sql-views-time-design.md).
+  foreach (store oltp swmr memory)
+    add_test(NAME msqld.clock_${store}
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/clock_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/clock_${store} ${store})
+    set_tests_properties(msqld.clock_${store} PROPERTIES LABELS "msqld;views" TIMEOUT 300)
   endforeach()
   # Actors (docs/reeve-actors-design.md, 8).
   add_test(NAME msqld.actors

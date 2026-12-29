@@ -18,6 +18,7 @@
 //
 //   views_bench [STORE=memory] [ROWS=100000] [STEPS=1000] [PROGRAM...]
 //   views_bench STORE ROWS ask                 what it costs to ask a computed view by a column's value
+//   views_bench STORE ROWS time                what now() in a view costs (docs/sql-views-time-design.md), and the clock's steps
 //
 // STORE: memory, oltp or swmr (a file in TMPDIR). Programs:
 //   join   orders over 90 with their customers' cities: a row in 10 of ROWS orders, ROWS / 10 customers
@@ -176,6 +177,70 @@ int asks(StoreKind kind, const std::string& path, const Counter& counter, int64_
     return 0;
 }
 
+// Rows by the time, one a millisecond: a view of all, one of those of the last hour, and the time that goes on.
+int times(StoreKind kind, const std::string& path, const Counter& counter, int64_t rows)
+{
+    constexpr int64_t START = int64_t(36525) * 86400 * 1'000'000, HOUR = int64_t(3600) * 1'000'000;     // 2100-01-01
+    fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "bytes/row", "a row", "0 due", "1", "10", "100", "1000", "10000");
+    const std::pair<const char*, const char*> views[] = {
+        {"none", ""},
+        {"rows", "SELECT id, v FROM measured"},
+        {"rows-hour", "SELECT id, v FROM measured WHERE at > now() - interval '1 hour'"},
+        {"groups", "SELECT sensor, count(*) AS n, sum(v) AS v FROM measured GROUP BY sensor"},
+        {"grps-hour", "SELECT sensor, count(*) AS n, sum(v) AS v FROM measured WHERE at > now() - interval '1 hour' GROUP BY sensor"},
+    };
+    for (const auto& [name, text]: views) {
+        std::filesystem::remove(path);
+        auto db = Database::open(path, kind);
+        if (!db) return 1;
+        const auto cost = [&](const std::function<void()>& fn) {
+            const uint64_t from = counter.now();
+            fn();
+            return counter.now() - from;
+        };
+        const auto tick = [&](int64_t t) {
+            if (auto r = db->tick(t); !r) {
+                fmt::print(stderr, "tick: {}\n", to_string(r.error()));
+                std::exit(1);
+            }
+        };
+        exec(*db, "CREATE TABLE measured(id int PRIMARY KEY, sensor int NOT NULL, at timestamptz NOT NULL, v int NOT NULL)");
+        const auto more = [](int64_t from, int64_t to) {
+            return fmt::format("INSERT INTO measured SELECT g, g % 1000, '2100-01-01 00:00Z'::timestamptz + g * interval '1 millisecond', g % 77 "
+                               "FROM generate_series({}, {}) g", from, to);
+        };
+        exec(*db, more(0, rows - 1));
+        ::malloc_trim(0);
+        const size_t before = ::mallinfo2().uordblks + ::mallinfo2().hblkhd;
+        if (*text) exec(*db, fmt::format("CREATE MATERIALIZED VIEW kept WITH (incremental = true) AS {}", text));
+        const size_t bytes = ::mallinfo2().uordblks + ::mallinfo2().hblkhd - before;
+        int64_t now = START + HOUR - 1;
+        tick(now);
+        int64_t next = rows;
+        const auto step = [&] {
+            exec(*db, more(next, next));
+            next++;
+        };
+        for (int i = 0; i < 100; i++) step();
+        const uint64_t row = cost([&] { for (int i = 0; i < 300; i++) step(); }) / 300;
+        std::string ticks;
+        for (const int64_t due: {0, 1, 10, 100, 1000, 10000}) {
+            // Those that are due go in one step.
+            uint64_t n = 0;
+            const int times = due <= 100 ? 10 : 1;
+            for (int i = 0; i < times; i++) {
+                now += due * 1000;
+                n += cost([&] { tick(now); });
+            }
+            ticks += fmt::format(" {:>9}", big(n / uint64_t(times)));
+        }
+        fmt::print("{:10} {:>9} {:>9}{}\n", name, bytes / size_t(rows), big(row), ticks);
+        std::fflush(stdout);
+    }
+    std::filesystem::remove(path);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     const std::string store = argc > 1 ? argv[1] : "memory";
@@ -195,6 +260,10 @@ int main(int argc, char** argv)
     if (argc > 3 && std::string_view(argv[3]) == "ask") {
         fmt::print("{} store, {} rows; instructions\n", store, rows);
         return asks(kind, path, counter, rows);
+    }
+    if (argc > 3 && std::string_view(argv[3]) == "time") {
+        fmt::print("{} store, {} rows; instructions\n", store, rows);
+        return times(kind, path, counter, rows);
     }
     fmt::print("{} store, {} rows, {} steps; instructions\n", store, rows, steps);
     fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",

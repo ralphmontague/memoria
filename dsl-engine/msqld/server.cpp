@@ -2614,6 +2614,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
             // The threads' read contexts are the store's (its other
             // branches'): a head of this one they hold goes at their next
             // publish.
+            end_clock(*b);
             b->db.reset();
             return true;
         };
@@ -2965,7 +2966,7 @@ void Server::recover_actors()
 void Server::unhost(Hosted& h)
 {
     end_actors(h);
-    on(h.home, [&] { modules_.drop_all(h); return 0; });
+    on(h.home, [&] { modules_.drop_all(h); end_clock(h); return 0; });
     // Its branches' databases first (sessions of the store's: none left).
     std::map<std::string, std::shared_ptr<Hosted>> branches;
     {
@@ -2974,6 +2975,7 @@ void Server::unhost(Hosted& h)
     }
     for (auto& [n, b]: branches) {
         on(h.home, [&] {
+            end_clock(*b);
             if (auto r = b->db->close(); !r) {
                 std::fprintf(stderr, "msqld: %s branch %s not written: %s\n", h.path.c_str(), n.c_str(), to_string(r.error()).c_str());
             }
@@ -3636,13 +3638,55 @@ std::vector<sql::Database::CacheRow> Server::cache_rows() const
     return r;
 }
 
+void Server::follow_time(const std::shared_ptr<Hosted>& h)
+{
+    if (h->clock_ended || h->pinned || !h->db || std::chrono::steady_clock::now() < h->clock_next || !h->clock_runs.try_lock()) return;
+    h->clock_runs.unlock();
+    if (!h->clock) h->clock.emplace(h->db->session());
+    // It may wait for the writer: the other databases' clocks and checkpoints go on meanwhile.
+    fibers::fiber(fibers::launch::post, fibers::attributes{"msqld clock", 8u << 20}, [h] {
+        std::unique_lock one(h->clock_runs, std::try_to_lock);
+        if (!one || h->clock_ended) return;
+        const auto next = h->clock->tick();
+        if (next) {
+            h->clock_wait = std::chrono::seconds(1);
+            h->clock_said.clear();
+            return;
+        }
+        h->clock_next = std::chrono::steady_clock::now() + h->clock_wait;
+        h->clock_wait = std::min(h->clock_wait * 2, std::chrono::seconds(60));
+        const std::string what = sql::sql_message(next.error());
+        if (h->clock_ended || what == h->clock_said) return;
+        std::fprintf(stderr, "msqld: %s: the incremental views do not follow the time: %s\n", (h->name.empty() ? h->db->name() : h->name).c_str(), what.c_str());
+        h->clock_said = what;
+    }).detach();
+}
+
+void Server::end_clock(Hosted& h)
+{
+    h.clock_ended = true;
+    if (h.clock) h.clock->interrupt()->request();
+    std::lock_guard one(h.clock_runs);
+    h.clock.reset();
+}
+
 void Server::tick()
 {
     // Not while a CREATE, DROP or RENAME runs (it divides at its end).
     if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) divide_caches();
     modules_.drop_strangers();
     for (auto& h: hosts()) {
-        on(h->home, [&] { checkpoint_if_due(*h, false); modules_.drop_idle(*h); return 0; });
+        std::vector<std::shared_ptr<Hosted>> with_branches{h};
+        {
+            std::lock_guard lk(dbs_mutex_);
+            for (const auto& [n, b]: h->branches) with_branches.push_back(b);
+        }
+        on(h->home, [&] {
+            for (const auto& x: with_branches) follow_time(x);
+            checkpoint_if_due(*h, false);
+            modules_.drop_idle(*h);
+            return 0;
+        });
     }
 }
 

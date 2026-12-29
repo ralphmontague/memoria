@@ -147,6 +147,14 @@ struct Hosted {
     fibers::fiber actions;
     // On the home thread: the sessions that calls of its modules run in (served.hpp).
     std::shared_ptr<ModulePool> modules;
+    // On the home thread: the clock of its incremental views (docs/sql-views-time-design.md, 4), a session of its own.
+    // One look at a time; after an error the next ones are further apart.
+    std::optional<sql::Database> clock;
+    fibers::mutex clock_runs;
+    bool clock_ended{};
+    std::chrono::steady_clock::time_point clock_next{};
+    std::chrono::seconds clock_wait{1};
+    std::string clock_said;                            // the error in the log
 };
 
 class Server {
@@ -273,6 +281,9 @@ private:
     bool signal(int32_t pid, bool terminate);
     // On h's home thread.
     void checkpoint_if_due(Hosted& h, bool force);
+    // On its home thread: its incremental views' clock looks at the time; no more, as it is closed.
+    void follow_time(const std::shared_ptr<Hosted>& h);
+    static void end_clock(Hosted& h);
     std::vector<std::shared_ptr<Hosted>> hosts() const;
 
     ServerOptions options_;

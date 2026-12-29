@@ -2505,7 +2505,10 @@ struct Storage::Impl {
             return under() ? under()->watches_now(st, t) : Expected<bool>(false);
         }
         // The rest is asked of the keeper itself.
-        Expected<void> settle(Storage&, Fill) override { return {}; }
+        Expected<void> settle(Storage&, Fill, std::optional<int64_t>) override { return {}; }
+        bool due(int64_t) const noexcept override { return false; }
+        std::optional<int64_t> next_due() const noexcept override { return std::nullopt; }
+        bool unsaved() const noexcept override { return false; }
         Expected<void> keep(Storage&) override { return {}; }
         std::optional<Storage::ViewCircuit> circuit() const override { return std::nullopt; }
         size_t rows(uint64_t) const override { return 0; }

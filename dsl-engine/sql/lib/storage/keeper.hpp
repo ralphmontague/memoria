@@ -34,6 +34,7 @@ public:
     struct Mark {
         uint64_t epoch{};
         size_t steps{}, rids{}, relocated{};
+        int64_t time{};                          // the views'
     };
     // A row that ROLLBACK TO brought back: it was at `from`.
     struct Relocated {
@@ -48,9 +49,17 @@ public:
     // It did: from `old` at `rid` (null: a new row) to `row` at `now` (null: it is gone).
     virtual Expected<void> changed(Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) = 0;
     // A statement's end: the views follow their tables. `fill`: also those that nothing has been
-    // computed for since the store was opened; `anew`: all from their tables, whatever they have.
+    // computed for since the store was opened; `anew`: all from their tables, whatever they have;
+    // `due`: no statement's, rows come and go by the time alone. `now`: the time (a timestamptz)
+    // of a step that is made (docs/sql-views-time-design.md); none: the clock's.
     using Fill = Storage::ViewFill;
-    virtual Expected<void> settle(Storage& st, Fill fill) = 0;
+    virtual Expected<void> settle(Storage& st, Fill fill, std::optional<int64_t> now) = 0;
+    // Whether a `settle` for the time alone may have something to do, and when the next one will have,
+    // as far as is known. The writer need not be held.
+    virtual bool due(int64_t now) const noexcept = 0;
+    virtual std::optional<int64_t> next_due() const noexcept = 0;
+    // Whether there is something that the store does not have.
+    virtual bool unsaved() const noexcept = 0;
     // After the last `settle` of a transaction that is to be committed: what is kept of all this in the store goes with it.
     virtual Expected<void> keep(Storage& st) = 0;
     virtual std::optional<Storage::ViewCircuit> circuit() const = 0;
@@ -108,5 +117,9 @@ struct ViewKeeping {
 };
 void set_view_keeping(const ViewKeeping* keeping) noexcept;
 const ViewKeeping* view_keeping() noexcept;
+
+// The time that a statement's step has: the machine's clock, a timestamptz. Tests set another one; null: the machine's.
+void set_view_clock(int64_t (*clock)()) noexcept;
+int64_t view_clock();
 
 }

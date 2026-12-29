@@ -74,6 +74,15 @@ struct Total {
     bool unread{};       // nobody asks for it
 };
 
+// When a moment is open: until the view's time and `shift` have come to it, or from then on (docs/sql-views-time-design.md, 3).
+struct Due {
+    int64_t shift{};                             // microseconds
+    bool until{};
+    bool operator==(const Due&) const = default;
+};
+// The last moment that has come at the time.
+int64_t come_by(int64_t time, int64_t shift) noexcept;
+
 struct Part {
     enum Kind: uint8_t {
         rows,            // UNION ALL of the branches
@@ -82,6 +91,7 @@ struct Part {
         matches,         // the identities of the sources [first, first + count) of each branch
         groups,          // of the branches' rows, by their first columns
         program,         // a Datalog program over parts, its .tables in their order
+        moments,         // the different values of the branch's only output, a time, that are open at the view's time (Due)
     };
     Kind kind{rows};
     std::vector<Branch> branches{};
@@ -98,6 +108,8 @@ struct Part {
     // Of a program:
     std::string text{};
     std::vector<size_t> tables{};
+    // Of moments:
+    Due due{};
 };
 
 // What a query may have that rules do not say.
@@ -180,6 +192,15 @@ private:
     Match match(size_t part, size_t first, size_t count, bool absent);
 
     void forget_unread();
+    // `e OP now() + shift`: the moment and when it is open; none: the condition is no such one.
+    struct Timed {
+        SExpr moment;
+        Due due;
+    };
+    Expected<std::optional<Timed>> timed(const SExpr& cond) const;
+    Expected<void> check_conditions(const SExpr& pred) const;
+    Expected<void> by_time();
+    size_t moments_of(const Branch& b, const Timed& t);
     size_t close(Part p);
     size_t asked(Outer& o);
     void ask(Branch& b, size_t asked, bool shown);

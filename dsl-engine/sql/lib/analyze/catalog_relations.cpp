@@ -2944,12 +2944,14 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                        program(SessionRelation::refused)));
     // What keeps the incremental views (docs/sql-datalog-views-design.md, 17), once something was written to a table that one reads.
     LOGOS_TRY_VOID(add(PgCatalogOid, "memoria_view_circuit",
-                       {{"from_tables", CT::i8}, {"from_state", CT::i8}, {"unused", CT::text}, {"bytes", CT::i8}, {"stored", CT::i8}, {"journal", CT::i8}},
+                       {{"from_tables", CT::i8}, {"from_state", CT::i8}, {"unused", CT::text}, {"bytes", CT::i8}, {"stored", CT::i8}, {"journal", CT::i8},
+                        {"time", CT::tstz}, {"next_due", CT::tstz}, {"error", CT::text}},
                        [](StoreAccess& st, const SessionCatalog::Contents&) {
         CRows r;
         if (auto c = st.view_circuit()) {
             r.push_back({int64_t(c->from_tables), int64_t(c->from_state), c->unused.empty() ? Cell{} : Cell{std::move(c->unused)},
-                         int64_t(c->bytes), int64_t(c->stored), int64_t(c->journal)});
+                         int64_t(c->bytes), int64_t(c->stored), int64_t(c->journal), c->time ? Cell{*c->time} : Cell{},
+                         c->next_due ? Cell{*c->next_due} : Cell{}, c->error.empty() ? Cell{} : Cell{std::move(c->error)}});
         }
         return r;
     }));

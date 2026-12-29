@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): the API: Database, Statement.
 
 #include "internal.hpp"
+#include "../storage/keeper.hpp"
 
 namespace memoria::sql {
 
@@ -198,6 +199,24 @@ Expected<void> Database::checkpoint()
     StackAnchor anchor;
     return e_->st->save();
 }
+
+Expected<std::optional<int64_t>> Database::tick(std::optional<int64_t> now)
+{
+    StackAnchor anchor;
+    Storage& st = *e_->st;
+    TextPool pool;
+    std::vector<Value> params;
+    Ctx ctx{&st, pool, params, {}, {}, {}};
+    struct Polled {
+        Storage& st;
+        ~Polled() { st.set_poll({}); }
+    } polled{st};
+    st.set_poll([&ctx] { return ctx.poll_interrupt(); });
+    LOGOS_TRY_VOID(arm_interrupt(*e_, ctx));
+    return st.tick_views(now ? *now : view_clock());
+}
+
+void Database::set_view_clock(int64_t (*clock)()) noexcept { sql::set_view_clock(clock); }
 
 Expected<void> Database::close()
 {

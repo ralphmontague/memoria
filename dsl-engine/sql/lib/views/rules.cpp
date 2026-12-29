@@ -281,6 +281,9 @@ public:
         for (size_t a = first; a < first + count; a++) {
             const Source& s = b_.from[a];
             const Part* const p = s.rid ? nullptr : &q_.parts[s.part];
+            if (p && p->kind == Part::moments) {
+                continue;
+            }
             if (p && p->kind == Part::groups && (s.group_of || (p->keys == 0 && s.given.size() == p->asked))) {
                 continue;
             }
@@ -962,6 +965,9 @@ private:
                 }
             }
         }
+        if (p.kind == Part::moments) {
+            return reads.empty() ? Expected<std::optional<RowsAt>>(std::nullopt) : moments(p, reads[0], number);
+        }
         const bool last = number + 1 == q_.parts.size();
         if (reads.empty() && !last && p.kind != Part::set) {
             return std::nullopt;
@@ -1163,6 +1169,39 @@ private:
             LOGOS_TRY_VOID(host_.rule(std::move(rule)));
         }
         return of_groups ? std::move(*of_groups) : std::move(made);
+    }
+
+    // The moments of these rows that are open: a group each, whose parts are how often it is there.
+    Expected<std::optional<RowsAt>> moments(const Part& p, Reads& read, size_t number)
+    {
+        BranchRule r(q_, *read.is, std::move(read.atoms), std::move(read.matches), host_);
+        LOGOS_TRY_VOID(r.body());
+        const SqlType type = p.types[0];
+        BranchRule::Masks none;
+        LOGOS_TRY(auto moment, r.output(read.is->outs[0], {type, 0, {}}, none));
+        circuit::Grouping g;
+        g.name = std::format("{} {}", host_.name, number + 1);
+        g.group = 1;
+        g.parts = [](std::span<const Word>, circuit::Grouping::Parts& to) -> Expected<void> {
+            to.add(0, 0);
+            return {};
+        };
+        g.rows = [&time = host_.time, due = p.due](std::span<const Word> group, std::span<const circuit::Grouping::Part>,
+                                                   std::span<const std::optional<Word>>, circuit::Grouping::Rows& to) -> Expected<void> {
+            if ((flow::int_of_word(group[0]) <= come_by(time, due.shift)) != due.until) {
+                to.row({});
+            }
+            return {};
+        };
+        LOGOS_TRY(const auto relations, host_.grouping({Kind::number}, std::move(g)));
+        std::vector<ExprPtr> head;
+        head.push_back(std::move(moment));
+        LOGOS_TRY(auto rule, r.rule(relations.first, std::move(head)));
+        LOGOS_TRY_VOID(host_.rule(std::move(rule)));
+        host_.due(relations.second, p.due);
+        RowsAt made{relations.second, Layout::of(std::span(&type, 1), {false})};
+        made.layout.is_set();
+        return made;
     }
 
     // The relation of the groups of these rows, which gets its own. `own`: the keys that cells are, `others` those that a value stands for.

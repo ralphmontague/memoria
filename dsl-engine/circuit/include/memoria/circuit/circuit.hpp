@@ -118,6 +118,11 @@ public:
     size_t add_grouping(size_t of, Grouping grouping);
     // Another grouping in the place of one that has no groups, over columns of the same kinds.
     void set_grouping(size_t values, Grouping grouping);
+    // The groups there are whose first cell is in (above, upto] are asked for their rows at the next step, as if one of their own had
+    // changed: `rows` may say another thing now than it did. `values` is what add_grouping() gave.
+    Expected<void> touch(size_t values, flow::Word above, flow::Word upto);
+    // The least first cell past `above` of a group that there is, as the last step left them.
+    std::optional<flow::Word> next_group(size_t values, flow::Word above) const;
 
     // A rule for the next step: +1 adds it, -1 takes it away. `rule` is analysed (ee), its
     // relations' ids those of this circuit. One rule may be added more than once, and

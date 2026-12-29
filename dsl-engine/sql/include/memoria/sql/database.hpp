@@ -245,6 +245,14 @@ public:
     std::optional<std::string> take_checkout();
     // The database to its file, outside a transaction (none: an error).
     Expected<void> checkpoint();
+    // The incremental views' clock (docs/sql-views-time-design.md, 4): the rows of those with now()
+    // that come or go by `now` (a timestamptz: microseconds from 2000-01-01 UTC; none: the machine's
+    // time) do so, in a transaction of its own, outside of this session's; when the next do, none: no
+    // row ever will. Without such rows nothing is written and no writer waited for. A server's or a
+    // program's call, on the database's thread, as often as its views are to follow.
+    Expected<std::optional<int64_t>> tick(std::optional<int64_t> now = {});
+    // Tests: the process's clock of these views in place of the machine's, for statements' steps too; null: the machine's.
+    static void set_view_clock(int64_t (*clock)()) noexcept;
     // The end of the database's use: a file's database written if it changed
     // (an open transaction rolled back), its error returned; nothing is
     // written at destruction after. A program reporting a lost write calls

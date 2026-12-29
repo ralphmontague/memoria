@@ -373,8 +373,11 @@ public:
     Expected<void> set_populated(std::string_view key, bool populated);
     // V-b (docs/sql-datalog-views-design.md, 12): the incremental views follow their tables, at a
     // statement's end; ViewFill: storage/keeper.hpp's Fill.
-    enum class ViewFill: uint8_t { as_needed, fill, anew };
-    Expected<void> settle_views(ViewFill fill = ViewFill::as_needed);
+    enum class ViewFill: uint8_t { as_needed, fill, anew, due };
+    Expected<void> settle_views(ViewFill fill = ViewFill::as_needed, std::optional<int64_t> now = {});
+    // docs/sql-views-time-design.md, 4: outside a transaction, on the database's thread. Rows of
+    // the incremental views come and go by the time, in a transaction of its own; when the next do.
+    Expected<std::optional<int64_t>> tick_views(int64_t now);
     size_t view_rows(uint64_t view) const;
     // Told of each row this session changes (storage/keeper.hpp); null: nobody. Who it was before.
     ChangeListener* listen(ChangeListener* to) noexcept;

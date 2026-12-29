@@ -44,15 +44,15 @@
   ],
 
   anchors: {
-    "sql.database.api": "78333032a5cbdbbd",
+    "sql.database.api": "06b5e882b3d20521",
     "sql.database.statement": "c6bae0e7e21ba203",
     "sql.storage.end_statement": "0d82ad41af3f5656",
     "sql.storage.savepoint": "dbd87e18415159b8",
     "sql.capi.header": "3ad269fd241f5fc1",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "fcdcd5ec8",
-  docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md"],
+  stamped_at: "6709fa73b",
+  docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md", "docs/sql-views-time-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]
 }
@@ -286,6 +286,9 @@ had to be made again from the tables, `from_tables`). An SQL query is kept so to
 all kinds, aggregates, DISTINCT, set operations, subqueries, also correlated ones. Refused are LIMIT, DISTINCT ON, window
 functions, functions that return rows, WITH RECURSIVE (a Datalog view does that), user functions, and what depends on the
 time, a setting or the catalog (docs/sql-datalog-views-design.md).
+A condition of such a view in SQL may compare a time of the row with `now()` (`WHERE at > now() - interval '1 hour'`): rows go and
+come as time passes. msqld looks each second; a program with the engine linked in calls `Database::tick()` for it, and gets back
+when the next row is due (docs/sql-views-time-design.md).
 
 **Beyond SQL.** `Database::attach(name, relation)` reads a relation of the table model
 (any Memoria container with an adapter) as a read-only table; datascope's SQL runs this way

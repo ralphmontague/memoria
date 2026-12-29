@@ -232,7 +232,7 @@ SQL's queries are L4, the circuit takes rules from Datalog's trees. What is to b
   (Section 13 does it otherwise: the RIDs are columns of the result, and rows stay a set.)
 - **Scalars are SQL's.** The circuit's own functions are Soufflé's. SQL's expressions, with NULL and three-valued logic, have to be evaluated by the
   row engine's evaluator, called for a row, as the circuit does for what needs texts today.
-- **What is not taken is refused at CREATE** (0A000), the construct named at its place, as decided before: LIMIT, windows, `now()`, volatile functions and so on.
+- **What is not taken is refused at CREATE** (0A000), the construct named at its place, as decided before: LIMIT, windows, volatile functions and so on; `now()` too, but in a condition on the time ([sql-views-time-design.md](sql-views-time-design.md)).
 
 This makes L4 the way into the circuit for both languages, in place of a planner that reads Datalog's trees.
 
@@ -560,6 +560,7 @@ scalar as the row engine does, and evaluates it over the words made values. Equa
 
 - Conditions run before computed columns, which are in the rule's head: `SELECT 1 / x .. WHERE x <> 0` divides nothing by 0.
 - **Only immutable functions**, as in a generated column: `now()`, `random()` or a text of a `timestamptz` would need another row though no table changed.
+  (A condition that compares `now()` with a time of the row is taken since: [sql-views-time-design.md](sql-views-time-design.md).)
   User functions are refused at first, immutable or not: the circuit's step is no place to run statements in.
 
 ### Rows
@@ -971,6 +972,7 @@ circuit is filled.
 | `unused` | why the state in the store was not taken, the last time that was so: `the table "t" has other rows` |
 | `bytes` | that it takes in memory |
 | `stored`, `journal` | bytes of the runs and of the journal, as the last commit left them |
+| `time`, `next_due`, `error` | with `now()` in some view: the time of the last step, when the next row comes or goes, why the last step by the clock failed ([sql-views-time-design.md](sql-views-time-design.md)) |
 
 ### Laws
 

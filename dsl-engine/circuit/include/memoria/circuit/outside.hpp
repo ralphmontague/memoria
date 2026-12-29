@@ -76,6 +76,7 @@ struct Grouping {
     // Equal rows give equal parts each time; a row that goes is asked once more. An error of either is the step's.
     std::function<Expected<void>(std::span<const flow::Word> row, Parts& parts)> parts;
     // `extremes`: none where the group has no value. Called as long as something is left of the group; one with nothing left has no row.
+    // It may say another thing at another time, if the group is touched then (Circuit::touch).
     std::function<Expected<void>(std::span<const flow::Word> group, std::span<const Part> parts,
                                  std::span<const std::optional<flow::Word>> extremes, Rows& rows)> rows;
 };

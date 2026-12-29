@@ -48,6 +48,9 @@ struct Host {
     // A Datalog program's output over these relations.
     std::function<Expected<RowsAt>(const std::string& text, std::span<const RowsAt> tables, std::span<const SqlType> types)> program;
     std::function<Expected<void>(ee::Rule rule)> rule;
+    // The view's time, and that this grouping's rows are other ones as it goes on.
+    const int64_t& time;
+    std::function<void(size_t relation, Due due)> due;
     Scalars& scalars;
     uint64_t view{};
     std::string name;
