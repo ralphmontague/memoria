@@ -51,6 +51,12 @@ struct MEMORIA_PART(bt::Access::read, bt::When::cow) CoWOpsRPart {
         return self.store().unref_block(block_id);
     }
 
+    // Likewise, of a leaf that names no blocks: the store does not read it.
+    Expected<void> ctr_unref_leaf(this MyType& self, const BlockID& block_id)
+    {
+        return self.store().unref_end_block(block_id);
+    }
+
     // A node merged into its sibling goes, without its children: the
     // sibling has them (ctr_cow_ref_children_after_merge() referenced them
     // for it).

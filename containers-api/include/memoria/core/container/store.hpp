@@ -293,6 +293,11 @@ struct ICowStore: IStoreBase<Profile> {
 
     virtual Expected<void> ref_block(const BlockID& block_id) = 0;
     virtual Expected<void> unref_block(const BlockID& block_id) = 0;
+    // The same for one that is known to name no blocks, a leaf: a store that
+    // finds the block's place and size by its ID need not read it.
+    virtual Expected<void> unref_end_block(const BlockID& block_id) {
+        return unref_block(block_id);
+    }
 
     virtual void releaseBlock(Shared* block) noexcept = 0;
     virtual Expected<void> updateBlock(Shared* block) = 0;

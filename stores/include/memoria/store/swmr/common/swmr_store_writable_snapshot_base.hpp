@@ -3232,7 +3232,8 @@ public:
 
     // QUEUE: a block whose references reach zero is freed; one whose
     // content moved to another node alone, any other with its subtree.
-    void queue_unref_block(const BlockID& block_id)
+    // `names_none`: it is known to name no blocks (a leaf), and is not read.
+    void queue_unref_block(const BlockID& block_id, bool names_none = false)
     {
         auto& refs = queue_refs_[block_id];
         refs.delta--;
@@ -3248,14 +3249,15 @@ public:
         const bool born = refs.born;
         queue_refs_.erase(block_id);
 
-        if (!moved)
+        if (!moved && !names_none)
         {
             auto block = this->get_block_legacy(block_id);
             auto blk_intf = ProfileMetadata<Profile>::local()
                     ->get_block_operations(block->ctr_type_hash(), block->block_type_hash());
 
+            const bool leaves = blk_intf->children_name_no_blocks(block.block());
             blk_intf->for_each_child(block.block(), [&](const BlockID& child_id){
-                queue_unref_block(child_id);
+                queue_unref_block(child_id, leaves);
             });
         }
 
@@ -3280,8 +3282,23 @@ public:
         if (queue_mode_) {
             return queue_unref_block(block_id);
         }
+        return counted_unref_block(block_id, false);
+    }
 
+    Expected<void> unref_end_block(const BlockID& block_id) override
+    {
+        return catch_as_error([&] {
+            queue_mode_ ? queue_unref_block(block_id, true) : counted_unref_block(block_id, true);
+        });
+    }
+
+    // COUNTERS. `names_none`: as in queue_unref_block().
+    void counted_unref_block(const BlockID& block_id, bool names_none)
+    {
         return unref_block_legacy(block_id, [&](){
+            if (names_none) {
+                return remove_block(block_id);
+            }
             auto block = this->get_block_legacy(block_id);
 
             auto ctr_hash   = block->ctr_type_hash();
@@ -3291,8 +3308,9 @@ public:
             auto blk_intf = ProfileMetadata<Profile>::local()
                     ->get_block_operations(ctr_hash, block_hash);
 
+            const bool leaves = blk_intf->children_name_no_blocks(block.block());
             blk_intf->for_each_child(block.block(), [&](const BlockID& child_id){
-                unref_block_legacy(child_id);
+                counted_unref_block(child_id, leaves);
             });
 
             remove_block(block_id);

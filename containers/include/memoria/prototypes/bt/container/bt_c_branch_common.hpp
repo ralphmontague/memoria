@@ -77,6 +77,12 @@ public:
     }
 
 
+    struct ChildrenNameNoBlocksFn {
+        bool treeNode(auto&& node) const {
+            return node.node()->children_name_no_blocks();
+        }
+    };
+
     struct SplitNodeFn {
         auto treeNode(auto&& node, auto&&... args) const {
             return node.split_to(std::forward<decltype(args)>(args)...);
@@ -396,12 +402,13 @@ Expected<size_t> bt::BranchCommonPart<Ctx>::ctr_remove_branch_content(this MyTyp
     // Each unref's error fails the removal (M-R11: ctr_for_all_ids() takes
     // a void function, the errors were dropped, and the subtrees leaked or
     // kept their references while the entries went).
+    const bool leaves = self.branch_dispatcher().dispatch(path[level], ChildrenNameNoBlocksFn());
     std::vector<BlockID> ids;
     self.ctr_for_all_ids(path[level], start, end, [&](const BlockID& id) {
         ids.push_back(id);
     });
     for (const BlockID& id: ids) {
-        LOGOS_TRY_VOID(self.ctr_unref_block(id));
+        LOGOS_TRY_VOID(leaves ? self.ctr_unref_leaf(id) : self.ctr_unref_block(id));
     }
 
     return self.ctr_remove_branch_entries(path, level, start, end);

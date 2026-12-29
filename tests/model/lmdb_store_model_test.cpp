@@ -505,4 +505,51 @@ TEST_CASE("model.store.lmdb.regressions.batch_insertion_updates_the_branch_node"
     remove_lmdb(path);
 }
 
+// What a drop and the removal of a range leave behind fills the store, whose
+// size is fixed: 30 trees of 3 MB, in 64 MB. Its check() does not look for
+// blocks that nobody has.
+TEST_CASE("model.store.lmdb.removed_blocks_are_free")
+{
+    for (const bool range: {false, true})
+    {
+        std::string path = lmdb_path("lmdb_removed_blocks_are_free");
+        remove_lmdb(path);
+        {
+            auto store = create_lmdb_store(path, 64);
+            Content head;
+            const auto write = [&](auto&& fn) {
+                value_or_throw(store->write([&](auto& snp) {
+                    snp.set_consistency_point(ConsistencyPoint::YES);
+                    fn(snp);
+                }));
+            };
+            write([&](auto& snp) {
+                create_map(snp, head, 1);
+                append_keys(snp, head, 1, 100);
+                create_map(snp, head, 2);
+            });
+            for (int round = 0; round < 30; round++)
+            {
+                INFO((range ? "ranges" : "drops") << ", round " << round);
+                write([&](auto& snp) { append_keys(snp, head, 2, 200'000); });
+                write([&](auto& snp) {
+                    if (range) {
+                        // All but ten at both ends.
+                        auto& entries = head[2];
+                        const auto from = std::next(entries.begin(), 10), to = std::prev(entries.end(), 10);
+                        memoria::find<MapT>(find_ops(snp), ctr_id(2))->remove(10, entries.size() - 10);
+                        entries.erase(from, to);
+                    }
+                    else {
+                        REQUIRE(create_ops(snp).drop_ctr(ctr_id(2)));
+                        create_map(snp, head, 2);
+                    }
+                });
+                expect_content(store, head, "after the removal");
+            }
+        }
+        remove_lmdb(path);
+    }
+}
+
 }

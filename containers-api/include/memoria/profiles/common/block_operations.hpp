@@ -156,6 +156,14 @@ struct IBlockOperationsBase {
             std::function<void (const BlockID&)> callback
     ) const = 0;
 
+    // Whether the blocks that `block` names name none themselves, by its
+    // level and its container's type: a drop frees them without a read.
+    virtual bool children_name_no_blocks(const BlockType* block) const
+    {
+        (void)block;
+        return false;
+    }
+
     // The block's references with their hashes (docs/merkle-design.md 2.5,
     // M1): a branch's children, a leaf's ChildRef values (the directory's
     // roots). `fn` may change a reference's hash, not its ID.

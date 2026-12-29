@@ -44,6 +44,7 @@
 
 #include <memoria/core/packed/misc/packed_tuple.hpp>
 #include <memoria/core/packed/misc/packed_map.hpp>
+#include <memoria/core/packed/datatype_buffer/packed_datatype_buffer.hpp>
 
 #include <memoria/core/memory/ptr_cast.hpp>
 #include <memoria/core/tools/generic_error.hpp>
@@ -886,6 +887,17 @@ public:
 };
 
 
+// Whether a leaf of these packed structures may name blocks: the values that LeafNode::CowForEachChildFn finds.
+template <typename Struct> struct NamesBlocks: std::false_type {};
+
+template <CowBlockRefValue BlockRefT, bool Indexed>
+struct NamesBlocks<PackedDataTypeBuffer<PackedDataTypeBufferTypes<BlockRefT, Indexed, 1, DTOrdering::UNORDERED>>>: std::true_type {};
+
+template <typename List> struct AnyNamesBlocks;
+
+template <typename... Structs>
+struct AnyNamesBlocks<TypeList<Structs...>>: std::disjunction<NamesBlocks<Structs>...> {};
+
 template <
     template <typename> class TreeNode,
     typename Types
@@ -918,6 +930,11 @@ public:
 
     static uint64_t hash() {
         return BLOCK_HASH;
+    }
+
+    // Its children are leaves, and hold no references to blocks.
+    bool children_name_no_blocks() const noexcept {
+        return this->level() == 1 && !AnyNamesBlocks<typename Types::LeafStructList>::value;
     }
 
 
@@ -1001,6 +1018,10 @@ public:
         ) const {
             MyType* node = ptr_cast<MyType>(block);
             node->for_each_child_node(callback);
+        }
+
+        virtual bool children_name_no_blocks(const BlockType* block) const override {
+            return ptr_cast<const MyType>(block)->children_name_no_blocks();
         }
 
         virtual void for_each_child_ref(

@@ -61,6 +61,11 @@ struct MEMORIA_PART(bt::Access::write, bt::When::no_cow) NoCoWOpsWPart {
         return self.ctr_remove_node_recursively(block);
     }
 
+    // Likewise, of a leaf, which is not read.
+    Expected<void> ctr_unref_leaf(this MyType& self, const BlockID& block_id) {
+        return self.store().removeBlock(block_id);
+    }
+
     // A node merged into its sibling goes, without its children: the sibling
     // has them now. (ctr_unref_block() would remove them too.)
     Expected<void> ctr_remove_merged_node(this MyType& self, const BlockID& block_id) {
@@ -138,10 +143,10 @@ struct MEMORIA_PART(bt::Access::write, bt::When::no_cow) NoCoWOpsWPart {
 
         if (!node->is_leaf())
         {
+            const bool leaves = node->level() == 1;
             for (const BlockID& id: self.ctr_get_child_ids(node))
             {
-                LOGOS_TRY(auto child, self.ctr_get_block(id));
-                LOGOS_TRY_VOID(self.ctr_remove_node_recursively(child));
+                LOGOS_TRY_VOID(leaves ? self.ctr_unref_leaf(id) : self.ctr_unref_block(id));
             }
         }
 
