@@ -274,7 +274,10 @@ Expected<std::shared_ptr<ServicePeer>> EngineSession::service_peer(const Foreign
         else if (n == "timeout") { LOGOS_TRY(const auto ms, service_timeout_ms(v)); to.timeout = std::chrono::milliseconds(ms); }
         else if (n == "ca") to.ca = v;
     }
-    for (const auto& [n, v]: to.mapping) if (n == "certificate") to.certificate = v;
+    for (const auto& [n, v]: to.mapping) {
+        if (n == "certificate") to.certificate = v;
+        else if (n == "user") to.user = v;
+    }
     return e_.core->service_peers(to);
 }
 

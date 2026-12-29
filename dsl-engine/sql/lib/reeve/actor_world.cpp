@@ -205,13 +205,13 @@ Expected<Val> ActorWorld::call(Run& by, EventMessage m)
     return r ? std::move(r.mapped()) : Val();
 }
 
-Expected<Val> ActorWorld::ask(Run& by, const std::string& actor, const std::string& from, const std::string& fn, std::vector<Val> args)
+Expected<Val> ActorWorld::ask(Run& by, const std::string& actor, const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args)
 {
     LOGOS_TRY_VOID(deliver(by));
     One* a = find(actor);
     if (!a) return nobody();
     of_statement(by, *a->bench);
-    return a->body->ask(from, fn, std::move(args), clock(by));
+    return a->body->ask(from, kind, fn, std::move(args), clock(by));
 }
 
 // One try of an action, by the test's own session.

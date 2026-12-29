@@ -42,6 +42,7 @@ struct EventMessage {
     std::string event;                // "new": the first one
     uint64_t call{};                  // who waits for the answer; 0: nobody
     std::vector<Val> args;
+    std::string kind{};               // "shop.clerk", whose event it is; empty: that of any actor with an event of the name
 };
 struct EndedMessage {                 // of a try of an action
     uint64_t id{};

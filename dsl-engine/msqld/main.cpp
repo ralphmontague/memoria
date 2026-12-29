@@ -224,6 +224,39 @@ int serve()
             return 2;
         }
         so.tls = std::move(*ctx);
+        so.served.certificate = tc.certificate.chain_file;
+        so.served.key = tc.certificate.key_file;
+    }
+    // The databases' modules as services (docs/reeve-services-design.md, "SV5 in detail").
+    if (opts.count("tls-ca")) {
+        so.served.client_ca = opts["tls-ca"].as<std::string>();
+        if (!so.tls || !std::ifstream(so.served.client_ca)) {
+            std::cerr << "msqld: --tls-ca " << so.served.client_ca << (so.tls ? ": cannot be read\n" : " needs --tls-cert and --tls-key\n");
+            return 2;
+        }
+    }
+    if (opts.count("hrpc-listen")) {
+        for (const auto& text: opts["hrpc-listen"].as<std::vector<std::string>>()) {
+            auto a = msqld::HrpcAddress::of(text);
+            if (!a) {
+                std::cerr << "msqld: " << a.error().message() << "\n";
+                return 2;
+            }
+            if (a->quic && !so.tls) {
+                std::cerr << "msqld: --hrpc-listen " << text << " needs --tls-cert and --tls-key\n";
+                return 2;
+            }
+            if (!loopback(a->host) && !hba_file && !opts.count("trust") && !(a->quic && !so.served.client_ca.empty())) {
+                std::cerr << "msqld: --hrpc-listen " << text << ": a non-loopback address needs a pg_hba.conf (--hba FILE), --trust or, for quic, --tls-ca FILE\n";
+                return 2;
+            }
+            so.served.listen.push_back(std::move(*a));
+        }
+    }
+    so.served.calls = opts["hrpc-calls"].as<int>();
+    if (so.served.calls < 1 || so.served.calls > 10'000) {
+        std::cerr << "msqld: --hrpc-calls " << so.served.calls << ": 1 to 10000\n";
+        return 2;
     }
 
     // A new file's store (docs/msqld-parallelism-design.md, P0): the OLTP
@@ -353,6 +386,10 @@ int serve()
         std::cerr << "msqld: --domains " << domains << ": " << to_string(d.error()) << "\n";
         return 2;
     }
+    if (auto l = server.serve_modules(); !l) {
+        std::cerr << "msqld: --hrpc-listen: " << to_string(l.error()) << "\n";
+        return 1;
+    }
     bool closing = false;
 
     fibers::fiber acceptor([&] {
@@ -426,6 +463,7 @@ int serve()
 
     const std::string db_name = opts.count("data") ? "databases of " + opts["data"].as<std::string>()
                               : opts.count("db") ? "database " + opts["db"].as<std::string>() : std::string("database in memory");
+    for (const auto& a: server.module_addresses()) std::printf("msqld: modules on %s\n", a.shown().c_str());
     std::printf("msqld: listening on %s:%u, %s\n", host.c_str(), unsigned(bound), db_name.c_str());
     std::fflush(stdout);
 
@@ -528,6 +566,13 @@ int main(int argc, char** argv)
          "else such a login fails: role does not exist)")
         ("tls-cert", boost::program_options::value<std::string>(), "TLS: the certificate chain (PEM)")
         ("tls-key", boost::program_options::value<std::string>(), "TLS: the private key (PEM)")
+        ("tls-ca", boost::program_options::value<std::string>(),
+         "the authority (PEM) that the certificates of callers at --hrpc-listen quic:// have to be of; each has to have one then, and its CN is the role")
+        ("hrpc-listen", boost::program_options::value<std::vector<std::string>>(),
+         "tcp://HOST:PORT or quic://HOST:PORT (may be given more than once; port 0: a free one): the open functions of the databases' modules "
+         "as services over HRPC (docs/reeve-services-design.md); quic takes --tls-cert and --tls-key")
+        ("hrpc-calls", boost::program_options::value<int>()->default_value(32),
+         "calls of a database's modules over HRPC that run at once; others wait")
         ("no-sync", "no fdatasync and FUA writes: a commit is not durable (PostgreSQL's fsync = off); for measurements")
         ("lock-timeout", boost::program_options::value<int64_t>()->default_value(30000), "ms a statement waits for another session's transaction (a session's lock_timeout overrides)")
         ("checkpoint-interval", boost::program_options::value<int64_t>()->default_value(60), "s between writes of a changed database file")

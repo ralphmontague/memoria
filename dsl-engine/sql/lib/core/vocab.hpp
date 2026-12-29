@@ -149,7 +149,7 @@ enum class Fn: uint16_t {
     branch_create, branch_delete, branch_checkout, active_branch,
     // BR3: memoria_branch_reset(name, at), memoria_snapshot().
     branch_reset, current_point,
-    // docs/reeve-design.md, 11: reeve_try(code), reeve_report(), reeve_with(module, piece); args[0] which (ReeveFn).
+    // docs/reeve-design.md, 11: reeve_try(code), reeve_report(), reeve_with(module, piece), reeve_interface(module); args[0] which (ReeveFn).
     reeve,
     backend_thread,   // msql_backend_thread(): the server's thread running the statement (P5d)
     // PostgreSQL's regexp.c (docs/sql-regex-design.md, R2): evaluated by pg_regex.cpp

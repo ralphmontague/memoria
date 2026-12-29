@@ -14,6 +14,9 @@
 
 #include "server.hpp"
 
+#include "places.hpp"
+#include "served.hpp"
+
 #include <memoria/core/tools/uuid.hpp>
 
 #include <charconv>
@@ -259,64 +262,6 @@ private:
     Server& srv_;
     Server::Worker& w_;
     int cap_;
-};
-
-// The places of a database's actions, on its home thread: `most` run at once. One that waits for a service or
-// for an actor gives its place to another (docs/reeve-services-design.md, "Places for actions"); past
-// `waiting` that do, it keeps it.
-class ActionPlaces {
-public:
-    ActionPlaces(int most, int waiting): most_(most), most_waiting_(waiting) {}
-    // For one that has not begun: after those that come back.
-    void room()
-    {
-        std::unique_lock lk(mutex_);
-        cv_.wait(lk, [&] { return run_ < most_ && returning_ == 0; });
-    }
-    void begin()
-    {
-        room();
-        run_++;
-        all_++;
-    }
-    void end()
-    {
-        run_--;
-        all_--;
-        cv_.notify_all();
-    }
-    bool leave()
-    {
-        if (waiting_ >= most_waiting_) return false;
-        waiting_++;
-        run_--;
-        cv_.notify_all();
-        return true;
-    }
-    // A cancelled one goes on without a place: to its end.
-    void come_back(const sql::Interrupt& interrupt)
-    {
-        waiting_--;
-        returning_++;
-        {
-            std::unique_lock lk(mutex_);
-            while (run_ >= most_ && !interrupt.requested()) cv_.wait_for(lk, std::chrono::milliseconds(20));
-        }
-        returning_--;
-        run_++;
-        cv_.notify_all();
-    }
-    void wait_for_all()
-    {
-        std::unique_lock lk(mutex_);
-        cv_.wait(lk, [&] { return all_ == 0; });
-    }
-
-private:
-    const int most_, most_waiting_;
-    int run_{}, waiting_{}, returning_{}, all_{};
-    fibers::mutex mutex_;
-    fibers::condition_variable cv_;
 };
 
 class Session {
@@ -1328,6 +1273,11 @@ Expected<bool> Session::authenticate(const std::string& user, const std::optiona
             return false;
         }
         if (rule->method == "trust") return true;
+        // Nobody is asked for one on this port (docs/reeve-services-design.md, SV5: HRPC's callers are).
+        if (rule->method == "cert") {
+            fatal("28000", "connection requires a valid client certificate");
+            return false;
+        }
         if (rule->method == "password") return authenticate_cleartext(user, known);
         // scram-sha-256, md5 (the verifiers are SCRAM's: PostgreSQL's md5
         // with a SCRAM password runs SCRAM): the exchange below.
@@ -2448,10 +2398,11 @@ namespace {
 
 // PostgreSQL's regular expressions for /regex tokens (H-R14: std::regex's
 // ECMAScript took patterns PostgreSQL refuses and matched others otherwise).
-pgwire::HbaOptions hba_options(bool tls)
+pgwire::HbaOptions hba_options(bool tls, bool certificates)
 {
     pgwire::HbaOptions o;
     o.ssl = tls;
+    o.client_certificates = certificates;
     o.regex.check = [](std::string_view p) { return sql::auth_regex_error(p); };
     o.regex.search = [](std::string_view p, std::string_view t) { return sql::auth_regex_search(p, t); };
     return o;
@@ -2471,7 +2422,7 @@ Expected<void> Server::load_hba()
 {
     const std::string path = hba_path();
     if (path.empty()) return {};
-    auto f = std::make_shared<pgwire::HbaFile>(pgwire::read_hba(path, hba_options(options_.tls != nullptr)));
+    auto f = std::make_shared<pgwire::HbaFile>(pgwire::read_hba(path, hba_options(options_.tls != nullptr, !options_.served.client_ca.empty())));
     if (!f->ok()) return make_error(ErrorCode::INVALID_ARGUMENT, "msqld: could not load {}: {}", path, first_error(*f));
     std::lock_guard lk(hba_mutex_);
     hba_ = std::move(f);
@@ -2483,7 +2434,7 @@ bool Server::reload_hba()
     const std::string path = hba_path();
     std::shared_ptr<pgwire::HbaFile> f;
     if (!path.empty()) {
-        f = std::make_shared<pgwire::HbaFile>(pgwire::read_hba(path, hba_options(options_.tls != nullptr)));
+        f = std::make_shared<pgwire::HbaFile>(pgwire::read_hba(path, hba_options(options_.tls != nullptr, !options_.served.client_ca.empty())));
         if (!f->ok()) {
             std::fprintf(stderr, "LOG:  %s was not reloaded: %s\n", path.c_str(), first_error(*f).c_str());
             return false;
@@ -2506,7 +2457,7 @@ std::vector<sql::Database::HbaRuleRow> Server::hba_rules() const
     std::vector<sql::Database::HbaRuleRow> r;
     const std::string path = hba_path();
     if (path.empty()) return r;
-    const auto f = pgwire::read_hba(path, hba_options(options_.tls != nullptr));
+    const auto f = pgwire::read_hba(path, hba_options(options_.tls != nullptr, !options_.served.client_ca.empty()));
     int n = 0;
     for (const auto& l: f.lines) {
         sql::Database::HbaRuleRow row;
@@ -2605,6 +2556,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
         .set = [this](std::string_view spec) { return set_domains(spec); },
         .signal = [this](int32_t pid, bool terminate) { return signal(pid, terminate); },
     };
+    hooks.serves_modules = !options_.served.listen.empty();
     hooks.reload_conf = [this] { (void)reload_hba(); return true; };   // PostgreSQL's: true (the signal sent)
     hooks.hba_file_rules = [this] { return hba_rules(); };
     // A branch, a point of history, a database in memory or on a raw device has no actors.
@@ -2742,6 +2694,20 @@ void Server::release_login(const std::string& db, const std::string& user)
     std::lock_guard lk(logins_mutex_);
     if (auto it = db_logins_.find(db); it != db_logins_.end() && it->second && --it->second == 0) db_logins_.erase(it);
     if (auto it = role_logins_.find(user); it != role_logins_.end() && it->second && --it->second == 0) role_logins_.erase(it);
+}
+
+bool Server::join(int32_t pid, Hosted& h)
+{
+    std::lock_guard lk(dbs_mutex_);
+    if (h.closed || !h.db) return false;
+    h.pids.insert(pid);
+    return true;
+}
+
+bool Server::serves(const Hosted& h) const
+{
+    std::lock_guard lk(dbs_mutex_);
+    return !h.closed && h.db;
 }
 
 void Server::detach(int32_t pid, Hosted& h)
@@ -2915,7 +2881,7 @@ void Server::start_actors(const std::shared_ptr<Hosted>& h)
 // On its home thread, till the host has no more: each action on a fiber of its own, in a session of its own.
 void Server::run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host)
 {
-    ActionPlaces places(options_.actor_actions, options_.actor_waiting);
+    Places places(options_.actor_actions, options_.actor_waiting);
     while (true) {
         places.room();
         auto a = host->next();
@@ -2987,6 +2953,7 @@ void Server::recover_actors()
 void Server::unhost(Hosted& h)
 {
     end_actors(h);
+    on(h.home, [&] { modules_.drop_all(h); return 0; });
     // Its branches' databases first (sessions of the store's: none left).
     std::map<std::string, std::shared_ptr<Hosted>> branches;
     {
@@ -3467,7 +3434,7 @@ bool Server::signal(int32_t pid, bool terminate)
         std::lock_guard lk(where_mutex_);
         if (auto w = where_.find(pid); w != where_.end()) cpu = w->second;
     }
-    if (cpu < 0) return false;
+    if (cpu < 0) return modules_.signal(pid, terminate);
     bool found = false;
     reactor::engine().run_at_v(cpu, [&, cpu] {
         auto& sessions = local_[size_t(cpu)];
@@ -3662,7 +3629,7 @@ void Server::tick()
     // Not while a CREATE, DROP or RENAME runs (it divides at its end).
     if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) divide_caches();
     for (auto& h: hosts()) {
-        on(h->home, [&] { checkpoint_if_due(*h, false); return 0; });
+        on(h->home, [&] { checkpoint_if_due(*h, false); modules_.drop_idle(*h); return 0; });
     }
 }
 
@@ -3681,6 +3648,7 @@ void Server::stop()
         std::lock_guard lk(h->actors_mutex);
         if (h->actors) h->actors->end_actions();
     }
+    modules_.stop();
     // PostgreSQL's goodbye to a session idle or waiting (Q-R16: a bare EOF);
     // one running a statement is cancelled, its statement ends with the
     // FATAL (abort_all() cuts what does not end). Each thread's sessions on

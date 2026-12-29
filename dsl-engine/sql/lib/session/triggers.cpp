@@ -16,6 +16,7 @@
 
 #include "internal.hpp"
 #include "../analyze/l3.hpp"
+#include "../reeve/served.hpp"
 
 namespace memoria::sql {
 
@@ -1338,7 +1339,14 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
         return sql_error_detail_hint("42601", std::format("the text is of the module `{}`, and the statement says `{}`", d->name, std::string_view(r.schema())), {}, "the name may be left out: CREATE MODULE AS $$ .. $$");
     }
     if (auto fits = reeve::check_service_calls(*d, text, *ctx.session, p.engine->st->catalog()); !fits) return placed(std::move(fits.error()));
+    const bool serves = p.engine->domains && p.engine->domains->serves_modules;
+    const auto was = serves ? module_description(*p.engine, d->name) : nullptr;
     if (auto done = reeve::define_module(*d, text, r.or_replace(), ctx); !done) return placed(std::move(done.error()));
+    if (const auto is = was ? module_description(*p.engine, d->name) : nullptr) {
+        for (auto& x: reeve::misread(*was, *is)) {
+            notice(p, "00000", "a client that was made for the module as it was will misread it: " + std::move(x), "One that asks for the interface, as another database does, sees that it has changed. In a schema new fields go to the end.");
+        }
+    }
     p.engine->modules_changed.insert(d->name);
     for (const auto& x: d->services) {   // SV1: it may come later
         if (p.engine->st->catalog().server(x)) continue;
@@ -1351,6 +1359,10 @@ Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, Reeve
 {
     if (f == ReeveFn::report) return reeve::last_report(s);
     if (f == ReeveFn::with) return reeve::module_with(e.st->catalog(), a, b);
+    if (f == ReeveFn::interface) {
+        LOGOS_TRY(auto text, module_interface(e, a));
+        return text;
+    }
     if (f == ReeveFn::service) {
         LOGOS_TRY(auto server, s.service(a));
         if (b == "ask") {

@@ -23,9 +23,11 @@
 
 #include <memoria/sql/service_peer.hpp>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -36,34 +38,55 @@ namespace memoria::sql::reeve {
 using Image = std::vector<uint8_t>;       // a document of Writ
 using WireShapes = std::map<const service::Schema*, ShapeP>;     // one for all messages of a stream
 
+// An actor as a `Ref` (docs/reeve-services-design.md, "SV5 in detail"): its uuid, the mark of its database's actors, and that it is one of
+// Reeve's. `mark`: 0 where there are none but a test's.
+using Ref = std::array<uint8_t, 32>;
+Ref ref_of(std::string_view actor, uint64_t mark);
+struct ActorRef {
+    std::string id;
+    uint64_t mark{};
+};
+std::optional<ActorRef> actor_in(std::span<const uint8_t> ref);
+// The mark of the actors here, asked for when a value has a `Ref`.
+using MarkHere = std::function<Expected<uint64_t>()>;
+
+// What a module that is a service answers with when it fails: any kind, and whether something of the call stays.
+inline constexpr std::string_view ErrorSchema = "reeve.Error";
+
 class Wire {
 public:
     // `service`: its name, for messages.
-    Wire(const service::Description& d, std::string_view service, const service::Method& m): d_(d), m_(m), who_(std::string(service) + "." + m.name) {}
+    Wire(const service::Description& d, std::string_view service, const service::Method& m, MarkHere mark = {}):
+        d_(d), m_(m), who_(std::string(service) + "." + m.name), mark_(std::move(mark)) {}
 
     // The command that the argument is; an error of the program's (42804, 42703, 22003) if it does not fit.
     // The method's `In<T>`s are fields of it too, arrays, and are not in the command: inputs() has them.
     Expected<Image> command(const Val& argument) const;
     // `poll` is asked now and then whether to go on.
     Expected<std::vector<ServiceMessages>> inputs(const Val& argument, const std::function<Expected<void>()>& poll) const;
-    // An answer read: `bad_answer` if it is not what the description says, `Err(e)` raised.
-    Expected<Val> answer(std::span<const uint8_t> image) const;
+    // An answer read: `bad_answer` if it is not what the description says, `Err(e)` raised; `refused` is set if that says that nothing was done.
+    Expected<Val> answer(std::span<const uint8_t> image, bool* refused = nullptr) const;
     // Message `n` of the method's `Out<T>`, likewise.
     Expected<Val> message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const;
 
-    // A stub's side: the argument as the service sees it, and the messages and the answer that it gives.
-    Expected<Val> argument(std::span<const uint8_t> image, const std::vector<ServiceMessages>& inputs) const;
+    // The side of a service, or of a stub: the argument as it sees it (22023 if it is none of the method's), and the messages and the answer
+    // that it gives.
+    Expected<Val> argument(std::span<const uint8_t> image, const std::vector<ServiceMessages>& inputs = {}) const;
     Expected<Image> message(const Val& v, size_t n) const;
     Expected<Image> reply(const Val& v) const;
     // An error that a stub has raised, `fail("Variant", .., data)`: as the service's `Err`, if it can be one.
     Expected<Image> refusal(const std::string& kind, const Val& data) const;
     // Whether the method's answer has an `Err`.
     bool refuses() const noexcept { return m_.result.kind == service::Type::result; }
+    // Whether that is a module's, which has any error; and the answer that has this one.
+    bool fails() const noexcept;
+    Expected<Image> failure(const Error& e, bool partly) const;
 
 private:
     const service::Description& d_;
     const service::Method& m_;
     std::string who_;
+    MarkHere mark_;
 };
 
 }

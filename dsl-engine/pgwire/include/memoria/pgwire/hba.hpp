@@ -41,10 +41,11 @@
 //             after PostgreSQL's own checks of the line)
 //   METHOD    trust, reject, scram-sha-256, md5 (SCRAM: the verifiers are
 //             SCRAM's, PostgreSQL's), password (a cleartext password checked
-//             against the verifier); PostgreSQL's others: an error, after its
-//             own checks of the line
-//   OPTIONS   PostgreSQL's checks; none taken (clientcert, clientname: no
-//             client certificates)
+//             against the verifier); cert, on a hostssl line, when the server
+//             checks its clients' certificates; PostgreSQL's others: an error,
+//             after its own checks of the line
+//   OPTIONS   PostgreSQL's checks; none taken (clientcert, clientname: the
+//             method cert says all that is asked of a certificate)
 
 #include <array>
 #include <cstdint>
@@ -95,6 +96,7 @@ struct HbaRegex {
 struct HbaOptions {
     HbaRegex regex;
     bool ssl{true};   // the server takes TLS (hostssl lines can match)
+    bool client_certificates{false};   // it checks its clients' (the method cert)
 };
 
 struct HbaFile {

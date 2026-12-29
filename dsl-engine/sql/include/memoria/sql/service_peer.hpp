@@ -53,6 +53,7 @@ struct ServiceTarget {
     ServiceAddress address;
     std::chrono::milliseconds timeout{};           // of a call, its connection with it
     std::string ca, certificate;                   // names in the directory of the keys; empty: none
+    std::string user;                              // who the service is told that it is; empty: it is not told
 };
 
 // Whose call it is, and how long that one waits.
@@ -97,6 +98,8 @@ public:
     // The next message of the `Out<T>`. None: the service has sent all, and its answer is there. After none, and
     // after an error, it is not called again.
     virtual Expected<std::optional<Bytes>> next(const ServiceCaller& by) = 0;
+    // After none for the first message: the service has another description by now, and was asked for nothing.
+    virtual bool changed() const { return false; }
     // next() will not wait.
     virtual bool ready() const = 0;
     // The answer, after the end; once.

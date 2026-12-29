@@ -20,6 +20,7 @@
 #  - msqld.views: incremental views under sessions, cancels, SIGKILL (R8 of docs/datalog-views-review.md);
 #  - msqld.actors: modules' actors in shards, over restarts, SIGKILL and DDL of databases;
 #  - msqld.services: calls of services over HRPC, good ones and bad ones (msqld_test_service);
+#  - msqld.modules: modules as services, two msqld that call each other (msqld_test_client);
 #  - msqld.fuzz: malformed clients, binary parameters of every type (X-R6);
 #  - msqld.resources: descriptors, max_connections, file size limits (X-R7);
 #  - msqld.session_store: sessions' stores' files, crash cleanup, no barriers;
@@ -103,6 +104,17 @@ if (MSQLD_PYTHON)
     add_test(NAME msqld.services
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/services_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msqld_test_service> ${CMAKE_CURRENT_BINARY_DIR}/services)
     set_tests_properties(msqld.services PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
+    # Modules as services (SV5): two msqld that call each other, and a client that has their descriptions alone.
+    add_executable(msqld_test_client client.cpp)
+    target_include_directories(msqld_test_client PRIVATE ${PROJECT_SOURCE_DIR}/runtimes)
+    target_link_libraries(msqld_test_client PRIVATE MemoriaSql HRPCHttpLib AppInit)
+    if(TARGET HRPCQuicLib)
+      target_link_libraries(msqld_test_client PRIVATE HRPCQuicLib)
+      target_compile_definitions(msqld_test_client PRIVATE MSQLD_HRPC_QUIC)
+    endif()
+    add_test(NAME msqld.modules
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/modules_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msqld_test_service> $<TARGET_FILE:msqld_test_client> ${CMAKE_CURRENT_BINARY_DIR}/modules)
+    set_tests_properties(msqld.modules PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
   endif()
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz

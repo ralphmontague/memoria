@@ -210,7 +210,8 @@ public:
     bool stmt_write{};
     int fn_depth{};
     const std::function<Expected<void>(Ctx&, Storage&)>* inner{};   // a bench's: what its DO runs (bench.cpp)
-    bool inner_task{};       // it is an actor's action (actor_host.cpp)
+    // How it is run: as a statement that writes; as one that does not, and takes no writer; as a task, whose transactions are its own.
+    enum class InnerAs : uint8_t { writes, reads, task } inner_as{};
     // The running statement is a task of Reeve: each of its transactions is begun by the first statement in it (pl_begin), and takes the
     // writer when that writes. A task waits for actors and services, and nobody is to wait for the writer meanwhile.
     bool stmt_task{};
@@ -808,6 +809,12 @@ struct Who {
     uint64_t rid{};
     bool super{};
 };
+// A statement of the session, not in a transaction of anybody's, whose work is `body` (actor_host.cpp). `title`: its text for pg_stat_activity.
+Expected<void> run_inner(Database& session, Engine::InnerAs as, std::string_view title, const std::function<Expected<void>(Ctx&, Storage&)>& body);
+// What a module says of itself as a service, to the session's role: reeve_interface(module) (served.cpp).
+Expected<std::string> module_interface(Engine& e, std::string_view module);
+// The same of all that it has open, by the catalog of the statement; null: there is no such module, or it cannot be a service.
+service::DescriptionP module_description(Engine& e, std::string_view module);
 Who who_named(const Storage& st, std::string name);
 Who current_who(const Engine& e);
 Who rls_who(Engine& e, std::optional<uint64_t> as);   // `as`: a view's owner, 0 the bootstrap superuser

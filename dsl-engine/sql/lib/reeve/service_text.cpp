@@ -382,18 +382,32 @@ std::vector<std::vector<SessionCell>> method_rows(const SessionCatalog& cat, con
     return r;
 }
 
-std::string description_json(const ForeignServer& s)
+namespace {
+
+// `others`: the interfaces beside it, a module's actors.
+std::string described(std::string_view what, std::string_view name, const ServiceDescription& by, const service::Interface& i, bool others)
 {
-    const auto& d = *s.described->read;
+    const auto& d = *by.read;
     Json j{d};
-    j.out = "{\"service\": ";
-    j.text(s.name);
+    j.out = std::format("{{\"{}\": ", what);
+    j.text(name);
     j.out += ", \"interface\": ";
-    j.text(s.interface()->name);
+    j.text(i.name);
     std::string digest;
-    for (const uint8_t b: s.described->digest) digest += std::format("{:02x}", b);
+    for (const uint8_t b: by.digest) digest += std::format("{:02x}", b);
     j.out += ", \"digest\": \"" + digest + "\", \"methods\": ";
-    j.interface(*s.interface());
+    j.interface(i);
+    if (others) {
+        j.out += ", \"actors\": {";
+        bool first = true;
+        for (const auto& x: d.interfaces) {
+            if (&x == &i) continue;
+            if (!std::exchange(first, false)) j.out += ", ";
+            j.name(x.name);
+            j.interface(x);
+        }
+        j.out += "}";
+    }
     j.out += ", \"schemas\": {";
     for (size_t i = 0; i < d.schemas.size(); i++) {
         if (i) j.out += ", ";
@@ -416,5 +430,10 @@ std::string description_json(const ForeignServer& s)
     j.out += "}}";
     return std::move(j.out);
 }
+
+}
+
+std::string description_json(const ForeignServer& s) { return described("service", s.name, *s.described, *s.interface(), false); }
+std::string description_json(std::string_view module, const ServiceDescription& d) { return described("module", module, d, d.read->interfaces.at(0), true); }
 
 }

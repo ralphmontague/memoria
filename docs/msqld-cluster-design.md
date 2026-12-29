@@ -469,7 +469,10 @@ databases as before.)
   its error (PostgreSQL's messages where it has them): `local` (no Unix socket),
   `hostgssenc`, a host name as ADDRESS (no asynchronous DNS on the reactor: not
   supported, the line's error), the methods msqld has not (ident, peer, ldap, ...),
-  options (`clientcert`: no client certificates). DATABASE `all`, `sameuser`, `samerole`
+  options (`clientcert`, `clientname`, `map`). `cert` is a method on `hostssl` lines when
+  `--tls-ca` is given: HRPC's callers have certificates, whose CN is the role
+  (docs/reeve-services-design.md, SV5); PostgreSQL's port asks for none, and such a line
+  refuses there. DATABASE `all`, `sameuser`, `samerole`
   (`samegroup`), `replication` (never matches: no such connections), names, `/regex`;
   USER `all`, names, `+role`, `/regex`; ADDRESS `all`, `samehost`, `samenet`
   (getifaddrs at the check), CIDR or address and mask, IPv4 and IPv6. `check_hba` is
@@ -522,7 +525,7 @@ databases as before.)
   exist; pg_hba_file_rules and its error row; a non-superuser's view and pg_reload_conf
   refused; a bad file not taken; SIGHUP; a bad file at the start; --hba FILE).
 - Open: host names in ADDRESS (an asynchronous resolver); `ident`, `ldap`, client
-  certificates (`cert`, `clientcert`); the other settings a reload would read
+  certificates on PostgreSQL's port; the other settings a reload would read
   (`--passwords` is read at the start only).
 
 ### CL7 (2026-12-16)

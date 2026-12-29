@@ -74,7 +74,7 @@ public:
     virtual Expected<Val> upgraded(Run& by, std::shared_ptr<const Program> p, int actor, Val had) = 0;
     virtual Expected<void> send(Run& by, EventMessage m) = 0;
     virtual Expected<Val> call(Run& by, EventMessage m) = 0;
-    virtual Expected<Val> ask(Run& by, const std::string& actor, const std::string& from, const std::string& fn, std::vector<Val> args) = 0;
+    virtual Expected<Val> ask(Run& by, const std::string& actor, const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args) = 0;
     virtual Expected<void> pass(Run& by, int64_t until) = 0;
     virtual void stub(const std::string& service, const std::string& fn, Val with) = 0;
     virtual Expected<Val> service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args) = 0;

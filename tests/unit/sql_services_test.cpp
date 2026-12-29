@@ -251,6 +251,8 @@ TEST_CASE("sql services: what an option says", "[sql][services]")
     exec(db, create("s"));
     one("CREATE USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (password 'x')", "HV00D", "invalid option \"password\"");
     exec(db, create("s"));
+    one("CREATE USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (user '')", "HV024", "\"\" cannot be the name of a user");
+    exec(db, create("s"));
     one("CREATE USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (certificate '../shop')", "HV024", "\"../shop\" cannot be the name of a file with a certificate and its key");
     one("CREATE SERVER s FOREIGN DATA WRAPPER postgres_fdw OPTIONS (host 'h')", "42704", "foreign-data wrapper \"postgres_fdw\" does not exist");
 }

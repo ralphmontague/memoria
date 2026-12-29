@@ -238,7 +238,7 @@ TEST_CASE("pg_hba.conf: PostgreSQL's checks before msqld's refusals", "[pgwire][
     CHECK(f.lines[2].error == "clientcert can only be configured for \"hostssl\" rows");
     CHECK(f.lines[3].error.find("requires argument \"ldapbasedn\"") != std::string::npos);
     CHECK(f.lines[4].error == "peer authentication is only supported on local sockets");
-    CHECK(f.lines[5].error == "clientcert is not supported: msqld does not verify client certificates");
+    CHECK(f.lines[5].error == "clientcert is not supported: the method cert is");
     // Lines that can not match here are kept: a file of PostgreSQL's loads.
     CHECK(f.lines[6].error.empty());
     CHECK(f.lines[7].error.empty());
@@ -246,6 +246,31 @@ TEST_CASE("pg_hba.conf: PostgreSQL's checks before msqld's refusals", "[pgwire][
     const auto g = parse("hostgssenc all all all trust\nlocal all all trust\n");
     CHECK(g.ok());
     CHECK(check_hba(g, any) == nullptr);
+}
+
+TEST_CASE("pg_hba.conf: the method cert, for a server that checks certificates", "[pgwire][hba]")
+{
+    const auto of = [](bool checks) {
+        HbaOptions o;
+        o.client_certificates = checks;
+        return parse_hba("/etc/m/pg_hba.conf", "hostssl all all all cert\nhost all all all cert\nhostssl all all all cert map=m\nhostssl all all all cert clientcert=verify-full\nhostssl all all all cert clientname=DN\n",
+                         [](const std::string&) -> std::optional<std::string> { return std::nullopt; }, o);
+    };
+    const auto f = of(true);
+    REQUIRE(f.lines.size() == 5);
+    CHECK(f.lines[0].error.empty());
+    CHECK(f.lines[0].method == "cert");
+    CHECK(f.lines[1].error == "cert authentication is only supported on hostssl connections");
+    CHECK(f.lines[2].error.starts_with("map is not supported"));
+    CHECK(f.lines[3].error.empty());      // it says once more what the method does
+    CHECK(f.lines[4].error.starts_with("clientname is not supported"));
+    auto c = conn("10.0.0.1", "u", "d");
+    c.ssl = true;
+    REQUIRE(check_hba(f, c));
+    CHECK(check_hba(f, c)->line == 1);
+    const auto no = of(false);
+    CHECK(no.lines[0].error.contains("the server does not check client certificates"));
+    CHECK(!check_hba(no, c));
 }
 
 TEST_CASE("pg_hba.conf: hostssl without TLS: a rule with a note", "[pgwire][hba]")

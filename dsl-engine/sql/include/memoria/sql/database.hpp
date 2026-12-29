@@ -310,6 +310,9 @@ public:
         // another session (P-R10): false when the server has no session `pid`.
         std::function<bool(int32_t pid, bool terminate)> signal;
 
+        // The databases' modules are services too (docs/reeve-services-design.md, 8): a definition says what their clients would misread.
+        bool serves_modules{};
+
         // A server's databases (docs/msqld-databases-design.md, D3, D5).
         // `pid`: the calling session's. None set: the database is the only
         // one (pg_database lists it; CREATE, DROP, ALTER DATABASE: 0A000).
@@ -592,6 +595,10 @@ public:
     };
     Settings settings() const;
     void set_settings(Settings s);
+    // For a server that gives a session to one caller after another: what the last one left is taken away, and the settings are `first`'s, once
+    // more. What a session has learned, the modules compiled, stays. False: it left more than that (temporary relations, LISTEN), and
+    // the session is good for nobody else. Not in a transaction.
+    bool begin_anew(const Settings& first);
     // SET name = 'value', as the statement (a startup message's parameters).
     Expected<void> set(std::string_view name, std::string_view value);
     // A startup's parameter: set, and the session's value for RESET, SET ...
@@ -612,6 +619,8 @@ public:
         int32_t connlimit{-1};
     };
     std::optional<LoginRole> login_role(std::string_view user) const;
+    // What others have committed is seen from now on, as from the beginning of a statement: these questions are none. Not in a transaction.
+    Expected<void> refresh();
     // CL4: the user (a role) has the database's CONNECT privilege.
     Expected<bool> may_connect(std::string_view user);
     // The database's other live sessions of the user (CONNECTION LIMIT's count).

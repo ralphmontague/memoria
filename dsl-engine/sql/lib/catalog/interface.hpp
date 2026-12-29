@@ -104,4 +104,11 @@ inline constexpr size_t MostName = 1000;             // of anything in it, a typ
 // The image checked, then read: HV000 with what is wrong in it.
 Expected<DescriptionP> read_description(std::span<const uint8_t> image);
 
+// SV5: of what a module has open. Its image; `by_code`s are for who reads, and are not asked for.
+Expected<std::vector<uint8_t>> write_description(const Description& d);
+// The code of a command, `package::Trait::method`, as Logos makes it.
+uint64_t command_code(std::string_view path) noexcept;
+// That of a schema which has none of its own, `package::Name`: in a category that nobody else has.
+uint64_t schema_code(std::string_view path) noexcept;
+
 }

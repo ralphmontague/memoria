@@ -134,7 +134,9 @@ Expected<void> put(const EventMessage& m, PackWriter& to)
     to.text(m.from);
     to.text(m.event);
     to.number(m.call);
-    return put_values(m.args, to);
+    LOGOS_TRY_VOID(put_values(m.args, to));
+    if (!m.kind.empty()) to.text(m.kind);      // the last thing of a message: those of before it have none
+    return {};
 }
 Expected<EventMessage> event_message(PackReader& from)
 {
@@ -144,6 +146,7 @@ Expected<EventMessage> event_message(PackReader& from)
     m.event = from.text();
     m.call = from.number();
     LOGOS_TRY(m.args, values(from));
+    if (from.more()) m.kind = from.text();
     return m;
 }
 

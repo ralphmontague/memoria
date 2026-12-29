@@ -28,3 +28,52 @@ Actors live in msqld, in a database that is a file, and in a module's tests. `sh
 build/release/dsl-engine/msqld --data DIR &
 psql -h 127.0.0.1 -p 5433 -U postgres -f examples/reeve/shop.sql
 ```
+
+## A module as a service
+
+The open functions of a module are a service over HRPC for another msqld, once the server has `--hrpc-listen`. Two servers on one machine:
+
+```
+build/release/dsl-engine/msqld --data A --listen 127.0.0.1:5433 --hrpc-listen tcp://127.0.0.1:7000 &
+build/release/dsl-engine/msqld --data B --listen 127.0.0.1:5434 &
+```
+
+On the first one:
+
+```sql
+create table stock(item text primary key, n int);
+insert into stock values ('nut', 5), ('bolt', 7);
+create module shop as $reeve$
+module shop;
+pub schema Item { item: text, n: int }
+pub fn all() -> [Item] { return sql select item, n from stock order by item; }
+pub fn take(item: text, n: int) -> int {
+    let left = row(sql update stock set n = stock.n - $n where item = $item and stock.n >= $n returning n);
+    if left == null { fail("SoldOut", "there are not ${n} of ${item}"); }
+    return left.n;
+}
+$reeve$;
+```
+
+On the second one:
+
+```sql
+create server shop foreign data wrapper hrpc options (interface 'postgres.shop', address 'tcp://127.0.0.1:7000');
+create user mapping for current_user server shop options (user 'postgres');
+create table seen(item text, n int);
+create module desk as $reeve$
+module desk;
+use service shop;
+pub task look() {
+    let left = shop.take(@{item: "nut", n: 2});
+    sql insert into seen values ('left', $left);
+    for i in shop.all(@{}) { sql insert into seen values (${i.item}, ${i.n}); }
+    try { shop.take(@{item: "nut", n: 100}); }
+    catch e { if e.kind != "SoldOut" { fail(e); } }
+}
+$reeve$;
+call desk.look();
+select * from seen;
+```
+
+`postgres.shop` is the database and the module. Between machines, `quic://` with certificates says who calls: [reeve-services-design.md](../../docs/reeve-services-design.md), "SV5 in detail".

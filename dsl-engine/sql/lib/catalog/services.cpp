@@ -31,7 +31,7 @@ namespace memoria::sql {
 namespace {
 
 constexpr std::array<std::string_view, 4> ServerOptions{"interface", "address", "timeout", "ca"};
-constexpr std::array<std::string_view, 1> MappingOptions{"certificate"};
+constexpr std::array<std::string_view, 2> MappingOptions{"certificate", "user"};
 
 constexpr std::array<std::pair<std::string_view, ServiceAddress::Kind>, 5> Schemes{{
     {"tcp", ServiceAddress::Kind::tcp}, {"h2c", ServiceAddress::Kind::h2c}, {"h2", ServiceAddress::Kind::h2},
@@ -186,7 +186,10 @@ Expected<void> check_server_options(const ServiceOptions& options)
 Expected<void> check_mapping_options(const ServiceOptions& options)
 {
     LOGOS_TRY_VOID(known(options, MappingOptions, "A user mapping on a server of the wrapper hrpc has"));
-    for (const auto& [n, v]: options) { LOGOS_TRY_VOID(file_name(n, v)); }
+    for (const auto& [n, v]: options) {
+        if (n != "user") { LOGOS_TRY_VOID(file_name(n, v)); }
+        else if (v.empty() || v.size() > 200) return sql_error_detail_hint("HV024", std::format("\"{}\" cannot be the name of a user", v.substr(0, 80)), "", "The option user is the role that the service is to know the caller by.");
+    }
     return {};
 }
 

@@ -65,7 +65,7 @@ struct Key {
     Kind kind{};
     std::string host;
     uint16_t port{};
-    std::string ca, certificate;
+    std::string ca, certificate, user;
     auto operator<=>(const Key&) const = default;
 
     std::string shown() const
@@ -78,6 +78,7 @@ struct Key {
 // A session, and what is known of the service at its other end.
 struct Link {
     std::string at;
+    std::string user;                 // whose calls go over it
     std::shared_ptr<rh::HttpConnection> http;
     PoolSharedPtr<st::Session> session;
     std::map<std::string, Digest, std::less<>> has;    // SHA-256 of its interfaces' descriptions
@@ -402,6 +403,7 @@ private:
         const auto limit = settings_.opening;
         auto link = std::make_shared<Link>();
         link->at = key.shown();
+        link->user = key.user;
         const bool secure = key.kind >= Kind::h2;
         if (!secure && (!key.ca.empty() || !key.certificate.empty())) return std::unexpected(std::format("{} has no certificates: h2, h3 and quic have", key.shown()));
 #ifndef MSQLD_HRPC_QUIC
@@ -578,7 +580,7 @@ private:
         };
         auto got = std::make_shared<Got>();
         const Use use(*link);
-        auto rq = hrpc::interface_request(command);
+        auto rq = hrpc::interface_request(command, {{}, {}, link->user, {}});
         if (!rq) return std::unexpected(NoAnswer{said(rq.error())});
         bool late = false;
         auto call = link->session->call(hrpc::endpoint_id_of_name(hrpc::DESCRIBE_INTERFACE), *rq, Optional<hrpc::ShardID>{}, [got](Expected<hrpc::Response> r) {
@@ -597,7 +599,12 @@ private:
         }
         auto& r = *got->response;
         if (!r) return std::unexpected(NoAnswer{said(r.error()), true});
-        if (r->status_code() != hrpc::StatusCode::OK) return std::unexpected(NoAnswer{r->error().description(), false, true});
+        if (r->status_code() != hrpc::StatusCode::OK) {
+            const auto e = r->error();
+            const auto code = e.type() == hrpc::ErrorType::HRPC ? e.get(hrpc::HrpcError::CODE) : hrpc::MaybeObject{};
+            if (code && code->as_i64() == int64_t(hrpc::HrpcErrors::DENIED)) return std::unexpected(NoAnswer{"it does not let this caller in: " + e.description()});
+            return std::unexpected(NoAnswer{e.description(), false, true});
+        }
         auto reply = hrpc::interface_reply(*r);
         if (!reply) return std::unexpected(NoAnswer{said(reply.error())});
         auto d = hrpc::described(*reply);
@@ -766,6 +773,12 @@ private:
             const auto n = code ? code->as_i64().value_or(-1) : -1;
             if (n == int64_t(hrpc::HrpcErrors::INVALID_ENDPOINT)) return fail(job, Bad::unavailable, std::format("{} has no object with the interface \"{}\"", link.at, job->interface));
             if (n == int64_t(hrpc::HrpcErrors::LIMIT)) return fail(job, Bad::unavailable, std::format("{} does not take this call: {}", link.at, e.description()));
+            if (n == int64_t(hrpc::HrpcErrors::DENIED)) return fail(job, Bad::unavailable, std::format("{} does not let this caller in: {}", link.at, e.description()));
+            if (n == int64_t(hrpc::HrpcErrors::CHANGED)) {
+                // It was asked for nothing: as if that had been known before the request went.
+                link.has.erase(job->interface);
+                return end(job);
+            }
         }
         fail(job, Bad::failed, e.description().empty() ? std::string("the service failed and does not say why") : e.description());
     }
@@ -824,11 +837,15 @@ public:
             LOGOS_TRY(auto image, hrpc::interface_image(*m));
             return std::optional(std::move(image));
         }
-        if (!job_->response) return sql::service_unavailable("the service has closed its connection, and says something else of itself by now");
+        if (!job_->response) {
+            changed_ = true;
+            return std::optional<Bytes>();
+        }
         LOGOS_TRY(reply_, hrpc::interface_reply(*job_->response));
         job_->response.reset();
         return std::optional<Bytes>();
     }
+    bool changed() const override { return changed_; }
     bool ready() const override { return ServiceThread::ready(*job_); }
     Bytes reply() override { return std::move(reply_); }
 
@@ -836,12 +853,13 @@ private:
     ServiceThread& at_;
     JobP job_;
     Bytes reply_;
+    bool changed_{};
 };
 
 class HrpcPeer: public sql::ServicePeer {
 public:
     HrpcPeer(ServiceThread& at, const sql::ServiceTarget& to):
-        at_(at), key_{to.address.kind, to.address.host, to.address.port, to.ca, to.certificate}, timeout_(to.timeout) {}
+        at_(at), key_{to.address.kind, to.address.host, to.address.port, to.ca, to.certificate, to.user}, timeout_(to.timeout) {}
 
     Expected<Bytes> describe(std::string_view interface, const sql::ServiceCaller& by) override
     {
@@ -856,7 +874,7 @@ public:
     {
         const auto job = make(interface, by);
         job->digest = digest;
-        LOGOS_TRY(job->request, hrpc::interface_request(command, {by.action, std::chrono::duration_cast<milliseconds>(job->until - Clock::now())}));
+        LOGOS_TRY(job->request, hrpc::interface_request(command, {by.action, std::chrono::duration_cast<milliseconds>(job->until - Clock::now()), key_.user, digest}));
         at_.wait(job);
         if (job->failure) return failed(*job->failure);
         if (!job->response) return std::optional<Bytes>();
@@ -874,7 +892,7 @@ public:
         job->pace = timeout_;
         job->until = by.until;
         // Its own `timeout` is no bound of the call, and nothing is said of it.
-        hrpc::CallerInfo from{by.action, {}};
+        hrpc::CallerInfo from{by.action, {}, key_.user, digest};
         if (by.until != Clock::time_point::max()) from.left = std::chrono::duration_cast<milliseconds>(by.until - Clock::now());
         LOGOS_TRY(job->request, hrpc::interface_request(command, from, {hrpc::ChannelCode(outputs), hrpc::ChannelCode(inputs.size())}));
         job->given = std::move(inputs);

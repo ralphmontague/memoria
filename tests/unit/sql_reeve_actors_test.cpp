@@ -326,8 +326,8 @@ TEST_CASE("reeve actors: a body's laws", "[reeve]")
     must(on.take(c, "new", {num("1")}));
     CHECK(all(c) == "total: 1\n");
     CHECK(must(b->differs()) == "");
-    CHECK(must(reeve::show(must(b->ask("m", "sum", {}, on.now)))) == "0");
-    CHECK(must(reeve::show(must(c.ask("m", "sum", {}, on.now)))) == "1");
+    CHECK(must(reeve::show(must(b->ask("m", "", "sum", {}, on.now)))) == "0");
+    CHECK(must(reeve::show(must(c.ask("m", "", "sum", {}, on.now)))) == "1");
 }
 
 // S1 where it is hardest: programs that take rows without saying which. One body is opened again and again, one is not, and others with the

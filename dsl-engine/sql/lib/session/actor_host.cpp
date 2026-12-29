@@ -25,21 +25,29 @@ namespace memoria::sql {
 
 using namespace session_impl;
 
-namespace {
+namespace session_impl {
 
-// A session's statement whose body is `body`, not in a transaction of anybody's.
-Expected<void> run_inner(Database& session, const std::function<Expected<void>(Ctx&, Storage&)>& body)
+Expected<void> run_inner(Database& session, Engine::InnerAs as, std::string_view title, const std::function<Expected<void>(Ctx&, Storage&)>& body)
 {
+    constexpr std::string_view Text = "do '' language reeve";
     Engine& e = DatabaseAccess::engine(session);
-    LOGOS_TRY(auto run, session.prepare("do '' language reeve"));
+    LOGOS_TRY(const auto parsed, e.plans->parse(Text));
+    LOGOS_TRY(auto run, session.prepare(parsed.at(0), {}, title.empty() ? Text : title));
     e.inner = &body;
-    e.inner_task = true;
+    e.inner_as = as;
     auto r = run.step();
     e.inner = nullptr;
-    e.inner_task = false;
+    e.inner_as = {};
     if (!r) return Unexpected(std::move(r.error()));
     return {};
 }
+
+}
+
+namespace {
+
+constexpr auto AsTask = Engine::InnerAs::task;
+
 
 // What a module is among the database's objects: its owner is the module's, whoever has the schema.
 FunctionP module_function(const SessionCatalog& cat, const std::string& module)
@@ -53,7 +61,7 @@ FunctionP module_function(const SessionCatalog& cat, const std::string& module)
 Expected<void> run_action(Database& session, const std::string& module, const std::function<Expected<void>(Ctx&)>& fn)
 {
     Engine& e = DatabaseAccess::engine(session);
-    return run_inner(session, [&](Ctx& ctx, Storage& st) -> Expected<void> {
+    return run_inner(session, AsTask, {}, [&](Ctx& ctx, Storage& st) -> Expected<void> {
         const auto& cat = st.catalog();
         const FunctionP of = module_function(cat, module);
         if (!of) return sql_error("3F000", std::format("there is no module `{}` any more", module));
@@ -81,7 +89,7 @@ using circuit::PackWriter;
 Expected<void> resume_outbox(Database& session, ActorServer& host)
 {
     uint64_t last = 0;
-    LOGOS_TRY_VOID(run_inner(session, [&](Ctx&, Storage& st) {
+    LOGOS_TRY_VOID(run_inner(session, AsTask, {}, [&](Ctx&, Storage& st) {
         return st.outbox([&](uint64_t number, std::span<const uint8_t> value) -> Expected<void> {
             PackReader from(value);
             if (from.fixed() != host.mark()) return {};
@@ -104,7 +112,7 @@ Expected<void> resume_outbox(Database& session, ActorServer& host)
 Expected<void> resume_types(Database& session, ActorServer& host)
 {
     ActorServer::Types types;
-    LOGOS_TRY_VOID(run_inner(session, [&](Ctx& ctx, Storage& st) -> Expected<void> {
+    LOGOS_TRY_VOID(run_inner(session, AsTask, {}, [&](Ctx& ctx, Storage& st) -> Expected<void> {
         LOGOS_TRY(types, reeve::new_types(host, st.catalog(), reeve::state_of(*ctx.session), {}));
         return {};
     }));

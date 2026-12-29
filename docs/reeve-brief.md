@@ -1,6 +1,6 @@
 # Reeve in brief
 
-**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services and their streams, in the same process and over HRPC. Not built: a module as a service. The design and its reasons are in [reeve-design.md](reeve-design.md).
+**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests, actors, services and their streams, in the same process and over HRPC, a module as a service. The design and its reasons are in [reeve-design.md](reeve-design.md).
 
 Reeve is a small dynamic language inside a database. It joins control flow, SQL (PostgreSQL's dialect) and Datalog (Soufflé's dialect). A program is a **module**.
 
@@ -60,6 +60,7 @@ An actor is an instance with a state and one queue of messages. It takes them on
 Some methods give a stream: `let s = llm.stream(@{prompt: $p}); for part in s { .. } let used = s.result();`. It is read once, by `for` or by `rows(s)`; `s.result()` is the method's answer, after the end. An error of the service comes in the loop, after the messages before it. Leaving the loop ends the call. A field that is a stream to the service takes an array or a query: `speech.hear(@{language: "de", audio: ${sql select piece from pieces order by n}})`. A stream cannot be stored or sent, `rows(s)` can.
 One of several kinds is a document with one field: `@{Paid: @{receipt: "r1", cents: 5}}`. What a service refuses is an error with `e.kind` (the name of its error, else `service_error`) and `e.data`; `unavailable`: it was not reached; `no_answer`, `bad_answer`: it is not known what it did.
 Services are called in actions and tasks only, and not inside `transaction { .. }`.
+A module is a service too, for the modules of other databases: its `pub` functions and tasks, called as `shop.order(@{item: "nut", n: 2})`. A function `-> [Row]` with a closed schema gives a stream. So give the parameters of a `pub` function types. `select reeve_interface('shop')` shows what others see.
 
 ## Tests
 

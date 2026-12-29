@@ -168,6 +168,10 @@ std::string_view sequence_type_name(TypeId t) noexcept;
 std::string trigger_def(const StoreAccess& st, const Table& t, const Trigger& tr, bool pretty = false);
 
 bool function_may_write(const StoreAccess& st, const Function& f, int depth = 0);
+// A function of Reeve's that is no actor's: the layer above knows (reeve/writes.cpp), and is given here; none: it may.
+extern bool (*reeve_may_write)(const StoreAccess& st, const Function& f, int depth);
+// Whether a query's text has a word of a statement that writes, or calls what may.
+bool text_may_write(const StoreAccess& st, std::string_view text, int depth = 0);
 
 bool function_names_branches(const StoreAccess& st, const Function& f, int depth = 0);
 

@@ -16,6 +16,8 @@
 
 #include "vm_impl.hpp"
 
+#include "wire.hpp"
+
 #include <memoria/sql/errors.hpp>
 
 #include <algorithm>
@@ -223,6 +225,44 @@ Expected<Val> Run::as_type(const Program& p, Val v, const Type& t, How how, cons
     }
     LOGOS_TRY(auto s, schema_of(p, t.name));
     return as_schema(*s.first, std::move(v), *s.second, how, path);
+}
+
+// ---- A service's (served.cpp)
+
+bool sent_as_text(TypeId t) noexcept
+{
+    switch (t) {
+        case TypeId::numeric: case TypeId::date: case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: case TypeId::interval: case TypeId::uuid: return true;
+        default: return false;
+    }
+}
+bool sent_as_schema(const std::string& module, const Schema& s) noexcept
+{
+    return !s.open && s.fields.size() <= 52 && module + "." + s.name != ErrorSchema;      // a tiny map has 52 keys
+}
+
+Expected<Val> Run::of_text(const Program& p, Val v, const Type& t, const std::string& path)
+{
+    if (v.null()) return v;
+    if (t.elem) {
+        if (!v.is(VT::array)) return v;
+        auto& all = v.as<ArrayO>().v;              // nobody else has it yet
+        for (size_t i = 0; i < all.size(); i++) { LOGOS_TRY(all[i], of_text(p, std::move(all[i]), *t.elem, std::format("{}[{}]", path, i))); }
+        return v;
+    }
+    if (const auto s = scalar_type(t.name)) {
+        if (!v.is(VT::text) || !sent_as_text(s->id)) return v;
+        return as_scalar(std::move(v), *s, How::cast, path, t.name);
+    }
+    if (!v.is(VT::doc) || !t.given() || t.name == "any" || t.name == "actor" || t.name == "relation" || t.name == "fn") return v;
+    LOGOS_TRY(const auto s, schema_of(p, t.name));
+    if (!sent_as_schema(s.first->module->name, *s.second)) return v;
+    auto& d = v.as<DocO>();
+    for (const auto& f: s.second->fields) {
+        const int k = d.shape->find(f.name);
+        if (k >= 0) { LOGOS_TRY(d.v[size_t(k)], of_text(*s.first, std::move(d.v[size_t(k)]), f.type, path + "." + f.name)); }
+    }
+    return v;
 }
 
 }

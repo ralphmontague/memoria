@@ -14,6 +14,7 @@
 
 #include "services.hpp"
 
+#include "served.hpp"
 #include "streams.hpp"
 
 #include "../catalog/catalog.hpp"
@@ -26,6 +27,8 @@
 #include <array>
 #include <cstring>
 #include <format>
+#include <functional>
+#include <variant>
 
 namespace memoria::sql {
 
@@ -83,13 +86,11 @@ std::string address_of(const ForeignServer& s)
     return a ? *a : std::string();
 }
 
-// Whether the service has said, or it is sure, that the call has done nothing.
-bool nothing_done(const Error& e, const service::Method& m, const service::Description& d)
+// Whether an error that is not the service's answer says that the call has done nothing.
+bool nothing_done(const Error& e)
 {
     const auto kind = error_kind(e);
-    if (kind == "unavailable" || kind == "service_error") return true;
-    if (m.result.kind != service::Type::result || m.result.args[1].kind != service::Type::sum) return false;
-    return std::ranges::contains(d.sums[size_t(m.result.args[1].of)].variants, kind, &service::Variant::name);
+    return kind == "unavailable" || kind == "service_error";
 }
 
 // What `fail` was given beside the message.
@@ -140,10 +141,10 @@ namespace {
 
 ServiceCaller caller_of(Run& by) { return {by.ctx().interrupt, by.ctx().deadline, by.action ? by.action->key : std::string()}; }
 
-// What came of a call, for the program. `unsure`: nobody knows what it has done.
-Expected<Val> settled(Run& by, Expected<Val> v, bool answered, const std::string& who, const ForeignServer& s, const service::Method& m, bool& unsure)
+// What came of a call, for the program. `refused`: the service's answer says that it has done nothing. `unsure`: nobody knows what it has.
+Expected<Val> settled(Run& by, Expected<Val> v, bool answered, bool refused, const std::string& who, const ForeignServer& s, bool& unsure)
 {
-    unsure = !v && !nothing_done(v.error(), m, *s.described->read);
+    unsure = !v && !(answered ? refused : nothing_done(v.error()));
     if (!answered) { LOGOS_TRY_VOID(by.ctx().poll_interrupt()); }     // it was this that ended the wait
     if (!v && !has_sqlstate(v.error())) return raised("no_answer", std::format("{}: {} ({})", who, v.error().message(), address_of(s)), {});
     return v;
@@ -152,34 +153,58 @@ Expected<Val> settled(Run& by, Expected<Val> v, bool answered, const std::string
 // The messages of a service, while its call goes on.
 class Coming final: public StreamSource {
 public:
-    Coming(std::shared_ptr<const ForeignServer> server, const service::Method& m, std::shared_ptr<ServiceStream> from):
-        server_(std::move(server)), method_(m), wire_(*server_->described->read, server_->name, m), from_(std::move(from)) {}
+    // Makes the call again, by what the service says of itself now.
+    using Again = std::function<Expected<std::unique_ptr<StreamSource>>(Run&)>;
+    Coming(Run& by, std::shared_ptr<const ForeignServer> server, const service::Method& m, std::shared_ptr<ServiceStream> from, Again again):
+        server_(std::move(server)), method_(m), wire_(*server_->described->read, server_->name, m, mark_here(by.session())), from_(std::move(from)), again_(std::move(again)) {}
 
     Expected<std::optional<Val>> next(Run& by) override
     {
+        if (instead_) return others(by);
         auto m = [&] {
             const Outside outside(by.session(), server_->name, !from_->ready());
             return from_->next(caller_of(by));
         }();
         const std::string who = server_->name + "." + method_.name;
+        if (m && !*m && from_->changed()) {
+            if (!again_) {
+                m = service_unavailable(std::format("{}: the service {} ({})", who,
+                                                    method_.inputs.empty() ? "says something else of itself each time that it is asked" : "has become another one, and what goes to it has been read already", address_of(*server_)));
+            }
+            else {
+                LOGOS_TRY(instead_, std::exchange(again_, {})(by));
+                return others(by);
+            }
+        }
         if (m && *m) {
             bytes += std::max<size_t>((*m)->size(), 64);
-            auto v = settled(by, wire_.message(**m, n_++, shapes_), true, who, *server_, method_, unsure_);
+            auto v = settled(by, wire_.message(**m, n_++, shapes_), true, false, who, *server_, unsure_);
             if (!v) return Unexpected(std::move(v.error()));
             return std::optional(std::move(*v));
         }
-        LOGOS_TRY(result_, settled(by, m ? wire_.answer(from_->reply()) : Expected<Val>(Unexpected(std::move(m.error()))), bool(m), who, *server_, method_, unsure_));
+        bool refused = false;
+        auto r = m ? wire_.answer(from_->reply(), &refused) : Expected<Val>(Unexpected(std::move(m.error())));
+        LOGOS_TRY(result_, settled(by, std::move(r), bool(m), refused, who, *server_, unsure_));
         return std::optional<Val>();
     }
-    Val result() override { return std::move(result_); }
-    bool unsure() const override { return unsure_; }
+    Val result() override { return instead_ ? instead_->result() : std::move(result_); }
+    bool unsure() const override { return instead_ ? instead_->unsure() : unsure_; }
 
 private:
+    Expected<std::optional<Val>> others(Run& by)
+    {
+        auto r = instead_->next(by);
+        bytes = instead_->bytes;
+        return r;
+    }
+
     const std::shared_ptr<const ForeignServer> server_;      // it has the description
     const service::Method& method_;
     const Wire wire_;
     WireShapes shapes_;
     const std::shared_ptr<ServiceStream> from_;
+    Again again_;
+    std::unique_ptr<StreamSource> instead_;
     size_t n_{};
     Val result_;
     bool unsure_{};
@@ -192,14 +217,15 @@ Expected<void> can_call(const std::string& who, const service::Method& m)
     return fail("0A000", std::format("`{}` sends {} streams at once, and a program reads one", who, m.outputs.size()), "an interface whose method sends one, of an enum, says the same");
 }
 
-}
+constexpr int MostAsked = 4;
 
-Expected<Val> call_service(Run& by, const std::string& name, const std::string& fn, std::vector<Val> args)
+// Its stream, or its answer. `asked`: how often the service has become another one meanwhile.
+Expected<std::variant<Val, std::unique_ptr<StreamSource>>> called(Run& by, const std::string& name, const std::string& fn, const Val& argument, int asked)
 {
+    using Called = std::variant<Val, std::unique_ptr<StreamSource>>;
     auto& session = by.session();
     const std::string who = name + "." + fn;
     LOGOS_TRY(auto server, session.service(name));
-    LOGOS_TRY(const auto argument, argument_of(name, fn, std::move(args)));
     const auto ask = [&]() -> Expected<void> {
         LOGOS_TRY_VOID(by.end_transaction());
         LOGOS_TRY(auto d, ask_description(session, by.ctx(), *server));
@@ -209,10 +235,10 @@ Expected<Val> call_service(Run& by, const std::string& name, const std::string& 
         server = std::move(x);
         return {};
     };
-    bool kept = server->interface() != nullptr;    // what it said of itself was asked for earlier
+    bool kept = !asked && server->interface();    // what it said of itself was asked for earlier
     if (!kept) { LOGOS_TRY_VOID(ask()); }
-    // Once more when the service has become another one, and one time for that it does so while it is asked.
-    for (int asked = 0;; asked++) {
+    // Once more when the service has become another one, and a few times for that it does so while it is asked.
+    for (;; asked++) {
         const auto& interface = *server->interface();
         const service::Method* method = nullptr;
         struct Request {
@@ -222,7 +248,7 @@ Expected<Val> call_service(Run& by, const std::string& name, const std::string& 
         auto request = [&]() -> Expected<Request> {
             LOGOS_TRY(method, method_of(*server, interface, fn));
             LOGOS_TRY_VOID(can_call(who, *method));
-            const Wire wire(*server->described->read, name, *method);
+            const Wire wire(*server->described->read, name, *method, mark_here(session));
             Request r;
             LOGOS_TRY(r.command, wire.command(argument));
             LOGOS_TRY(r.inputs, wire.inputs(argument, [&] { return by.ctx().poll_interrupt(); }));
@@ -239,7 +265,7 @@ Expected<Val> call_service(Run& by, const std::string& name, const std::string& 
             continue;
         }
         kept = false;
-        const Wire wire(*server->described->read, name, *method);
+        const Wire wire(*server->described->read, name, *method, mark_here(session));
         const auto& digest = server->described->digest;
         const bool streams = !method->inputs.empty() || !method->outputs.empty();
         LOGOS_TRY(const auto peer, session.service_peer(*server));
@@ -257,20 +283,43 @@ Expected<Val> call_service(Run& by, const std::string& name, const std::string& 
             return std::optional(stream->reply());
         }();
         if (answer && !*answer) {
-            if (asked == 2) return service_unavailable(std::format("{}: the service says something else of itself each time that it is asked ({})", who, address_of(*server)));
+            if (asked == MostAsked) return service_unavailable(std::format("{}: the service says something else of itself each time that it is asked ({})", who, address_of(*server)));
             LOGOS_TRY_VOID(ask());
             continue;
         }
-        if (answer && !method->outputs.empty()) return by.stream(who, std::make_unique<Coming>(server, *method, std::move(stream)));
-        bool unsure = false;
+        if (answer && !method->outputs.empty()) {
+            Coming::Again again;
+            if (method->inputs.empty() && asked < MostAsked) {
+                again = [name, fn, argument, asked](Run& now) -> Expected<std::unique_ptr<StreamSource>> {
+                    LOGOS_TRY(auto x, called(now, name, fn, argument, asked + 1));
+                    if (auto* s = std::get_if<1>(&x)) return std::move(*s);
+                    return made_stream(Val::of(VT::array, new ArrayO), std::move(std::get<0>(x)));      // it sends none by now
+                };
+            }
+            return Called(std::make_unique<Coming>(by, server, *method, std::move(stream), std::move(again)));
+        }
+        bool unsure = false, refused = false;
         const bool answered = bool(answer);
-        auto value = settled(by, answered ? wire.answer(**answer) : Expected<Val>(Unexpected(std::move(answer.error()))), answered, who, *server, *method, unsure);
+        auto v = answered ? wire.answer(**answer, &refused) : Expected<Val>(Unexpected(std::move(answer.error())));
+        auto value = settled(by, std::move(v), answered, refused, who, *server, unsure);
         if (by.action) {
             if (value) by.action->answered = true;
             else if (unsure) by.action->unsure = true;
         }
-        return value;
+        if (!value) return Unexpected(std::move(value.error()));
+        return Called(std::move(*value));
     }
+}
+
+}
+
+Expected<Val> call_service(Run& by, const std::string& name, const std::string& fn, std::vector<Val> args)
+{
+    LOGOS_TRY_VOID(by.session().service(name));
+    LOGOS_TRY(const auto argument, argument_of(name, fn, std::move(args)));
+    LOGOS_TRY(auto x, called(by, name, fn, argument, 0));
+    if (auto* s = std::get_if<1>(&x)) return by.stream(name + "." + fn, std::move(*s));
+    return std::move(std::get<0>(x));
 }
 
 namespace {
@@ -320,7 +369,7 @@ public:
             return x;
         }
         const auto& d = *server_->described->read;
-        const Wire wire(d, server_->name, *method_);
+        const Wire wire(d, server_->name, *method_, mark_here(by.session(), true));
         if (x && *x) {
             auto image = wire.message(**x, n_);
             if (!image) {
@@ -390,7 +439,7 @@ Stubbed call_stub(Run& by, const std::string& name, const std::string& fn, const
     if (!method) return {Unexpected(std::move(method.error())), true};
     if (auto can = can_call(who, **method); !can) return {Unexpected(std::move(can.error())), true};
     const auto& d = *server->described->read;
-    const Wire wire(d, name, **method);
+    const Wire wire(d, name, **method, mark_here(by.session(), true));
     // As the service would get it; a call with a document that does not fit fails as a service's.
     auto given = [&]() -> Expected<Val> {
         LOGOS_TRY(const auto argument, argument_of(name, fn, std::move(args)));

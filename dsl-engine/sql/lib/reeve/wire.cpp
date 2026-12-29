@@ -46,8 +46,11 @@ namespace tc = logos::writ::tc;
 namespace {
 
 constexpr std::string_view Ok = "Ok", Err = "Err";
+constexpr uint64_t ActorOfReeve = 0x7265657665'616374;     // "reeveact"
 // Bytes, about: a message of HRPC has 64 MiB at most, and one that is larger ends the session, with all calls on it.
 constexpr size_t MostCommand = 63 << 20;
+// Values in one another: Writ copies 4096 at most, and who reads them has a stack that is no larger than ours.
+constexpr int MostDeep = 1000;
 // What goes into a call's streams is made before the call.
 constexpr size_t MostInputs = 1 << 30;
 
@@ -127,7 +130,7 @@ const Val& element(const ArrayO& a, size_t i, const WireType& t)
 class Writer {
 public:
     // `beside`: what the outermost document may have, and is not in it.
-    Writer(const Description& d, const std::string& who, std::span<const service::Channel> beside = {}): d_(d), who_(who), beside_(beside) {}
+    Writer(const Description& d, const std::string& who, const MarkHere& mark, std::span<const service::Channel> beside = {}): d_(d), who_(who), mark_(mark), beside_(beside) {}
 
     Expected<Image> image(Expected<lw::AnyVal> root)
     {
@@ -145,7 +148,8 @@ public:
 
     Expected<lw::AnyVal> put(const WireType& t, const Val& v, const Path& path)
     {
-        if (stack_too_deep()) return stack_depth_error();
+        const Level level(depth_);
+        LOGOS_TRY_VOID(deep());
         LOGOS_TRY_VOID(spend(8));
         if (v.null()) {
             if (t.kind == WireType::option || t.kind == WireType::unit || t.kind == WireType::any) return lw::AnyVal{};
@@ -161,7 +165,13 @@ public:
             case WireType::text: return text(t, v, path);
             case WireType::bytes: return bytes(t, v, path);
             case WireType::any: return any(v, path);
-            case WireType::ref: return fail("0A000", std::format("{}: objects of services are not known here yet", at(path)));
+            case WireType::ref: {
+                if (!v.is(VT::actor)) return wrong(t, v, path, "an actor can be given, `self`; objects of services are not known here yet");
+                if (!mark_) return fail("0A000", std::format("{}: an actor cannot be given here", at(path)));
+                LOGOS_TRY(const auto mark, mark_());
+                const auto ref = ref_of(v.as<ActorO>().id, mark);
+                return octets({reinterpret_cast<const char*>(ref.data()), ref.size()});
+            }
             case WireType::option: return put(t.args[0], v, path);
             case WireType::result: return result(t, v, path);
             case WireType::seq: {
@@ -245,9 +255,24 @@ public:
 private:
     const Description& d_;
     const std::string& who_;
+    const MarkHere& mark_;
     std::span<const service::Channel> beside_;
     lw::WritCtr doc_;
     size_t left_{MostCommand};
+    int depth_{};
+
+    struct Level {
+        int& of;
+        explicit Level(int& d): of(d) { of++; }
+        ~Level() { of--; }
+        Level(const Level&) = delete;
+    };
+    Expected<void> deep() const
+    {
+        if (stack_too_deep()) return stack_depth_error();
+        if (depth_ > MostDeep) return fail("54001", std::format("{}: the document has more than {} values in one another", who_, MostDeep));
+        return {};
+    }
 
     // A part that stands in many places is written for each of them.
     Expected<void> spend(size_t n)
@@ -362,7 +387,8 @@ public:
 private:
     Expected<lw::AnyVal> any(const Val& v, const Path& path)
     {
-        if (stack_too_deep()) return stack_depth_error();
+        const Level level(depth_);
+        LOGOS_TRY_VOID(deep());
         LOGOS_TRY_VOID(spend(8));
         switch (v.type()) {
             case VT::null: return lw::AnyVal{};
@@ -417,9 +443,9 @@ private:
 
 class Reader {
 public:
-    // `shapes`: those of its schemas, kept for the next one.
-    Reader(const Description& d, const std::string& who, std::span<const uint8_t> image, WireShapes* shapes = nullptr):
-        d_(d), who_(who), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
+    // `shapes`: those of its schemas, kept for the next one. `command`: it is one, and a service reads it.
+    Reader(const Description& d, const std::string& who, const MarkHere& mark, std::span<const uint8_t> image, WireShapes* shapes = nullptr, bool command = false):
+        d_(d), who_(who), mark_(mark), command_(command), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
     {
         std::ranges::copy(image, reinterpret_cast<uint8_t*>(words_.data()));
     }
@@ -431,7 +457,7 @@ public:
     }
     Unexpected bad(const Path& path, std::string_view what) const
     {
-        return raised("bad_answer", std::format("{}: the answer is not what the interface says: {}{}{}", who_, path.text(), path.empty() ? "" : ": ", what), {});
+        return raised(command_ ? "22023" : "bad_answer", std::format("{}: the {} is not what the interface says: {}{}{}", who_, command_ ? "command" : "answer", path.text(), path.empty() ? "" : ": ", what), {});
     }
 
     Expected<Val> get(const WireType& t, const lw::AnyVal& v, const Path& path)
@@ -468,7 +494,19 @@ public:
                 if (!lw::is_ref_of(v, tc::ARRAY_U8)) return other(t, v, path);
                 return octets(v, path);
             case WireType::any: return any(v, path);
-            case WireType::ref: return fail("0A000", std::format("{}: {}objects of services are not known here yet", who_, path.empty() ? "" : path.text() + ": "));
+            case WireType::ref: {
+                if (!lw::is_ref_of(v, tc::ARRAY_U8)) return other(t, v, path);
+                const auto* a = reinterpret_cast<const lw::ArrayU8*>(v.resolve());
+                Ref ref{};
+                if (a->size() != ref.size()) return bad(path, std::format("{} bytes, and a `Ref` has {}", a->size(), ref.size()));
+                for (size_t i = 0; i < ref.size(); i++) ref[i] = *const_cast<lw::ArrayU8*>(a)->slot(i);
+                const std::string here = who_ + ": " + path.text() + (path.empty() ? "" : ": ");
+                const auto is = actor_in(ref);
+                if (!is || !mark_) return fail("0A000", here + "objects of services are not known here yet");
+                LOGOS_TRY(const auto mark, mark_());
+                if (is->mark != mark) return fail("0A000", here + "an actor of another database, and these are not known here yet", "its uuid as a text can be given, and kept");
+                return actor_value(is->id);
+            }
             case WireType::option: return get(t.args[0], v, path);
             case WireType::result: {
                 const auto m = lw::as_tinymap_ref(v, nullptr);
@@ -538,6 +576,8 @@ public:
 private:
     const Description& d_;
     const std::string& who_;
+    const MarkHere& mark_;
+    const bool command_;
     size_t left_;                          // what may still be made of it: a node that many refer to is read by each
     std::vector<uint64_t> words_;
     WireShapes own_;
@@ -672,9 +712,39 @@ private:
 
 }
 
+Ref ref_of(std::string_view actor, uint64_t mark)
+{
+    Ref r{};
+    size_t n = 0;
+    for (const char c: actor) {
+        if (c == '-' || n == 32) continue;
+        r[n / 2] = uint8_t(r[n / 2] << 4 | (c <= '9' ? c - '0' : c - 'a' + 10));
+        n++;
+    }
+    for (size_t i = 0; i < 8; i++) {
+        r[16 + i] = uint8_t(mark >> (56 - 8 * i));
+        r[24 + i] = uint8_t(ActorOfReeve >> (56 - 8 * i));
+    }
+    return r;
+}
+
+std::optional<ActorRef> actor_in(std::span<const uint8_t> ref)
+{
+    if (ref.size() != 32) return std::nullopt;
+    const auto word = [&](size_t at) {
+        uint64_t x = 0;
+        for (size_t i = 0; i < 8; i++) x = x << 8 | ref[at + i];
+        return x;
+    };
+    if (word(24) != ActorOfReeve) return std::nullopt;
+    ActorRef r{{}, word(16)};
+    for (size_t i = 0; i < 16; i++) r.id += std::format("{}{:02x}", i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "", ref[i]);
+    return r;
+}
+
 Expected<Image> Wire::command(const Val& argument) const
 {
-    Writer w(d_, who_, m_.inputs);
+    Writer w(d_, who_, mark_, m_.inputs);
     LOGOS_TRY_VOID(w.begin());
     if (argument.null()) return w.image(w.schema(m_.command, DocO{}, {}));
     if (!argument.is(VT::doc) && !argument.is(VT::draft)) {
@@ -708,7 +778,7 @@ Expected<std::vector<ServiceMessages>> Wire::inputs(const Val& argument, const s
         const Path here = field_path(root, c.name);
         for (size_t i = 0; i < from.v.size(); i++) {
             if ((i & 255) == 255) { LOGOS_TRY_VOID(poll()); }
-            Writer w(d_, who_);
+            Writer w(d_, who_, mark_);
             LOGOS_TRY_VOID(w.begin());
             LOGOS_TRY(const auto image, w.image(w.put(c.type, element(from, i, c.type), item_path(here, i))));
             if ((bytes += image.size()) > MostInputs) return fail("54000", std::format("{}: more than {} MiB for its streams", who_, MostInputs >> 20), "give it a part at a time, in calls of their own");
@@ -721,7 +791,7 @@ Expected<std::vector<ServiceMessages>> Wire::inputs(const Val& argument, const s
 Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const
 {
     const auto& c = m_.outputs.at(0);
-    Reader r(d_, who_, image, &shapes);
+    Reader r(d_, who_, mark_, image, &shapes);
     const Path root;
     const Path here = field_path(root, c.name);
     LOGOS_TRY(const auto is, r.root());
@@ -731,7 +801,7 @@ Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes
 Expected<Image> Wire::message(const Val& v, size_t n) const
 {
     const auto& c = m_.outputs.at(0);
-    Writer w(d_, who_);
+    Writer w(d_, who_, mark_);
     LOGOS_TRY_VOID(w.begin());
     const Path root;
     const Path here = field_path(root, c.name);
@@ -740,7 +810,7 @@ Expected<Image> Wire::message(const Val& v, size_t n) const
 
 Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<ServiceMessages>& inputs) const
 {
-    Reader r(d_, who_, image);
+    Reader r(d_, who_, mark_, image, nullptr, true);
     LOGOS_TRY(const auto root, r.root());
     const auto m = lw::as_tinymap_ref(root, nullptr);
     if (m.is_null() || m.schema_type_code() != m_.command.code) return r.bad({}, "another command");
@@ -756,7 +826,7 @@ Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<S
         const Path top;
         const Path here = field_path(top, c.name);
         for (size_t i = 0; i < inputs[k].size(); i++) {
-            Reader x(d_, who_, inputs[k][i], &shapes);
+            Reader x(d_, who_, mark_, inputs[k][i], &shapes, true);
             LOGOS_TRY(const auto is, x.root());
             LOGOS_TRY(auto one, x.get(c.type, is, item_path(here, i)));
             a->v.push_back(std::move(one));
@@ -770,7 +840,7 @@ Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<S
 
 Expected<Image> Wire::reply(const Val& v) const
 {
-    Writer w(d_, who_);
+    Writer w(d_, who_, mark_);
     LOGOS_TRY_VOID(w.begin());
     if (m_.result.kind == WireType::result) return w.image(w.outcome(m_.result, 0, v, {}));
     if (m_.result.kind == WireType::unit) return w.image(lw::AnyVal{});     // what a stub's last statement gives is nobody's
@@ -779,7 +849,7 @@ Expected<Image> Wire::reply(const Val& v) const
 
 Expected<Image> Wire::refusal(const std::string& kind, const Val& data) const
 {
-    Writer w(d_, who_);
+    Writer w(d_, who_, mark_);
     LOGOS_TRY_VOID(w.begin());
     const WireType& e = m_.result.args.at(1);
     if (e.kind == WireType::sum) {
@@ -789,9 +859,63 @@ Expected<Image> Wire::refusal(const std::string& kind, const Val& data) const
     return w.image(w.outcome(m_.result, 1, data, {}));
 }
 
-Expected<Val> Wire::answer(std::span<const uint8_t> image) const
+bool Wire::fails() const noexcept
 {
-    Reader r(d_, who_, image);
+    return refuses() && m_.result.args[1].kind == WireType::schema && d_.schemas[size_t(m_.result.args[1].of)].name == ErrorSchema;
+}
+
+Expected<Image> Wire::failure(const Error& e, bool partly) const
+{
+    LOGOS_TRY(const auto v, error_value(e));
+    const auto& is = v.as<DocO>();
+    const auto& s = d_.schemas[size_t(m_.result.args[1].of)];
+    auto* d = new DocO;
+    const Val doc = Val::of(VT::doc, d);
+    auto shape = std::make_shared<Shape>();
+    for (const auto& f: s.fields) {
+        const int k = is.shape->find(f.name);
+        shape->names.push_back(f.name);
+        d->v.push_back(k >= 0 ? is.v[size_t(k)] : Val());
+        if (f.name == "sqlstate") d->v.back() = Val::of_text(has_sqlstate(e) ? sqlstate(e) : "XX000");
+        if (f.name == "partly") d->v.back() = Val::of(partly);
+    }
+    d->shape = std::move(shape);
+    Writer w(d_, who_, mark_);
+    LOGOS_TRY_VOID(w.begin());
+    return w.image(w.outcome(m_.result, 1, doc, {}));
+}
+
+namespace {
+
+// The error of a module in another database, as it was there.
+Unexpected as_there(const std::string& who, const DocO& d)
+{
+    const auto field = [&](std::string_view name) {
+        const int k = d.shape->find(name);
+        return k >= 0 ? d.v[size_t(k)] : Val();
+    };
+    const auto text = [&](std::string_view name) {
+        const Val v = field(name);
+        return v.is(VT::text) ? v.text() : std::string();
+    };
+    std::string kind = text("kind");
+    Val data = field("data");
+    // They speak of the way to a service, and here of the other side's.
+    static constexpr std::array Ways{"unavailable", "no_answer", "bad_answer"};
+    if (kind.empty() || std::ranges::contains(Ways, kind)) {
+        kind = "service_error";
+        auto* all = new DocO(d);
+        all->refs = 0;
+        data = Val::of(VT::doc, all);
+    }
+    return raised_there(kind, std::format("{}: {}", who, text("message")), data, text("detail"), text("hint"));
+}
+
+}
+
+Expected<Val> Wire::answer(std::span<const uint8_t> image, bool* refused) const
+{
+    Reader r(d_, who_, mark_, image);
     LOGOS_TRY(const auto root, r.root());
     LOGOS_TRY(auto v, r.get(m_.result, root, {}));
     if (m_.result.kind != WireType::result) return v;
@@ -799,6 +923,13 @@ Expected<Val> Wire::answer(std::span<const uint8_t> image) const
     if (d.shape->names[0] == Ok) return d.v[0];
     std::string kind = "service_error";
     Val data = d.v[0];
+    if (fails()) {
+        const auto& e = data.as<DocO>();
+        const int k = e.shape->find("partly");
+        if (refused) *refused = k < 0 || !(e.v[size_t(k)].is(VT::boolean) && e.v[size_t(k)].b());
+        return as_there(who_, e);
+    }
+    if (refused) *refused = true;
     if (m_.result.args[1].kind == WireType::sum) {
         const Val sum = data;
         kind = sum.as<DocO>().shape->names[0];

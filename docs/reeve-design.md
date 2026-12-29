@@ -332,11 +332,11 @@ The idea. How it is to be built, and where that differs from this section, is in
 *Proposed:* one mechanism for both. Logos's ADR 0064 has interfaces described by a Writ document: methods, a command with its schema for each, a result's schema, channels, references to objects (`Ref<I>`). It is built there for Logos and for clients in C++. A dynamic language needs no generated code for it: it reads the description, checks the arguments
 against the command's schema, and sends the document.
 
-- **A service** is a remote object. An administrator makes it: `CREATE SERVICE mail INTERFACE 'acme.Mailer' ADDRESS '..'`, with the keys and the rights. A module says `use service mail;`. No address and no secret is in the program, and there is no `http.post`: a service that speaks HTTP to the world stands behind HRPC.
+- **A service** is a remote object. An administrator makes it: `CREATE SERVER mail FOREIGN DATA WRAPPER hrpc OPTIONS (interface 'acme.Mailer', address '..')`, with the keys and the rights. A module says `use service mail;`. No address and no secret is in the program, and there is no `http.post`: a service that speaks HTTP to the world stands behind HRPC.
 - **A store, a snapshot, a container of Memoria** are objects of the same kind, in the process. So the language gets Memoria's own API below SQL as soon as it has such interfaces (the ADR's row I8 on the C++ side, not built).
 - **C++ functions** linked into msqld (`MEMORIA_SQL_FUNCTION`) are called as they are from SQL.
 - **A channel is a sequence.** `for chunk in llm.answer(@{prompt: $p}) { send self.partial($chunk); }` reads a channel of the server; a sequence given as an argument feeds one of the client. The waiting is the reactor's. Built, with `s.result()` for the method's answer ([reeve-services-design.md](reeve-services-design.md), 7).
-- **The other direction**: a module's `pub` functions with typed parameters are an interface too. `CREATE SERVICE .. FROM MODULE logistics` serves them over HRPC, and the description is made from the types.
+- **The other direction**: a module's `pub` functions with typed parameters are an interface too. An msqld that has `--hrpc-listen` serves them over HRPC to whom the rights allow, and the description is made from the types. Built; `reeve_interface('logistics')` shows it ([reeve-services-design.md](reeve-services-design.md), "SV5 in detail").
 
 **Where a service may be called.** A function in a statement may hold the database's only writer, and a call of a remote service would hold it for as long as the other side likes. So a call is allowed in a `do` and in a `task`, and is an error elsewhere: "a service cannot be called in a transaction; order an action".
 

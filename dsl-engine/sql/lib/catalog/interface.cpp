@@ -40,6 +40,16 @@ Unexpected bad(std::string_view what)
 
 using Numbered = std::unordered_map<std::string, int>;
 
+// A code is a category of 16 bits and a variant of 48. Logos's commands have 9.
+constexpr uint64_t VariantMask = (uint64_t(1) << 48) - 1, Commands = uint64_t(9) << 48, Hashed = uint64_t(0x5245) << 48;
+
+uint64_t hashed(std::string_view path) noexcept
+{
+    uint64_t h = 0xcbf29ce484222325;
+    for (const char c: path) h = (h ^ uint8_t(c)) * 0x100000001b3;
+    return h & VariantMask;
+}
+
 // The names of types as Logos writes them, lifetimes left out.
 class TypeNames {
 public:
@@ -73,7 +83,8 @@ private:
     {
         ws();
         const size_t from = i_;
-        while (i_ < s_.size() && (std::isalnum(uint8_t(s_[i_])) || s_[i_] == '_' || s_[i_] == '.')) i_++;
+        // Reeve's names may have other letters than ASCII's.
+        while (i_ < s_.size() && (std::isalnum(uint8_t(s_[i_])) || s_[i_] == '_' || s_[i_] == '.' || (uint8_t(s_[i_]) & 0x80))) i_++;
         return s_.substr(from, i_ - from);
     }
     void lifetime()
@@ -300,6 +311,141 @@ private:
     }
 };
 
+// The names and the keys that Reader has.
+class Writer {
+public:
+    explicit Writer(const Description& d): d_(d) {}
+
+    Expected<std::vector<uint8_t>> image()
+    {
+        LOGOS_TRY(doc_, lw::WritCtr::make(4096, lw::ArenaMode::MultiChunk));
+        std::vector<lw::AnyVal> interfaces, schemas, sums;
+        for (const auto& i: d_.interfaces) {
+            std::vector<lw::AnyVal> methods;
+            for (const auto& m: i.methods) {
+                LOGOS_TRY(const auto name, text(m.name));
+                LOGOS_TRY(const auto shown, text(i.name + "__" + m.name));
+                LOGOS_TRY(const auto command, schema(m.command));
+                LOGOS_TRY(const auto in, channels(m.inputs));
+                LOGOS_TRY(const auto out, channels(m.outputs));
+                LOGOS_TRY(const auto result, text(type(m.result)));
+                LOGOS_TRY(const auto x, map({name, shown, command, in, out, result}));
+                methods.push_back(x);
+            }
+            LOGOS_TRY(const auto name, text(i.name));
+            LOGOS_TRY(const auto all, array(methods));
+            LOGOS_TRY(const auto x, map({name, all}));
+            interfaces.push_back(x);
+        }
+        for (const auto& s: d_.schemas) {
+            LOGOS_TRY(const auto name, text(s.name));
+            LOGOS_TRY(const auto is, schema(s));
+            LOGOS_TRY(const auto x, map({name, is}));
+            schemas.push_back(x);
+        }
+        for (const auto& s: d_.sums) {
+            std::vector<lw::AnyVal> variants;
+            for (const auto& v: s.variants) {
+                LOGOS_TRY(const auto name, text(v.name));
+                LOGOS_TRY(const auto of, text(d_.schemas[size_t(v.schema)].name));
+                LOGOS_TRY(const auto code, number(v.code));
+                LOGOS_TRY(const auto x, map({name, of, code}));
+                variants.push_back(x);
+            }
+            LOGOS_TRY(const auto name, text(s.name));
+            LOGOS_TRY(const auto category, number(s.variants.empty() ? 0 : s.variants[0].code & ~VariantMask));
+            LOGOS_TRY(const auto all, array(variants));
+            LOGOS_TRY(const auto x, map({name, category, all}));
+            sums.push_back(x);
+        }
+        LOGOS_TRY(const auto version, number(1));
+        LOGOS_TRY(const auto is, array(interfaces));
+        LOGOS_TRY(const auto ss, array(schemas));
+        std::vector<lw::AnyVal> top{version, is, ss};
+        if (!sums.empty()) {
+            LOGOS_TRY(const auto x, array(sums));
+            top.push_back(x);
+        }
+        LOGOS_TRY(const auto root, map(top));
+        doc_.set_root(root);
+        LOGOS_TRY(const auto done, writ_image(doc_, WritImageMode::COMPACT));
+        const auto bytes = writ_image_bytes(done);
+        return std::vector<uint8_t>(bytes.begin(), bytes.end());
+    }
+
+private:
+    const Description& d_;
+    lw::WritCtr doc_;
+
+    Expected<lw::AnyVal> text(std::string_view s) { return lw::make_str_in(doc_.arena(), s); }
+    Expected<lw::AnyVal> number(uint64_t n) { return lw::box_in<uint64_t>(doc_.arena(), n, lw::tc::U64); }
+    Expected<lw::AnyVal> array(const std::vector<lw::AnyVal>& all)
+    {
+        LOGOS_TRY(auto to, doc_.make_array(std::max<size_t>(all.size(), 1)));
+        for (const auto& x: all) { LOGOS_TRY_VOID(to.push_back(x)); }
+        return to.to_anyval();
+    }
+    // The keys from 0 on; a null has none.
+    Expected<lw::AnyVal> map(const std::vector<lw::AnyVal>& all)
+    {
+        LOGOS_TRY(auto to, doc_.make_tiny_map_view(all.size()));
+        for (size_t i = 0; i < all.size(); i++) if (!all[i].is_null()) { LOGOS_TRY_VOID(to.put(uint8_t(i), all[i])); }
+        return to.to_anyval();
+    }
+    Expected<lw::AnyVal> channels(const std::vector<Channel>& all)
+    {
+        std::vector<lw::AnyVal> r;
+        for (const auto& c: all) {
+            LOGOS_TRY(const auto name, text(c.name));
+            LOGOS_TRY(const auto of, text(type(c.type)));
+            LOGOS_TRY(const auto x, map({name, of}));
+            r.push_back(x);
+        }
+        return array(r);
+    }
+    Expected<lw::AnyVal> schema(const Schema& s)
+    {
+        std::vector<lw::AnyVal> fields;
+        for (const auto& f: s.fields) {
+            LOGOS_TRY(const auto name, text(f.name));
+            LOGOS_TRY(const auto key, number(f.key));
+            LOGOS_TRY(const auto presence, number(uint64_t(f.presence)));
+            LOGOS_TRY(const auto of, text(type(f.type)));
+            lw::AnyVal value;
+            if (const auto* b = std::get_if<bool>(&f.value)) value = lw::AnyVal::pod(*b, uint8_t(lw::tc::WA_BOOL));
+            else if (const auto* i = std::get_if<int64_t>(&f.value)) { LOGOS_TRY(value, lw::make_i64_in(doc_.arena(), *i)); }
+            else if (const auto* x = std::get_if<double>(&f.value)) { LOGOS_TRY(value, lw::box_in<double>(doc_.arena(), *x, lw::tc::F64)); }
+            else if (const auto* t = std::get_if<std::string>(&f.value)) { LOGOS_TRY(value, text(*t)); }
+            LOGOS_TRY(const auto x, map({name, key, presence, of, {}, {}, value}));
+            fields.push_back(x);
+        }
+        LOGOS_TRY(const auto code, number(s.code));
+        LOGOS_TRY(const auto all, array(fields));
+        return map({code, all});
+    }
+    // As TypeNames reads it.
+    std::string type(const Type& t) const
+    {
+        switch (t.kind) {
+            case Type::unit: return "()";
+            case Type::boolean: return "bool";
+            case Type::integer: return std::format("{}{}", t.sign ? "i" : "u", t.bits);
+            case Type::real: return std::format("f{}", t.bits);
+            case Type::text: return "&str";
+            case Type::bytes: return "&[u8]";
+            case Type::any: return "logos.lang.writ.anyval.WAny";
+            case Type::ref: return "logos.lang.idl.Ref<dyn " + t.name + ">";
+            case Type::option: return "logos.lang.option.Option<" + type(t.args[0]) + ">";
+            case Type::result: return "logos.lang.result.Result<" + type(t.args[0]) + ", " + type(t.args[1]) + ">";
+            case Type::seq: return "logos.lang.writ.wmap.WSeq<" + type(t.args[0]) + ">";
+            case Type::dict: return "logos.lang.writ.wmap.WDict<" + type(t.args[0]) + ">";
+            case Type::schema: return d_.schemas[size_t(t.of)].name;
+            case Type::sum: return d_.sums[size_t(t.of)].name;
+        }
+        return {};
+    }
+};
+
 template <class T>
 const T* named(const std::vector<T>& all, std::string_view name) noexcept
 {
@@ -345,5 +491,14 @@ Expected<DescriptionP> read_description(std::span<const uint8_t> image)
     // Of the copy above, which stays for the time of the reading.
     return Reader(image.size()).read(*root);
 }
+
+Expected<std::vector<uint8_t>> write_description(const Description& d) { return Writer(d).image(); }
+
+uint64_t command_code(std::string_view path) noexcept
+{
+    const uint64_t n = hashed(path);
+    return Commands | (n < 16 ? n + 16 : n);      // those below 16 are the runtime's
+}
+uint64_t schema_code(std::string_view path) noexcept { return Hashed | hashed(path); }
 
 }

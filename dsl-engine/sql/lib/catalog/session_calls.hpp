@@ -139,7 +139,7 @@ struct AdvisoryLock {
 
 // What Reeve has for models (docs/reeve-design.md, 11): the functions' and the relations'
 // numbers, a relation's cell.
-enum class ReeveFn : uint8_t { try_, report, with, why, service };
+enum class ReeveFn : uint8_t { try_, report, with, why, service, interface };
 enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses, refused, methods };
 struct SqlRows {
     std::shared_ptr<const std::vector<std::vector<Value>>> rows;   // null: none

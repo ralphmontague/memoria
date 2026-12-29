@@ -186,6 +186,19 @@ bool function_names_branches(const StoreAccess& st, const Function& f, int depth
     });
 }
 
+constinit bool (*reeve_may_write)(const StoreAccess& st, const Function& f, int depth) = nullptr;
+
+bool text_may_write(const StoreAccess& st, std::string_view text, int depth)
+{
+    if (scan_calls(text, [](const std::string& w, bool call) {
+            if (call && (w.ends_with("nextval") || w.ends_with("setval") || w.contains("advisory_"))) return true;
+            return w == "insert" || w == "update" || w == "delete" || w == "merge" || w == "share";
+        })) {
+        return true;
+    }
+    return calls_writing_function(st, text, depth);
+}
+
 bool function_may_write(const StoreAccess& st, const Function& f, int depth)
 {
     if (f.volatility != 'v') return false;
@@ -193,6 +206,7 @@ bool function_may_write(const StoreAccess& st, const Function& f, int depth)
     if (f.language == "c" || f.language == "internal") return !f.native || (f.native->options & uint8_t(FunctionOption::writes));
     // An actor's (its body is "actor.event", reeve.hpp): the actor's thread does it, and here nothing is written.
     if (f.language == "reeve" && f.body.contains('.')) return false;
+    if (f.language == "reeve" && f.name != "test" && reeve_may_write) return reeve_may_write(st, f, depth);
     if ((f.language != "sql" && f.language != "plpgsql") || depth > 16) return true;
     const bool pl = f.language == "plpgsql";
     if (scan_calls(f.body, [pl](const std::string& w, bool) {
@@ -1843,7 +1857,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         return call(Fn::active_branch, SqlType{TypeId::text}, std::move(args));
     }
     // Reeve for models (docs/reeve-design.md, 11.1).
-    for (const auto& [n, f, count]: {std::tuple{"reeve_try", ReeveFn::try_, 1}, {"reeve_report", ReeveFn::report, 0}, {"reeve_with", ReeveFn::with, 2}, {"reeve_why", ReeveFn::why, 2}}) {
+    for (const auto& [n, f, count]: {std::tuple{"reeve_try", ReeveFn::try_, 1}, {"reeve_report", ReeveFn::report, 0}, {"reeve_with", ReeveFn::with, 2}, {"reeve_why", ReeveFn::why, 2}, {"reeve_interface", ReeveFn::interface, 1}}) {
         if (name != n || !arity(count, count)) continue;
         for (size_t i = 0; i < args.size(); i++) { LOGOS_TRY_VOID(text_arg(i)); }
         // What was tried is undone, and to do it the statement writes.

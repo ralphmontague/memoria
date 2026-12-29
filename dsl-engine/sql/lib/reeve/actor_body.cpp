@@ -755,10 +755,18 @@ Expected<void> ActorBody::give_late()
     return {};
 }
 
+Expected<void> ActorBody::of_kind(const std::string& kind) const
+{
+    const std::string mine = kind_->module() + "." + kind_->actor().name;
+    if (kind.empty() || kind == mine) return {};
+    return fail("42809", std::format("this actor is a `{}`, and `{}` is wanted", mine, kind), "each kind of actors has functions of its own");
+}
+
 Expected<void> ActorBody::event_of(Run& run, const EventMessage& m, std::vector<Event>& to)
 {
     if (m.to != self_) return fail("02000", "there is no such actor", "an actor's identifier is what `new` gave");
     call_ = m.call;
+    LOGOS_TRY_VOID(of_kind(m.kind));
     const Program& p = *kind_->program;
     const bool within = m.from == kind_->module();
     Event e;
@@ -1169,8 +1177,9 @@ Expected<void> ActorBody::send(EventMessage m)
 
 // ---- Between entries
 
-Expected<Val> ActorBody::ask(const std::string& from, const std::string& fn, std::vector<Val> args, int64_t now)
+Expected<Val> ActorBody::ask(const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args, int64_t now)
 {
+    LOGOS_TRY_VOID(of_kind(kind));
     const Module& m = *kind_->program->module;
     int code = -1;
     std::vector<std::string> all;

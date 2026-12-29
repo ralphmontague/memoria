@@ -44,6 +44,7 @@ struct Ran {
 
 // A session's: its modules compiled and its statements bound. A statement is out of `idle`
 // while a run uses it (a function that calls itself in a loop over a query makes another).
+struct ServedAll;
 struct SessionState {
     struct Module_ {
         std::weak_ptr<const Function> source;
@@ -64,6 +65,7 @@ struct SessionState {
     std::shared_ptr<const Given> given;   // a bench's modules, which its catalog does not have
     std::deque<Ran> runs;             // the last ones
     int last_run{};
+    std::shared_ptr<ServedAll> served;                         // the modules as services (served.hpp)
     Stmt_ take(const std::string& key);
     void put(std::string key, Stmt_ s);
 };
@@ -117,6 +119,9 @@ public:
     Expected<std::shared_ptr<const Program>> module(std::string_view name) { return module_named(ctx_, name); }
     Expected<SqlType> type_of_column(const Program& p, const Type& t) { return column_type(p, t); }
     Expected<Val> from_sql_to(const Program& p, int actor, const std::string& what, std::vector<Val> args);
+    Expected<Val> ask_actor(const Program& p, int actor, const std::string& what, const std::string& id, std::vector<Val> args, bool event);
+    // A value of a service's command: what SQL's types without one of the wire's came as, their texts, read (served.cpp).
+    Expected<Val> of_text(const Program& p, Val v, const Type& t, const std::string& path);
     // In a task or an action, and in none of its transactions.
     bool between_transactions() const noexcept;
     // Something may be waited for that is not to be held a transaction for: there, in a test, and in the functions without a name that they
@@ -288,7 +293,14 @@ std::string name_of(const Program& p, const Code& c);
 // A program's error as SQL's: its kind (an SQLSTATE as it is, else P0001 with the kind in the
 // DETAIL, a JSON document), and back: @{kind, message, data, hint, where}.
 Unexpected raised(std::string_view kind, std::string message, const Val& data, std::string_view hint = {});
+// One of another database's program: for SQL a P0001 whatever its kind, as nothing went wrong here.
+Unexpected raised_there(std::string_view kind, std::string message, const Val& data, std::string detail, std::string_view hint);
 Expected<Val> error_value(const Error& e);
 std::string error_kind(const Error& e);            // empty: not a program's
+
+// Whether a service gets a value of the type as SQL's text of it; whether a schema is one of its interface's, or a document of any form.
+std::optional<SqlType> scalar_type(std::string_view name) noexcept;      // a type of SQL's by its name here
+bool sent_as_text(TypeId t) noexcept;
+bool sent_as_schema(const std::string& module, const Schema& s) noexcept;
 
 }

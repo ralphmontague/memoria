@@ -87,7 +87,7 @@ under = ["sql", "datalog"]
 [area.reeve]
 src = ["dsl-engine/sql/lib/reeve/", "docs/reeve-brief.md", "scripts/reeve-costs.py", "scripts/reeve-actors-load.py", "examples/reeve/",
        "tests/unit/data/services/", "cmake/ServicesGenerate.cmake"]
-tests = ["unit:sql_reeve", "unit:sql_reeve_*", "^msqld\\.actors$", "^msqld\\.services$"]
+tests = ["unit:sql_reeve", "unit:sql_reeve_*", "^msqld\\.actors$", "^msqld\\.services$", "^msqld\\.modules$"]
 
 # The dataflow under Datalog's circuit and, later, SQL's views.
 [area.flow]

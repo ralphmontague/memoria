@@ -85,11 +85,17 @@ class Service:
 
 
 class Server:
-    def __init__(self, name, *args):
-        self.p = subprocess.Popen([MSQLD, "--superuser-for-unknown", "--listen", "127.0.0.1:0", "--threads", "2", "--actor-shards", "2",
+    """msqld; `modules`: where it says that its modules are served, "tcp://127.0.0.1:PORT" .."""
+
+    def __init__(self, name, *args, unknown=True):
+        self.p = subprocess.Popen([MSQLD, *(["--superuser-for-unknown"] if unknown else []), "--listen", "127.0.0.1:0", "--threads", "2", "--actor-shards", "2",
                                    "--data", os.path.join(WORK, name), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         started.append(self.p)
+        self.modules = []
         line = self.p.stdout.readline()
+        while line.startswith("msqld: modules on "):
+            self.modules.append(line.split()[-1])
+            line = self.p.stdout.readline()
         if "listening on" not in line:
             sys.stderr.write("msqld does not start: %s\n" % self.p.stderr.read())
             os._exit(1)

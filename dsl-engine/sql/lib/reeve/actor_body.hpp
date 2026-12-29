@@ -82,7 +82,8 @@ public:
     void done(bool committed) noexcept override { state_.done(machine_, committed); }
 
     // Between entries.
-    Expected<Val> ask(const std::string& from, const std::string& fn, std::vector<Val> args, int64_t now);
+    // `kind`: "shop.clerk", of which it has to be; empty: of any.
+    Expected<Val> ask(const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args, int64_t now);
     Expected<void> rows(size_t relation, const std::function<Expected<void>(std::span<const Value>)>& fn) const;
     // S4: what the bench has and the machine has not, or the reverse; empty if they agree.
     Expected<std::string> differs();
@@ -203,6 +204,7 @@ private:
     void limit(bool again);           // what runs there from here on is a step of a program
     Expected<void> poll(size_t rows); // the machine's
     Expected<void> entry(Ctx& ctx, const std::optional<ToBody>& m);
+    Expected<void> of_kind(const std::string& kind) const;
     Expected<void> event_of(Run& run, const EventMessage& m, std::vector<Event>& to);
     Expected<void> ended(const EndedMessage& m, std::vector<Event>& to);
     Expected<void> tend(std::vector<Event>& to);

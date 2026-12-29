@@ -300,6 +300,10 @@ TEST_CASE("sql reeve services: a call and its answer", "[sql][reeve][services]")
     exec(db, "create user mapping for current_user server bank options (certificate 'mine')");
     (void)value(db, "bank.close()");
     CHECK(Acme::seen.mapping == Options{{"certificate", "mine"}});
+    CHECK(Acme::seen.user.empty());
+    exec(db, "alter user mapping for current_user server bank options (add user 'robot')");
+    (void)value(db, "bank.close()");
+    CHECK(Acme::seen.user == "robot");
 }
 
 TEST_CASE("sql reeve services: errors", "[sql][reeve][services]")

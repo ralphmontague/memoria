@@ -168,6 +168,15 @@ Unexpected raised(std::string_view kind, std::string message, const Val& data, s
     return sql_error_detail_hint("P0001", std::move(message), detail, hint);
 }
 
+Unexpected raised_there(std::string_view kind, std::string message, const Val& data, std::string detail, std::string_view hint)
+{
+    std::string json;
+    const Val k = Val::of_text(std::string(kind));
+    const Val all = detail.empty() ? doc_of({{"kind", k}, {"data", data}}) : doc_of({{"kind", k}, {"data", data}, {"detail", Val::of_text(std::move(detail))}});
+    if (auto r = to_json(all, json); !r) return Unexpected(std::move(r.error()));
+    return sql_error_detail_hint("P0001", std::move(message), json, hint);
+}
+
 Expected<Val> error_value(const Error& e)
 {
     std::string kind = sqlstate(e), detail = sql_detail(e);
@@ -179,7 +188,9 @@ Expected<Val> error_value(const Error& e)
             if (k >= 0 && x >= 0 && o.v[size_t(k)].is(VT::text)) {
                 kind = o.v[size_t(k)].text();
                 data = o.v[size_t(x)];
-                detail.clear();
+                const int m = o.shape->find("detail");
+                std::string there = m >= 0 && o.v[size_t(m)].is(VT::text) ? o.v[size_t(m)].text() : std::string();
+                detail = std::move(there);
             }
         }
     }

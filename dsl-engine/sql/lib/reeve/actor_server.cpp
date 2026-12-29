@@ -762,7 +762,7 @@ public:
         if (bytes) answered(call, std::move(*bytes));
     }
 
-    Expected<Val> ask(Ctx& ctx, const std::string& id, const std::string& from, const std::string& fn, std::span<const Val> args) override
+    Expected<Val> ask(Ctx& ctx, const std::string& id, const std::string& from, const std::string& kind, const std::string& fn, std::span<const Val> args) override
     {
         const auto n = number_of(id);
         if (!n) return nobody();
@@ -771,7 +771,7 @@ public:
         to.number(args.size());
         for (const auto& v: args) { LOGOS_TRY_VOID(pack(v, to)); }
         auto a = std::make_shared<Answer<actors::Bytes>>();
-        shards_->look(*n, [this, a, from, fn, given = std::move(to.out)](actors::Body& b) {
+        shards_->look(*n, [this, a, from, kind, fn, given = std::move(to.out)](actors::Body& b) {
             a->set([&]() -> Expected<actors::Bytes> {
                 PackReader r(given);
                 std::vector<Val> vs;
@@ -779,7 +779,7 @@ public:
                     LOGOS_TRY(auto v, unpack(r));
                     vs.push_back(std::move(v));
                 }
-                LOGOS_TRY(const auto v, static_cast<InShard&>(b).body.ask(from, fn, std::move(vs), time_of(now())));
+                LOGOS_TRY(const auto v, static_cast<InShard&>(b).body.ask(from, kind, fn, std::move(vs), time_of(now())));
                 PackWriter w;
                 LOGOS_TRY_VOID(pack(v, w));
                 return std::move(w.out);
@@ -1430,11 +1430,11 @@ public:
             return {};
         });
     }
-    Expected<Val> ask(Run& by, const std::string& actor, const std::string& from, const std::string& fn, std::vector<Val> args) override
+    Expected<Val> ask(Run& by, const std::string& actor, const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args) override
     {
         LOGOS_TRY(const auto host, of(by, false));
         if (!host) return nobody();
-        return host->ask(by.ctx(), actor, from, fn, args);
+        return host->ask(by.ctx(), actor, from, kind, fn, args);
     }
     Expected<void> pass(Run&, int64_t) override { return fail("0A000", "`pass` moves the clock of a test", "outside of one the time goes by itself"); }
     void stub(const std::string&, const std::string&, Val) override {}

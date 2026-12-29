@@ -561,11 +561,16 @@ HbaLine parse_line(TokLine&& t, const HbaOptions& o)
     if (is_hostname) {
         return fail(std::format("host names are not supported in pg_hba.conf (\"{}\"): give an IP address", hostname));
     }
-    if (!one_of(method, {"trust", "reject", "md5", "scram-sha-256", "password"})) {
+    if (method == "cert" && !o.client_certificates) {
+        return fail("invalid authentication method \"cert\": the server does not check client certificates (msqld's --tls-ca)");
+    }
+    if (!one_of(method, {"trust", "reject", "md5", "scram-sha-256", "password", "cert"})) {
         return fail(std::format("invalid authentication method \"{}\": not supported by this build", method));
     }
-    if (has("clientcert") || has("clientname")) {
-        return fail(std::format("{} is not supported: msqld does not verify client certificates", has("clientcert") ? "clientcert" : "clientname"));
+    // A CN is the role, and no other name for it is made.
+    if (has("map")) return fail("map is not supported: with the method cert the CN of the certificate is the role");
+    if ((has("clientcert") && method != "cert") || has("clientname")) {
+        return fail(std::format("{} is not supported: the method cert is", has("clientcert") ? "clientcert" : "clientname"));
     }
     l.note = std::move(note);
     return l;

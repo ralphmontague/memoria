@@ -173,7 +173,7 @@ bool runs_task(const Prepared& p)
     Engine& e = *p.engine;
     const SK k = p.stmt->kind;
     if ((k != SK::call && k != SK::do_block) || e.st->in_transaction() || e.implicit_block) return false;
-    if (k == SK::do_block) return e.inner ? e.inner_task : RoutineRef(*p.stmt).fn().language == "reeve";
+    if (k == SK::do_block) return e.inner ? e.inner_as == Engine::InnerAs::task : RoutineRef(*p.stmt).fn().language == "reeve";
     // One call: an argument that calls may write before the task begins.
     const auto call = UtilRef(*p.stmt).call();
     if (!call || call->kind() != EK::func || called_names(p.stmt->text.empty() ? p.text : p.stmt->text).size() != 1) return false;
@@ -1501,7 +1501,8 @@ Expected<void> execute_statement(Prepared& p)
     // branch's writer taken, the head read from here on. No row is locked.
     const bool locks = p.locks_rows && st.in_transaction() && !transaction_read_only(*p.engine);
     const bool task = p.engine->stmt_task = runs_task(p);
-    const bool writes = (may_write(s.kind) && !task) || p.writes_sequences || p.cte_writes || db_attrs || locks;
+    const bool reads = s.kind == SK::do_block && p.engine->inner && p.engine->inner_as == Engine::InnerAs::reads;
+    const bool writes = (may_write(s.kind) && !task && !reads) || p.writes_sequences || p.cte_writes || db_attrs || locks;
     p.engine->nested_wrote = false;
     p.engine->stmt_write = writes && (p.cte_writes || !temp_only(st, s, p.writes_sequences));
     // The branch's writer waited for (P0: one writer per branch).

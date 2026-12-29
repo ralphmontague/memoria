@@ -57,6 +57,8 @@ public:
     // The next one, waited for by the calling fiber; null: the host has been stopped.
     virtual std::shared_ptr<Action> next() = 0;
     virtual size_t waiting() const = 0;     // how many could be had without it
+    // The mark of these shards: the identifier of an actor and it are a `Ref` (sql/module_service.hpp). Not 0.
+    virtual uint64_t mark() const = 0;
     // Runs it in a session of the database that nothing else uses, and tells the actor how it ended. The session takes the role of the module's owner.
     virtual void run(Database& session, const std::shared_ptr<Action>& action) = 0;
 

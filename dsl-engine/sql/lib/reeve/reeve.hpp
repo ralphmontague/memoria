@@ -67,6 +67,8 @@ bool is_module(const SessionCatalog& c, std::string_view name);
 // SV2 (docs/reeve-services-design.md): its calls of services against what these say of themselves, where it is known.
 Expected<void> check_service_calls(const Definition& d, std::string_view text, const Session& session, const SessionCatalog& cat);
 std::string description_json(const ForeignServer& s);
+// Of a module, as a service has it.
+std::string description_json(std::string_view module, const ServiceDescription& d);
 
 // For models (11): a piece of code run and undone, its report, a JSON text; one run and kept (DO);
 // the report of the session's last run; the runs' relations.
@@ -84,6 +86,9 @@ SqlRows held_rows(std::unordered_map<const void*, std::shared_ptr<void>>& caches
 // Those of a `pub state` of actors, where they run.
 Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx);
 std::vector<std::vector<SessionCell>> run_rows(const std::unordered_map<const void*, std::shared_ptr<void>>& caches, SessionRelation which);
+
+// Whether an open function may write, by its module's text (writes.cpp).
+bool module_function_may_write(const StoreAccess& st, const Function& f, int depth);
 
 Expected<Value> call_function(const Function& f, std::span<const Value> args, Ctx& ctx);
 Expected<std::vector<std::vector<Value>>> call_function_rows(const Function& f, std::span<const Value> args, Ctx& ctx);

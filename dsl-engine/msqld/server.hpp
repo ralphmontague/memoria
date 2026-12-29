@@ -26,6 +26,7 @@
 // until it is idle at a Sync (or the end of a simple query); a transaction
 // keeps it to its end. Others wait, or fail with 55P03 after lock_timeout.
 
+#include "served.hpp"
 #include "services.hpp"
 
 #include <memoria/http/stream.hpp>
@@ -97,6 +98,7 @@ struct ServerOptions {
     int actor_waiting{1000};                // actions that wait for a service or an actor beside those that run
     std::string service_keys;               // docs/reeve-services-design.md: --service-keys
     std::chrono::milliseconds service_idle{300'000};
+    ServedSettings served;                  // --hrpc-listen and its kin
     bool actor_durable{true};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a
     // --data directory's DIR/pg_hba.conf when there is one. No file: the
@@ -143,6 +145,8 @@ struct Hosted {
     fibers::mutex actors_change;
     bool actors_ended{};
     fibers::fiber actions;
+    // On the home thread: the sessions that calls of its modules run in (served.hpp).
+    std::shared_ptr<ModulePool> modules;
 };
 
 class Server {
@@ -209,14 +213,21 @@ public:
 
     size_t sessions() const noexcept { return count_.load(); }
     bool stopping() const noexcept { return stopping_.load(); }
+    // The databases' modules as services (docs/reeve-services-design.md, SV5), from now on.
+    Expected<void> serve_modules() { return modules_.listen(); }
+    std::vector<HrpcAddress> module_addresses() const { return modules_.addresses(); }
 
 private:
     friend class Session;
+    friend struct ServedModules::Impl;
 
     // A session's database by the startup's name (any with one database), its
     // pid among its sessions; null: none of that name.
     std::shared_ptr<Hosted> attach(int32_t pid, const std::string& name);
     void detach(int32_t pid, Hosted& h);
+    // The same for one that knows the database; false: it is closed.
+    bool join(int32_t pid, Hosted& h);
+    bool serves(const Hosted& h) const;
     // The database of the branch `branch` of `h`'s store (its main: `h`'s
     // store's), opened at the first ask; 3D000: no such branch.
     // `revision`: "branch", "branch@at", "@at" (BR3: a point's database, by
@@ -325,6 +336,8 @@ private:
     std::unique_ptr<Worker[]> workers_;
     // Who is behind the databases' foreign servers (docs/reeve-services-design.md).
     Services services_{ServiceSettings{.keys = options_.service_keys, .idle = options_.service_idle}, cpus_};
+    // And the databases as services.
+    ServedModules modules_{*this, options_.served};
     std::atomic<uint64_t> place_seed_{0x9e3779b97f4a7c15ull};
     friend class Admission;
     // H-R13: the logins admitted, per database and per role (all of the

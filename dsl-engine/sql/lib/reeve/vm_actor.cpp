@@ -149,10 +149,27 @@ Expected<Val> Run::from_sql_to(const Program& p, int actor, const std::string& w
         m.to = id;
         m.event = what;
         m.args = std::move(args);
+        m.kind = p.module->name + "." + p.module->actors[size_t(actor)].name;
         LOGOS_TRY_VOID(to->send(*this, std::move(m)));
         return Val();
     }
-    return to->ask(*this, id, "", what, std::move(args));
+    return to->ask(*this, id, "", p.module->name + "." + p.module->actors[size_t(actor)].name, what, std::move(args));
+}
+
+// As `a.what(..)` of a task, from outside: an event is waited for, and gives its `reply`.
+Expected<Val> Run::ask_actor(const Program& p, int actor, const std::string& what, const std::string& id, std::vector<Val> args, bool event)
+{
+    LOGOS_TRY(auto* to, actors());
+    const std::string kind = p.module->name + "." + p.module->actors[size_t(actor)].name;
+    if (!event) return to->ask(*this, id, "", kind, what, std::move(args));
+    EventMessage m;
+    m.to = id;
+    m.event = what;
+    m.args = std::move(args);
+    m.kind = kind;
+    auto v = to->call(*this, std::move(m));
+    if (!v && action && (!has_sqlstate(v.error()) || sqlstate(v.error()) == "57014")) action->unsure = true;      // it has the event, and may yet do it
+    return v;
 }
 
 Expected<void> Run::actor_step(Frame& f, const Ins& i)
@@ -206,7 +223,7 @@ Expected<void> Run::actor_step(Frame& f, const Ins& i)
         case Op::ask: {
             LOGOS_TRY(auto m, to_actor(p, text, size_t(i.b)));
             LOGOS_TRY(auto* to, actors());
-            LOGOS_TRY(auto v, to->ask(*this, m.to, m.from, m.event, std::move(m.args)));
+            LOGOS_TRY(auto v, to->ask(*this, m.to, m.from, "", m.event, std::move(m.args)));
             push(std::move(v));
             return {};
         }

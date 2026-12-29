@@ -73,7 +73,6 @@ public:
 
     // The database's outbox (docs/reeve-actors-design.md, 8). Its rows have the mark of these shards. Under the writer: numbers above `carried` are
     // new, rows up to `delivered` may go, and `expect` says what the transaction is about to commit. When it has, `carry` hands on all up to there.
-    virtual uint64_t mark() const = 0;
     virtual uint64_t carried() const = 0;
     virtual uint64_t delivered() const = 0;
     virtual void expect(uint64_t first, std::vector<Given> all) = 0;
@@ -81,7 +80,7 @@ public:
 
     // The answer to the message with this number, sent by `go`.
     virtual Expected<Val> answer(Ctx& ctx, const std::function<Expected<void>(uint64_t call)>& go) = 0;
-    virtual Expected<Val> ask(Ctx& ctx, const std::string& id, const std::string& from, const std::string& fn, std::span<const Val> args) = 0;
+    virtual Expected<Val> ask(Ctx& ctx, const std::string& id, const std::string& from, const std::string& kind, const std::string& fn, std::span<const Val> args) = 0;
     // `id`: of this one alone; none: of all of `module.actor`.
     virtual Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::vector<WantedColumn>& columns, const std::optional<std::string>& id) = 0;
 

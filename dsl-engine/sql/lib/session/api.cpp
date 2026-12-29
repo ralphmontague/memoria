@@ -434,6 +434,30 @@ void Database::set_settings(Settings s)
     e_->local_search_path = std::move(s.local_search_path);
 }
 
+bool Database::begin_anew(const Settings& first)
+{
+    Engine& e = *e_;
+    if (!portable()) return false;
+    if (e.session) {
+        std::lock_guard lk(e.session->mutex);
+        if (!e.session->channels.empty()) return false;
+    }
+    if (e.cursors) e.cursors->by_name.clear();
+    if (e.prepared) e.prepared->by_name.clear();
+    if (e.adv_session) adv::release_all(*e.registry, session_of(e), true, false);
+    e.adv_session = false;
+    e.st->forget_sequences();
+    if (auto now = settings(); now.values != first.values || now.search_path != first.search_path || !now.local_saved.empty()) {
+        now.values = first.values;
+        now.search_path = first.search_path;
+        now.local_saved.clear();
+        now.local_search_path.reset();
+        set_settings(std::move(now));
+    }
+    e.interrupt->clear();
+    return true;
+}
+
 void Database::set_session(int32_t pid, std::function<void()> wake)
 {
     if (!e_->session) return new_session(*e_, pid, std::move(wake));
@@ -603,6 +627,12 @@ Expected<void> Database::set_startup(std::string_view name, std::string_view val
 Expected<std::string> Database::show(std::string_view name) const
 {
     return show_setting(*e_, name);
+}
+
+Expected<void> Database::refresh()
+{
+    LOGOS_TRY_VOID(e_->st->refresh());
+    return {};
 }
 
 std::optional<Database::LoginRole> Database::login_role(std::string_view user) const

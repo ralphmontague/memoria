@@ -1,6 +1,6 @@
 # Services for Reeve
 
-**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 to SV4 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
+**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 to SV5 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
 
 ## 1. What is decided, and what there is
 
@@ -340,6 +340,73 @@ on done(job, result) { .. }          // pub event done: the machine with the GPU
 
 `self` goes as a `Ref`, and the service calls `done` on it when it has finished. Between the two nobody waits, and either side may be started anew.
 
+### SV5 in detail
+
+*Written 2026-12-28, before the code; brought up to it the same day.*
+
+**Two parts.** The SQL engine says what a module is as an interface, and answers a command with a reply, as documents; it knows no network (`memoria/sql/module_service.hpp`, `lib/reeve/served.cpp`). It is the mirror of `ServicePeer`, so a test puts the two together in one process, and a module of one database is called by another without HRPC. msqld puts HRPC and the logins on it (`msqld/served.cpp`).
+
+**A call is what an action's try is**: a statement of a session, in which the machine of Reeve runs the function with the values of the command. It is not made into a text of SQL and back. So a task's value is not lost, as `CALL` loses it, and a time or bytes within an `any` stay what they are. The rights are those of the SQL function of the same name, asked by the same code: `USAGE` of the schema, `EXECUTE` of the function. What V6 says is kept by its test, not by the way it goes.
+
+**The interface.** Its name is `DATABASE.MODULE`; bytes of a database's name that are not `A-Z a-z 0-9 _ -` are written `%XX`, a dot too. All else in the description is named by the module alone, `shop.Order`, and the commands' codes are of `shop::order`: the commands and replies of a module are the same documents in each database that has it.
+
+| Reeve | In the interface |
+|---|---|
+| `bool`, `int`, `bigint`, `float`, `text`, `bytes` | `bool`, `i32`, `i64`, `f64`, `&str`, `&[u8]` |
+| `numeric`, `date`, `time`, `timestamp`, `timestamptz`, `interval`, `uuid` | `&str`, SQL's text of it, read as SQL reads it |
+| `T?`, `[T]` | `Option<T>`, `WSeq<T>` |
+| a schema | the same; its code is the FNV hash of `shop::Order` under a category of ours, its fields' keys their places |
+| an open schema (`..`), a schema of more than 52 fields, `any`, no type given, a `relation` that is returned | `WAny` |
+| `actor` | `Ref<dyn reeve.Actor>` |
+| `-> [Schema]`, the schema closed | `rows: Out<Schema>` (`out`, if a parameter is called `rows`), and the result has nothing |
+
+The interface has also what SQL has for the module's actors: `clerk_new`, which gives a `Ref<dyn shop.clerk>`, `clerk_go(actor, ..)`, which sends an event and waits for nothing, and `clerk_sum(actor, ..)`. An actor's own events and functions are an interface of its own in the same description, `shop.clerk`, with the codes of `shop::clerk::go`: there an event waits for the actor's step and gives what it replied with, and a function asks its state. This interface is left out where its name would be the module's own, a module `x` with an actor `y` in a database `x` that has a module `y`. A schema `Error` of a module that is called `reeve` is an `any`, since `reeve.Error` is taken.
+
+The description is made for a role: it has the functions that this role may `EXECUTE`, and there is none, `DENIED`, if the schema is closed to it.
+
+What SQL has no function for, a function with a `relation` or a `fn` as a parameter, is not in the interface either, nor is one of more than 52 parameters. A time as `&str` is not what section 5 advises for an interface that is written by hand: here both ends are SQL's, the text is exact, and a program gives a `timestamptz` where a `&str` is wanted as it is. When Logos has types for these (Q7), they take their place.
+
+**The answer** of each method is `Result<T, reeve.Error>`, `Error` a schema with `kind`, `message`, `sqlstate`, `detail`, `hint`, `data`, and `partly`: it is true if the call has failed and something of it stays, a task's earlier transaction or an answer that a service gave it. Reeve on the other side raises this error with the kind, the message and the data that it had, and `failed` of a `once` depends on `partly`. For a client of SQL it is a `P0001` whatever its kind, as nothing of this database went wrong. The kinds `unavailable`, `no_answer` and `bad_answer` speak of the caller's own way to a service; such an error of the other side comes as `service_error`, with the whole in its `data`.
+
+**Rows** are read to the end, made into messages, and the transaction is ended, before the first goes out. So nothing of the database is held for a slow reader, and whoever got a row got one that is committed. They have 1 GiB at most, as an `In<T>` has.
+
+**Does the caller know the interface that there is?** A module changes while sessions with it are open, which a service of SV3 does not. So a call's `metadata` has the digest of the description that its command was made by. If the server has another one for this role, it answers `CHANGED`, a new error of HRPC's, and has done nothing; the calling msqld asks for the description and makes the command again, as it does for a new session; the same for a method that sends rows, which hears of it instead of the first one. A module that changes at each question is `unavailable` after four. Clients made by `logos-idl` send no digest: for them a schema's note has to do (below), and a command that is not what the interface says is an error, `22023`.
+
+**Actors.** The 32 bytes of a `Ref` are the uuid, 8 bytes that are the mark of the database's actors, and 8 that say that it is an actor of Reeve. The mark is made of their key, so a copy of a database with its actors' files answers for the same actors, as it does over SQL, and no name of a database is in it. `clerk_new` gives one. A call goes to these 32 bytes as its endpoint; its command says which event or function it is. The event is given to an actor of that kind only.
+
+An actor that a program gives where a `Ref` is wanted, `self` first of all, goes as such 32 bytes. A `Ref` that comes back to the same database, as an argument of type `actor` or in an answer, is the actor again. One of another database or of another service is refused as before, `0A000`: a value that can be called is SV6.
+
+**Who calls.** The first of these that there is:
+
+1. the CN of the certificate that TLS has checked (`--tls-ca FILE`, whose clients all have to have one);
+2. the `user` in the call's `metadata`. A user mapping has the option `user` for it, as `postgres_fdw`'s has. If there is a certificate too, they have to be equal.
+
+A login is one of a session of HRPC with a database: `pg_hba.conf` is asked once, with the address, the role and the database; then a place in the `CONNECTION LIMIT`s is taken till the session ends. `cert` means that the CN is the role; `trust` and `reject` are what they are; a line that wants a password refuses, and says that HRPC takes none. A certificate whose subject has not one CN is nobody's. Without a file a checked certificate is enough, and so is what is enough over PostgreSQL's port, where no password is set for the role. That the role is there, may log in and may connect is asked at each call. A refusal is `DENIED`, a new error of HRPC's, `unavailable` for the caller: nothing was done.
+
+`cert` is a method of `pg_hba.conf` now, if `--tls-ca` is given; it takes no `map`, as the CN is the role and no other name for it is made. On PostgreSQL's port nobody is asked for a certificate yet, and such a line refuses, as PostgreSQL does with a client that has none.
+
+**Sessions of the database.** To make one takes 11 thousand instructions, but it compiles each module that it uses: 10 million for one of a hundred functions. So sessions stay, by database and role, on the database's thread, and take one call after another, each in a fiber of its own. What a call leaves in one, a setting, a prepared statement, a cursor, a lock of the session, a sequence's `currval`, is taken away after it (`Database::begin_anew`). One with a temporary table or a `LISTEN`, or whose call was cancelled, is thrown away; so is one whose role or database has other settings (`ALTER ROLE .. SET`) by now. Five minutes without a call end it.
+
+- `--hrpc-calls N` (32) run at once in a database. One that waits for a service or an actor gives its place back, as an action does. Others wait for a place, as long as their callers do.
+- The caller's cancel, its `timeout_ms` and the end of its session cancel the statement. The limit is watched 100 ms longer here than there, so that a caller that watches it too says that its time is over in its own words.
+- `pg_stat_activity` shows a call as the session of its role, with `call of shop.order` as its query and `hrpc` as its `application_name`; a session that waits for the next one is `idle`. `pg_cancel_backend` and `pg_terminate_backend` end a call, and `DROP DATABASE .. WITH (FORCE)` those of its database.
+- A stop of msqld takes no more calls, ends those that run, as it does with clients, and closes. One that has left nothing is refused, `REFUSED`, and may be made elsewhere. One of which something stays gets no answer, since none would be true: its connection breaks, and a `once` of the caller is `unknown`. Rows that a caller does not read are waited for one second, and then its connection is cut.
+
+**`--hrpc-listen ADDRESS`**, `tcp://HOST:PORT` or `quic://HOST:PORT`, may be given more than once. `quic://` needs `--tls-cert` and `--tls-key`. As with `--listen`, an address that is not the machine's own needs a `pg_hba.conf` or `--trust`, or, for `quic://`, `--tls-ca`.
+
+**What a definition says.** `CREATE OR REPLACE MODULE` has a notice if a schema of an open function has changed so that a client that knows the old one reads nonsense: a field's place, or its type, is another one. And `reeve_interface('shop')` gives the interface as a text, as `reeve_service` does for a service.
+
+**Two things of SQL's that a service would suffer from**, found while this was written:
+
+- `select shop.a_go(b, 5)`, `b` being an actor of another kind that has an event `go` too, gave it to `b`: the right on the function of one actor was enough for another. The message has the kind of actor now, and another one refuses it, `42809`.
+- `select shop.total()`, which only reads, waited for a transaction of somebody else that writes, since each function of Reeve counted as one that may write. It is found out now which of them cannot, and one that cannot waits for nobody.
+
+**How deep.** A document for a service, or of one, has 1000 values in one another at most, `54001`. Before this limit a program that gave a service an array of 4095 arrays in one another ended its msqld: HRPC took a document that Writ does not copy for a mistake of its own. There it is an error now too.
+
+**What it costs** (build/release, `instructions:u` of the whole process by `perf stat`, one client that asks one thing after another, so that the reactor's looking for events between the calls is in it): a call of `add(a: int, b: int)` over HRPC on TCP 316 thousand, of which about 40 thousand are the call's own by `perf record`, the rest is that looking; with a row that is written 1.53 million, as a commit takes 1.2; a thousand rows of two fields 19 million, 19 thousand a row. `select 1` over PostgreSQL's port is 141 thousand in the same way. `select shop.add(1, 2)` was 1.27 million and is 147 thousand, as a function that only reads takes no writer any more; one that writes costs what it did.
+
+**Laws in tests** (`tests/unit/sql_reeve_served_test.cpp`; `ctest -R msqld.modules`, two msqld and `tests/msqld/client.cpp`): V6, each function of a module called by SQL and by its interface, results, errors, rights and what is in the tables compared; V1 to V5 with a module of another msqld as the service; a client in C++ that has nothing but the description that msqld gives, and that calls an actor by its `Ref` after both servers were started anew.
+
 ## 9. Tests and tools
 
 - **`stub`** stays what it is. If the service's description is known, a test's calls are checked against it too, and the stub's answer: a test that passes because the stub is wrong is worse than none.
@@ -373,7 +440,7 @@ Each leaves the suite green and brings its part of the documents and of `example
 2. **SV2. Descriptions and values**, built. The reader of a description, the checks at a definition and before a call, values both ways, `reeve_methods`; calls to a service in the same process; `explain(about: "mail")` of `msql --mcp`. V1, V4.
 3. **SV3. Calls**, built. Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; the kind `service` of `reeve_steps`; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
 4. **SV4. Streams**, out and in, built. V8, and V1, V5, V7 with streams.
-5. **SV5. A module as a service.** `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
+5. **SV5. A module as a service**, built. `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
 6. **SV6. Objects**: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.
 
 After SV3 services can be used; SV4 to SV6 do not depend on each other. Then rounds of hostile testing, as with the actors.
