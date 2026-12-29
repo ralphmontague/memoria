@@ -1,6 +1,6 @@
 # Queues, channels and streaming in SQL
 
-**Status:** draft 2026-12-29, for discussion. QS0 is built, the rest is not. The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
+**Status:** draft 2026-12-29. QS0 is built, the rest is not. Next is `changes_of`; queues themselves are put off, since actors do much of their work (sections 2 and 14). The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions and their answers. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
 
 ## 1. What it is for
 
@@ -12,7 +12,7 @@ Data that comes all the time, and somebody who acts on what follows from it:
 
 The middle is there: a view with `incremental = true` follows its tables inside the writer's transaction. Both ends are missing:
 
-- a place where a message waits until it was dealt with, after a crash too;
+- a place where a message waits until it was dealt with, after a crash too, and that others than actors can read: an actor has such a queue, for itself alone (section 2);
 - a way for a program to wait for the next change, and to be told of it once;
 - time: a view of "the last hour" cannot be kept today, since `now()` is refused in it.
 
@@ -30,11 +30,31 @@ A queue made of a plain table, as clients of PostgreSQL make it, on msqld (`buil
 | take one, `DELETE .. (SELECT .. ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)`, of 20,000 | 122 | 192 |
 | the same, of 200,000 | 34 | 46 |
 
-Two things follow.
+Three things follow.
 
 - **Taking is slow for a reason that is no queue's.** `ORDER BY id LIMIT 100` over the primary key reads the whole table and sorts it (EXPLAIN: `Sort` over `Scan`). Whoever has such a queue pays for all rows that wait with each message. Mended since (QS0, [sql-top-n.md](sql-top-n.md)): 181 and 4,954 a second, whatever the number that waits.
 - **`SKIP LOCKED` cannot help.** A locking SELECT takes the writer, so takers follow one another, and one that calls a service before its COMMIT stops everybody's writes. A message under work must be held by something else than a transaction.
 - **Queue and data stand in each other's way** under one writer: 4,467 puts a second are all that the database commits then. The shards of actors, stores apart whose writer takes what all senders have in one transaction, take 65,000 durable messages a second in one store and 297,000 in 24 ([actors-shard-design.md](actors-shard-design.md), section 10).
+
+### What actors have already
+
+Actors were built before this document (ML5, 2026-12-27; [actors-shard-design.md](actors-shard-design.md), [reeve-actors-design.md](reeve-actors-design.md)), and an actor is a queue with one reader that stands in a domain of its own:
+
+| Wanted | With actors, today |
+|---|---|
+| a message waits on the disk, is taken in order and once, after a crash too | yes, laws B1 and S6 |
+| it is sent from SQL and goes with the transaction | yes: `m.x_event(..)`, INSERT, the outbox |
+| a writer of its own, commits shared by all who send | yes: the shards, with a flush in common |
+| work outside that holds no transaction, with more tries | yes: actions, `retry`, `once`, `within`; they call services |
+| a message that cannot be dealt with stops nobody | yes: `reeve_refused` |
+| timers, state between messages, rules | yes |
+| a program outside takes messages when it is ready | no: only the actor reads its queue |
+| several readers of one stream, each at its own place; reading it once more from the beginning | no: an entry goes when the actor's state has it |
+| SQL and incremental views over the messages | no |
+| to be told of the changes of a table or a view | no |
+| views in which time passes | no |
+
+So jobs for a module's own code, calls of services and reactions to events are for actors, and nothing here is to do them a second time. The last two rows need no queue. For the three before them queues are designed here, and built when they are needed.
 
 ## 3. The words
 
@@ -258,7 +278,7 @@ Both are wanted, and the place says which one it is. A write to a table that suc
 
 ## 10. Who runs it: consumers in Reeve
 
-A client can wait with `queue_take`. For work that needs no client a module has a consumer:
+A client can wait with `queue_take`. A message for one receiver goes to an actor, and needs no queue. For a queue that has other readers too a module has a consumer:
 
 ```reeve
 consumer bill on orders_in batch 100 {
@@ -300,6 +320,8 @@ They are tested with random histories against a model, on the three stores, W3 w
 
 ## 13. Questions
 
+**All answered 2026-12-29**: the user accepted what is recommended here. Q1, Q4 and Q7 to Q11 are of steps that are put off now (section 14); the answers hold for when they come.
+
 - **Q1. An option of CREATE TABLE and CREATE VIEW, or statements of its own** (`CREATE QUEUE`, `CREATE READER`)? *Recommended: options.* pg_dump, drivers and `\d` know tables and views. A statement of its own reads better, and all these tools would have to learn it.
 - **Q4. Holds in memory, for a time, bound to no session?** *Recommended: yes.* In the store each take would cost a flush, and after a crash nobody could use the hold anyway.
 - **Q5. A channel as a relation with columns**, beside NOTIFY? *Recommended: yes.*
@@ -315,18 +337,28 @@ They are tested with random histories against a model, on the three stores, W3 w
 
 ## 14. Steps
 
-Each leaves the suite green and states its costs.
+**Changed 2026-12-29 (user): the plan takes into account what actors do already** (section 2). A queue of SQL comes when somebody needs what an actor's queue does not give; what needs no queue comes first. The steps keep their names. Each leaves the suite green and states its costs.
 
-1. **QS0. Rows in an index's order under a LIMIT**, built 2026-12-29, for plain tables, `FOR UPDATE` and subqueries too ([sql-top-n.md](sql-top-n.md), "An index's order").
-2. **QS1. Queues in the database**, with the contract of section 4: the options, the two columns, a put at the COMMIT, a SELECT, `keep`, `once_by`, `memoria_queues`, pg_dump, the test mode of late messages. W1, W5, W8.
-3. **QS2. Readers in a transaction**: the view with `reader = true`, `queue_take` without `hold`, `queue_seek`. W3, with the server killed.
-4. **QS3. Holds**: `hold`, `wait`, `queue_done` and the rest, `in_order`, tries, refused messages. W2, W4.
-5. **QS4. The store apart**: `NAME.queues`, its host and writer, a put straight and by the outbox, the place in either store, a SELECT over both, DROP and RENAME. All tests of QS1 to QS3 once more there, W3 with the server killed between the two commits, W9, W10.
-6. **QS5. `changes_of` and channels.** W7.
-7. **QS6. Streaming**: views over queues, `now()`, the clock, `changes_of = ..` into a queue; then tables of the database in views that stand apart. W6.
-8. **QS7. Consumers** in Reeve, in tests too, where `pass` runs them.
-9. **QS8. Between databases**: a queue that follows one of another database or server. Its last number is written with its rows, as the shards do it among themselves, so each comes once. Over HRPC, with a document of its own first.
+**Built**
 
-QS1 to QS3 are of use by themselves. After them QS4, QS5 and QS6 can come in any order.
+1. **QS0. Rows in an index's order under a LIMIT**, for plain tables, `FOR UPDATE` and subqueries too ([sql-top-n.md](sql-top-n.md), "An index's order").
+
+**Next, none of it needs a queue**
+
+2. **QS5a. `changes_of` a table and a materialized view**, incremental ones of SQL and of Datalog among them: section 8 without queues and channels. W2, W7, W8.
+3. **QS6a. `now()` in incremental views** over tables, and the clock: section 9, "Time". W6. With QS5a a program is told when a row goes out of the last hour, though nobody wrote anything.
+4. **QS5b. Channels**, section 7, and `changes_of` them. NOTIFY does the simplest part of it today, so this may wait.
+
+**Put off, until there are takers outside of the database, or several readers of one stream**
+
+5. **QS1. Queues in the database**, with the contract of section 4: the options, the two columns, a put at the COMMIT, a SELECT, `keep`, `once_by`, `memoria_queues`, pg_dump, the test mode of late messages. W1, W5, W8.
+6. **QS2. Readers in a transaction**: the view with `reader = true`, `queue_take` without `hold`, `queue_seek`. W3, with the server killed.
+7. **QS3. Holds**: `hold`, `wait`, `queue_done` and the rest, `in_order`, tries, refused messages. W2, W4.
+8. **QS4. The store apart**: `NAME.queues`, its host and writer, a put straight and by the outbox, the place in either store, a SELECT over both, DROP and RENAME. All tests of QS1 to QS3 once more there, W3 with the server killed between the two commits, W9, W10. Before it begins, its document says what it takes from the actors: the outbox with its numbers, the link that passes over what comes again, one file with a common flush, the directory's way through DROP and RENAME. None of these is to be built a second time.
+9. **QS6b. Streaming over queues**: views over them, `changes_of` a queue and `changes_of = ..` into one; then tables of the database in views that stand apart. W6.
+10. **QS7. Consumers** in Reeve. For messages that are sent to somebody an actor is the consumer already, so this is only for a queue that has other readers too.
+11. **QS8. Between databases**: a queue that follows one of another database or server. Its last number is written with its rows, as the shards do it among themselves, so each comes once. Over HRPC, with a document of its own first.
+
+Of those put off, QS1 to QS3 are of use by themselves; the others stand on them.
 
 **Probes to state:** a put beside a plain INSERT, straight and by the outbox, 1 and 64 clients; a take and a done, one and by 100, with 0, 1 and 10 readers, of 1,000 and of 1,000,000 messages that wait (the cost must not depend on it); what a stream of puts costs a client that only writes tables, and the other way round; a listener's cost for a commit; a step of the clock with 0, 10 and 10,000 rows due.
