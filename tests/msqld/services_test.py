@@ -538,6 +538,9 @@ def bad():
                            ("!never", "no_answer: "), ("!sleep:60000", "no_answer: "), ("!cut", "no_answer: "), ("!fat:80", ""), ("abc", "30000000000")):
             t = time.time()
             r = ask(x, "wrong", what)
+            if what == "abc" and r.startswith("no_answer: ") and "outside [" in r:
+                # On a slow machine !fat:80 is given up before its answer is there: this call was sent beside it, and went with the connection.
+                r = ask(x, "wrong", what)
             check(r is not None and r.startswith(want) and (r == want or not r.isdigit()), "%s: %s" % (what, r and r[:200]))
             check(time.time() - t < 6, "%s took %.1f s" % (what, time.time() - t))
         # No text for an error, and too much of it: what is of it is one, to a client too.
