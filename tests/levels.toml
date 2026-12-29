@@ -25,11 +25,13 @@ gates = ["^sql\\.modules", "^sql\\.ir\\.", "^sql\\.services\\.", "^flow\\.ir\\."
 last = ["label:spike", "label:examples", "label:kb"]
 
 [area.core]
-src = ["core/", "app_init/", "tests/unit/malloc/", "tests/unit/meta_errors.cpp"]
+src = ["core/", "app_init/", "tests/unit/malloc/", "tests/unit/meta_errors.cpp", "tests/unit/heap_stack_errors.cpp",
+       "tests/unit/data/deep_branch.txt", "scripts/check-deep.py"]
 tests = ["label:datatypes", "^malloc\\.", "^unit\\.meta\\.", "unit:accumulator", "unit:allocator", "unit:assertion_scope",
          "unit:child_process", "unit:construct", "unit:core_errors", "unit:cpu_owned_ptr", "unit:domain_cache",
          "unit:error", "unit:error_adapters", "unit:meta", "unit:per_block", "unit:random_seed", "unit:sha256", "unit:sha2",
-         "unit:type_hash", "unit:type_signature", "unit:uid_text", "unit:heaps*"]
+         "unit:type_hash", "unit:type_signature", "unit:uid_text", "unit:heaps*",
+         "unit:heap_stack", "^unit\\.heap_stack\\."]
 under = ["runtime", "containers"]
 
 [area.runtime]

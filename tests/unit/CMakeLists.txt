@@ -119,3 +119,31 @@ meta_error_test(11 "meta::take, meta::drop, meta::sublist: the argument is not a
 meta_error_test(12 "meta::transform: the argument is not a TypeList")
 meta_error_test(13 "meta::to_tuple: the argument is not a TypeList or std::tuple")
 meta_error_test(14 "meta::at: index 5 is out of range for a list of 3 elements")
+
+# The errors of HeapStack and Deep (heap_stack_errors.cpp), in the same way.
+function(heap_stack_error_test n regex)
+    add_test(NAME unit.heap_stack.error.${n}
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 -Wall -fsyntax-only -DSTACK_ERROR=${n}
+            -I${CMAKE_SOURCE_DIR}/core/include ${CMAKE_CURRENT_SOURCE_DIR}/heap_stack_errors.cpp)
+    set_tests_properties(unit.heap_stack.error.${n} PROPERTIES TIMEOUT 120 LABELS "unit" PASS_REGULAR_EXPRESSION "${regex}")
+endfunction()
+
+add_test(NAME unit.heap_stack.error.none
+    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 -fsyntax-only
+        -I${CMAKE_SOURCE_DIR}/core/include ${CMAKE_CURRENT_SOURCE_DIR}/heap_stack_errors.cpp)
+set_tests_properties(unit.heap_stack.error.none PROPERTIES TIMEOUT 120 LABELS "unit")
+
+heap_stack_error_test(1 "a function that returns Deep takes a HeapStack& as its first parameter")
+heap_stack_error_test(2 "co_await of an Expected ends the function with its error, and this Deep function returns no Expected")
+heap_stack_error_test(3 "HeapStack: a block is aligned to 16 bytes, and this type wants more")
+heap_stack_error_test(4 "a Deep function does nothing before `co_await` or run")
+
+# No co_await after ?, && or ||, which GCC 16.2 compiles wrongly; and that the script sees them.
+add_test(NAME unit.heap_stack.sources
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/check-deep.py
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME unit.heap_stack.sources.message
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/check-deep.py ${CMAKE_CURRENT_SOURCE_DIR}/data/deep_branch.txt)
+set_tests_properties(unit.heap_stack.sources PROPERTIES TIMEOUT 60 LABELS "unit")
+set_tests_properties(unit.heap_stack.sources.message PROPERTIES TIMEOUT 60 LABELS "unit"
+    PASS_REGULAR_EXPRESSION "deep_branch.txt:1: co_await after")

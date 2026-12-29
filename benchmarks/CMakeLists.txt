@@ -22,6 +22,10 @@ add_executable(heaps_bench)
 target_link_libraries(heaps_bench PRIVATE Core)
 target_sources(heaps_bench PRIVATE heaps_bench.cpp)
 
+add_executable(heap_stack_bench)
+target_link_libraries(heap_stack_bench PRIVATE Core)
+target_sources(heap_stack_bench PRIVATE heap_stack_bench.cpp)
+
 add_executable(packed_bench)
 target_link_libraries(packed_bench PRIVATE Containers)
 target_sources(packed_bench PRIVATE packed_bench.cpp)
