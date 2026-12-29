@@ -22,8 +22,13 @@
 
 #include <memoria/core/tools/writ_documents.hpp>
 
+#include <logos/writ/clone.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
+#include <format>
+#include <functional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -730,13 +735,132 @@ TEST_CASE("sql json: values as deep as their text", "[sql][json]")
     CHECK(error_of(*db, "SELECT json_typeof(" + deep(100000, "[", "") + "::json)").starts_with("22P02|invalid input syntax for type json|The input string ended unexpectedly.|"));
     // More open at once than there is room for.
     CHECK(error_of(*db, "SELECT json_typeof(" + deep(5000000) + "::json)").starts_with("54001|stack depth limit exceeded|"));
-    // jsonb is a document of Writ, and has its depth.
-    CHECK(one(*db, "SELECT length(" + deep(4096) + "::jsonb::text)") == "8192");
-    CHECK(error_of(*db, "SELECT " + deep(4097) + "::jsonb").starts_with("54001|stack depth limit exceeded|"));
     // An array's dimensions are found before its elements are read.
     CHECK(error_of(*db, "SELECT * FROM json_to_record((" + deep(100000, "[", "]", "1").replace(0, 1, "('{\"a\":' || ") + " || '}')::json) AS x(a int[])") ==
           "54000|number of array dimensions (100000) exceeds the maximum allowed (6)|||");
     CHECK(one(*db, "SELECT * FROM json_to_record('{\"a\":[[[1],[2]],[[3],[4]]],\"b\":[[],[]],\"c\":[]}') AS x(a int[], b int[], c int[])") == "{{{1},{2}},{{3},{4}}}|{}|{}");
     CHECK(error_of(*db, "SELECT * FROM json_to_record('{\"a\":[[1],2]}') AS x(a int[])").starts_with("22P02|expected JSON array|"));
     CHECK(error_of(*db, "SELECT * FROM json_to_record('{\"a\":[1,[2]]}') AS x(a int[])").starts_with("22P02|invalid input syntax for type integer: \"[2]\"|"));
+}
+
+namespace {
+
+void ok(Database& db, std::string_view text) { REQUIRE(error_of(db, text) == "none"); }
+
+// With a Logos whose walks over a document are recursions (before HS2) a jsonb has 4096 levels.
+template <typename State>
+constexpr int deepest() { return requires (State& s) { s.stack_limit; } ? 50000 : 4000; }
+
+}
+
+// docs/heap-stack-design.md, 9: what is done with a jsonb goes as deep as it does.
+TEST_CASE("sql json: a jsonb of many levels", "[sql][json]")
+{
+    constexpr int Most = deepest<logos::writ::DeepCopyState>();
+    auto db = Database::open();
+    ok(*db, "CREATE TABLE t(id int PRIMARY KEY, n int, j jsonb)");
+    ok(*db, std::format("INSERT INTO t SELECT i, n, (repeat(o, n) || '1' || repeat(c, n))::jsonb FROM (VALUES (1, {0}, '[', ']'), (2, {0}, '{{\"a\":', '}}'), "
+                        "(3, 3, '[', ']')) v(i, n, o, c)", Most));
+    const auto at = [&](int id, std::string_view what) { return one(*db, std::format("SELECT {} FROM t WHERE id = {}", what, id)); };
+    CHECK(at(1, "length(j::text)") == std::to_string(2 * Most + 1));
+    CHECK(at(2, "j::text = repeat('{\"a\": ', n) || '1' || repeat('}', n)") == "t");
+    CHECK(at(2, "j = (j::text)::jsonb") == "t");
+    CHECK(at(1, "j > (SELECT j FROM t WHERE id = 3)") == "t");
+    // Its hash: a join, a DISTINCT; its key: an index, ORDER BY.
+    CHECK(one(*db, "SELECT count(*) FROM t a JOIN (SELECT j::text::jsonb AS j FROM t) b USING (j)") == "3");
+    CHECK(one(*db, "SELECT count(DISTINCT j) FROM (SELECT j FROM t UNION ALL SELECT j FROM t) x") == "3");
+    ok(*db, "CREATE TABLE u(j jsonb, n int, UNIQUE (j, n))");          // an index's keys are short
+    ok(*db, "INSERT INTO u SELECT (repeat('{\"a\":[', n) || '1' || repeat(']}', n))::jsonb, n FROM generate_series(1, 50) n");
+    CHECK(error_of(*db, "INSERT INTO u SELECT j, n FROM u WHERE n = 50").starts_with("23505|"));
+    CHECK(one(*db, "SELECT count(*), min(u.n) FROM u JOIN (SELECT j::text::jsonb AS j FROM u WHERE n > 40) x USING (j)") == "10|41");
+    CHECK(one(*db, "SELECT string_agg(id::text, ',' ORDER BY j) FROM t") == "3,1,2");
+    // Contained, all the way down.
+    CHECK(at(1, "j @> j::text::jsonb") == "t");
+    CHECK(at(2, "j @> replace(j::text, '1', '2')::jsonb") == "f");
+    CHECK(at(2, "j <@ j") == "t");
+    ok(*db, "CREATE INDEX t_g ON t USING gin (j)");
+    ok(*db, "CREATE INDEX t_p ON t USING gin (j jsonb_path_ops)");
+    CHECK(one(*db, "SELECT count(*) FROM t WHERE j @> '[1]'") == "0");
+    CHECK(one(*db, "SELECT count(*) FROM t WHERE j @> (SELECT j FROM t WHERE id = 2)") == "1");
+    // Changed at the bottom, by a path as long.
+    CHECK(at(1, "jsonb_set(j, array_fill('0'::text, ARRAY[n]), '7') = replace(j::text, '1', '7')::jsonb") == "t");
+    CHECK(at(2, "jsonb_strip_nulls(jsonb_set(j, array_fill('a'::text, ARRAY[n]), 'null'))::text = repeat('{\"a\": ', n - 1) || '{}' || repeat('}', n - 1)") == "t");
+    CHECK(at(1, "j #> array_fill('0'::text, ARRAY[n])") == "1");
+    CHECK(at(1, "(j #- array_fill('0'::text, ARRAY[n]))::text = replace(j::text, '1', '')") == "t");
+    CHECK(at(2, "length((j || '{\"b\":1}')::text) - length(j::text)") == "8");
+    CHECK(one(*db, "SELECT jsonb_strip_nulls('{\"a\":[null,{\"b\":null}],\"c\":null}'), jsonb_strip_nulls('[null,[null,1]]', true)") ==
+          "{\"a\": [null, {}]}|[[1]]");
+    // A path's ** down to the bottom, and to a level.
+    CHECK(at(1, "jsonb_path_query_first(j, ('$.**{' || n || '}')::jsonpath)") == "1");
+    CHECK(at(1, "jsonb_path_exists(j, '$.** ? (@ == 1)')") == "t");
+    CHECK(at(1, "jsonb_path_exists(j, 'strict $.** ? (@ == 2)')") == "f");
+    // What has the square of its levels.
+    if (Most > 20000) CHECK(error_of(*db, "SELECT length(jsonb_pretty(j)) FROM t WHERE id = 1").starts_with("54000|the text of the jsonb has more than 1 GB|"));
+    const std::string heavy = "(SELECT (repeat('[', 3000) || '\"' || repeat('x', 500000) || '\"' || repeat(']', 3000))::jsonb) t(j)";
+    CHECK(error_of(*db, "SELECT count(*) FROM " + heavy + ", jsonb_path_query(j, '$.**')").starts_with("54000|the items of a jsonpath take more than 1 GB|"));
+    CHECK(error_of(*db, "SELECT length(jsonb_path_query_array(j, '$.**')::text) FROM " + heavy).starts_with("54000|the values of a jsonb take more than 256 MB|"));
+    // Too many, and one too many.
+    CHECK(error_of(*db, "SELECT (repeat('[', 200000) || repeat(']', 200000))::jsonb").starts_with("54001|stack depth limit exceeded|The jsonb has too many"));
+    CHECK(error_of(*db, "SELECT jsonb_agg(j) FROM (SELECT (repeat('[', 200000) || repeat(']', 200000))::json) x(j)").starts_with("54001|"));
+}
+
+// A jsonb is a tree: what a path gives twice is there twice, and so its size tells of its text's.
+TEST_CASE("sql json: a jsonb has no shared parts", "[sql][json]")
+{
+    auto db = Database::open();
+    const auto rounds = [](int n, std::string_view what) {
+        return std::format("WITH RECURSIVE t(n, x) AS (SELECT 0, '[[1], 2]'::jsonb UNION ALL SELECT n + 1, {} FROM t WHERE n < {}) SELECT x::text = (x::text::jsonb)::text, "
+                           "length(x::text) FROM t ORDER BY n DESC LIMIT 1", what, n);
+    };
+    CHECK(one(*db, rounds(10, "jsonb_path_query_array(jsonb_path_query_array(x, '$'), '$[0,0]')")) == "t|12284");
+    CHECK(one(*db, rounds(10, "jsonb_set(x, '{1}', x)")) == "t|78");
+    CHECK(one(*db, rounds(10, "jsonb_path_query_array(x, '$') || jsonb_path_query_array(x, '$')")) != "");
+    // Refused for its size, and soon: a text of 1 MB, twice as often in each round, and two thousand times at once.
+    CHECK(error_of(*db, "WITH RECURSIVE t(n, x) AS (SELECT 0, jsonb_build_array(repeat('x', 1000000)) UNION ALL "
+                        "SELECT n + 1, jsonb_path_query_array(jsonb_path_query_array(x, '$'), '$[0,0]') FROM t WHERE n < 60) SELECT count(*) FROM t").starts_with("54000|the values of a jsonb"));
+    CHECK(error_of(*db, "SELECT length(jsonb_path_query_array(jsonb_build_array(repeat('x', 1000000)), ('$[0' || repeat(',0', 1999) || ']')::jsonpath)::text)").starts_with("54000|the values of a jsonb"));
+    CHECK(one(*db, "SELECT x || x, jsonb_path_query_array(x, '$[0,0,1]') FROM (SELECT '[[1], \"a\"]'::jsonb) t(x)") == "[[1], \"a\", [1], \"a\"]|[[1], [1], \"a\"]");
+}
+
+// JsonbDeepContains against its definition, for documents at random.
+TEST_CASE("sql json: @> as it is defined", "[sql][json]")
+{
+    auto db = Database::open();
+    std::mt19937 rng(20261229);
+    std::function<std::string(int)> any = [&](int depth) -> std::string {
+        const auto pick = rng() % (depth ? 8 : 5);
+        if (pick < 2) return std::to_string(rng() % 2);
+        if (pick == 2) return "\"a\"";
+        if (pick == 3) return "null";
+        if (pick == 4) return rng() % 2 ? "[]" : "{}";
+        std::string r = pick == 7 ? "{" : "[";
+        for (size_t i = 0, n = 1 + rng() % 3; i < n; i++) {
+            if (i) r += ",";
+            if (pick == 7) r += std::format("\"{}\":", char('a' + i + rng() % 2));
+            r += any(depth - 1);
+        }
+        return r + (pick == 7 ? "}" : "]");
+    };
+    ok(*db, R"(CREATE FUNCTION has(v jsonb, c jsonb) RETURNS boolean LANGUAGE plpgsql AS $$
+        BEGIN
+            IF jsonb_typeof(v) = 'object' AND jsonb_typeof(c) = 'object' THEN
+                RETURN (SELECT coalesce(bool_and(v ? k AND CASE WHEN jsonb_typeof(x) IN ('object', 'array') OR jsonb_typeof(v -> k) IN ('object', 'array')
+                                                               THEN jsonb_typeof(x) = jsonb_typeof(v -> k) AND has(v -> k, x) ELSE x = v -> k END), true) FROM jsonb_each(c) e(k, x));
+            ELSIF jsonb_typeof(v) = 'array' AND jsonb_typeof(c) = 'array' THEN
+                RETURN (SELECT coalesce(bool_and(EXISTS (SELECT 1 FROM jsonb_array_elements(v) y WHERE CASE WHEN jsonb_typeof(x) IN ('object', 'array')
+                                                               THEN jsonb_typeof(x) = jsonb_typeof(y) AND has(y, x) ELSE x = y END)), true) FROM jsonb_array_elements(c) x);
+            ELSIF jsonb_typeof(v) = 'array' AND jsonb_typeof(c) NOT IN ('object', 'array') THEN
+                RETURN EXISTS (SELECT 1 FROM jsonb_array_elements(v) y WHERE y = c);
+            END IF;
+            RETURN jsonb_typeof(v) NOT IN ('object', 'array') AND v = c;
+        END $$)");
+    int yes = 0;
+    for (int i = 0; i < 400; i++) {
+        const auto v = any(3), c = any(2);
+        INFO(v << "   " << c);
+        const auto r = one(*db, std::format("SELECT v @> c, has(v, c), c <@ v FROM (SELECT '{}'::jsonb, '{}'::jsonb) t(v, c)", v, c));
+        CHECK((r == "t|t|t" || r == "f|f|f"));
+        yes += r[0] == 't';
+    }
+    CHECK(yes > 20);
 }

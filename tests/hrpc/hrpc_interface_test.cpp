@@ -265,7 +265,7 @@ TEST_CASE( "Interface: commands, replies, and who calls" ) {
     CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
 }
 
-// Writ copies 4096 levels. What is deeper is the application's mistake, or its caller's, and not the end of a process or of a session.
+// A document of HRPC has 4096 levels at most. What is deeper is the application's mistake, or its caller's, and not the end of a process or of a session.
 TEST_CASE( "Interface: a document nested too deep" ) {
     Fixture f;
     CHECK(f.call("test.Echo", deep_command(4000)));

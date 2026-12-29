@@ -46,6 +46,8 @@ namespace memoria::msqld {
 
 namespace {
 
+static_assert(sql::MostServiceDepth == hrpc::MAX_DOCUMENT_DEPTH);
+
 namespace rh = reactor::hrpc;
 namespace st = hrpc::st;
 using Clock = std::chrono::steady_clock;

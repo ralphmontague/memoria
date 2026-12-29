@@ -52,8 +52,8 @@ constexpr uint64_t ActorOfReeve = 0x7265657665'616374;     // "reeveact"
 // Bytes, about: a message of HRPC has 64 MiB at most, and one that is larger ends the session, with all calls on it.
 constexpr size_t MostCommand = 63 << 20;
 constexpr size_t MostMemory = size_t(1) << 30;             // of a document that came
-// Documents in one another: as many as Writ copies.
-constexpr int MostDeep = lw::DeepCopyState::kCopyMaxDepth;
+// Documents in one another.
+constexpr int MostDeep = MostServiceDepth;
 // What goes into a call's streams is made before the call.
 constexpr size_t MostInputs = 1 << 30;
 

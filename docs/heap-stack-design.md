@@ -1,6 +1,6 @@
 # A stack in the heap
 
-**Status:** 2026-12-28. That it has to be is decided **(user)**: a walk as deep as its data does not belong on the system's stack; it needs a container that can be a stack for C++. That it has a limit unless asked otherwise, too **(user)**. HS1 and HS3 are built; HS2 is Logos's to accept.
+**Status:** 2026-12-28. That it has to be is decided **(user)**: a walk as deep as its data does not belong on the system's stack; it needs a container that can be a stack for C++. That it has a limit unless asked otherwise, too **(user)**. HS1, HS2 (in Logos), HS3 and HS4 are built.
 
 ## 1. What for
 
@@ -8,7 +8,7 @@ A document of Writ, a JSON text, a value of Reeve can be nested to any depth, an
 
 | the walk | where | its limit was |
 |---|---|---|
-| the check of an image, its copy, comparison and text | Logos, `src/writ` | 4096 levels, about 300 bytes of stack each (it is so still) |
+| the check of an image, its copy, comparison and text | Logos, `src/writ` | 4096 levels, about 300 bytes of stack each; 64 MB of heap since HS2 |
 | JSON's parser | `sql/lib/types/json.cpp` | 6400 |
 | Reeve's values to a message and back | `sql/lib/reeve/wire.cpp` | 1000, and what the stack has left |
 | a value of Reeve as JSON | `sql/lib/reeve/value.cpp` | 500 |
@@ -107,9 +107,10 @@ Writ is Logos's, and is used without Memoria. The header needs nothing but the s
 ## 7. Steps
 
 1. **HS1 (built).** The container, `Deep`, the laws as tests (`tests/unit/heap_stack_test.cpp`), a benchmark.
-2. **HS2.** Writ (Logos): the check, the copy, comparison, text; `kCopyMaxDepth` goes, and a limit in bytes comes for it. Until then a document of more than 4096 levels is refused as now, and Memoria's fibers have room for as many.
+2. **HS2 (built in Logos, 2026-12-28).** Writ: the check, the copy, comparison, text; a limit in bytes in place of 4096 levels.
 3. **HS3 (built).** Memoria's walks of the table above; see 8.
-4. **HS4.** To be decided: the SQL compiler.
+4. **HS4 (built).** Documents of Writ and `jsonb`, on HS2; see 9.
+5. **HS5.** To be decided: the SQL compiler.
 
 ## 8. Memoria's walks (HS3)
 
@@ -120,10 +121,10 @@ Writ is Logos's, and is used without Memoria. The header needs nothing but the s
 | a value of Reeve as JSON, `==` | a loop, `HeapFrames` | 64 MB; the text 1 GB, `54000` |
 | a value to a schema's (`x as Tree`), out of a service's texts, the queries in it read | `Deep` | 64 MB |
 | a value to an actor's message and back | a loop, `HeapFrames` | 16 MB written, 64 MB read |
-| a value to a service's document and back | `Deep` | 4096 levels, Writ's |
+| a value to a service's document and back | `Deep` | 4096 levels, HRPC's |
 | **the end of a value** | a list of what nobody holds any more, `Gone` in `reeve/value.hpp` | none, and it takes no memory |
 
-What is too deep is `54001` everywhere. A `jsonb` is a document of Writ and has 4096 levels, `54001` too, and so have the walks over one that are recursions still (`lib/types/jsonb.cpp`, `lib/exec/json_ops.cpp`, `lib/types/dense_key.cpp`): they follow with HS2.
+What is too deep is `54001` everywhere. For a `jsonb` see 9.
 
 **Found on the way:**
 
@@ -150,3 +151,34 @@ What is too deep is `54001` everywhere. A `jsonb` is a document of Writ and has 
 `as` is cheaper since the place of a value in its document, `kids[0].name`, is made a text only for an error, as `wire.cpp` did already.
 
 **Checked:** the parser against the one before it, 3.2 million random and spoilt texts, with handlers that stop anywhere: the same events, errors, places. The laws of the container for `HeapFrames` in `tests/unit/heap_stack_test.cpp`; values with hundreds of thousands of levels in `sql_json_test.cpp`, `sql_reeve_test.cpp`; 4000 levels to a service and back in `sql_reeve_services_test.cpp`, `ctest -R msqld.services`, `msqld.modules`.
+
+## 9. Documents of Writ, and jsonb (HS4)
+
+Status: built, 2026-12-29. Writ (Logos, HS2) checks, copies, orders, hashes and prints a document on a `HeapStack` below its first 64 levels: 271 bytes a level in the check and in the copy. So 4096 levels are no limit of Writ's any more, and Memoria has rules of its own:
+
+1. **What is written can be read.** A document's image is made with 16 MB for the walk, 61 thousand levels (`WritWriteStack`, `writ_image()`); all that read it have 64 MB. So a walk over an image that was checked does not end for its depth, and the order and the hash of one, which have no way to tell of it, need none.
+2. **A `jsonb` has the same limit**, not 4096 levels; past it `54001`, wherever it is made: from a text, by `||`, `jsonb_set`, an aggregate.
+3. **Memoria's walks over a `jsonb`** are loops with `HeapFrames`, or `Deep` where a level does much: its text, `jsonb_pretty`, the hash, `@>`, the size of a key, the entries of a GIN index, `jsonb_set`, `jsonb_strip_nulls`, a path's `**` and its ids of `keyvalue()`. The image has been checked, in frames larger than theirs, so they have no limit of their own.
+4. **What grows with the square of the depth is limited in bytes**, `54000`: the text of `jsonb_pretty`, four spaces a level, 1 GB; what a path gives, where `$.**` has each level with all below it, 1 GB, and 256 MB in one `jsonb`.
+   **A `jsonb` is a tree.** A value that a path gave twice was kept once, and thirty rounds of `jsonb_path_query_array(x, '$[0,0]')` made a document of 2 KB whose text, hash and `@>` had no end. It is there twice now, so a `jsonb`'s bytes tell of what a walk over it costs.
+5. **HRPC keeps 4096 levels**, a rule of the protocol for both sides ([hrpc-transport.md](hrpc-transport.md)), whatever Writ copies: `MAX_DOCUMENT_DEPTH`. It was Writ's limit that made it hold; the session says so itself now, when it packs a message and when it checks one.
+6. **A key of a container** (`WritKey`) stays within 4096 levels: it is a tuple of values.
+
+With a Logos before HS2 (`cmake/LogosWrit.cmake` has the oldest) the limit is Writ's 4096 as before, and the same errors tell of it.
+
+**Costs**, `instructions:u`, `build/release`, `benchmarks/json_bench`, before and after, both on Writ after HS2:
+
+| | a small document | 1000 rows, 86 KB |
+|---|---|---|
+| `jsonb` in | 31.2 K, 31.1 K | 26.4 M, 26.3 M |
+| its text | 9446, 9452 | 8.35 M, 8.23 M |
+| its hash | 6867, 7198 | 5.78 M, 6.02 M |
+| `@>` of itself | 20.0 K, 18.5 K | 2.08 G, 1.93 G |
+| `jsonb_pretty` | 12.3 K, 12.3 K | 10.5 M, 10.4 M |
+| `jsonb_strip_nulls` | 24.8 K, 25.7 K | 21.1 M, 21.8 M |
+| a GIN index's entries, `jsonb_ops` | 18.5 K, 19.1 K | 23.1 M, 23.7 M |
+| `jsonb_path_query_array(x, '$.**')` | 37.2 K, 49.3 K | 24.5 M, 53.9 M |
+
+The last one has each value as often as the path gives it now, and so it costs the square of the depth: 3.1 M and 817 M for 1000 arrays in one another.
+
+**Checked:** `sql_json_test.cpp`, on the three stores: 50,000 levels through every walk of 3, what has the square of its levels, values given twice, `@>` against its definition. Random documents through the same walks in a build with ASan and in an ordinary one, with the same answers. 4000 levels to a service and back with ASan too, where 100 were as many as its larger frames let.

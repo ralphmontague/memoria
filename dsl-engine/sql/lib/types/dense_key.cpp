@@ -18,6 +18,7 @@
 #include <memoria/sql/record.hpp>
 #include <memoria/sql/datetime.hpp>
 #include <memoria/sql/json.hpp>
+#include "image_walk.hpp"
 #include "tsearch_types.hpp"
 #include "varbit_types.hpp"
 
@@ -283,38 +284,47 @@ size_t int_size(std::string_view key, size_t at) noexcept
 namespace {
 
 // A jsonb key's value at `at` (G1's tokens): its size, 0 when it is not one.
-size_t jsonb_value_size(std::string_view key, size_t at, int depth) noexcept
+size_t jsonb_value_size(std::string_view key, size_t at) noexcept
 {
-    if (at >= key.size() || depth > 10000) return 0;
-    const auto c = uint8_t(key[at]);
-    auto sub = [&](size_t n) { return n ? 1 + n : 0; };
-    switch (c) {
-        case 0x80: return 1;
-        case 0x82: case 0x83: return sub(key_column_size(key, at + 1));
-        case 0x84: return at + 2 <= key.size() ? 2 : 0;
-        case 0x90: case 0x91: {
-            const size_t n = int_size(key, at + 1);
-            const auto count = key_int(key, at + 1);
-            if (!n || !count || *count < 0) return 0;
-            size_t p = at + 1 + n;
-            if (c == 0x90) {
-                if (p >= key.size()) return 0;
-                p++;
+    struct Part {
+        int64_t left;
+        bool object;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    size_t p = at;
+    // A text or a number, which stands behind its code.
+    const auto leaf = [&] {
+        const size_t n = p + 1 < key.size() && uint8_t(key[p + 1]) != JsonbCode ? key_column_size(key, p + 1) : 0;
+        p += 1 + n;
+        return n != 0;
+    };
+    while (true) {
+        if (p >= key.size()) return 0;
+        const auto c = uint8_t(key[p]);
+        switch (c) {
+            case 0x80: p++; break;
+            case 0x82: case 0x83:
+                if (!leaf()) return 0;
+                break;
+            case 0x84:
+                p += 2;
+                if (p > key.size()) return 0;
+                break;
+            case 0x90: case 0x91: {
+                const size_t n = int_size(key, p + 1);
+                const auto count = key_int(key, p + 1);
+                if (!n || !count || *count < 0) return 0;
+                p += 1 + n;
+                if (c == 0x90 && p++ >= key.size()) return 0;
+                in.enter(int64_t(*count), c == 0x91);
+                break;
             }
-            for (int64_t i = 0; i < *count; i++) {
-                if (c == 0x91) {
-                    if (p >= key.size() || uint8_t(key[p]) != 0x82) return 0;
-                    const size_t k = sub(key_column_size(key, p + 1));
-                    if (!k) return 0;
-                    p += k;
-                }
-                const size_t v = jsonb_value_size(key, p, depth + 1);
-                if (!v) return 0;
-                p += v;
-            }
-            return p - at;
+            default: return 0;
         }
-        default: return 0;
+        while (!in.empty() && in.top().left == 0) in.pop();
+        if (in.empty()) return p - at;
+        in.top().left--;
+        if (in.top().object && (p >= key.size() || uint8_t(key[p]) != 0x82 || !leaf())) return 0;
     }
 }
 
@@ -325,7 +335,7 @@ size_t key_column_size(std::string_view key, size_t at) noexcept
     if (at >= key.size()) return 0;
     const auto c = uint8_t(key[at]);
     if (c == JsonbCode) {
-        const size_t n = jsonb_value_size(key, at + 1, 0);
+        const size_t n = jsonb_value_size(key, at + 1);
         return n ? 1 + n : 0;
     }
     if (c == RangeCode || c == MultirangeCode) {

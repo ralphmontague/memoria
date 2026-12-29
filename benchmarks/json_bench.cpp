@@ -12,12 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// What JSON costs (docs/heap-stack-design.md, HS3): instructions of a parse, of a jsonb in and out, and of its hash, for
-// documents of a few forms.
+// What JSON costs (docs/heap-stack-design.md, HS3 and HS4): instructions of a parse, of a jsonb in and out, of its hash and of
+// what is done with one, for documents of a few forms.
 //
 //   json_bench
 
+#include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/json.hpp>
+#include <memoria/sql/text_pool.hpp>
+
+#include "../dsl-engine/sql/lib/exec/gin.hpp"
+#include "../dsl-engine/sql/lib/exec/json_ops.hpp"
 
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
@@ -28,6 +33,7 @@
 #include <cstdlib>
 #include <format>
 #include <string>
+#include <vector>
 
 using namespace memoria;
 using namespace memoria::sql;
@@ -101,6 +107,30 @@ int main()
                     instructions(times, [&] { sink += must(jsonb_in(text)).size(); }),
                     instructions(times, [&] { sink += must(jsonb_out(image)).size(); }),
                     instructions(times, [&] { sink += jsonb_hash(image); }));
+        if (!sink) std::puts("!");
+    }
+
+    std::printf("\n%-28s %12s %12s %12s %12s %12s %12s %12s\n", "", "@>", "pretty", "strip_nulls", "$.**", "gin", "gin paths", "a key's size");
+    for (const auto& [name, text]: all) {
+        const int times = text.size() > 5000 ? 5 : text.size() > 500 ? 50 : 5000;
+        const auto image = must(jsonb_in(text));
+        const Value v = Value::of_text(TypeId::jsonb, image);
+        std::string key;
+        dense::key_append(v, key);
+        size_t sink = 0;
+        const auto call = [&](JsonFn fn, std::vector<Value> args, TypeId to) {
+            return instructions(times, [&] {
+                TextPool pool;
+                sink += must(json_call(fn, args, SqlType{to}, pool)).s.size() + 1;
+            });
+        };
+        const auto path = must(jsonpath_in("$.**"));
+        const auto entries = [&](GinOpclass c) { return instructions(times, [&] { sink += must(gin_entries(c, v)).size(); }); };
+        std::printf("%-28s %12.0f %12.0f %12.0f %12.0f %12.0f %12.0f %12.0f\n", name, call(JsonFn::contains, {v, v}, TypeId::boolean),
+                    call(JsonFn::pretty, {v}, TypeId::text), call(JsonFn::strip_nulls, {v}, TypeId::jsonb),
+                    call(JsonFn::path_query_array, {v, Value::of_text(TypeId::jsonpath, path)}, TypeId::jsonb),
+                    entries(GinOpclass::jsonb_ops), entries(GinOpclass::jsonb_path_ops),
+                    instructions(times, [&] { sink += dense::key_column_size(key, 0); }));
         if (!sink) std::puts("!");
     }
     return 0;

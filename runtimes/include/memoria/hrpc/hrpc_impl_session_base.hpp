@@ -433,7 +433,7 @@ public:
         if (message_size >= header_size + Doc::minimum_ctr_size())
         {
             std::span<const uint8_t> image(buffer.get() + header_size, message_size - header_size);
-            if (auto fault = logos::writ::check_image(image)) {
+            if (auto fault = logos::writ::check_image(image, memoria::hrpc::detail::within_depth(logos::writ::ImageCheckOpts{}))) {
                 return make_error(ErrorCode::PARSE_ERROR,
                     "HRPC: the document of a message from {} is malformed at {}: {}", peer(), fault->path, fault->what);
             }
@@ -655,13 +655,13 @@ public:
     };
 
     // A document in a buffer of its own, with room for the header. The values
-    // in it are the application's, and may be nested deeper than Writ copies:
+    // in it are the application's, and may be nested deeper than a message has them:
     // INVALID_ARGUMENT, and the session goes on.
     Expected<Packed> pack_message(uint32_t optionals, const Doc& ctr)
     {
         optionals |= default_header_opt_fields_;
         size_t header_size = MessageHeader::header_size_for(optionals);
-        auto packed = logos::writ::compactify(ctr, logos::writ::CompactifyOpts{.front = header_size});
+        auto packed = logos::writ::compactify(ctr, memoria::hrpc::detail::within_depth(logos::writ::CompactifyOpts{.front = header_size}));
         if (MMA_UNLIKELY(!packed && packed.error().is_scalar() && packed.error().code() == uint64_t(logos::writ::ErrCode::too_deep))) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "HRPC: the values of a message are nested too deep");
         }

@@ -65,6 +65,19 @@ enum class WritImageMode {
     COMPACT,
 };
 
+// The heap a walk over a document may take, in bytes: of one that is read, and of one whose image is made. What is written can be
+// read then, and ordered and hashed, which have no way to tell that they had no room (docs/heap-stack-design.md, 9). A level takes
+// 271 bytes: 247 and 61 thousand levels.
+inline constexpr size_t WritReadStack = size_t(64) << 20;
+inline constexpr size_t WritWriteStack = size_t(16) << 20;
+
+// Sets it in the options of a check or a copy of Writ's. A Logos whose walks are recursions has no such option, and 4096 levels.
+template <typename Options>
+constexpr void writ_walk_stack(Options& options, size_t bytes) noexcept
+{
+    if constexpr (requires { options.stack_limit; }) options.stack_limit = bytes;
+}
+
 // The image of `doc`: the document itself when it is in one chunk (AS_IS),
 // a compactified copy otherwise. Its bytes are writ_image_bytes().
 Expected<logos::writ::WritCtr> writ_image(const logos::writ::WritCtr& doc, WritImageMode mode = WritImageMode::AS_IS);
@@ -76,7 +89,7 @@ inline std::span<const uint8_t> writ_image_bytes(const logos::writ::WritCtr& ima
 // CORRUPT_DATA when `image` is not a document's image: check_image()'s
 // fault, with its path; a user datatype must be one registered, and its
 // value whole and accepted by its check.
-Expected<void> writ_check_image(std::span<const uint8_t> image);
+Expected<void> writ_check_image(std::span<const uint8_t> image, size_t stack = WritReadStack);
 
 // A checked image loaded into a document of its own (a copy).
 Expected<logos::writ::WritCtr> writ_load_image(std::span<const uint8_t> image);

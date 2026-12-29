@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "gin.hpp"
+#include "../types/image_walk.hpp"
 #include "../types/jsonb_writ.hpp"
 #include "../types/jsonpath.hpp"
 #include "pg_trgm.hpp"
@@ -198,35 +199,30 @@ std::string scalar_entry(lw::AnyVal v, bool as_key)
     }
 }
 
-bool scalar(lw::AnyVal v)
-{
-    const Kind k = kind_of(v);
-    return k != Kind::array && k != Kind::object;
-}
-
 // gin_extract_jsonb: the keys, the array elements (strings as keys), the values.
 void jsonb_ops_entries(lw::AnyVal v, std::vector<std::string>& out)
 {
-    if (kind_of(v) == Kind::object) {
-        const auto* m = map_of(v);
-        for (uint64_t i = 0; i < m->size(); i++) {
-            out.push_back(FlagKey + std::string(m->key_at(i)));
-            const auto x = m->val_at(i);
-            if (scalar(x)) out.push_back(scalar_entry(x, false));
-            else jsonb_ops_entries(x, out);
-        }
+    if (!is_container(v)) {
+        out.push_back(scalar_entry(v, true));   // a raw scalar: an array's element
         return;
     }
-    if (kind_of(v) == Kind::array) {
-        const auto* a = arr_of(v);
-        for (uint64_t i = 0; i < a->size(); i++) {
-            const auto x = a->get(i);
-            if (scalar(x)) out.push_back(scalar_entry(x, true));
-            else jsonb_ops_entries(x, out);
+    struct Part {
+        Container of;
+        uint64_t next;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    in.enter(Container(v), uint64_t(0));
+    while (!in.empty()) {
+        Part& p = in.top();
+        if (p.next == p.of.size()) {
+            in.pop();
+            continue;
         }
-        return;
+        if (p.of.m) out.push_back(FlagKey + std::string(p.of.m->key_at(p.next)));
+        const auto x = p.of.at(p.next++);
+        if (is_container(x)) in.enter(Container(x), uint64_t(0));
+        else out.push_back(scalar_entry(x, !p.of.m));
     }
-    out.push_back(scalar_entry(v, true));   // a raw scalar: an array's element
 }
 
 uint64_t mix(uint64_t h, uint64_t x) noexcept
@@ -260,18 +256,26 @@ std::string path_entry(uint64_t path, std::string_view scalar)
 // value (an array's element adds no key).
 void jsonb_path_entries(lw::AnyVal v, uint64_t path, std::vector<std::string>& out)
 {
-    if (kind_of(v) == Kind::object) {
-        const auto* m = map_of(v);
-        for (uint64_t i = 0; i < m->size(); i++) jsonb_path_entries(m->val_at(i), path_step(path, m->key_at(i)), out);
-        return;
-    }
-    if (kind_of(v) == Kind::array) {
-        const auto* a = arr_of(v);
-        for (uint64_t i = 0; i < a->size(); i++) jsonb_path_entries(a->get(i), path, out);
-        return;
-    }
     // Strings flagged alike wherever they are: a path's hash tells them apart.
-    out.push_back(path_entry(path, scalar_entry(v, false)));
+    const auto scalar = [&](lw::AnyVal x, uint64_t at) { out.push_back(path_entry(at, scalar_entry(x, false))); };
+    if (!is_container(v)) return scalar(v, path);
+    struct Part {
+        Container of;
+        uint64_t next, path;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    in.enter(Container(v), uint64_t(0), path);
+    while (!in.empty()) {
+        Part& p = in.top();
+        if (p.next == p.of.size()) {
+            in.pop();
+            continue;
+        }
+        const uint64_t at = p.of.m ? path_step(p.path, p.of.m->key_at(p.next)) : p.path;
+        const auto x = p.of.at(p.next++);
+        if (is_container(x)) in.enter(Container(x), uint64_t(0), at);
+        else scalar(x, at);
+    }
 }
 
 // ---- J5.3: a jsonpath's entries (jsonb_gin.c's extract_jsp_query)

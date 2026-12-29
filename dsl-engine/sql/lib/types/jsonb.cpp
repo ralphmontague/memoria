@@ -34,6 +34,7 @@
 #include <logos/writ/ordered_map.hpp>
 #endif
 
+#include "image_walk.hpp"
 #include "jsonb_writ.hpp"
 
 #include <mutex>
@@ -83,26 +84,31 @@ Expected<void> register_writ_numeric()
 
 namespace {
 
+Unexpected too_deep()
+{
+    return sql_error_detail("54001", "stack depth limit exceeded", "The jsonb has too many arrays and objects in one another.");
+}
+
+bool is_too_deep(const Error& e) { return e.is_scalar() && e.code() == uint64_t(lw::ErrCode::too_deep); }
+
+Expected<std::string> image_bytes(const lw::WritCtr& doc)
+{
+    auto image = writ_image(doc, WritImageMode::COMPACT);
+    if (!image) {
+        if (is_too_deep(image.error())) return too_deep();
+        return Unexpected(std::move(image.error()));
+    }
+    const auto bytes = writ_image_bytes(*image);
+    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
 // jsonb_in's builder: the values as they complete, objects built canonical.
 class Builder final: public JsonEvents {
 public:
     explicit Builder(lw::Arena& arena): arena_(arena) {}
 
-    // A Writ document nests to DeepCopyState::kCopyMaxDepth (its copies and
-    // compaction recurse); PostgreSQL's limit is its stack's. Past it 54001, as
-    // PostgreSQL's (Q-R23: XX000 "writ::too_deep" from the image).
-    Expected<void> deeper() const
-    {
-        if (frames_.size() >= size_t(lw::DeepCopyState::kCopyMaxDepth)) {
-            return sql_error_detail("54001", "stack depth limit exceeded",
-                                         std::format("jsonb nests at most {} levels.", lw::DeepCopyState::kCopyMaxDepth));
-        }
-        return {};
-    }
-
     Expected<void> object_start() override
     {
-        LOGOS_TRY_VOID(deeper());
         frames_.push_back(Frame{true, {}, {}});
         return {};
     }
@@ -122,7 +128,6 @@ public:
 
     Expected<void> array_start() override
     {
-        LOGOS_TRY_VOID(deeper());
         frames_.push_back(Frame{false, {}, {}});
         return {};
     }
@@ -228,35 +233,49 @@ Numeric num_of(lw::AnyVal v) noexcept
     return u ? numeric_of_writ(u->data, u->len) : Numeric::nan();
 }
 
-void out_value(std::string& out, lw::AnyVal v)
+namespace {
+
+void out_scalar(std::string& out, lw::AnyVal v, Kind k)
 {
-    switch (kind_of(v)) {
+    switch (k) {
         case Kind::null: out += "null"; break;
         case Kind::boolean: out += v.as_bool() ? "true" : "false"; break;
         case Kind::string: json_escape(out, str_of(v)); break;
-        case Kind::number: out += num_of(v).text(); break;
-        case Kind::array: {
-            const auto* a = arr_of(v);
-            out.push_back('[');
-            for (uint64_t i = 0; i < a->size(); i++) {
-                if (i) out += ", ";
-                out_value(out, a->get(i));
-            }
-            out.push_back(']');
-            break;
+        default: out += num_of(v).text(); break;
+    }
+}
+
+}
+
+void out_value(std::string& out, lw::AnyVal v)
+{
+    const Kind kind = kind_of(v);
+    if (!is_container(kind)) return out_scalar(out, v, kind);
+    struct Part {
+        Container of;
+        uint64_t next;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    const auto open = [&](lw::AnyVal x, Kind k) {
+        in.enter(Container(x, k), uint64_t(0));
+        out.push_back(k == Kind::object ? '{' : '[');
+    };
+    open(v, kind);
+    while (!in.empty()) {
+        Part& p = in.top();
+        if (p.next == p.of.size()) {
+            out.push_back(p.of.m ? '}' : ']');
+            in.pop();
+            continue;
         }
-        case Kind::object: {
-            const auto* m = map_of(v);
-            out.push_back('{');
-            for (uint64_t i = 0; i < m->size(); i++) {
-                if (i) out += ", ";
-                json_escape(out, m->key_at(i));
-                out += ": ";
-                out_value(out, m->val_at(i));
-            }
-            out.push_back('}');
-            break;
+        if (p.next) out += ", ";
+        if (p.of.m) {
+            json_escape(out, p.of.m->key_at(p.next));
+            out += ": ";
         }
+        const lw::AnyVal x = p.of.at(p.next++);
+        if (const Kind k = kind_of(x); is_container(k)) open(x, k);
+        else out_scalar(out, x, k);
     }
 }
 
@@ -271,20 +290,38 @@ Expected<lw::AnyVal> root_of(std::string_view image, std::vector<uint64_t>& buff
     return writ_image_root(writ_image_aligned(words, buffer));
 }
 
-Expected<Writer> Writer::make(size_t capacity)
+Expected<Writer> Writer::make(size_t capacity, Copies copies)
 {
     LOGOS_TRY_VOID(register_writ_numeric());
     LOGOS_TRY(auto doc, lw::WritCtr::make(std::max<size_t>(256, capacity)));
-    return Writer(std::move(doc));
+    return Writer(std::move(doc), copies);
 }
 
-Writer::Writer(lw::WritCtr&& doc): doc_(std::move(doc)), st_(std::make_unique<lw::DeepCopyState>(doc_.holder())) {}
+Writer::Writer(lw::WritCtr&& doc, Copies copies): doc_(std::move(doc))
+{
+    if (copies == Copies::ANY) return;
+    st_ = std::make_unique<lw::DeepCopyState>(doc_.holder());
+    writ_walk_stack(*st_, WritWriteStack);
+}
 
 Expected<lw::AnyVal> Writer::copy(lw::AnyVal src)
 {
     if (!src.is_ref()) return src;
-    const lw::AnyVal r = lw::deep_copy_anyval(src, *st_);
-    if (r.is_null() || st_->failed) return sql_error("54000", "a jsonb value too large or too deep to copy");
+    if (st_) {
+        const lw::AnyVal r = lw::deep_copy_anyval(src, *st_);
+        if (st_->failed) return too_deep();
+        return r;
+    }
+    if (doc_.arena().total_used() > MostBytes) return sql_error("54000", "the values of a jsonb take more than 256 MB");
+    switch (kind_of(src)) {
+        case Kind::string: return string(str_of(src));
+        case Kind::number: return number(num_of(src));
+        default: break;
+    }
+    lw::DeepCopyState st(doc_.holder());
+    writ_walk_stack(st, WritWriteStack);
+    const lw::AnyVal r = lw::deep_copy_anyval(src, st);
+    if (st.failed) return too_deep();
     return r;
 }
 
@@ -331,14 +368,12 @@ Expected<lw::AnyVal> Writer::object(std::span<const std::pair<std::string_view, 
 Expected<std::string> Writer::image(lw::AnyVal root)
 {
     doc_.set_root(root);
-    LOGOS_TRY(auto image, writ_image(doc_, WritImageMode::COMPACT));
-    const auto bytes = writ_image_bytes(image);
-    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return image_bytes(doc_);
 }
 
 Expected<std::string> image_of(lw::AnyVal v)
 {
-    LOGOS_TRY(auto w, Writer::make(256));
+    LOGOS_TRY(auto w, Writer::make(256, Writer::Copies::APART));
     LOGOS_TRY(auto c, w.copy(v));
     return w.image(c);
 }
@@ -512,30 +547,44 @@ uint64_t hash_bytes(std::string_view s) noexcept
     return h;
 }
 
-uint64_t hash_value(lw::AnyVal v) noexcept
+uint64_t hash_scalar(lw::AnyVal v, Kind k) noexcept
 {
-    switch (kind_of(v)) {
+    switch (k) {
         case Kind::null: return 0x6e756c6cull;
         case Kind::boolean: return v.as_bool() ? 0x74727565ull : 0x66616c73ull;
         case Kind::string: return mix(1, hash_bytes(str_of(v)));
-        case Kind::number: return mix(2, hash(num_of(v)));
-        case Kind::array: {
-            const auto* a = arr_of(v);
-            uint64_t h = mix(3, a->size());
-            for (uint64_t i = 0; i < a->size(); i++) h = mix(h, hash_value(a->get(i)));
-            return h;
-        }
-        case Kind::object: {
-            const auto* m = map_of(v);
-            uint64_t h = mix(4, m->size());
-            for (uint64_t i = 0; i < m->size(); i++) {
-                h = mix(h, hash_bytes(m->key_at(i)));
-                h = mix(h, hash_value(m->val_at(i)));
-            }
-            return h;
-        }
+        default: return mix(2, hash(num_of(v)));
     }
-    return 0;
+}
+
+uint64_t hash_value(lw::AnyVal v) noexcept
+{
+    const Kind kind = kind_of(v);
+    if (!is_container(kind)) return hash_scalar(v, kind);
+    struct Part {
+        Container of;
+        uint64_t next, h;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    const auto open = [&](lw::AnyVal x, Kind k) {
+        const Container c(x, k);
+        in.enter(c, uint64_t(0), mix(c.m ? 4 : 3, c.size()));
+    };
+    open(v, kind);
+    while (true) {
+        Part& p = in.top();
+        if (p.next == p.of.size()) {
+            const uint64_t h = p.h;
+            in.pop();
+            if (in.empty()) return h;
+            in.top().h = mix(in.top().h, h);
+            continue;
+        }
+        if (p.of.m) p.h = mix(p.h, hash_bytes(p.of.m->key_at(p.next)));
+        const lw::AnyVal x = p.of.at(p.next++);
+        if (const Kind k = kind_of(x); is_container(k)) open(x, k);
+        else p.h = mix(p.h, hash_scalar(x, k));
+    }
 }
 
 }
@@ -547,9 +596,7 @@ Expected<std::string> jsonb_in(std::string_view text)
     Builder b(doc.arena());
     LOGOS_TRY_VOID(json_parse(text, &b, true));
     doc.set_root(b.root());
-    LOGOS_TRY(auto image, writ_image(doc, WritImageMode::COMPACT));
-    const auto bytes = writ_image_bytes(image);
-    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return image_bytes(doc);
 }
 
 Expected<std::string> jsonb_out(std::string_view image)

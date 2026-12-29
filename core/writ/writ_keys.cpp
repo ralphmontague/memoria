@@ -342,7 +342,7 @@ Expected<void> writ_key_check(const DatatypeDescr& type, WritKeyView key)
         return make_error(ErrorCode::INVALID_ARGUMENT, "WritKey: an empty key image");
     }
 
-    LOGOS_TRY_VOID(writ_check_image(key.bytes()));
+    LOGOS_TRY_VOID(writ_check_image(key.bytes(), WritWriteStack));
 
     size_t budget = key.size();
     if (!tree_within(writ_key_value(key), budget, 0)) {

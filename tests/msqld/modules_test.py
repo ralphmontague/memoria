@@ -184,8 +184,7 @@ def calls():
     check("ok" not in was and "stream" in json.dumps(was), "rows for whom has no stream: %s" % was)
     # Values in one another: some, too many for a program, and too many of a client that has no business here.
     module(ca, Shop + "pub fn any(a) { return @[$a, 5]; }")
-    some = 100 if "/asan/" in MSQLD else 4000            # Writ's own walks are on the system's stack, and there its frames are larger
-    for n, code in ((some, None), (4100, "54001"), (100000, "54001")):
+    for n, code in ((4000, None), (4100, "54001"), (100000, "54001")):
         was = error(cb, "do $reeve$ use service shop; let a = null; for i in 0..%d { a = @[$a]; } shop.any(@{a: $a}); $reeve$ language reeve" % n)
         check(was is None if code is None else was and was[0] == code, "%d arrays in one another: %s" % (n, was))
     for to in ("postgres.shop", "logos.idl.Describe"):

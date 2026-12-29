@@ -41,6 +41,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../types/image_walk.hpp"
 #include "../types/jsonb_writ.hpp"
 
 #if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
@@ -64,8 +65,10 @@ namespace {
 
 namespace lw = logos::writ;
 using jsonb_writ::Kind;
+using jsonb_writ::Container;
 using jsonb_writ::Writer;
 using jsonb_writ::arr_of;
+using jsonb_writ::is_container;
 using jsonb_writ::kind_of;
 using jsonb_writ::map_of;
 using jsonb_writ::num_of;
@@ -197,47 +200,51 @@ size_t pg_numeric_size(const Numeric& n)
     return (short_form ? 6 : 8) + 2 * ndigits;
 }
 
-bool pg_place(Item v, size_t& pos, const void* target, size_t& at);
-
-bool pg_container(Item v, size_t& pos, const void* target, size_t& at)
+// The place of a container, `target`, in PostgreSQL's image of another one; 0: it is not there.
+size_t pg_place(Item root, const void* target)
 {
-    pos = pad4(pos);
-    if (v.resolve() == target) {
-        at = pos;
-        return true;
-    }
-    if (kind_of(v) == Kind::array) {
-        const auto* a = arr_of(v);
-        pos += 4 + 4 * a->size();
-        for (uint64_t i = 0; i < a->size(); i++) {
-            if (pg_place(a->get(i), pos, target, at)) return true;
+    struct Part {
+        Container of;
+        uint64_t next;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    size_t pos = 0;
+    const auto found = [&](Item v) {
+        pos = pad4(pos);
+        if (v.resolve() == target) return true;
+        const Container c(v);
+        const size_t at = pos;
+        pos = at + 4 + (c.m ? 8 : 4) * c.size();
+        if (c.m) {
+            for (uint64_t i = 0; i < c.size(); i++) pos += c.m->key_at(i).size();
         }
+        in.enter(c, uint64_t(0));
         return false;
+    };
+    if (found(root)) return 0;
+    while (!in.empty()) {
+        Part& p = in.top();
+        if (p.next == p.of.size()) {
+            in.pop();
+            continue;
+        }
+        const Item v = p.of.at(p.next++);
+        switch (kind_of(v)) {
+            case Kind::string: pos += str_of(v).size(); break;
+            case Kind::number: pos = pad4(pos) + pg_numeric_size(num_of(v)); break;
+            case Kind::array: case Kind::object:
+                if (found(v)) return pos;
+                break;
+            default: break;
+        }
     }
-    const auto* m = map_of(v);
-    pos += 4 + 8 * m->size();
-    for (uint64_t i = 0; i < m->size(); i++) pos += m->key_at(i).size();
-    for (uint64_t i = 0; i < m->size(); i++) {
-        if (pg_place(m->val_at(i), pos, target, at)) return true;
-    }
-    return false;
-}
-
-bool pg_place(Item v, size_t& pos, const void* target, size_t& at)
-{
-    switch (kind_of(v)) {
-        case Kind::string: pos += str_of(v).size(); return false;
-        case Kind::number: pos = pad4(pos) + pg_numeric_size(num_of(v)); return false;
-        case Kind::array: case Kind::object: return pg_container(v, pos, target, at);
-        default: return false;
-    }
+    return 0;
 }
 
 int64_t pg_offset(Item base, Item target)
 {
     if (base.is_null() || !target.is_ref()) return 0;
-    size_t pos = 0, at = 0;
-    return pg_container(base, pos, target.resolve(), at) ? int64_t(at) : 0;
+    return int64_t(pg_place(base, target.resolve()));
 }
 
 // PostgreSQL's parse_bool (no white space taken).
@@ -262,6 +269,8 @@ std::optional<bool> parse_bool(std::string_view s)
     }
     return std::nullopt;
 }
+
+constexpr size_t MostItems = size_t(1) << 30;       // bytes
 
 struct Base {
     Item root;   // the container keyvalue()'s ids count from; null for a scalar
@@ -715,18 +724,21 @@ private:
                       bool unwrap_next)
     {
         Res res = Res::not_found;
-        if (level > last) return res;
-        List vs;
-        if (kind_of(jb) == Kind::array) {
-            const auto* a = arr_of(jb);
-            for (uint64_t i = 0; i < a->size(); i++) vs.push_back(a->get(i));
-        }
-        else if (kind_of(jb) == Kind::object) {
-            const auto* m = map_of(jb);
-            for (uint64_t i = 0; i < m->size(); i++) vs.push_back(m->val_at(i));
-        }
-        for (Item v: vs) {
-            const bool container = kind_of(v) == Kind::array || kind_of(v) == Kind::object;
+        if (level > last || !is_container(jb)) return res;
+        struct Part {
+            Container of;
+            uint64_t next;
+        };
+        [[indeterminate]] ImageFrames<Part> in;
+        for (in.enter(Container(jb), uint64_t(0)); !in.empty();) {
+            Part& p = in.top();
+            if (p.next == p.of.size()) {
+                in.pop();
+                level--;
+                continue;
+            }
+            const Item v = p.of.at(p.next++);
+            const bool container = is_container(v);
             if (level >= first || (first == uint32_t(AnyLast) && last == uint32_t(AnyLast) && !container)) {
                 if (jsp) {
                     const bool saved = ignore_structural;
@@ -745,9 +757,9 @@ private:
                 }
             }
             if (level < last && container) {
-                LOGOS_TRY(res, any(jsp, v, found, level + 1, first, last, ignore, unwrap_next));
-                if (res == Res::error) break;
-                if (res == Res::ok && !found) break;
+                in.enter(Container(v), uint64_t(0));
+                level++;
+                res = Res::not_found;
             }
         }
         return res;
@@ -822,6 +834,7 @@ private:
     // executeItemOptUnwrapTarget.
     Expected<Res> target(const Jsp& jsp, Item jb, List* found, bool unwrap)
     {
+        if (stack_too_deep()) [[unlikely]] return stack_depth_error();   // it goes as deep as the path is long
         Res res = Res::not_found;
         const Jpi t = jsp.type();
         switch (t) {
@@ -1536,8 +1549,10 @@ Expected<Run> run(std::string_view target, std::string_view path, std::string_vi
         out.items.push_back(std::move(image));
         return out;
     }
+    size_t bytes = 0;
     for (Item v: found) {
         LOGOS_TRY(auto image, jsonb_writ::image_of(v));
+        if ((bytes += image.size()) > MostItems) return sql_error("54000", "the items of a jsonpath take more than 1 GB");
         out.items.push_back(std::move(image));
         if (const auto* d = ex.dt_of(v)) out.datetimes.push_back(Run::Datetime{uint8_t(d->type), d->value, d->east});
         else out.datetimes.push_back(std::nullopt);

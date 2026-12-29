@@ -69,10 +69,12 @@ Expected<logos::writ::WritCtr> writ_image(const logos::writ::WritCtr& doc, WritI
     // the upsert moved the leaf (M-R16). Its compactified copy is put.
     if (mode == WritImageMode::AS_IS && doc.arena().chunk_count() == 1 && doc.arena().head().memory.get_deleter().res != nullptr &&
         doc.blob_size() % sizeof(uint64_t) == 0 &&
-        writ_check_image(writ_image_bytes(doc))) {
+        writ_check_image(writ_image_bytes(doc), WritWriteStack)) {
         return doc;
     }
-    LOGOS_TRY(auto image, logos::writ::compactify(doc));
+    logos::writ::CompactifyOpts opts;
+    writ_walk_stack(opts, WritWriteStack);
+    LOGOS_TRY(auto image, logos::writ::compactify(doc, opts));
     if (image.arena().chunk_count() != 1 || image.blob_size() % sizeof(uint64_t) != 0) [[unlikely]] {
         return make_error(ErrorCode::INTERNAL, "A compactified Writ document is not an image: {} chunks, {} bytes",
                           image.arena().chunk_count(), image.blob_size());
@@ -84,10 +86,11 @@ Expected<logos::writ::WritCtr> writ_image(const logos::writ::WritCtr& doc, WritI
     return image;
 }
 
-Expected<void> writ_check_image(std::span<const uint8_t> image)
+Expected<void> writ_check_image(std::span<const uint8_t> image, size_t stack)
 {
     logos::writ::ImageCheckOpts opts;
     opts.hook = check_user_value;
+    writ_walk_stack(opts, stack);
 
     // The image's objects are 8-aligned from its start.
     std::vector<uint64_t> aligned;

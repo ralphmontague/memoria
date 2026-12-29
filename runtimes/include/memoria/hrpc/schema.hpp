@@ -824,6 +824,21 @@ public:
 };
 
 
+// Values in one another in a message, at most (docs/hrpc-transport.md): a rule of the protocol, whatever Writ copies.
+inline constexpr int MAX_DOCUMENT_DEPTH = 4096;
+
+namespace detail {
+
+// A Logos whose walks are recursions has no such option, and the same limit.
+template <typename Options>
+constexpr Options within_depth(Options options) noexcept
+{
+    if constexpr (requires { options.max_depth; }) options.max_depth = MAX_DOCUMENT_DEPTH;
+    return options;
+}
+
+}
+
 struct ProtocolConfigDefaults {
     // A channel's flow-control window: the framed bytes a sender may have in
     // flight before it waits for credit (docs/hrpc-quic.md, "Decisions", 1).

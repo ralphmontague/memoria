@@ -17,6 +17,7 @@
 // in place, a result a new image.
 
 #include "json_ops.hpp"
+#include "../types/image_walk.hpp"
 #include "../types/jsonb_writ.hpp"
 #include "../types/formatting.hpp"
 #include "../types/jsonpath.hpp"
@@ -325,10 +326,17 @@ Expected<std::vector<std::vector<Value>>> json_rows_json(JsonSrf fn, const Value
 
 using namespace jsonb_writ;
 
-bool is_container(lw::AnyVal v) noexcept
+constexpr size_t MostText = size_t(1) << 30;
+
+// A function of Deep's, whose frames are here.
+template <typename F>
+Expected<lw::AnyVal> run_deep(F&& f)
 {
-    const Kind k = kind_of(v);
-    return k == Kind::array || k == Kind::object;
+    [[indeterminate]] alignas(HeapStack::Align) std::byte first[2048];
+    HeapStack stack(first);
+    auto r = f(stack).run();
+    if (!r) return sql_error("54001", "stack depth limit exceeded");
+    return std::move(*r);
 }
 
 std::string_view btype(lw::AnyVal v)
@@ -393,73 +401,84 @@ bool scalar_equal(lw::AnyVal a, lw::AnyVal b) noexcept
     }
 }
 
-// JsonbDeepContains: `c`'s structure within `v`'s. `raw_*`: a top-level scalar,
-// PostgreSQL's array of one.
-bool contains(lw::AnyVal v, bool raw_v, lw::AnyVal c, bool raw_c);
-
-// A container's elements; a raw scalar is its own one.
-std::vector<lw::AnyVal> elements(lw::AnyVal v, bool raw)
+// JsonbDeepContains: `c`'s structure within `v`'s, two containers.
+bool contains(lw::AnyVal v, lw::AnyVal c)
 {
-    std::vector<lw::AnyVal> r;
-    if (raw) {
-        r.push_back(v);
-        return r;
-    }
-    const auto* a = arr_of(v);
-    r.reserve(a->size());
-    for (uint64_t i = 0; i < a->size(); i++) r.push_back(a->get(i));
-    return r;
-}
-
-bool contains(lw::AnyVal v, bool raw_v, lw::AnyVal c, bool raw_c)
-{
-    const bool vo = !raw_v && kind_of(v) == Kind::object, co = !raw_c && kind_of(c) == Kind::object;
-    if (vo != co) return false;
-    if (vo) {
-        const auto *mv = map_of(v), *mc = map_of(c);
-        if (mv->size() < mc->size()) return false;
-        for (uint64_t i = 0; i < mc->size(); i++) {
-            const uint64_t j = mv->find(mc->key_at(i));
-            if (j >= mv->size()) return false;
-            const lw::AnyVal lv = mv->val_at(j), cv = mc->val_at(i);
-            if (is_container(lv) != is_container(cv)) return false;
-            if (!is_container(lv)) {
-                if (!scalar_equal(lv, cv)) return false;
-            }
-            else if (!contains(lv, false, cv, false)) return false;
-        }
+    // Two that are compared: c's value `i`, of arrays with v's value `j`.
+    struct Pair {
+        Container v, c;
+        uint64_t i, j;
+    };
+    [[indeterminate]] ImageFrames<Pair> in;
+    // False: not contained, whatever is in them.
+    const auto begin = [&](lw::AnyVal x, lw::AnyVal y) {
+        const Container cx(x), cy(y);
+        if (!cx.m != !cy.m || (cx.m && cx.size() < cy.size())) return false;
+        in.enter(cx, cy, uint64_t(0), uint64_t(0));
         return true;
-    }
-    if (raw_v && !raw_c) return false;
-    const auto vs = elements(v, raw_v);
-    for (const lw::AnyVal x: elements(c, raw_c)) {
-        bool found = false;
-        if (!is_container(x)) {
-            for (const lw::AnyVal y: vs) {
-                if (!is_container(y) && scalar_equal(y, x)) {
-                    found = true;
+    };
+    if (!begin(v, c)) return false;
+    for (std::optional<bool> was;;) {       // of the pair that has just ended
+        Pair& p = in.top();
+        bool holds = true, inner = false;
+        if (p.c.m) {
+            if (was) {
+                holds = *was;
+                p.i++;
+            }
+            for (; holds && p.i < p.c.size(); p.i++) {
+                const uint64_t at = p.v.m->find(p.c.m->key_at(p.i));
+                if (at >= p.v.size()) {
+                    holds = false;
                     break;
                 }
+                const lw::AnyVal x = p.v.at(at), y = p.c.at(p.i);
+                if (is_container(x) && is_container(y)) {
+                    holds = inner = begin(x, y);
+                    if (inner) break;
+                }
+                else holds = scalar_equal(x, y);
             }
         }
         else {
-            for (const lw::AnyVal y: vs) {
-                if (is_container(y) && contains(y, false, x, false)) {
-                    found = true;
+            if (was && *was) {
+                p.i++;
+                p.j = 0;
+            }
+            else if (was) p.j++;
+            for (; p.i < p.c.size(); p.i++, p.j = 0) {
+                const lw::AnyVal y = p.c.at(p.i);
+                const bool deep = is_container(y);
+                for (; p.j < p.v.size(); p.j++) {
+                    const lw::AnyVal x = p.v.at(p.j);
+                    if (deep ? is_container(x) && (inner = begin(x, y)) : scalar_equal(x, y)) break;
+                }
+                if (inner) break;
+                if (p.j == p.v.size()) {
+                    holds = false;
                     break;
                 }
             }
         }
-        if (!found) return false;
+        was.reset();
+        if (inner) continue;
+        in.pop();
+        if (in.empty()) return holds;
+        was = holds;
     }
-    return true;
 }
 
+// A top-level scalar is PostgreSQL's array of one.
 bool root_contains(lw::AnyVal a, lw::AnyVal b)
 {
-    const bool ra = !is_container(a), rb = !is_container(b);
-    if ((!ra && kind_of(a) == Kind::object) != (!rb && kind_of(b) == Kind::object)) return false;
-    return contains(a, ra, b, rb);
+    if (is_container(b)) return is_container(a) && contains(a, b);
+    if (!is_container(a)) return scalar_equal(a, b);
+    if (kind_of(a) != Kind::array) return false;
+    const auto* xs = arr_of(a);
+    for (uint64_t i = 0; i < xs->size(); i++) {
+        if (scalar_equal(xs->get(i), b)) return true;
+    }
+    return false;
 }
 
 // ?: a key of an object or a string element of an array (a raw scalar's too).
@@ -485,9 +504,8 @@ Expected<Value> image_value(Writer& w, lw::AnyVal root, TextPool& pool)
 
 // ||: objects merged (the right's keys win), else arrays (a scalar one's own,
 // an object one's own) concatenated.
-Expected<Value> concat(lw::AnyVal a, lw::AnyVal b, size_t capacity, TextPool& pool)
+Expected<Value> concat(lw::AnyVal a, lw::AnyVal b, Writer w, TextPool& pool)
 {
-    LOGOS_TRY(auto w, Writer::make(capacity));
     if (kind_of(a) == Kind::object && kind_of(b) == Kind::object) {
         std::vector<std::pair<std::string_view, lw::AnyVal>> pairs;
         for (const lw::AnyVal o: {a, b}) {
@@ -502,13 +520,9 @@ Expected<Value> concat(lw::AnyVal a, lw::AnyVal b, size_t capacity, TextPool& po
     }
     std::vector<lw::AnyVal> xs;
     for (const lw::AnyVal o: {a, b}) {
-        if (kind_of(o) == Kind::object) {
-            LOGOS_TRY(auto c, w.copy(o));
-            xs.push_back(c);
-            continue;
-        }
-        for (const lw::AnyVal x: elements(o, kind_of(o) != Kind::array)) {
-            LOGOS_TRY(auto c, w.copy(x));
+        const auto* a = kind_of(o) == Kind::array ? arr_of(o) : nullptr;
+        for (uint64_t i = 0, n = a ? a->size() : 1; i < n; i++) {
+            LOGOS_TRY(auto c, w.copy(a ? a->get(i) : o));
             xs.push_back(c);
         }
     }
@@ -521,7 +535,7 @@ Expected<Value> concat(lw::AnyVal a, lw::AnyVal b, size_t capacity, TextPool& po
 template <typename Drop>
 Expected<Value> without(lw::AnyVal v, size_t capacity, TextPool& pool, Drop&& drop)
 {
-    LOGOS_TRY(auto w, Writer::make(capacity));
+    LOGOS_TRY(auto w, Writer::make(capacity, Writer::Copies::APART));
     if (kind_of(v) == Kind::object) {
         const auto* m = map_of(v);
         std::vector<std::pair<std::string_view, lw::AnyVal>> pairs;
@@ -551,16 +565,12 @@ constexpr unsigned CREATE_OR_INSERT = CREATE | INSERT_BEFORE | INSERT_AFTER;
 
 // setPath: `v` with `nv` (a value of `w`'s) set, inserted or deleted (`op`) at
 // `path[level..]`; nothing changes where the path leaves the value.
-Expected<lw::AnyVal> set_path(Writer& w, lw::AnyVal v, std::span<const std::optional<std::string_view>> path,
-                              size_t level, lw::AnyVal nv, unsigned op)
+Deep<Expected<lw::AnyVal>> set_path(HeapStack& stack, Writer& w, lw::AnyVal v, std::span<const std::optional<std::string_view>> path,
+                                    size_t level, lw::AnyVal nv, unsigned op)
 {
-    if (!path[level]) return sql_error("22004", std::format("path element at position {} is null", level + 1));
+    if (!path[level]) co_return sql_error("22004", std::format("path element at position {} is null", level + 1));
     const bool last = level + 1 == path.size();
     const std::string_view key = *path[level];
-    auto down = [&](lw::AnyVal x) -> Expected<lw::AnyVal> {
-        if (is_container(x)) return set_path(w, x, path, level + 1, nv, op);
-        return w.copy(x);
-    };
     if (kind_of(v) == Kind::object) {
         const auto* m = map_of(v);
         std::vector<std::pair<std::string_view, lw::AnyVal>> pairs;
@@ -572,28 +582,29 @@ Expected<lw::AnyVal> set_path(Writer& w, lw::AnyVal v, std::span<const std::opti
                 done = true;
                 if (last) {
                     if (op & (INSERT_BEFORE | INSERT_AFTER)) {
-                        return sql_error_detail_hint("22023", "cannot replace existing key", "",
-                                                     "Try using the function jsonb_set to replace key value.");
+                        co_return sql_error_detail_hint("22023", "cannot replace existing key", "",
+                                                        "Try using the function jsonb_set to replace key value.");
                     }
                     if (!(op & DELETE)) pairs.emplace_back(m->key_at(i), nv);
                     continue;
                 }
-                LOGOS_TRY(auto c, down(x));
+                lw::AnyVal c;
+                if (is_container(x)) c = co_await co_await set_path(stack, w, x, path, level + 1, nv, op);
+                else c = co_await w.copy(x);
                 pairs.emplace_back(m->key_at(i), c);
                 continue;
             }
             if ((op & CREATE_OR_INSERT) && !done && last && i + 1 == m->size()) pairs.emplace_back(key, nv);
-            LOGOS_TRY(auto c, w.copy(x));
-            pairs.emplace_back(m->key_at(i), c);
+            pairs.emplace_back(m->key_at(i), co_await w.copy(x));
         }
-        return w.object(pairs);
+        co_return w.object(pairs);
     }
-    if (kind_of(v) != Kind::array) return w.copy(v);
+    if (kind_of(v) != Kind::array) co_return w.copy(v);
     const auto* a = arr_of(v);
     const int64_t n = int64_t(a->size());
     const auto parsed = index_of(key);
     if (!parsed) {
-        return sql_error("22P02", std::format("path element at position {} is not an integer: \"{}\"", level + 1, key));
+        co_return sql_error("22P02", std::format("path element at position {} is not an integer: \"{}\"", level + 1, key));
     }
     int64_t idx = *parsed;
     const bool before_all = idx < 0 && -idx > n;   // PostgreSQL's INT_MIN: before the first
@@ -611,74 +622,79 @@ Expected<lw::AnyVal> set_path(Writer& w, lw::AnyVal v, std::span<const std::opti
             done = true;
             if (last) {
                 if (op & (INSERT_BEFORE | CREATE)) xs.push_back(nv);
-                if (op & (INSERT_AFTER | INSERT_BEFORE)) {
-                    LOGOS_TRY(auto c, w.copy(x));
-                    xs.push_back(c);
-                }
+                if (op & (INSERT_AFTER | INSERT_BEFORE)) xs.push_back(co_await w.copy(x));
                 if (op & (INSERT_AFTER | REPLACE)) xs.push_back(nv);
                 continue;
             }
-            LOGOS_TRY(auto c, down(x));
+            lw::AnyVal c;
+            if (is_container(x)) c = co_await co_await set_path(stack, w, x, path, level + 1, nv, op);
+            else c = co_await w.copy(x);
             xs.push_back(c);
             continue;
         }
-        LOGOS_TRY(auto c, w.copy(x));
-        xs.push_back(c);
+        xs.push_back(co_await w.copy(x));
     }
     if ((op & CREATE_OR_INSERT) && !done && last) xs.push_back(nv);
-    return w.array(xs);
+    co_return w.array(xs);
 }
 
 // json(b)_strip_nulls: objects' null fields removed, arrays' null elements too
 // when `in_arrays`.
-Expected<lw::AnyVal> strip(Writer& w, lw::AnyVal v, bool in_arrays)
+Deep<Expected<lw::AnyVal>> strip(HeapStack& stack, Writer& w, lw::AnyVal v, bool in_arrays)
 {
-    if (kind_of(v) == Kind::object) {
-        const auto* m = map_of(v);
-        std::vector<std::pair<std::string_view, lw::AnyVal>> pairs;
-        for (uint64_t i = 0; i < m->size(); i++) {
-            if (kind_of(m->val_at(i)) == Kind::null) continue;
-            LOGOS_TRY(auto c, strip(w, m->val_at(i), in_arrays));
-            pairs.emplace_back(m->key_at(i), c);
-        }
-        return w.object(pairs);
+    if (!is_container(v)) co_return w.copy(v);
+    const Container of(v);
+    std::vector<std::pair<std::string_view, lw::AnyVal>> pairs;
+    std::vector<lw::AnyVal> xs;
+    for (uint64_t i = 0; i < of.size(); i++) {
+        const lw::AnyVal x = of.at(i);
+        const Kind k = kind_of(x);
+        if (k == Kind::null && (of.m || in_arrays)) continue;
+        lw::AnyVal c;
+        if (is_container(k)) c = co_await co_await strip(stack, w, x, in_arrays);
+        else c = co_await w.copy(x);
+        if (of.m) pairs.emplace_back(of.m->key_at(i), c);
+        else xs.push_back(c);
     }
-    if (kind_of(v) == Kind::array) {
-        const auto* a = arr_of(v);
-        std::vector<lw::AnyVal> xs;
-        for (uint64_t i = 0; i < a->size(); i++) {
-            if (in_arrays && kind_of(a->get(i)) == Kind::null) continue;
-            LOGOS_TRY(auto c, strip(w, a->get(i), in_arrays));
-            xs.push_back(c);
-        }
-        return w.array(xs);
-    }
-    return w.copy(v);
+    if (of.m) co_return w.object(pairs);
+    co_return w.array(xs);
 }
 
 // jsonb_pretty's text: four spaces a level.
-void pretty(std::string& out, lw::AnyVal v, int level)
+Expected<void> pretty(std::string& out, lw::AnyVal v)
 {
-    const Kind k = kind_of(v);
-    if (k != Kind::object && k != Kind::array) {
-        out_value(out, v);
-        return;
-    }
-    const bool obj = k == Kind::object;
-    const uint64_t n = obj ? map_of(v)->size() : arr_of(v)->size();
-    out.push_back(obj ? '{' : '[');
-    out.push_back('\n');
-    for (uint64_t i = 0; i < n; i++) {
-        out.append(size_t(4 * (level + 1)), ' ');
-        if (obj) {
-            json_escape(out, map_of(v)->key_at(i));
+    struct Part {
+        Container of;
+        uint64_t next;
+    };
+    [[indeterminate]] ImageFrames<Part> in;
+    size_t level = 0;
+    while (true) {
+        if (const Kind k = kind_of(v); is_container(k)) {
+            in.enter(Container(v, k), uint64_t(0));
+            level++;
+            out += in.top().of.m ? "{\n" : "[\n";
+        }
+        else out_value(out, v);
+        while (true) {
+            if (in.empty()) return {};
+            Part& p = in.top();
+            if (p.next) out += p.next < p.of.size() ? ",\n" : "\n";
+            if (out.size() > MostText) return sql_error("54000", "the text of the jsonb has more than 1 GB");
+            const bool ends = p.next == p.of.size();
+            out.append(4 * (level - ends), ' ');
+            if (!ends) break;
+            out.push_back(p.of.m ? '}' : ']');
+            in.pop();
+            level--;
+        }
+        Part& p = in.top();
+        if (p.of.m) {
+            json_escape(out, p.of.m->key_at(p.next));
             out += ": ";
         }
-        pretty(out, obj ? map_of(v)->val_at(i) : arr_of(v)->get(i), level + 1);
-        out += i + 1 < n ? ",\n" : "\n";
+        v = p.of.at(p.next++);
     }
-    out.append(size_t(4 * level), ' ');
-    out.push_back(obj ? '}' : ']');
 }
 
 Expected<Value> json_call_jsonb(JsonFn fn, std::span<const Value> args, SqlType result, TextPool& pool)
@@ -742,7 +758,9 @@ Expected<Value> json_call_jsonb(JsonFn fn, std::span<const Value> args, SqlType 
         }
         case JsonFn::concat: {
             LOGOS_TRY(auto other, root_of(args[1].s, buffer2));
-            return concat(root, other, capacity, pool);
+            // Of `x || x` each part is there twice.
+            LOGOS_TRY(auto w, Writer::make(capacity, args[0].s.data() == args[1].s.data() ? Writer::Copies::ANY : Writer::Copies::APART));
+            return concat(root, other, std::move(w), pool);
         }
         case JsonFn::delete_key: case JsonFn::delete_keys: {
             if (!is_container(root)) return param_error("cannot delete from scalar");
@@ -770,8 +788,8 @@ Expected<Value> json_call_jsonb(JsonFn fn, std::span<const Value> args, SqlType 
             const auto path = path_of(args[1]);
             const bool empty = kind_of(root) == Kind::array ? arr_of(root)->size() == 0 : map_of(root)->size() == 0;
             if (empty || path.empty()) return args[0];
-            LOGOS_TRY(auto w, Writer::make(capacity));
-            LOGOS_TRY(auto r, set_path(w, root, path, 0, lw::AnyVal{}, DELETE));
+            LOGOS_TRY(auto w, Writer::make(capacity, Writer::Copies::APART));
+            LOGOS_TRY(auto r, run_deep([&](HeapStack& stack) { return set_path(stack, w, root, path, 0, lw::AnyVal{}, DELETE); }));
             return image_value(w, r, pool);
         }
         case JsonFn::set: case JsonFn::insert: case JsonFn::set_lax: {
@@ -781,24 +799,25 @@ Expected<Value> json_call_jsonb(JsonFn fn, std::span<const Value> args, SqlType 
             const auto path = path_of(args[1]);
             const bool empty = kind_of(root) == Kind::array ? arr_of(root)->size() == 0 : map_of(root)->size() == 0;
             if (path.empty() || (fn != JsonFn::insert && empty && !flag)) return args[0];
-            LOGOS_TRY(auto w, Writer::make(capacity + args[2].s.size()));
+            const bool apart = args[2].null || args[2].s.data() != args[0].s.data();
+            LOGOS_TRY(auto w, Writer::make(capacity + args[2].s.size(), apart ? Writer::Copies::APART : Writer::Copies::ANY));
             lw::AnyVal nv{};
             if (!args[2].null) {
                 LOGOS_TRY(auto nroot, root_of(args[2].s, buffer2));
                 LOGOS_TRY(nv, w.copy(nroot));
             }
             const unsigned op = fn == JsonFn::insert ? (flag ? INSERT_AFTER : INSERT_BEFORE) : (flag ? CREATE : REPLACE);
-            LOGOS_TRY(auto r, set_path(w, root, path, 0, nv, op));
+            LOGOS_TRY(auto r, run_deep([&](HeapStack& stack) { return set_path(stack, w, root, path, 0, nv, op); }));
             return image_value(w, r, pool);
         }
         case JsonFn::strip_nulls: {
-            LOGOS_TRY(auto w, Writer::make(capacity));
-            LOGOS_TRY(auto r, strip(w, root, args.size() > 1 && args[1].b));
+            LOGOS_TRY(auto w, Writer::make(capacity, Writer::Copies::APART));
+            LOGOS_TRY(auto r, run_deep([&](HeapStack& stack) { return strip(stack, w, root, args.size() > 1 && args[1].b); }));
             return image_value(w, r, pool);
         }
         case JsonFn::pretty: {
             std::string out;
-            pretty(out, root, 0);
+            LOGOS_TRY_VOID(pretty(out, root));
             return Value::of_text(TypeId::text, pool.keep(std::move(out)));
         }
     }

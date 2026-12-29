@@ -36,6 +36,9 @@ namespace memoria::sql {
 
 class Interrupt;
 
+// Documents and arrays in one another in what goes to a service and comes from it: a rule of HRPC's (docs/hrpc-transport.md).
+inline constexpr int MostServiceDepth = 4096;
+
 struct ServiceAddress {
     enum class Kind: uint8_t { tcp, h2c, h2, h3, quic };
     Kind kind{};

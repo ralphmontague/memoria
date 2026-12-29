@@ -150,9 +150,11 @@ The TCP provider works with `TCPLimits`, taken from the session's `ProtocolConfi
 | `max_concurrent_calls` | 100 (0: off) | sent in SESSION_START; the peer's `call()` waits at that many calls without a response; a CALL past it from a peer that does not wait is parked and the read loop stops until a handler finishes (TCP, HTTP/2, HTTP/3) |
 | `max_channels_per_call` | 16 each way | the session answers with `HrpcErrors::LIMIT` without running the handler (every transport) |
 
-The values in a message may be nested 4096 deep, as deep as Writ copies. A document that is deeper
+The values in a message may be nested 4096 deep, `MAX_DOCUMENT_DEPTH`: a rule for both sides, whatever
+each of them can walk. A document that is deeper
 does not go: `call()` and `push()` return `INVALID_ARGUMENT`, a handler's result that is one becomes
-the call's error, and the session goes on.
+the call's error, and the session goes on. One that comes nevertheless is a message that cannot be
+read: `PARSE_ERROR`, the end of the session.
 
 Between messages nothing is read-timed: an idle session stays. One reactor timer (a timerfd) per
 thread looks at the thread's TCP providers every 100 ms, for the message timeout and the write
