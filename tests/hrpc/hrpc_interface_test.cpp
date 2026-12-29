@@ -70,6 +70,23 @@ InterfaceImage command_of(size_t n)
     return InterfaceImage(packed.blob_data(), packed.blob_data() + packed.blob_size());
 }
 
+// A command with `n` arrays in one another.
+InterfaceImage deep_command(int n)
+{
+    using memoria::hrpc::detail::writ_must;
+    auto doc = *logos::writ::WritCtr::make(size_t(n) * 64 + 4096);
+    auto map = *doc.make_tiny_map_view(2);
+    auto inner = *doc.make_array(1);
+    for (int i = 1; i < n; i++) {
+        auto outer = *doc.make_array(1);
+        writ_must(outer.push_back(inner.to_anyval()), "push");
+        inner = std::move(outer);
+    }
+    writ_must(map.put(1, inner.to_anyval()), "put");
+    doc.set_root(map.to_anyval());
+    return InterfaceImage(doc.blob_data(), doc.blob_data() + doc.blob_size());
+}
+
 struct Fixture {
     int answered = 0;
     CallerInfo from;
@@ -85,6 +102,9 @@ struct Fixture {
             from = CallerInfo::of(ctx->request());
             if (from.action == "refuse") {
                 return make_error(ErrorCode::CONFLICT, "told so");
+            }
+            if (from.action == "deep") {
+                return deep_command(100'000);
             }
             while (from.action == "wait" && !ctx->is_cancelled()) {
                 fibers::this_fiber::sleep_for(2ms);
@@ -208,6 +228,16 @@ TEST_CASE( "Interface: commands, replies, and who calls" ) {
     require_value(f.call("test.Echo", command_of(5)));
     CHECK(f.from.action.empty());
     CHECK(!f.from.left);
+    CHECK(f.from.user.empty());
+    CHECK(!f.from.digest);
+    {
+        const auto digest = Sha256::hash(std::span<const uint8_t>(text_of(3)));
+        const CallerInfo by{"", {}, "J\u00f6rg", digest};
+        require_value(f.call("test.Echo", command_of(5), by));
+        CHECK(f.from.user == by.user);
+        CHECK(f.from.digest == digest);
+        CHECK(!f.from.left);
+    }
     const auto large = command_of(5 << 20);
     CHECK(require_value(f.call("test.Echo", large)) == large);
 
@@ -227,6 +257,23 @@ TEST_CASE( "Interface: commands, replies, and who calls" ) {
     CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
 }
 
+// Writ copies 4096 levels. What is deeper is the application's mistake, or its caller's, and not the end of a process or of a session.
+TEST_CASE( "Interface: a document nested too deep" ) {
+    Fixture f;
+    CHECK(f.call("test.Echo", deep_command(4000)));
+    for (const int n: {4096, 100'000}) {
+        const auto r = f.call("test.Echo", deep_command(n));
+        REQUIRE(!r);
+        CHECK(error_code(r.error()) == ErrorCode::INVALID_ARGUMENT);
+        CHECK(describe(r.error()).contains("nested too deep"));
+    }
+    CHECK(f.answered == 1);
+    const auto r = f.call("test.Echo", command_of(5), {"deep", {}});
+    REQUIRE(!r);
+    CHECK(describe(r.error()).contains("nested too deep"));
+    CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
+}
+
 TEST_CASE( "Interface: what a server tells of its interfaces" ) {
     Fixture f;
     const auto ask = [&](const InterfaceImage& command) { return require_value(described(require_value(f.call(DESCRIBE_INTERFACE, command)))); };
@@ -237,6 +284,45 @@ TEST_CASE( "Interface: what a server tells of its interfaces" ) {
     CHECK(!ask(digest_command("")));
     CHECK(describe(f.call(DESCRIBE_INTERFACE, command_of(3)).error()).contains("has no such method"));
     CHECK(error_code(described(text_of(3)).error()) == ErrorCode::PARSE_ERROR);
+}
+
+// A server that knows only at the call what there is.
+TEST_CASE( "Interface: a handler for all the others" ) {
+    auto endpoints = st::EndpointRepository::make();
+    serve_interfaces(*endpoints, {{"test.One", text_of(3), [](std::span<const uint8_t> command, const ContextPtr&) -> Expected<InterfaceImage> { return InterfaceImage(command.begin(), command.end()); }}});
+    std::string peer;
+    endpoints->set_default_handler([&](ContextPtr ctx) -> Expected<Response> {
+        peer = std::string(ctx->session()->peer());
+        LOGOS_TRY(const auto command, interface_command(ctx->request()));
+        if (ctx->endpoint_id() == endpoint_id_of_name("test.Two")) return interface_response(command);
+        return interface_refusal(ctx->endpoint_id() == endpoint_id_of_name("test.Mine") ? HrpcErrors::DENIED : HrpcErrors::CHANGED, "not you");
+    });
+    const auto server = require_value(make_test_server(endpoints, 0));
+    require_value(server->listen());
+    std::vector<fibers::fiber> loops;
+    loops.emplace_back([&] {
+        while (auto s = server->new_session()) loops.emplace_back([s = *s] { (void)s->handle_messages(); });
+    });
+    const auto client = require_value(open_test_session(st::EndpointRepository::make(), test_server_port(*server)));
+    fibers::fiber loop([&] { (void)client->handle_messages(); });
+    const auto call = [&](std::string_view name) {
+        return require_value(require_value(client->call(endpoint_id_of_name(name), require_value(interface_request(command_of(7)))))->wait());
+    };
+    CHECK(require_value(interface_reply(call("test.One"))) == command_of(7));
+    CHECK(peer.empty());
+    CHECK(require_value(interface_reply(call("test.Two"))) == command_of(7));
+    CHECK(!peer.empty());
+    for (const auto& [name, code]: {std::pair("test.Mine", HrpcErrors::DENIED), std::pair("test.Else", HrpcErrors::CHANGED)}) {
+        const auto r = call(name);
+        REQUIRE(r.status_code() == StatusCode::ERROR);
+        CHECK(r.error().type() == ErrorType::HRPC);
+        CHECK(r.error().get(HrpcError::CODE)->as_i64() == int64_t(code));
+        CHECK(r.error().description() == "not you");
+    }
+    (void)client->close();
+    (void)server->stop(0ms);
+    (void)loop.join();
+    for (size_t i = 0; i < loops.size(); i++) (void)loops[i].join();
 }
 
 TEST_CASE( "Interface: streams" ) {

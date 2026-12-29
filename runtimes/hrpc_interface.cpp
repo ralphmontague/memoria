@@ -64,38 +64,61 @@ Expected<InterfaceImage> reply_with(const T& value)
 Expected<InterfaceImage> describe_all(const std::vector<ServedInterface>& all, std::span<const uint8_t> command)
 {
     using Bytes = std::span<const uint8_t>;
+    LOGOS_TRY(const auto asked, describe_question(command));
+    if (asked.of == DescribeQuestion::Of::interfaces) {
+        std::vector<std::string> names;
+        for (const auto& i: all) {
+            names.push_back(i.name);
+        }
+        return interfaces_are(names);
+    }
+    const auto it = std::ranges::find(all, asked.name, &ServedInterface::name);
+    if (it == all.end()) {
+        return described_as(std::nullopt);
+    }
+    if (asked.of == DescribeQuestion::Of::description) {
+        return described_as(Bytes(it->description));
+    }
+    const auto digest = Sha256::hash(Bytes(it->description));
+    return described_as(Bytes(digest));
+}
+
+}
+
+Expected<DescribeQuestion> describe_question(std::span<const uint8_t> command)
+{
+    using Of = DescribeQuestion::Of;
     auto doc = idl::document_of(command);
     if (!doc) {
         return make_error(ErrorCode::PARSE_ERROR, "a command is no document");
     }
     const auto root = doc->root_object();
-    const auto named = [&](std::string_view name) {
-        return std::ranges::find(all, name, &ServedInterface::name);
-    };
     if (const auto c = idl::Describe__describe::view(root)) {
-        const auto it = named(c->name());
-        return reply_with<std::optional<Bytes>>(it == all.end() ? std::nullopt : std::optional<Bytes>(it->description));
+        return DescribeQuestion{Of::description, std::string(c->name())};
     }
     if (const auto c = idl::Describe__digest::view(root)) {
-        const auto it = named(c->name());
-        if (it == all.end()) {
-            return reply_with<std::optional<Bytes>>(std::nullopt);
-        }
-        const auto digest = Sha256::hash(Bytes(it->description));
-        return reply_with<std::optional<Bytes>>(Bytes(digest));
+        return DescribeQuestion{Of::digest, std::string(c->name())};
     }
     if (idl::Describe__interfaces::view(root)) {
-        auto reply = writ_must(Doc::make(), "make document");
-        auto names = writ_must(idl::Seq<std::string_view>::make(reply), "make names");
-        for (const auto& i: all) {
-            writ_must(names.push_back(i.name), "put a name");
-        }
-        reply.set_root(names.array().to_anyval());
-        return bytes_of(writ_must(logos::writ::compactify(reply), "compactify"));
+        return DescribeQuestion{Of::interfaces, {}};
     }
     return make_error(ErrorCode::UNSUPPORTED, "{} has no such method", DESCRIBE_INTERFACE);
 }
 
+Expected<InterfaceImage> described_as(const std::optional<std::span<const uint8_t>>& bytes)
+{
+    return reply_with(bytes);
+}
+
+Expected<InterfaceImage> interfaces_are(std::span<const std::string> all)
+{
+    auto reply = writ_must(Doc::make(), "make document");
+    auto names = writ_must(idl::Seq<std::string_view>::make(reply), "make names");
+    for (const auto& n: all) {
+        writ_must(names.push_back(n), "put a name");
+    }
+    reply.set_root(names.array().to_anyval());
+    return bytes_of(writ_must(logos::writ::compactify(reply), "compactify"));
 }
 
 EndpointID endpoint_id_of_name(std::string_view name) noexcept
@@ -126,6 +149,13 @@ CallerInfo CallerInfo::of(const Request& rq)
     if (const auto v = map.get(TIMEOUT_MS)) {
         if (const auto ms = v->as_i64(); ms && *ms >= 0) r.left = std::chrono::milliseconds(*ms);
     }
+    if (const auto v = map.get(USER)) {
+        if (const auto s = v->as_str()) r.user = std::string(*s);
+    }
+    if (const auto v = map.get(DIGEST); v && v->tagged().is_ref() && logos::writ::kind_code(v->tagged()) == logos::writ::tc::ARRAY_U8) {
+        const auto bytes = idl::Wire<std::span<const uint8_t>>::read(v->tagged(), v->holder());
+        if (bytes.size() == 32) std::ranges::copy(bytes, r.digest.emplace().begin());
+    }
     return r;
 }
 
@@ -140,13 +170,19 @@ Expected<Request> interface_request(std::span<const uint8_t> command, const Call
     auto map = writ_must(doc.make_tiny_map_view(Request::FIELDS), "make request");
     Request rq(map);
     rq.put(Request::PARAMETERS, doc.root_object());
-    if (!from.action.empty() || from.left) {
+    if (!from.action.empty() || from.left || !from.user.empty() || from.digest) {
         auto data = writ_must(doc.make_tiny_map_view(CallerInfo::FIELDS), "make metadata");
         if (!from.action.empty()) {
             detail::put_value(data, detail::key(CallerInfo::ACTION), from.action);
         }
         if (from.left) {
             detail::put_value(data, detail::key(CallerInfo::TIMEOUT_MS), int64_t(from.left->count()));
+        }
+        if (!from.user.empty()) {
+            detail::put_value(data, detail::key(CallerInfo::USER), from.user);
+        }
+        if (from.digest) {
+            detail::put_value(data, detail::key(CallerInfo::DIGEST), writ_must(idl::Wire<std::span<const uint8_t>>::make(doc.holder(), *from.digest), "make digest"));
         }
         rq.put(Request::METADATA, data.to_anyval());
     }
@@ -213,27 +249,44 @@ Expected<InterfaceImage> interface_reply(const Response& response)
     return bytes_of(*packed);
 }
 
+Expected<InterfaceImage> interface_command(const Request& rq)
+{
+    const auto given = rq.get(Request::PARAMETERS);
+    if (!given) {
+        return make_error(ErrorCode::PARSE_ERROR, "a call without a command");
+    }
+    auto command = logos::writ::compactify_root(given->tagged());
+    if (!command) {
+        return make_error(ErrorCode::PARSE_ERROR, "a command cannot be read");
+    }
+    return bytes_of(*command);
+}
+
+Expected<Response> interface_response(std::span<const uint8_t> reply)
+{
+    LOGOS_TRY(auto doc, grown(reply, "a reply"));
+    auto map = writ_must(doc.make_tiny_map_view(Response::FIELDS), "make response");
+    Response rs(map);
+    rs.set_status_code(StatusCode::OK);
+    rs.set_result(doc.root_object());
+    doc.set_root(map.to_anyval());
+    return rs;
+}
+
+Response interface_refusal(HrpcErrors code, std::string_view why)
+{
+    Response rs = Response::error0();
+    rs.set_hrpc_error(code).set_description(U8StringView(why));
+    return rs;
+}
+
 void serve_interfaces(st::EndpointRepository& at, std::vector<ServedInterface> all)
 {
     const auto handler = [](auto answer) -> st::RequestHandlerFn {
         return [answer = std::move(answer)](PoolSharedPtr<st::Context> ctx) -> Expected<Response> {
-            const auto rq = ctx->request();
-            const auto given = rq.get(Request::PARAMETERS);
-            if (!given) {
-                return make_error(ErrorCode::PARSE_ERROR, "a call without a command");
-            }
-            auto command = logos::writ::compactify_root(given->tagged());
-            if (!command) {
-                return make_error(ErrorCode::PARSE_ERROR, "a command cannot be read");
-            }
-            LOGOS_TRY(const auto reply, answer(std::span<const uint8_t>(command->blob_data(), command->blob_size()), ctx));
-            LOGOS_TRY(auto doc, grown(reply, "a reply"));
-            auto map = writ_must(doc.make_tiny_map_view(Response::FIELDS), "make response");
-            Response rs(map);
-            rs.set_status_code(StatusCode::OK);
-            rs.set_result(doc.root_object());
-            doc.set_root(map.to_anyval());
-            return rs;
+            LOGOS_TRY(const auto command, interface_command(ctx->request()));
+            LOGOS_TRY(const auto reply, answer(std::span<const uint8_t>(command), ctx));
+            return interface_response(reply);
         };
     };
     for (const auto& i: all) {

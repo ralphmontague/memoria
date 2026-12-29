@@ -186,6 +186,7 @@ struct TlsPeerIdentity {
     // "URI:spiffe://cluster/node-3", "email:...".
     std::vector<std::string> names;
     std::string fingerprint;            // SHA-256 of the DER form, lowercase hex
+    std::string common_name;            // the subject's only CN, UTF-8; empty: it has none, or several
 };
 
 // None when the peer presented no certificate or it did not verify. Does

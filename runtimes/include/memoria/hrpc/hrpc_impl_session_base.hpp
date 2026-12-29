@@ -189,7 +189,6 @@ public:
     virtual Expected<void> write_message(const MessageHeader& header, MessageBuffer&& buffer) = 0;
     virtual bool is_transport_closed() = 0;
     virtual Expected<void> close_transport() = 0;
-    virtual U8String peer() = 0;
     // MessageProvider::consumed().
     virtual void channel_consumed(CallID call_id, ChannelCode code, ChannelSide side, uint64_t bytes) = 0;
 
@@ -343,6 +342,10 @@ public:
             Optional<ShardID> shard_id,
             CallCompletionFn completion_fn
     ) {
+        HeaderOptF shard = shard_id ? HeaderOptF::SHARD_ID : HeaderOptF::NONE;
+        // Before the transport gives anything to the call.
+        MEMORIA_TRY_CONTEXT(auto packed, pack_message(HeaderOptF::ENDPOINT_ID | shard | 0, request.doc()), "HRPC: a call to {}", peer());
+
         MEMORIA_TRY_CONTEXT(auto assigned, transport_call_id(), "HRPC: opening a call to {}", peer());
         CallID call_id = assigned ? *assigned : next_call_id();
         if (calls_.find(call_id) != calls_.end()) {
@@ -357,9 +360,7 @@ public:
         calls_[call_id] = CallImplWeakPtr(call);
         transport_declare_channels(call_id, ChannelSide::CALL, request.input_channels());
 
-        HeaderOptF shard = shard_id ? HeaderOptF::SHARD_ID : HeaderOptF::NONE;
-
-        auto sent = send_message(HeaderOptF::ENDPOINT_ID | shard | 0, request.doc(), [&](MessageHeader& header){
+        auto sent = send_packed(std::move(packed), [&](MessageHeader& header){
             header.set_message_type(MessageType::CALL);
             header.set_call_id(call_id);
 
@@ -623,39 +624,64 @@ public:
     // Sends a document: compactified into one buffer with room for the header
     // in front of the image, the header written there, the whole sent as is.
     // Waits for the negotiation unless `force`, then calls `reserve` with the
-    // framed size, if given. ErrorCode::CLOSED when the session is closed.
+    // framed size, if given. ErrorCode::CLOSED when the session is closed,
+    // INVALID_ARGUMENT for a document that no message can have (pack_message()).
     // Returns the framed size.
     Expected<size_t> send_message(
             uint32_t optionals, const Doc& ctr, HeaderFn header_fn,
             bool force = false, const ReserveFn& reserve = {}
     )
     {
-        if (MMA_UNLIKELY((!negotiated_) && !force))
-        {
+        LOGOS_TRY_VOID(wait_to_send(force));
+        LOGOS_TRY(auto packed, pack_message(optionals, ctr));
+        return send_packed(std::move(packed), header_fn, true, reserve);
+    }
+
+    Expected<void> wait_to_send(bool force)
+    {
+        if (MMA_UNLIKELY((!negotiated_) && !force)) {
             wait_for_negotiation();
         }
-
         if (MMA_UNLIKELY(is_closed())) {
             return closed_error();
         }
+        return {};
+    }
 
+    struct Packed {
+        Doc ctr;                            // it has the buffer
+        std::span<uint8_t> data;            // room for the header, then the image
+        uint32_t optionals;
+    };
+
+    // A document in a buffer of its own, with room for the header. The values
+    // in it are the application's, and may be nested deeper than Writ copies:
+    // INVALID_ARGUMENT, and the session goes on.
+    Expected<Packed> pack_message(uint32_t optionals, const Doc& ctr)
+    {
         optionals |= default_header_opt_fields_;
-
         size_t header_size = MessageHeader::header_size_for(optionals);
-        // A document this side built: a Writ failure is a programming error
-        // or out of memory.
-        auto ctr_imm = memoria::hrpc::detail::writ_must(
-            logos::writ::compactify(ctr, logos::writ::CompactifyOpts{.front = header_size}),
-            "frame message"
-        );
-
+        auto packed = logos::writ::compactify(ctr, logos::writ::CompactifyOpts{.front = header_size});
+        if (MMA_UNLIKELY(!packed && packed.error().is_scalar() && packed.error().code() == uint64_t(logos::writ::ErrCode::too_deep))) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "HRPC: the values of a message are nested too deep");
+        }
+        // Else a document this side built: a Writ failure is a programming
+        // error or out of memory.
+        auto ctr_imm = memoria::hrpc::detail::writ_must(std::move(packed), "frame message");
         auto framed = ctr_imm.framed_span();
         if (!framed) {
             panic("HRPC: a compactified message has no frame");
         }
         auto data = *framed;
+        return Packed{std::move(ctr_imm), data, optionals};
+    }
 
-        MessageHeader* header = new (data.data()) MessageHeader(optionals);
+    Expected<size_t> send_packed(Packed packed, HeaderFn header_fn, bool force = false, const ReserveFn& reserve = {})
+    {
+        LOGOS_TRY_VOID(wait_to_send(force));
+        auto data = packed.data;
+
+        MessageHeader* header = new (data.data()) MessageHeader(packed.optionals);
         header->set_message_size(data.size());
 
         if (set_session_id_attr_) {
@@ -671,7 +697,7 @@ public:
             }
         }
 
-        LOGOS_TRY_VOID(write_message(*header, MessageBuffer(std::move(ctr_imm), data.data())));
+        LOGOS_TRY_VOID(write_message(*header, MessageBuffer(std::move(packed.ctr), data.data())));
         return data.size();
     }
 
@@ -1414,7 +1440,11 @@ protected:
             slot.release();
             // When the session has ended there is no one to answer; when the
             // transport failed, handle_messages() reports it.
-            (void)send_response(rs, call_id);
+            auto sent = send_response(rs, call_id);
+            if (MMA_UNLIKELY(!sent && error_code(sent.error()) == ErrorCode::INVALID_ARGUMENT)) {
+                // The handler's result is none that can go: the caller hears that.
+                (void)send_response(Response::error_of(sent.error()), call_id);
+            }
         });
     }
 

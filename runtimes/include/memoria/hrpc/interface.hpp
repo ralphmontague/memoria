@@ -41,10 +41,14 @@ EndpointID endpoint_id_of_name(std::string_view name) noexcept;
 struct CallerInfo {
     static constexpr NamedCode ACTION     = NamedCode(1, "action");
     static constexpr NamedCode TIMEOUT_MS = NamedCode(2, "timeout_ms");
-    static constexpr uint64_t  FIELDS     = 2;
+    static constexpr NamedCode USER       = NamedCode(3, "user");
+    static constexpr NamedCode DIGEST     = NamedCode(4, "digest");
+    static constexpr uint64_t  FIELDS     = 4;
 
     std::string action;                              // the same for all tries of one thing; empty: none
     std::optional<std::chrono::milliseconds> left;   // till it gives up
+    std::string user;                                // who it says it is; empty: it does not say
+    std::optional<std::array<uint8_t, 32>> digest;   // SHA-256 of the description that the command was made by
 
     static CallerInfo of(const Request& rq);
 };
@@ -76,6 +80,20 @@ Expected<void> put_out(st::Context& ctx, size_t k, std::span<const uint8_t> imag
 Expected<std::optional<InterfaceImage>> take_in(st::Context& ctx, size_t k);
 // These, and `logos.idl.Describe` that tells of them.
 void serve_interfaces(st::EndpointRepository& at, std::vector<ServedInterface> all);
+
+// The same in parts, for a server whose interfaces come and go. A call's command, a response with the reply, and
+// one that says that the call has not been run, and why.
+Expected<InterfaceImage> interface_command(const Request& rq);
+Expected<Response> interface_response(std::span<const uint8_t> reply);
+Response interface_refusal(HrpcErrors code, std::string_view why);
+// What is asked of `logos.idl.Describe`: its answers are described_as() and interfaces_are(). UNSUPPORTED for what it does not have.
+struct DescribeQuestion {
+    enum class Of : uint8_t { description, digest, interfaces } of{};
+    std::string name;                                // of the interface; `interfaces` has none
+};
+Expected<DescribeQuestion> describe_question(std::span<const uint8_t> command);
+Expected<InterfaceImage> described_as(const std::optional<std::span<const uint8_t>>& bytes);      // the description, or its SHA-256; none: there is no such interface
+Expected<InterfaceImage> interfaces_are(std::span<const std::string> names);
 
 // The client's side of `logos.idl.Describe`: its name, the commands, and what a reply to them has.
 inline constexpr std::string_view DESCRIBE_INTERFACE = "logos.idl.Describe";

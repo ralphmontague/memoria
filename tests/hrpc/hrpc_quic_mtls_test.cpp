@@ -89,6 +89,7 @@ struct CertSpec {
     long not_after{3600L * 24};
     bool ca{false};
     long serial{1};
+    std::string second_cn{};            // one more
 };
 
 CertPtr make_cert(const CertSpec& spec, EVP_PKEY* key, X509* issuer, EVP_PKEY* issuer_key)
@@ -102,7 +103,10 @@ CertPtr make_cert(const CertSpec& spec, EVP_PKEY* key, X509* issuer, EVP_PKEY* i
     X509_set_pubkey(x, key);
     X509_NAME* name = X509_get_subject_name(x);
     X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("Memoria cluster"), -1, -1, 0);
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(spec.cn.c_str()), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(name, "CN", V_ASN1_UTF8STRING, reinterpret_cast<const unsigned char*>(spec.cn.data()), int(spec.cn.size()), -1, 0);
+    if (!spec.second_cn.empty()) {
+        X509_NAME_add_entry_by_txt(name, "CN", V_ASN1_UTF8STRING, reinterpret_cast<const unsigned char*>(spec.second_cn.data()), int(spec.second_cn.size()), -1, 0);
+    }
     X509_set_issuer_name(x, issuer ? X509_get_subject_name(issuer) : name);
     X509* iss = issuer ? issuer : x;
     if (spec.ca) {
@@ -163,6 +167,7 @@ struct ClusterPki {
     quic::TlsCertificate stranger;  // a client from other_ca
     quic::TlsCertificate expired;   // a client of the cluster CA, expired an hour ago
     quic::TlsCertificate server_only;   // a client of the cluster CA for serverAuth only
+    quic::TlsCertificate two_names, zero;   // clients of the cluster CA: with two CNs, and with a zero byte in it
     std::string node1_fingerprint;
     std::string node3_fingerprint;
 
@@ -207,6 +212,8 @@ struct ClusterPki {
                         .not_before = -3600L * 48, .not_after = -3600, .serial = 13}, ca.get(), ca_key.get(), "expired");
         server_only = leaf({.cn = "node-web", .san = "DNS:node-web.cluster", .usage = "serverAuth", .serial = 14},
                            ca.get(), ca_key.get(), "server-only");
+        two_names = leaf({.cn = "alice", .usage = "clientAuth", .serial = 15, .second_cn = "postgres"}, ca.get(), ca_key.get(), "two-names");
+        zero = leaf({.cn = std::string("postgres\0.example.com", 21), .usage = "clientAuth", .serial = 16}, ca.get(), ca_key.get(), "zero");
         ERR_clear_error();
     }
 
@@ -230,6 +237,7 @@ struct Seen {
     bool identity{false};
     std::string name;
     std::string subject;
+    std::string common_name;
     std::string fingerprint;
     std::vector<std::string> names;
 };
@@ -244,6 +252,7 @@ Expected<Response> whoami_handler(ContextPtr ctx)
     if (id) {
         seen.name = id->display_name();
         seen.subject = id->subject;
+        seen.common_name = id->common_name;
         seen.fingerprint = id->fingerprint;
         seen.names = id->names;
     }
@@ -386,6 +395,21 @@ bool eventually(Pred pred, std::chrono::milliseconds timeout = 3s)
 }
 
 
+TEST_CASE( "QUIC mTLS: a CN is a name only if it is the one", "[mtls]" ) {
+    if (skip_unless_quic()) {
+        SKIP("--transport quic only");
+    }
+    Server server(cluster_server_tls());
+    for (const auto* cert: {&pki().two_names, &pki().zero}) {
+        Client client(require_value(reactor::hrpc::open_quic_session(
+            client_options(server.port(), client_tls(pki().cluster_ca, *cert), "node-1.cluster"), st::EndpointRepository::make())));
+        require_value(require_value(client.session->call(WHOAMI, Request::make()))->wait());
+        CHECK(seen.identity);
+        CHECK(contains(seen.subject, "postgres"));
+        CHECK(seen.common_name.empty());
+    }
+}
+
 TEST_CASE( "QUIC mTLS: a cluster peer's identity reaches the handler, and each side knows the other", "[mtls]" ) {
     if (skip_unless_quic()) {
         SKIP("--transport quic only");
@@ -405,6 +429,7 @@ TEST_CASE( "QUIC mTLS: a cluster peer's identity reaches the handler, and each s
     CHECK(seen.identity);
     CHECK(seen.name == "node-3.cluster");
     CHECK(seen.subject == "CN=node-3,O=Memoria cluster");
+    CHECK(seen.common_name == "node-3");
     CHECK(seen.names == std::vector<std::string>{"DNS:node-3.cluster", "URI:spiffe://memoria/node-3"});
     CHECK(seen.fingerprint == pki().node3_fingerprint);
     CHECK(seen.fingerprint.size() == 64);

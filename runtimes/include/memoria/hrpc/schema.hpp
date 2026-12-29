@@ -507,7 +507,13 @@ enum class HrpcErrors: int32_t {
     REFUSED,
     // The call was not run: it is past a limit of the callee's session
     // (more channels than ProtocolConfig::max_channels_per_call()).
-    LIMIT
+    LIMIT,
+    // The call was not run: its caller may not make it (who it is, the
+    // certificate says, or the request's metadata, CallerInfo::USER).
+    DENIED,
+    // The call was not run: the interface is another one than the caller
+    // knows (CallerInfo::DIGEST). `logos.idl.Describe` tells of it.
+    CHANGED
 };
 
 

@@ -3,7 +3,7 @@
   id: "rpc-service",
   title: "A request-response service with streams, between Memoria processes",
   status: "works",
-  reviewed: "2026-12-04",
+  reviewed: "2026-12-28",
 
   problem: "Serve calls between processes built on Memoria or Logos: a request with typed parameters, a response with a result or an error, and message channels in both directions within a call.",
   forces: ["calls and streams in one protocol", "structured messages without a separate IDL compiler", "fibers, not callbacks", "many calls on one connection"],
@@ -32,9 +32,9 @@
   anchors: {
     "runtime.hrpc.make_tcp_server": "3556d459cd0ddf4b",
     "runtime.hrpc.open_tcp_session": "30cceab2215f803a",
-    "runtime.hrpc.endpoints": "154c738f0659a7e1"
+    "runtime.hrpc.endpoints": "200a8aff552cc130"
   },
-  stamped_at: "51d37406d",
+  stamped_at: "0d1f76f3a",
   docs: ["docs/hrpc-transport.md", "docs/hrpc-quic.md"],
   examples: ["kb/examples/rpc-service/word_count.cpp"],
   related: ["structured-documents", "http-server"]
@@ -62,6 +62,10 @@ one process on the loopback:
    `handle_messages()` in a fiber, then `session->call(ENDPOINT, request)` and `call->wait()`.
 5. `Request::make()`, `set_parameter(NamedCode, value)`; in the handler
    `context->request().parameters()` and `expect_str` / `expect_i64`.
+
+A server that knows only at the call what it has, as msqld with its modules, takes the calls
+to endpoints without a handler by `set_default_handler()`; interfaces with a description
+(Logos's ADR 0064) are served by `serve_interfaces()`, `memoria/hrpc/interface.hpp`.
 
 Channels, cancellation and flow control: docs/hrpc-transport.md and the tests in
 `tests/hrpc`.

@@ -649,6 +649,27 @@ std::string general_name_text(const GENERAL_NAME* name)
 
 }
 
+namespace {
+
+std::string common_name(X509_NAME* name)
+{
+    const int at = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
+    if (at < 0 || X509_NAME_get_index_by_NID(name, NID_commonName, at) >= 0) {
+        return {};
+    }
+    unsigned char* text = nullptr;
+    const int size = ASN1_STRING_to_UTF8(&text, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, at)));
+    if (size < 0) {
+        return {};
+    }
+    std::string r(reinterpret_cast<const char*>(text), std::size_t(size));
+    OPENSSL_free(text);
+    // "postgres\0.example.com" is no postgres.
+    return r.find('\0') == std::string::npos ? r : std::string();
+}
+
+}
+
 std::optional<TlsPeerIdentity> tls_peer_identity(SSL* ssl)
 {
     X509* cert = SSL_get0_peer_certificate(ssl);
@@ -658,6 +679,7 @@ std::optional<TlsPeerIdentity> tls_peer_identity(SSL* ssl)
     TlsPeerIdentity id;
     id.subject = name_text(X509_get_subject_name(cert));
     id.issuer = name_text(X509_get_issuer_name(cert));
+    id.common_name = common_name(X509_get_subject_name(cert));
     auto* names = static_cast<GENERAL_NAMES*>(X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
     if (names) {
         for (int c = 0; c < sk_GENERAL_NAME_num(names); c++) {

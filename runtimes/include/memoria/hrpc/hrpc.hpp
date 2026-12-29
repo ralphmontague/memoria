@@ -67,6 +67,10 @@ struct PeerIdentity {
         return {};
     }
 
+    // The subject's CN as UTF-8, if it has one and no more; else "". For
+    // authorization by it: a subject's text has to be read with care.
+    std::string common_name;
+
     // For messages: the first DNS name, else the subject's CN, else the
     // fingerprint's first 16 digits.
     std::string display_name() const
@@ -95,6 +99,10 @@ public:
     virtual void add_handler(const EndpointID& endpoint_id, RequestHandlerFn handler) = 0;
     virtual void remove_handler(const EndpointID& endpoint_id) = 0;
     virtual Optional<RequestHandlerFn> get_handler(const EndpointID& endpoint_id) = 0;
+    // Takes the calls to endpoints that have no handler of their own
+    // (Context::endpoint_id() says which); none: they are answered with
+    // HrpcErrors::INVALID_ENDPOINT.
+    virtual void set_default_handler(RequestHandlerFn handler) = 0;
 
     static PoolSharedPtr<EndpointRepository> make();
 };
@@ -336,6 +344,10 @@ public:
     virtual Optional<PeerIdentity> peer_identity() {
         return {};
     }
+
+    // The peer's transport and address, for people and for rules about
+    // addresses: "tcp 127.0.0.1:3145".
+    virtual U8String peer() = 0;
 };
 
 

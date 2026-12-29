@@ -119,7 +119,8 @@ HRPC side") overrides them:
   should learn: `UNSUPPORTED` (the peer's protocol version), `PARSE_ERROR` (a malformed message
   the session found). QUIC closes with HRPC_VERSION_ERROR and HRPC_PROTOCOL_ERROR then.
 - `peer_identity()` is the peer's certificate as this side's TLS verified it (`PeerIdentity`:
-  subject, issuer, subject alternative names, SHA-256 fingerprint), and `Session::peer_identity()`
+  subject, issuer, subject alternative names, SHA-256 fingerprint, and `common_name`, the subject's CN
+  if it has one and only one), and `Session::peer_identity()`
   returns it, for a handler's authorization. The default has none; QUIC has the server's on a
   client and, on a port that requires client certificates, the client's on a server
   (docs/hrpc-quic.md, "Security").
@@ -148,6 +149,10 @@ The TCP provider works with `TCPLimits`, taken from the session's `ProtocolConfi
 | `write_timeout` | 30 s (0: off) | a write whose current piece of 256 KiB does not go out for that long (the peer does not read) closes the connection; the writer and the session fail with `IO` |
 | `max_concurrent_calls` | 100 (0: off) | sent in SESSION_START; the peer's `call()` waits at that many calls without a response; a CALL past it from a peer that does not wait is parked and the read loop stops until a handler finishes (TCP, HTTP/2, HTTP/3) |
 | `max_channels_per_call` | 16 each way | the session answers with `HrpcErrors::LIMIT` without running the handler (every transport) |
+
+The values in a message may be nested 4096 deep, as deep as Writ copies. A document that is deeper
+does not go: `call()` and `push()` return `INVALID_ARGUMENT`, a handler's result that is one becomes
+the call's error, and the session goes on.
 
 Between messages nothing is read-timed: an idle session stays. One reactor timer (a timerfd) per
 thread looks at the thread's TCP providers every 100 ms, for the message timeout and the write
@@ -193,6 +198,10 @@ windows and does not replace them.
 ## Logos's interfaces
 
 `memoria/hrpc/interface.hpp` carries the interfaces of Logos's ADR 0064 over HRPC, as [reeve-services-design.md](reeve-services-design.md), section 4, has it: the endpoint is made of the interface's name, the command's document is the request's `parameters`, the reply's the response's `result`. `serve_interfaces()` serves them, each a description and a function from command to reply, and beside them `logos.idl.Describe`, which tells what there is. `interface_request()`, `interface_reply()`, `described()` are the caller's side; `CallerInfo` is what a caller tells of itself in `metadata`. A command is a record; `interface_request()` refuses anything else, since the peer would end the session for it. Tests: `tests/hrpc/hrpc_interface_test.cpp`.
+
+A server whose interfaces come and go, as msqld's modules do, has the parts of this instead of `serve_interfaces()`: `EndpointRepository::set_default_handler()` gets each call for whose endpoint there is no handler, `interface_command()` and `interface_response()` are the documents both ways, `describe_question()`, `described_as()` and `interfaces_are()` the same for `logos.idl.Describe`. `Session::peer()` is who is at the other end, `tcp 10.0.0.5:4433`, and over QUIC its name after it.
+
+`metadata` has four fields, all of them optional: 1 `action`, the same for all tries of one thing; 2 `timeout_ms`, till the caller gives up; 3 `user`, who it says it is; 4 `digest`, SHA-256 of the description that its command was made by. Two errors belong to the last ones, and with both the call has not been run: `HrpcErrors::DENIED`, this caller may not make it, and `HrpcErrors::CHANGED`, the interface is another one than the caller knows. `interface_refusal()` makes them.
 
 A method's streams are the call's channels: its `Out<T>` number k is the caller's input channel k, its `In<T>` number k the caller's output channel k, and each message's `data` is a `T`. The caller says how many there are (`InterfaceStreams`); `interface_message()` and `interface_image()` make a message of a document and back; a service writes by `put_out()` and reads by `take_in()`. `InputChannel::ready()` says whether `pop()` would return at once. A channel that is closed says only that no more messages come: a handler's channels are closed however it ends, so whether all has come is in the response.
 

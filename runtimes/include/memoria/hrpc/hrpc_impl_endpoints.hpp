@@ -27,6 +27,7 @@ class HRPCEndpointRepositoryImpl final:
         public pool::enable_shared_from_this<HRPCEndpointRepositoryImpl>
 {
     ska::flat_hash_map<EndpointID, RequestHandlerFn> handlers_;
+    Optional<RequestHandlerFn> default_;
 
 public:
     HRPCEndpointRepositoryImpl() {}
@@ -46,7 +47,11 @@ public:
             return ii->second;
         }
 
-        return {};
+        return default_;
+    }
+
+    void set_default_handler(RequestHandlerFn handler) override {
+        default_ = std::move(handler);
     }
 };
 

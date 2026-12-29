@@ -2359,6 +2359,7 @@ public:
         identity.issuer = std::move(id->issuer);
         identity.names = std::move(id->names);
         identity.fingerprint = std::move(id->fingerprint);
+        identity.common_name = std::move(id->common_name);
         peer_ = conn_->peer_text() + " " + identity.display_name();
         identity_ = std::move(identity);
     }
