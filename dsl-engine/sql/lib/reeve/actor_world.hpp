@@ -18,6 +18,7 @@
 // and their clock goes when the test says so.
 
 #include "actor_body.hpp"
+#include "services.hpp"
 #include "vm.hpp"
 
 #include <deque>
@@ -41,7 +42,7 @@ public:
     Expected<Val> ask(Run& by, const std::string& actor, const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args) override;
     Expected<void> pass(Run& by, int64_t until) override;
     void stub(const std::string& service, const std::string& fn, Val with) override { stubs_[{service, fn}] = std::move(with); }
-    Expected<Val> service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args) override;
+    Expected<Val> service(Run& by, const std::string& service, const Val& of, const std::string& fn, std::vector<Val> args) override;
     void wrong(const Error& e) override;
     uint64_t sent() override { return last_mail_; }
     void take_back(uint64_t mark) override;
@@ -72,6 +73,8 @@ private:
     uint64_t last_mail_{}, calls_{}, made_{};
     std::map<uint64_t, Val> replies_;
     int64_t clock_{INT64_MIN};
+    // What a stub's call came to, noted for an action's.
+    Expected<Val> stubbed(Run& by, Stubbed r);
     std::optional<Error> wrong_;      // of the test itself, met by an action
 
     int64_t clock(Run& by);

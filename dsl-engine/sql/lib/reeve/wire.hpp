@@ -50,14 +50,26 @@ std::optional<ActorRef> actor_in(std::span<const uint8_t> ref);
 // The mark of the actors here, asked for when a value has a `Ref`.
 using MarkHere = std::function<Expected<uint64_t>()>;
 
+// What stands here for the objects of a service, other than the actors of this database.
+class WireObjects {
+public:
+    virtual ~WireObjects() = default;
+    // The object that a `Ref` of this interface is; `where` begins a message: "store.snapshot: ".
+    virtual Expected<Val> taken(const Ref& ref, const std::string& interface, const std::string& where) = 0;
+    // The `Ref` that a value is; none: it is no object.
+    virtual Expected<std::optional<Ref>> given(const Val& v, const std::string& interface, const std::string& where) = 0;
+};
+// The interface of any actor of Reeve's.
+inline constexpr std::string_view AnyActor = "reeve.Actor";
+
 // What a module that is a service answers with when it fails: any kind, and whether something of the call stays.
 inline constexpr std::string_view ErrorSchema = "reeve.Error";
 
 class Wire {
 public:
-    // `service`: its name, for messages.
-    Wire(const service::Description& d, std::string_view service, const service::Method& m, MarkHere mark = {}):
-        d_(d), m_(m), who_(std::string(service) + "." + m.name), mark_(std::move(mark)) {}
+    // `service`: its name, for messages. `objects`: null, if it has none; it outlives this.
+    Wire(const service::Description& d, std::string_view service, const service::Method& m, MarkHere mark = {}, WireObjects* objects = nullptr):
+        d_(d), m_(m), who_(std::string(service) + "." + m.name), mark_(std::move(mark)), objects_(objects) {}
 
     // The command that the argument is; an error of the program's (42804, 42703, 22003) if it does not fit.
     // The method's `In<T>`s are fields of it too, arrays, and are not in the command: inputs() has them.
@@ -87,6 +99,7 @@ private:
     const service::Method& m_;
     std::string who_;
     MarkHere mark_;
+    WireObjects* objects_;
 };
 
 }

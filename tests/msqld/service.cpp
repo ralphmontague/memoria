@@ -39,10 +39,16 @@
 //   add "!slow:MS/NAME"     so long before each item; "!early:N/NAME" answers after N items
 //   balance "!told"         messages of `tell` that went out; "!parted" its calls that ended before their end
 //
-//   msqld_test_service --port PORT [--h2c PORT] [--h2 PORT] [--h3 PORT] [--quic PORT] [--pki DIR]
-//       [--clients] [--describe no|other|never|undigested|lies|cut] [--calls N]
+// Of Store, `at` says more: "snapshot" at 1000000 + MS answers after so long whether it is cancelled or not, and at 2000000
+// it cuts the connection. A session's objects end with it. Of all sessions together, by balance:
 //
-// --clients: h2, h3 and quic want a certificate of the PKI's. It says "ready" and serves till SIGTERM.
+//   "!given", "!back"       Refs given, and given back; "!ended" those that a session's end took
+//   "!strange"              commands to objects that were not there, and Refs given back once too often
+//
+//   msqld_test_service --port PORT [--h2c PORT] [--h2 PORT] [--h3 PORT] [--quic PORT] [--pki DIR]
+//       [--clients] [--mute] [--describe no|other|never|undigested|lies|cut] [--calls N]
+//
+// --clients: h2, h3 and quic want a certificate of the PKI's. --mute: who gives an object back hears nothing. It says "ready" and serves till SIGTERM.
 
 #include "../unit/data/services/acme_service.hpp"
 
@@ -65,6 +71,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <tuple>
 
 using namespace memoria;
 namespace st = memoria::hrpc::st;
@@ -77,7 +84,7 @@ namespace {
 struct Options {
     int port{}, h2c{}, h2{}, h3{}, quic{};
     std::string pki, describe;
-    bool clients{};
+    bool clients{}, mute{};
     int calls{100};
 } options;
 
@@ -85,6 +92,8 @@ std::map<std::string, int64_t, std::less<>> paid;
 int64_t calls = 0, cancels = 0, sessions = 0, sleeping = 0, wakes = 0, told = 0, parted = 0;
 std::map<std::string, int64_t, std::less<>> taken, whole;
 std::atomic<bool> stopping{false};
+std::map<const st::Session*, std::shared_ptr<acme::service::Objects>> objects;
+int64_t given = 0, back = 0, ended = 0, strange = 0;         // of sessions that have ended
 
 int64_t number(std::string_view s)
 {
@@ -158,6 +167,14 @@ std::optional<Expected<Bytes>> special(std::string_view what, const ContextP& ct
     if (name == "sleeping") return count(sleeping);
     if (name == "told") return count(told);
     if (name == "parted") return count(parted);
+    if (name == "ended") return count(ended);
+    for (const auto& [word, was, of]: {std::tuple("given", given, &acme::service::Objects::given), std::tuple("back", back, &acme::service::Objects::back),
+                                       std::tuple("strange", strange, &acme::service::Objects::strange)}) {
+        if (name != word) continue;
+        int64_t n = was;
+        for (const auto& [s, o]: objects) n += (*o).*of;
+        return count(n);
+    }
     for (const auto& [word, of]: {std::pair("taken", &taken), std::pair("whole", &whole)}) {
         if (name != word) continue;
         const auto it = of->find(with);
@@ -281,6 +298,49 @@ Expected<Bytes> answer(std::span<const uint8_t> command, const ContextP& ctx)
     return std::move(*r);
 }
 
+acme::service::Objects& objects_of(const ContextP& ctx)
+{
+    static uint64_t sessions_with = 0;
+    auto& o = objects[ctx->session().get()];
+    if (!o) o = std::make_shared<acme::service::Objects>(++sessions_with);
+    return *o;
+}
+
+Expected<Bytes> store(std::span<const uint8_t> command, const ContextP& ctx)
+{
+    calls++;
+    const auto cmd = acme::service::must(logos::idl::document_of(command));
+    if (const auto c = acme::Store__snapshot::view(cmd.root_object()); c && c->at() >= 1'000'000) {
+        if (c->at() >= 2'000'000) ctx->session()->terminate("told so");
+        sleeping++;
+        nap(c->at() - 1'000'000);
+        sleeping--;
+    }
+    auto r = objects_of(ctx).call(std::nullopt, command, [&](const Bytes& m) { return bool(hrpc::put_out(*ctx, 0, m)); });
+    return r ? Expected<Bytes>(std::move(*r)) : make_error(ErrorCode::UNSUPPORTED, "no such command");
+}
+
+// What is for an object.
+Expected<hrpc::Response> object(ContextP ctx)
+{
+    LOGOS_TRY(const auto command, hrpc::interface_command(ctx->request()));
+    logos::idl::ObjectId id;
+    const auto to = ctx->endpoint_id();
+    static_assert(sizeof(id) == sizeof(to));
+    std::memcpy(&id, &to, sizeof(id));
+    auto& all = objects_of(ctx);
+    auto doc = acme::service::document();
+    if (const auto n = hrpc::released(command)) {
+        if (!all.release(id, *n)) return hrpc::interface_refusal(hrpc::HrpcErrors::INVALID_ENDPOINT, "no such object");
+        while (options.mute && !stopping && !ctx->session()->is_closed()) fibers::this_fiber::sleep_for(std::chrono::milliseconds(20));
+        return hrpc::interface_response(acme::service::image(doc, {}));
+    }
+    calls++;
+    const auto r = all.call(id, command, [&](const Bytes& m) { return bool(hrpc::put_out(*ctx, 0, m)); });
+    if (!r) return hrpc::interface_refusal(hrpc::HrpcErrors::INVALID_ENDPOINT, "no such object");
+    return hrpc::interface_response(*r);
+}
+
 // `Describe` as --describe says: the good one with a fault.
 void faulty(st::EndpointRepository& at)
 {
@@ -327,7 +387,16 @@ void serve(PoolSharedPtr<st::Server> server)
             auto s = server->new_session();
             if (!s) return;
             sessions++;
-            fibers::fiber([s = *s] { (void)s->handle_messages(); }).detach();
+            fibers::fiber([s = *s] {
+                (void)s->handle_messages();
+                const auto it = objects.find(s.get());
+                if (it == objects.end()) return;
+                given += it->second->given;
+                back += it->second->back;
+                ended += it->second->held();
+                strange += it->second->strange;
+                objects.erase(it);
+            }).detach();
         }
     }).detach();
 }
@@ -337,7 +406,8 @@ int run()
     std::ifstream in(std::string(ACME_DIR) + "/acme.desc", std::ios::binary);
     const Bytes description(std::istreambuf_iterator<char>(in), {});
     auto endpoints = st::EndpointRepository::make();
-    hrpc::serve_interfaces(*endpoints, {{"acme.Bank", description, answer}, {"acme.Kinds", description, answer}, {"acme.Talk", description, talk}});
+    hrpc::serve_interfaces(*endpoints, {{"acme.Bank", description, answer}, {"acme.Kinds", description, answer}, {"acme.Talk", description, talk}, {"acme.Store", description, store}});
+    endpoints->set_default_handler(object);
     if (!options.describe.empty()) faulty(*endpoints);
 
     std::vector<PoolSharedPtr<st::Server>> servers;
@@ -401,6 +471,7 @@ int main(int argc, char** argv)
         else if (a == "--quic") options.quic = int(number(value()));
         else if (a == "--pki") options.pki = std::string(value());
         else if (a == "--clients") options.clients = true;
+        else if (a == "--mute") options.mute = true;
         else if (a == "--describe") options.describe = std::string(value());
         else if (a == "--calls") options.calls = int(number(value()));
         else {

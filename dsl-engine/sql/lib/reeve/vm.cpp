@@ -535,6 +535,11 @@ Expected<void> Run::step(Frame& f, const Ins& i)
                 push(std::move(r));
                 return {};
             }
+            if (of.is(VT::object)) {
+                auto args = take(size_t(i.b));
+                stack_.pop_back();
+                return service_step(i, of.as<ObjectO>().service, of, name, std::move(args));
+            }
             Val fn;
             if (of.is(VT::doc) || of.is(VT::draft)) { LOGOS_TRY(fn, field(of, name, true)); }
             if (!fn.is(VT::fn)) {

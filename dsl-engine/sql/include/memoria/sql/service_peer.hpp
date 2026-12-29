@@ -89,6 +89,32 @@ Unexpected service_unavailable(std::string message);
 Unexpected service_failed(std::string message);
 Unexpected service_no_answer(std::string message);
 
+// An object that a service gave, a `Ref` (docs/reeve-services-design.md, "SV6 in detail").
+using ServiceObjectId = std::array<uint8_t, 32>;
+
+// The session that objects came by, while somebody has one of them: it is not closed for want of calls, and the
+// service has them no longer than it. One for all objects of a session.
+class ServiceHold {
+public:
+    virtual ~ServiceHold() = default;
+    // One `Ref` that was received less. Nobody waits for that; what the service does not hear, the session's end says.
+    virtual void release(const ServiceObjectId& object) noexcept = 0;
+    // It gave objects that nobody has read: the session takes no more calls, and ends when nobody has anything of it.
+    virtual void lost() noexcept = 0;
+};
+
+// Whom a call is for.
+struct ServiceTo {
+    std::string_view interface;                    // the service's, which the description is of
+    std::optional<ServiceObjectId> object;         // none: the service itself
+    std::shared_ptr<ServiceHold> by;               // the session of the object, or of one in the command; null: any
+    bool gives{};                                  // there may be objects in what it answers
+};
+struct ServiceReply {
+    std::vector<uint8_t> document;
+    std::shared_ptr<ServiceHold> by;               // if it `gives`, and its objects end with the session
+};
+
 // A call with streams that goes on (docs/reeve-services-design.md, "SV4 in detail"). Its errors are a ServicePeer's.
 class ServiceStream {
 public:
@@ -104,6 +130,8 @@ public:
     virtual bool ready() const = 0;
     // The answer, after the end; once.
     virtual Bytes reply() = 0;
+    // As ServiceReply's, once a message or the answer is there.
+    virtual std::shared_ptr<ServiceHold> by() const { return {}; }
 };
 
 // Its errors: those that service_unavailable() makes say that the service has not begun to work,
@@ -118,14 +146,14 @@ public:
     virtual Expected<Bytes> describe(std::string_view interface, const ServiceCaller& by) = 0;
     // The calling fiber waits, to its end or to `by`'s. `command` is 8-aligned, made by the description of
     // this SHA-256. None: the service has another one by now, and was asked for nothing.
-    virtual Expected<std::optional<Bytes>> call(std::string_view interface, const Digest& digest, std::span<const uint8_t> command,
-                                                const ServiceCaller& by) = 0;
+    virtual Expected<std::optional<ServiceReply>> call(const ServiceTo& to, const Digest& digest, std::span<const uint8_t> command,
+                                                       const ServiceCaller& by) = 0;
     // A method with streams: `inputs` for its `In<T>`s, `outputs` the number of its `Out<T>`s, one at most. It is
     // back when the request has gone; an error says that it has not. None: as call()'s.
-    virtual Expected<std::shared_ptr<ServiceStream>> open(std::string_view interface, const Digest& digest, std::span<const uint8_t> command,
+    virtual Expected<std::shared_ptr<ServiceStream>> open(const ServiceTo& to, const Digest& digest, std::span<const uint8_t> command,
                                                           std::vector<ServiceMessages> inputs, size_t outputs, const ServiceCaller& by)
     {
-        (void)interface, (void)digest, (void)command, (void)inputs, (void)outputs, (void)by;
+        (void)to, (void)digest, (void)command, (void)inputs, (void)outputs, (void)by;
         return service_unavailable("this program's services have no streams");
     }
 };

@@ -75,7 +75,38 @@ public:
         CHECK(interface == *option("interface"));
         return description.empty() ? file("acme.desc") : description;
     }
-    Expected<std::optional<Bytes>> call(std::string_view, const Digest& digest, std::span<const uint8_t> command, const ServiceCaller& from) override
+    // The session that its objects are of. Another one begins when a test says so.
+    struct Held: ServiceHold {
+        acme::service::Objects objects;
+        bool over{};
+        explicit Held(uint64_t n): objects(n) {}
+        static acme::service::Objects::Id id(const ServiceObjectId& of)
+        {
+            acme::service::Objects::Id r;
+            static_assert(sizeof(r) == sizeof(of));
+            std::memcpy(&r, of.data(), of.size());
+            return r;
+        }
+        void release(const ServiceObjectId& of) noexcept override { if (!over) objects.release(id(of)); }
+        void lost() noexcept override { losses++; }
+    };
+    static inline std::shared_ptr<Held> session;
+    static inline int losses = 0;
+    // What a call to the store, or to an object, gives; and what it sends.
+    std::optional<Bytes> held(const ServiceTo& whom, std::span<const uint8_t> command, std::vector<Bytes>& sent)
+    {
+        CHECK((!whom.by || whom.by == session));
+        CHECK((!whom.object || whom.by == session));
+        return session->objects.call(whom.object ? std::optional(Held::id(*whom.object)) : std::nullopt, command, [&](Bytes b) { return sent.push_back(std::move(b)), true; });
+    }
+
+    Expected<std::optional<ServiceReply>> call(const ServiceTo& whom, const Digest& digest, std::span<const uint8_t> command, const ServiceCaller& from) override
+    {
+        LOGOS_TRY(auto r, answer(whom, digest, command, from));
+        if (!r) return std::optional<ServiceReply>();
+        return std::optional(ServiceReply{std::move(*r), whom.gives ? session : nullptr});
+    }
+    Expected<std::optional<Bytes>> answer(const ServiceTo& whom, const Digest& digest, std::span<const uint8_t> command, const ServiceCaller& from)
     {
         calls++;
         seen = to;
@@ -85,6 +116,14 @@ public:
         if (waiting) waiting();
         if (strict && digest != Sha256::hash(std::span<const uint8_t>(description.empty() ? file("acme.desc") : description))) return std::optional<Bytes>();
         if (instead) return instead(command);
+        if (whom.interface == "acme.Store") {
+            if (whom.by && session->over) return service_unavailable("the connection is gone");
+            std::vector<Bytes> none;
+            auto r = held(whom, command, none);
+            CHECK(none.empty());
+            if (!r) return service_unavailable("no such object");
+            return r;
+        }
         auto r = acme::service::answer(command);
         if (!r) return service_failed("no such command");
         return r;
@@ -118,6 +157,8 @@ public:
         }
         bool ready() const override { return at < messages.size() && at % 3 == 1; }
         Bytes reply() override { return std::move(answer); }
+        std::shared_ptr<ServiceHold> of;
+        std::shared_ptr<ServiceHold> by() const override { return of; }
     };
     static inline int opened = 0, open_now = 0, left = 0, nexts = 0;
     static inline size_t breaks_at = SIZE_MAX;                  // after so many messages
@@ -125,7 +166,7 @@ public:
     static inline std::function<void(std::vector<Bytes>&, Bytes&)> spoils;
     static inline std::vector<ServiceMessages> given;
 
-    Expected<std::shared_ptr<ServiceStream>> open(std::string_view, const Digest& digest, std::span<const uint8_t> command, std::vector<ServiceMessages> inputs,
+    Expected<std::shared_ptr<ServiceStream>> open(const ServiceTo& whom, const Digest& digest, std::span<const uint8_t> command, std::vector<ServiceMessages> inputs,
                                                   size_t outputs, const ServiceCaller& from) override
     {
         calls++;
@@ -136,6 +177,14 @@ public:
         if (strict && digest != Sha256::hash(std::span<const uint8_t>(description.empty() ? file("acme.desc") : description))) return std::shared_ptr<ServiceStream>();
         auto s = std::make_shared<Stream>();
         open_now++;
+        if (whom.interface == "acme.Store") {
+            auto r = held(whom, command, s->messages);
+            REQUIRE(r);
+            s->answer = std::move(*r);
+            if (whom.gives) s->of = session;
+            if (spoils) spoils(s->messages, s->answer);
+            return s;
+        }
         std::vector<size_t> taken(inputs.size());
         auto answer = acme::service::talk(command, [&](Bytes b) { return s->messages.push_back(std::move(b)), true; },
             [&](size_t k) -> std::expected<std::optional<Bytes>, int> {
@@ -174,6 +223,8 @@ struct Reset {
         Acme::breaks = [] { return service_no_answer("the line broke"); };
         Acme::spoils = {};
         Acme::given.clear();
+        Acme::session = std::make_shared<Acme::Held>(1);
+        Acme::losses = 0;
     }
     ~Reset()
     {
@@ -226,7 +277,8 @@ std::string wrong(Database& db, std::string_view sql)
 
 const std::string Servers = "create server bank foreign data wrapper hrpc options (interface 'acme.Bank', address 'h2://bank.example:443');"
                             "create server kinds foreign data wrapper hrpc options (interface 'acme.Kinds', address 'h2://bank.example:443');"
-                            "create server talk foreign data wrapper hrpc options (interface 'acme.Talk', address 'h2://bank.example:443');";
+                            "create server talk foreign data wrapper hrpc options (interface 'acme.Talk', address 'h2://bank.example:443');"
+                            "create server store foreign data wrapper hrpc options (interface 'acme.Store', address 'h2://bank.example:443');";
 
 void module(Database& db, const std::string& text) { exec(db, "create or replace module as $reeve$" + text + "$reeve$"); }
 
@@ -234,7 +286,7 @@ void module(Database& db, const std::string& text) { exec(db, "create or replace
 std::string value(Database& db, const std::string& expr)
 {
     exec(db, "create table if not exists kept(v jsonb); delete from kept");
-    const auto said = wrong(db, "do $reeve$ use service bank; use service kinds; use service talk; let w = " + expr + "; let v = @{v: $w}; sql insert into kept values ($v); $reeve$ language reeve");
+    const auto said = wrong(db, "do $reeve$ use service bank; use service kinds; use service talk; use service store; let w = " + expr + "; let v = @{v: $w}; sql insert into kept values ($v); $reeve$ language reeve");
     return said == "no error" ? rows(db, "select v->'v' from kept") : said;
 }
 
@@ -633,7 +685,7 @@ TEST_CASE("sql reeve services: a description is asked for once and kept", "[sql]
             CHECK(wrote == 3);
             Acme::waiting = {};
             CHECK(Acme::described == 2);
-            CHECK(rows(*db, "select srvname, srvoptions from pg_foreign_server order by 1") == "bank|{interface=acme.Bank,address=h2://bank.example:443}\nkinds|{interface=acme.Kinds,address=h2://bank.example:443}\ntalk|{interface=acme.Talk,address=h2://bank.example:443}");
+            CHECK(rows(*db, "select srvname, srvoptions from pg_foreign_server order by 1") == "bank|{interface=acme.Bank,address=h2://bank.example:443}\nkinds|{interface=acme.Kinds,address=h2://bank.example:443}\nstore|{interface=acme.Store,address=h2://bank.example:443}\ntalk|{interface=acme.Talk,address=h2://bank.example:443}");
         }
         auto db = Database::open(path.string(), kind);
         REQUIRE(db);
@@ -1242,4 +1294,179 @@ try { let q = rows(talk.tell(@{how: "poor", n: 1})); } catch e { let x = 1; } $$
 3|talk.tell|{"messages": 2, "result": {"parts": 2, "cents": 4}}|2
 4|talk.tell|{"given": {"how": "poor", "n": 1}, "stream": true}|NULL
 4|talk.tell|{"messages": 1, "error": "talk.tell: no more money"}|1)");
+}
+
+// ---- Objects (SV6)
+
+namespace {
+
+// What is said instead of `part`; nothing: it is there.
+std::string lacks(const std::string& said, std::string_view part) { return said.contains(part) ? std::string() : said; }
+
+}
+
+TEST_CASE("sql reeve services: objects and their methods", "[sql][reeve][services][objects]")
+{
+    const Reset reset;
+    auto db = open_db();
+    exec(db, Servers);
+    const auto& objects = Acme::session->objects;
+    CHECK(value(db, "store.snapshot(@{at: 5}).users().find(@{id: 1})") == "\"u1@5\"");
+    CHECK(objects.given == 2);
+    CHECK(objects.held() == 0);
+    CHECK(value(db, "store.snapshot(@{at: 5}).users().find(@{id: -1})") == "null");
+    CHECK(value(db, "rows(store.snapshot(@{at: 3}).users().scan(@{from: 3}))") == R"([{"id": 3, "name": "u3@3"}, {"id": 4, "name": "u4@3"}])");
+    // Anywhere in an answer, and none.
+    CHECK(value(db, "store.newest(@{there: false})") == "null");
+    CHECK(value(db, "store.newest(@{there: true}).at()") == "100");
+    CHECK(value(db, "store.pair(@{one: 1, other: 2}).other.at()") == "2");
+    CHECK(value(db, "store.pair(@{one: 1, other: -1}).other") == "null");
+    // Given back to the service, in a field and in an `Option`.
+    CHECK(value(db, "store.at(@{of: ${store.snapshot(@{at: 7})}})") == "7");
+    CHECK(value(db, "store.snapshot(@{at: 7}).later(@{than: ${store.snapshot(@{at: 8})}})") == "false");
+    CHECK(value(db, "store.snapshot(@{at: 7}).later()") == "true");
+    CHECK(objects.held() == 0);
+    CHECK(objects.strange == 0);
+    // The same one: equal, and counted twice.
+    const auto run = [&](const std::string& text) { return wrong(db, "do $reeve$ use service store; use service talk; use service bank; " + text + " $reeve$ language reeve"); };
+    CHECK(run("let p = store.pair(@{one: 3, other: 3}); assert(p.one == p.other); assert(store.held() == 2); p = null; assert(store.held() == 0); "
+              "let q = store.pair(@{one: 3, other: 4}); assert(q.one != q.other); assert(q.one != 3);") == "no error");
+    CHECK(run("let sum = 0; let n = 5; for s in store.each(@{n: 5}) { sum = sum + s.at(); assert(store.held() == n); n = n - 1; } assert(sum == 10);") == "no error");
+    CHECK(objects.held() == 0);
+    // Variables, functions and closures have it, to the run's end.
+    CHECK(run("let s = store.snapshot(@{at: 9}); let all = @[$s, $s]; let f = fn() { return s; }; s = null; assert(store.held() == 1); assert(all[1].at() == 9); assert(f() == null);") == "no error");
+    CHECK(run("let s = store.snapshot(@{at: 9}); let d = @{s: $s}; let f = null; f = fn() { return @[$d, $f]; };") == "no error");
+    CHECK(lacks(run("let s = store.snapshot(@{at: 9}); fail(\"mine\", \"no\");"), "P0001 no") == "");
+    CHECK(run("for s in store.each(@{n: 5}) { break; }") == "no error");          // the rest: the peer's to give back, over HRPC by the session's end
+    CHECK(objects.held() == 4);
+}
+
+TEST_CASE("sql reeve services: where an object cannot be", "[sql][reeve][services][objects]")
+{
+    const Reset reset;
+    auto db = open_db();
+    exec(db, Servers + "create server second foreign data wrapper hrpc options (interface 'acme.Store', address 'h2://bank.example:443')");
+    const auto run = [&](const std::string& text) { return wrong(db, "do $reeve$ use service store; use service second; use service bank; let s = store.snapshot(@{at: 5}); " + text + " $reeve$ language reeve"); };
+    exec(db, "create table t(v jsonb)");
+    constexpr auto Hint = " (it is of this run alone: keep what it takes to ask the service for it again)";
+    CHECK(run("sql insert into t values ($s);") == std::string("42804 an object of a service is no value of SQL") + Hint);
+    CHECK(run("let d = @{a: $s}; sql insert into t values ($d);") == std::string("0A000 an object of a service cannot be stored or sent") + Hint);
+    CHECK(run("bank.pay(@{account: $s, cents: 1});") == "42804 bank.pay: account: an object of a service, text expected");
+    CHECK(run("second.at(@{of: $s});") == "0A000 second.at: of: an object of the service `store`, and `second` does not know it");
+    CHECK(run("store.at(@{of: ${s.users()}});") == "42804 store.at: of: a `store.Users`, a `store.Snapshot` expected");
+    CHECK(lacks(run("store.at(@{of: 5});"), "42804 store.at: of: an int (5), ") == "");
+    CHECK(run("s.userz();") == "42883 a `store.Snapshot` has no method `userz` (is `users` meant?)");
+    CHECK(lacks(run("s.users(@{a: 1});"), "42703 store.Snapshot.users: a: ") == "");
+    CHECK(run("s.users(1, 2);") == "42883 `store.Snapshot.users` takes one document, 2 arguments given (`store.Snapshot.users(@{name: value})`)");
+    CHECK(lacks(run("let x = s.at;"), "42809") == "");
+    CHECK(run("let f = fn(o) { return o.at(); }; assert(f(s) == 5);") == "no error");
+    CHECK(lacks(run("transaction { s.at(); }"), "25001 `store.Snapshot.at` cannot be called here: a transaction goes on") == "");
+    CHECK(run("store.snapshot(@{at: -1});") == "P0001 store.snapshot: there is no such time {\"kind\": \"service_error\", \"data\": \"there is no such time\"}");
+    CHECK(Acme::session->objects.held() == 0);
+    CHECK(Acme::losses == 0);
+    // Too many at once; and any number one after another.
+    CHECK(lacks(run("let all = @[]; for i in 0..10001 { let x = store.snapshot(@{at: $i}); all.push(x); }"), "54000 this run has 10000 objects of services") == "");
+    CHECK(Acme::session->objects.held() == 0);
+    CHECK(run("for i in 0..10100 { store.snapshot(@{at: $i}).at(); }") == "no error");
+    CHECK(Acme::session->objects.held() == 0);
+    // Its session goes: the object is not there, nothing was done, and a new one is of the next session.
+    const auto was = Acme::session;
+    Acme::waiting = [&] { if (Acme::calls == 1) was->over = true; };
+    Acme::calls = -1;
+    CHECK(run("let kind = \"\"; try { s.at(); } catch e { kind = e.kind; } assert(kind == \"unavailable\");") == "no error");
+    Acme::waiting = {};
+    Acme::session = std::make_shared<Acme::Held>(2);
+    CHECK(run("assert(s.at() == 5);") == "no error");
+    CHECK(Acme::session->objects.held() == 0);
+    // An answer that is none: what it gave is of no use, and the session has to end.
+    Acme::losses = 0;
+    Acme::spoils = [](std::vector<Bytes>& messages, Bytes&) { auto doc = acme::service::document(); messages[1] = acme::service::reply(doc, std::string_view("a text")); };
+    CHECK(lacks(run("for x in store.each(@{n: 3}) { x.at(); }"), "P0001 store.each: ") == "");
+    CHECK(Acme::losses == 1);
+}
+
+TEST_CASE("sql reeve services: objects of a service that becomes another one, and in reeve_steps", "[sql][reeve][services][objects]")
+{
+    const Reset reset;
+    Acme::strict = true;
+    auto db = open_db();
+    exec(db, Servers);
+    CHECK(value(db, "store.held()") == "0");
+    Acme::description = file("acme.desc");
+    // Between the call that gives an object and that of the object: read again, and made again to the same one.
+    const int before = Acme::described, calls = Acme::calls;
+    Acme::waiting = [&] { if (Acme::calls == calls + 1) Acme::description.resize(Acme::description.size() + 8); };
+    exec(db, "do $$ use service store;\nlet s = store.snapshot(@{at: 5});\nlet u = s.users();\nassert(u.find(@{id: 1}) == \"u1@5\"); $$ language reeve");
+    Acme::waiting = {};
+    CHECK(Acme::described == before + 1);
+    CHECK(Acme::session->objects.given == 2);
+    CHECK(Acme::session->objects.held() == 0);
+    CHECK(rows(db, "select line, name, value from reeve_steps where kind = 'service' and run = (select max(run) from reeve_runs) order by step") ==
+          R"(2|store.snapshot|{"given": {"at": 5}, "got": "<an object of a service>"}
+3|store.Snapshot.users|{"given": null, "got": "<an object of a service>"}
+4|store.Users.find|{"given": {"id": 1}, "got": "u1@5"})");
+    // Of another interface by now: it has no such method, and the object is let go all the same.
+    Made m;
+    const auto other = m.of("acme.Store", "i64", {});
+    Acme::waiting = [&, n = 0]() mutable { if (++n == 1) Acme::description = other; };
+    CHECK(lacks(wrong(db, "do $$ use service store; let s = store.snapshot(@{at: 5}); s.users(); $$ language reeve"), "42883 ") == "");
+    CHECK(Acme::session->objects.held() == 0);
+}
+
+TEST_CASE("sql reeve services: calls of objects checked when the module is made", "[sql][reeve][services][objects]")
+{
+    const Reset reset;
+    auto db = open_db();
+    exec(db, Servers);
+    CHECK(rows(db, "select reeve_service('store', true) is not null") == "t");
+    const auto made = [&](const std::string& call) { return wrong(db, "create or replace module as $reeve$module c; use service store; pub task t(v) { " + call + " }$reeve$"); };
+    CHECK(lacks(made("store.snapshot(@{at: 1}).userz();"), "a `store.Snapshot` has no method `userz`") == "");
+    CHECK(lacks(made("let x = store.newest(@{there: true}).users().find(@{id: 1, idd: 1});"), "store.Users.find: idd: there is no such field") == "");
+    CHECK(lacks(made("store.snapshot(@{at: 1}).users().scan(@{from: 1});"), "`store.Users.scan` gives a stream, and nobody reads it here") == "");
+    CHECK(made("let x = store.held().at();") == "no error");              // no object: the run says so
+    CHECK(made("let x = store.snapshot(@{at: 1}).users().find(@{id: 1}); let y = store.each(@{n: 1}).result();") == "no error");
+    CHECK(rows(db, "select callee, kind, problem from reeve_calls where kind = 'service' order by 1") == "Snapshot.users|service|NULL\nUsers.find|service|NULL\neach|service|NULL\nsnapshot|service|NULL");
+    CHECK(rows(db, "select distinct method from reeve_methods where service = 'store' order by 1") ==
+          "Snapshot.at\nSnapshot.later\nSnapshot.users\nUsers.find\nUsers.scan\nat\neach\nheld\nnewest\npair\nsnapshot");
+    CHECK(rows(db, "select reeve_service('store')::jsonb->'objects'->'acme.Users'->'find'") == R"({"gives": "text?", "takes": {"id": "i64"}})");
+    CHECK(rows(db, "select reeve_service('bank', true)::jsonb ? 'objects'") == "f");
+}
+
+TEST_CASE("sql reeve services: a stub's objects", "[sql][reeve][services][objects]")
+{
+    const Reset reset;
+    auto db = open_db();
+    exec(db, Servers);
+    const std::string body = R"(
+pub task name(at: int, id: int) { return store.snapshot(@{at: $at}).users().find(@{id: $id}); }
+pub task names(at: int) { let r = ""; for u in store.snapshot(@{at: $at}).users().scan(@{from: 3}) { r = "${r}${u.name},"; } return r; }
+pub task same() { let s = store.snapshot(@{at: 4}); return store.at(@{of: $s}); }
+pub task keep() { let all = @[${name(5, 1)}, ${names(3)}, ${same()}]; sql insert into kept values ($all); }
+)";
+    const auto tested = [&](const std::string& stub, const std::string& test) {
+        const auto made = wrong(db, "create or replace module as $reeve$module m; use service store;" + body + "test \"t\" { stub store { " + stub + " } " + test + " }$reeve$");
+        return made + "; " + rows(db, "select ok, error->>'message' from m.test()");
+    };
+    const std::string good = R"(
+fn snapshot(q) { return @{at: fn() { return q.at; }, users: fn() { return @{
+    find: fn(k) { return "u${k.id}@${q.at}"; },
+    scan: fn(k) { return stream(@[@{id: 3, name: "u3@${q.at}"}, @{id: 4, name: "u4@${q.at}"}], 2); } }; }}; }
+fn at(q) { return q.of.at(); }
+)";
+    const std::string all = "assert(name(5, 1) == \"u1@5\"); assert(names(3) == \"u3@3,u4@3,\"); assert(same() == 4);";
+    for (const bool known: {false, true}) {
+        INFO(known);
+        if (known) CHECK(rows(db, "select reeve_service('store', true) is not null") == "t");
+        CHECK(tested(good, all) == "no error; t|NULL");
+    }
+    // The same with the service (V1).
+    exec(db, "create table kept(v jsonb); call m.keep()");
+    CHECK(rows(db, "select v from kept") == R"(["u1@5", "u3@3,u4@3,", 4])");
+    CHECK(Acme::session->objects.held() == 0);
+    // A stub that does what the service cannot.
+    CHECK(lacks(tested("fn snapshot(q) { return @{userz: fn() { return null; }}; }", all), "a `store.Snapshot` has no method `userz`") == "");
+    CHECK(lacks(tested("fn snapshot(q) { return @{users: 5}; }", all), "an object of a stub is a document of functions") == "");
+    CHECK(lacks(tested("fn snapshot(q) { return 5; }", all), "store.snapshot: ") == "");
+    CHECK(lacks(tested("fn snapshot(q) { return @{at: fn() { return 1; }}; }", all), "the program calls `store.Snapshot.users`, and the object that the stub gave has no such function") == "");
+    CHECK(lacks(tested("fn snapshot(q) { return @{users: fn() { return @{find: fn(k) { return 7; }}; }}; }", all), "store.Users.find: ") == "");
 }

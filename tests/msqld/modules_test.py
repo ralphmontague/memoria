@@ -631,6 +631,16 @@ def ends():
     wrong = ref[:32] + ("0" if ref[32] != "0" else "1") + ref[33:]
     r = c("at", wrong, "shop.clerk", "sum", "times=i:2")
     check(r.get("refused") == "INVALID_ENDPOINT", "a Ref of nobody here: %s" % r)
+    check("ok" in str(c("release", ref)) or not any(x in c("release", ref) for x in ("failed", "refused", "gone")), "a Release of an actor: %s" % c("release", ref))
+    check(said(c("at", ref, "shop.clerk", "sum", "times=i:2")) == "ok: 30", "it is there after that")
+    # And for a program of another msqld: a value that has methods.
+    check(via(cb, "shop.clerk_new(@{n: 7}).sum(@{times: 3})") == 21, "an actor of the other msqld: %s" % via(cb, "shop.clerk_new(@{n: 7}).sum(@{times: 3})"))
+    module(cb, """module far; use service shop;
+pub task t() { let a = shop.clerk_new(@{n: 1}); let b = shop.clerk_new(@{n: 2}); assert(a.add(@{n: 10}) == 11); assert(b.sum(@{times: 1}) == 2); assert(a != b);
+    assert(shop.clerk_sum(@{actor: $a, times: 2}) == 22); shop.clerk_add(@{actor: $b, n: 1});
+    let kind = ""; try { shop.other_sum(@{actor: $a, times: 1}); } catch e { kind = e.kind; } assert(kind == "42804"); }""")
+    was = error(cb, "call far.t()")
+    check(was is None, "a program with two of them: %s" % (was,))
     # A stop with calls that run: those that have left nothing are refused, and one that has is not answered.
     slow, half = Caller(at, "postgres").of(), Caller(at, "postgres").of()
     slow("start", "postgres.shop", "slow", "ms=i:20000")

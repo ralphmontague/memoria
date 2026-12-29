@@ -81,6 +81,7 @@ struct Method {
     Schema command;                       // its fields are the method's arguments
     std::vector<Channel> inputs, outputs;
     Type result;
+    bool gives{};                         // there may be a `Ref` in its result or in what it sends
 };
 struct Interface {
     std::string name;

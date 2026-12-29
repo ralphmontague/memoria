@@ -32,7 +32,7 @@ namespace memoria::sql::reeve {
 
 struct Program;   // a module compiled (program.hpp)
 
-enum class VT : uint8_t { null, boolean, integer, real, text, scalar, array, doc, draft, fn, relation, ruleset, actor, stream, bound };
+enum class VT : uint8_t { null, boolean, integer, real, text, scalar, array, doc, draft, fn, relation, ruleset, actor, stream, object, bound };
 
 struct Obj {
     uint32_t refs{};
@@ -47,6 +47,7 @@ struct RelationO;
 struct RulesetO;
 struct ActorO;
 struct StreamO;                       // streams.hpp
+struct ObjectO;                       // objects.hpp
 
 class Val {
 public:
@@ -171,6 +172,8 @@ inline const std::string& Val::text() const noexcept { return static_cast<TextO*
 
 // Where a stream stands and cannot.
 inline constexpr std::string_view StreamHint = "`rows(s)` is an array of all that comes, `for x in s { .. }` goes through it";
+// And an object of a service's.
+inline constexpr std::string_view ObjectHint = "it is of this run alone: keep what it takes to ask the service for it again";
 // What a value is, for messages: "a text", "a document".
 std::string kind_of(const Val& v);
 // A value's text, `"${x}"`'s and fail()'s: SQL's text of a scalar, JSON of a document.

@@ -1438,7 +1438,7 @@ public:
     }
     Expected<void> pass(Run&, int64_t) override { return fail("0A000", "`pass` moves the clock of a test", "outside of one the time goes by itself"); }
     void stub(const std::string&, const std::string&, Val) override {}
-    Expected<Val> service(Run& by, const std::string& name, const std::string& fn, std::vector<Val> args) override { return call_service(by, name, fn, std::move(args)); }
+    Expected<Val> service(Run& by, const std::string& name, const Val& of, const std::string& fn, std::vector<Val> args) override { return call_service(by, {name, of}, fn, std::move(args)); }
     Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) override
     {
         LOGOS_TRY(const auto host, host_of(*ctx.session, false));

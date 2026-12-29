@@ -198,18 +198,22 @@ struct Read {
             if (!p) continue;
             const Lines lines(p->text);
             for (const auto& x: p->module->references) {
-                std::string kind = x.kind, problem;
+                std::string kind = x.kind, problem, called = x.name;
                 if (x.kind == "sql") {
                     if (!sql_function_there(cat, x.name)) problem = std::format("there is no function `{}`, neither here nor in SQL", x.name);
                 }
                 else if (x.kind == "service") {   // SV1, SV2 (docs/reeve-services-design.md)
                     const auto s = cat.server(x.module);
+                    // What is called on what a call gave is another call if that is an object.
+                    const auto of = s && !x.by.empty() ? called_of(*s, x) : std::nullopt;
+                    if (!x.by.empty() && !of) continue;
+                    if (of) called = of->substr(x.module.size() + 1) + "." + x.name;
                     if (!s) problem = std::format("there is no service `{}`: CREATE SERVER .. FOREIGN DATA WRAPPER hrpc makes one", x.module);
                     else if (!session.may_use(*s)) problem = std::format("no right to use the service `{}`: GRANT USAGE ON FOREIGN SERVER gives it", x.module);
                     else if (const auto all = call_problems(*s, x); !all.empty()) problem = all[0].hint.empty() ? all[0].what : std::format("{} ({})", all[0].what, all[0].hint);
                 }
                 else if (!x.module.empty()) problem = wrong(x, kind);
-                r.push_back({name, owner(*p->module, x.pos), lines.of(x.pos), x.kind == "sql" ? SessionCell{} : SessionCell{x.module.empty() ? name : x.module}, x.name, kind, or_null(std::move(problem))});
+                r.push_back({name, owner(*p->module, x.pos), lines.of(x.pos), x.kind == "sql" ? SessionCell{} : SessionCell{x.module.empty() ? name : x.module}, called, kind, or_null(std::move(problem))});
             }
         }
         return r;

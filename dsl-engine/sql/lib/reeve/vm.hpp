@@ -19,6 +19,7 @@
 // statements, as PL/pgSQL's.
 
 #include "actor_host.hpp"
+#include "objects.hpp"
 #include "program.hpp"
 #include "streams.hpp"
 #include "trace.hpp"
@@ -135,6 +136,9 @@ public:
     // A stream that ends with this run at the latest.
     Val stream(std::string name, std::unique_ptr<StreamSource> from);
     void ended(StreamO& s) noexcept;
+    // An object of a service, likewise. It is released if this fails.
+    Expected<Val> object(const std::string& service, const std::string& interface, const ServiceObjectId& id, std::shared_ptr<ServiceHold> by, Val stub = {});
+    void ended(ObjectO& o) noexcept;
     Expected<void> poll();
     Ctx& ctx() noexcept { return ctx_; }
     Session& session() noexcept { return session_; }
@@ -190,6 +194,7 @@ private:
     uint32_t ticks_{};
     int undoes_{};                    // `error_of`s around, whose work is undone
     std::set<StreamO*> streams_;      // that have not ended
+    std::set<ObjectO*> objects_;      // that have not been given back
     Cell* cells_{};                   // that are there
     Run* const within_;
     Cell* cell() { auto* c = new Cell; c->link(cells_); return c; }
@@ -246,6 +251,8 @@ private:
 
     // ---- actors (vm_actor.cpp)
     Expected<void> actor_step(Frame& f, const Ins& i);
+    // A method of a service, or of its object `of`, with the arguments on the stack.
+    Expected<void> service_step(const Ins& i, const std::string& service, Val of, const std::string& method, std::vector<Val> args);
     Expected<Actors*> actors();
     Expected<EventMessage> to_actor(const Program& p, const std::string& event, size_t args);
     Expected<Val> actor_builtin(BI b, std::vector<Val> a);

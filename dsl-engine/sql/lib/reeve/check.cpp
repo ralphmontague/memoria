@@ -453,6 +453,21 @@ private:
             }
         }
     }
+    // `s.f(..).g(..)`, s a service: `g` may be of an object that `f` gives.
+    void chained(Expr& e)
+    {
+        std::vector<std::string> by;
+        const Expr* x = &*e.a;
+        for (; x->k == EK::method; x = &*x->a) by.push_back(x->text);
+        if (by.empty() || x->k != EK::name || x->is != NameKind::service) return;
+        std::ranges::reverse(by);
+        refer(e.pos, m_.uses[size_t(x->index)].name, e.text, "service", int(e.args.size()));
+        auto& r = m_.references.back();
+        r.argument = e.args.empty() ? nullptr : e.args[0].get();
+        r.by = std::move(by);
+        of_service_ = &e;
+    }
+    const Expr* of_service_{};        // the call whose reference is the last
     // a.f(args); `message`: after send, ask, call.
     void method(Expr& e, bool message)
     {
@@ -465,6 +480,7 @@ private:
                 case NameKind::service:
                     refer(e.pos, m_.uses[size_t(e.a->index)].name, e.text, "service", int(e.args.size()));
                     m_.references.back().argument = e.args.empty() ? nullptr : e.args[0].get();
+                    of_service_ = &e;
                     m_.tasks = true;
                     if (!outside() && fr_->kind != FnKind::test) {
                         error(e.pos, "a service cannot be called in a transaction", in_step() ? "order an action: `do name(..);`" : "make this a `task`, or order an action");
@@ -496,6 +512,7 @@ private:
             if (e.a->k != EK::name || e.a->is != NameKind::var) error(e.pos, "`push` puts a longer array into a variable", "write `list.push(x);`");
             else e.a->var->assigned = true;
         }
+        else if (!message) chained(e);
     }
 
     // ---- SQL
@@ -644,7 +661,7 @@ private:
                 if (errors_.size() == before && e.k != EK::call && e.k != EK::method && e.k != EK::sql_block && e.k != EK::ask && e.k != EK::call_actor) {
                     error(e.pos, "this value goes nowhere", e.k == EK::bin && e.op == BinOp::eq ? "`=` changes a variable, `==` compares" : "");
                 }
-                if (e.k == EK::method && e.a->k == EK::name && e.a->is == NameKind::service && !m_.references.empty()) m_.references.back().alone = true;
+                if (e.k == EK::method && of_service_ == &e) m_.references.back().alone = true;
                 if (e.k == EK::call && e.a->is == NameKind::builtin && Builtins[e.a->index].is == BI::fail) {
                     // `fail` does not come back: nothing more to say
                 }

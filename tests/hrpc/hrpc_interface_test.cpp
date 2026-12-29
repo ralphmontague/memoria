@@ -249,6 +249,14 @@ TEST_CASE( "Interface: commands, replies, and who calls" ) {
         REQUIRE(!r);
         REQUIRE(describe(r.error()).contains("no such endpoint"));
     }
+    // What gives an object back.
+    CHECK(released(release_command()) == 1);
+    CHECK(released(release_command(1)) == 1);
+    CHECK(released(release_command(70'000)) == 70'000);
+    CHECK(!released(command_of(5)));
+    CHECK(!released(text_of(5)));
+    CHECK(!released({}));
+    CHECK(require_value(f.call("test.Echo", release_command(3))) == release_command(3));
     const std::vector<uint8_t> none(12, 7);
     CHECK(error_code(interface_request(none).error()) == ErrorCode::PARSE_ERROR);
     CHECK(error_code(interface_request({}).error()) == ErrorCode::PARSE_ERROR);

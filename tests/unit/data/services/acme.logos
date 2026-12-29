@@ -59,6 +59,33 @@ pub trait Talk {
     fn two(&self, a: Out<i64>, b: Out<i64>);
 }
 
+// Objects (SV6): each Ref that it gives is counted, and what is given back.
+pub schema User : code(0x0005000000000508) { id: i64 = 0, name: &str = 1 }
+pub schema Pair : code(0x0005000000000509) { name: &str = 0, one: Option<Ref<dyn Snapshot>> = 1, other: Option<Ref<dyn Snapshot>> = 2 }
+#[interface]
+pub trait Store {
+    fn snapshot(&self, at: i64) -> Result<Ref<dyn Snapshot>, &str>;
+    fn newest(&self, there: bool) -> Option<Ref<dyn Snapshot>>;
+    fn pair(&self, one: i64, other: i64) -> Pair;
+    fn each(&self, n: i64, out: Out<Ref<dyn Snapshot>>);
+    fn at(&self, of: Ref<dyn Snapshot>) -> i64;
+    fn held(&self) -> i64;
+}
+#[interface]
+pub trait Snapshot {
+    fn at(&self) -> i64;
+    fn users(&self) -> Ref<dyn Users>;
+    fn later(&self, than: Option<Ref<dyn Snapshot>>) -> bool;
+}
+#[interface]
+pub trait Users {
+    fn find(&self, id: i64) -> Option<&str>;
+    fn scan(&self, from: i64, out: Out<User>) -> i64;
+}
+
 export Bank;
 export Kinds;
 export Talk;
+export Store;
+export Snapshot;
+export Users;

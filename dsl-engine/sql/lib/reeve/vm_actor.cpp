@@ -16,6 +16,7 @@
 // outside of a step and in it.
 
 #include "actor_server.hpp"
+#include "services.hpp"
 #include "vm_impl.hpp"
 
 #include <memoria/sql/errors.hpp>
@@ -244,37 +245,7 @@ Expected<void> Run::actor_step(Frame& f, const Ins& i)
         case Op::service: {
             const auto& name = p.strings[size_t(f.code->code[f.pc++].a)];
             auto args = take(size_t(i.b));
-            if (step_host) return fail("0A000", "a step does not call a service", "order an action: `do name(..);`");
-            if (!may_wait()) return cannot_wait(std::format("`{}.{}` cannot be called", text, name));
-            std::vector<Val> given;
-            std::unordered_map<const Obj*, Val> read;      // of what `args` holds
-            for (const auto& a: args) {
-                LOGOS_TRY(auto x, with_rows(a, read));
-                given.push_back(std::move(x));
-            }
-            LOGOS_TRY(auto* to, actors());
-            const bool seen = trace_ && trace_->writes_steps;
-            const auto began = seen ? microseconds() : 0;
-            const auto with = seen && !given.empty() ? brief(given[0]) : std::string("null");
-            auto v = to->service(*this, text, name, std::move(given));
-            auto* s = v && v->is(VT::stream) ? &v->as<StreamO>() : nullptr;
-            if (s) {
-                s->name = std::format("{}.{}", text, name);
-                s->began = began;
-                if (action) {
-                    s->acts = true;
-                    action->open++;
-                }
-            }
-            if (seen) {
-                step(frames_.back(), i.pos, "service", std::format("{}.{}", text, name),      // `f` may have moved: a stub runs
-                     s ? std::format("{{\"given\": {}, \"stream\": true}}", with) : v ? std::format("{{\"given\": {}, \"got\": {}}}", with, brief(*v)) : std::format("{{\"given\": {}, \"error\": {}}}", with, json_text(sql_message(v.error()))),
-                     -1, microseconds() - began);
-            }
-            if (!v) return Unexpected(std::move(v.error()));
-            if (action && !s) action->answered = true;
-            push(std::move(*v));
-            return {};
+            return service_step(i, text, Val(), name, std::move(args));
         }
         case Op::stub: {
             const auto& name = p.strings[size_t(f.code->code[f.pc++].a)];
@@ -284,6 +255,42 @@ Expected<void> Run::actor_step(Frame& f, const Ins& i)
         }
         default: return fail("XX000", "an instruction that the machine does not know");
     }
+}
+
+Expected<void> Run::service_step(const Ins& i, const std::string& service, Val of, const std::string& method, std::vector<Val> args)
+{
+    const std::string who = Callee{service, of}.shown() + "." + method;
+    if (step_host) return fail("0A000", "a step does not call a service", "order an action: `do name(..);`");
+    if (!may_wait()) return cannot_wait(std::format("`{}` cannot be called", who));
+    std::vector<Val> given;
+    std::unordered_map<const Obj*, Val> read;      // of what `args` holds
+    for (const auto& a: args) {
+        LOGOS_TRY(auto x, with_rows(a, read));
+        given.push_back(std::move(x));
+    }
+    LOGOS_TRY(auto* to, actors());
+    const bool seen = trace_ && trace_->writes_steps;
+    const auto began = seen ? microseconds() : 0;
+    const auto with = seen && !given.empty() ? brief(given[0]) : std::string("null");
+    auto v = to->service(*this, service, of, method, std::move(given));
+    auto* s = v && v->is(VT::stream) ? &v->as<StreamO>() : nullptr;
+    if (s) {
+        s->name = who;
+        s->began = began;
+        if (action) {
+            s->acts = true;
+            action->open++;
+        }
+    }
+    if (seen) {
+        step(frames_.back(), i.pos, "service", who,
+             s ? std::format("{{\"given\": {}, \"stream\": true}}", with) : v ? std::format("{{\"given\": {}, \"got\": {}}}", with, brief(*v)) : std::format("{{\"given\": {}, \"error\": {}}}", with, json_text(sql_message(v.error()))),
+             -1, microseconds() - began);
+    }
+    if (!v) return Unexpected(std::move(v.error()));
+    if (action && !s) action->answered = true;
+    push(std::move(*v));
+    return {};
 }
 
 Expected<Val> Run::actor_builtin(BI b, std::vector<Val> a)

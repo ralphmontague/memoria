@@ -271,9 +271,18 @@ Expected<void> ActorWorld::pass(Run& by, int64_t until)
     return {};
 }
 
-Expected<Val> ActorWorld::service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args)
+Expected<Val> ActorWorld::service(Run& by, const std::string& service, const Val& of, const std::string& fn, std::vector<Val> args)
 {
-    const auto it = stubs_.find({service, fn});
+    const auto it = of.null() ? stubs_.find({service, fn}) : stubs_.end();
+    if (!of.null()) {
+        const auto& o = of.as<ObjectO>();
+        const int k = o.stub.is(VT::doc) ? o.stub.as<DocO>().shape->find(fn) : -1;
+        if (k >= 0) return stubbed(by, call_stub(by, {service, of}, fn, o.stub.as<DocO>().v[size_t(k)], std::move(args)));
+        if (o.gone) return gone_object(o);
+        auto e = fail("0A000", std::format("the program calls `{}.{}`, and the object that the stub gave has no such function", shown_object(service, o.interface), fn), std::format("`@{{{}: fn(..) {{ .. }}}}` has one", fn));
+        if (by.action) wrong(e.error());
+        return e;
+    }
     if (it == stubs_.end()) {
         const bool other = std::ranges::any_of(stubs_, [&](const auto& s) { return s.first.first == service; });
         auto told = [&] { return fail("0A000", std::format("a call of `{}.{}` cannot be undone, and there is no stub of it here", service, fn),
@@ -282,7 +291,11 @@ Expected<Val> ActorWorld::service(Run& by, const std::string& service, const std
         return told();
     }
     const Val with = it->second;
-    auto r = call_stub(by, service, fn, with, std::move(args));
+    return stubbed(by, call_stub(by, {service, {}}, fn, with, std::move(args)));
+}
+
+Expected<Val> ActorWorld::stubbed(Run& by, Stubbed r)
+{
     if (by.action) {
         const auto kind = r.value ? std::string() : error_kind(r.value.error());
         if (kind == "no_answer" || kind == "bad_answer") by.action->unsure = true;

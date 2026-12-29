@@ -28,6 +28,8 @@
 #include <memoria/core/tools/sha256.hpp>
 
 #include <algorithm>
+#include <cstring>
+#include <deque>
 #include <expected>
 #include <format>
 #include <map>
@@ -89,8 +91,15 @@ struct Link {
     Clock::time_point last{Clock::now()};
     std::optional<Clock::time_point> closing;
     bool distrusted{};                // it does not answer a cancel
+    // Objects of the service's that somebody has here; and whether it gave some that nobody could take, which its end alone gives back.
+    std::weak_ptr<sql::ServiceHold> objects;
+    bool lost{};
+    std::deque<sql::ServiceObjectId> back;   // to be given back
+    bool gives_back{};
 
-    bool good() const { return !over && !distrusted && !closing && !session->is_closed() && !session->peer_draining(); }
+    // It can be called. The second: by who has no object of it.
+    bool goes() const { return !over && !distrusted && !closing && !session->is_closed() && !session->peer_draining(); }
+    bool good() const { return goes() && !lost; }
     std::string why() const { return ended.empty() ? std::string("the connection was closed") : ended; }
 };
 using LinkP = std::shared_ptr<Link>;
@@ -118,6 +127,9 @@ struct Job {
     enum class At : uint8_t { before, sent, done } at{At::before};
     int tries{}, sent{};              // sessions asked for; how often it was sent and refused
     LinkP link;                       // where it was sent
+    std::optional<sql::ServiceObjectId> object;      // whose method it is; none: the service's
+    LinkP only;                       // the session that knows this object, or those in the command; null: any does
+    bool gives{};                     // there may be objects in the answer
     PoolSharedPtr<st::Call> call;
     bool answered{};                  // by the service, to a cancel too
     bool awaits{}, uses{};            // counted in the link's `awaited`, in its `used`
@@ -287,10 +299,65 @@ public:
         if (std::exchange(job->ended, true)) return;
         job->left = true;
         if (job->at == Job::At::before) return;                  // run() sees it
+        if (job->gives && job->outs) job->link->lost = true;     // in a message that nobody has read
         start([this, job, out = bool(job->call)] {
             unwait(*job);
             if (job->answered) unuse(*job);
             if (out) cancel(job);                                // else run() does, when the request is out
+        });
+    }
+
+    // ---- Objects
+
+    // Somebody has objects that came by `link`.
+    std::shared_ptr<sql::ServiceHold> hold(const LinkP& link);
+
+    // One is given back. In a fiber: a call may wait for the window, and nobody here waits for the answers.
+    void give_back(const LinkP& link, const sql::ServiceObjectId& object)
+    {
+        if (closed_ || !link->goes()) return;
+        link->back.push_back(object);
+        if (std::exchange(link->gives_back, true)) return;
+        start([link, most_silent = settings_.cancelled] {
+            const Use use(*link);
+            struct Going {
+                fibers::mutex mutex;
+                fibers::condition_variable cv;
+                std::map<uint64_t, PoolSharedPtr<st::Call>> calls;
+            };
+            const auto going = std::make_shared<Going>();
+            const auto command = hrpc::release_command();
+            uint64_t n = 0;
+            // As with a cancel: one that leaves them without any answer is not to be trusted with a session.
+            const auto wait = [&](size_t most) {
+                std::unique_lock lk(going->mutex);
+                for (size_t left = going->calls.size(); left > most && !link->over; left = going->calls.size()) {
+                    if (going->cv.wait_for(lk, most_silent, [&] { return going->calls.size() < left || link->over; })) continue;
+                    link->distrusted = true;
+                    return;
+                }
+            };
+            while (link->goes()) {
+                if (link->back.empty()) {
+                    wait(0);
+                    if (link->back.empty()) break;
+                }
+                const auto id = link->back.front();
+                link->back.pop_front();
+                const auto rq = hrpc::interface_request(command, {{}, {}, link->user, {}});
+                if (!rq) continue;
+                wait(MostBack - 1);
+                const auto k = n++;
+                going->calls[k];
+                auto call = link->session->call(endpoint_of(id), *rq, Optional<hrpc::ShardID>{}, [going, k](Expected<hrpc::Response>) {
+                    going->calls.erase(k);
+                    going->cv.notify_all();
+                });
+                if (!call) break;
+                if (const auto it = going->calls.find(k); it != going->calls.end()) it->second = std::move(*call);
+            }
+            link->back.clear();
+            link->gives_back = false;
         });
     }
 
@@ -524,7 +591,7 @@ private:
                     if (l->closing) {
                         if (now - *l->closing >= settings_.cancelled) cut.push_back(l);
                     }
-                    else if (l->used == 0 && (!l->good() || now - l->last >= settings_.idle)) {
+                    else if (l->used == 0 && (!l->goes() || (l->objects.expired() && (l->lost || now - l->last >= settings_.idle)))) {
                         l->closing = now;
                         start([l] { (void)l->session->close(); });
                     }
@@ -541,6 +608,14 @@ private:
         if (!std::exchange(job.awaits, false)) return;
         job.link->awaited--;
         cut(*job.link);
+    }
+    static constexpr size_t MostBack = 32;        // calls that give something back, at once
+    static hrpc::EndpointID endpoint_of(const sql::ServiceObjectId& id)
+    {
+        hrpc::EndpointID r;
+        static_assert(sizeof(r) == sizeof(id));
+        std::memcpy(&r, id.data(), id.size());
+        return r;
     }
     // Nothing of it goes over the link any more.
     static void unuse(Job& job)
@@ -658,7 +733,8 @@ private:
         const auto cannot = [&](std::string_view why) { fail(job, Bad::unavailable, std::format("{} cannot be called: {}", job->key.shown(), why)); };
         std::string why = "it closes each connection";
         while (job->tries++ < 2) {
-            auto opened = open(job->key);
+            if (job->only && !job->only->goes()) return fail(job, Bad::unavailable, std::format("the connection to {} that the object came by is there no more ({}), and the object went with it", job->key.shown(), job->only->why()));
+            auto opened = job->only ? Said<LinkP>(job->only) : open(job->key);
             if (job->left) return;
             if (!opened) return cannot(opened.error());
             const auto link = *opened;
@@ -691,7 +767,7 @@ private:
     bool send(const JobP& job, const LinkP& link, std::string& why)
     {
         const int sent = job->sent;
-        auto call = link->session->call(hrpc::endpoint_id_of_name(job->interface), *job->request, Optional<hrpc::ShardID>{},
+        auto call = link->session->call(job->object ? endpoint_of(*job->object) : hrpc::endpoint_id_of_name(job->interface), *job->request, Optional<hrpc::ShardID>{},
             [this, job](Expected<hrpc::Response> r) { answered(job, std::move(r)); },
             [&] {
                 if (job->left) return false;
@@ -747,6 +823,7 @@ private:
         if (!job->streams || refused) job->call.reset();
         if (!job->streams || refused || job->left) unuse(*job);      // else its messages may still come
         if (job->left) {
+            if (job->gives && r && r->status_code() == hrpc::StatusCode::OK) link.lost = true;
             job->cv.notify_all();     // cancel() waits for it
             return;
         }
@@ -754,7 +831,7 @@ private:
         if (!r) {
             if (refused) {
                 // It closes, and has not run this one: once more, over a new session.
-                if (job->tries >= 2) return fail(job, Bad::unavailable, std::format("{} cannot be called: {}", link.at, said(r.error())));
+                if (job->tries >= 2 || job->only) return fail(job, Bad::unavailable, std::format("{} cannot be called: {}", link.at, said(r.error())));
                 job->at = Job::At::before;
                 job->answered = false;
                 job->sent++;
@@ -771,7 +848,7 @@ private:
         if (e.type() == hrpc::ErrorType::HRPC) {
             const auto code = e.get(hrpc::HrpcError::CODE);
             const auto n = code ? code->as_i64().value_or(-1) : -1;
-            if (n == int64_t(hrpc::HrpcErrors::INVALID_ENDPOINT)) return fail(job, Bad::unavailable, std::format("{} has no object with the interface \"{}\"", link.at, job->interface));
+            if (n == int64_t(hrpc::HrpcErrors::INVALID_ENDPOINT)) return fail(job, Bad::unavailable, job->object ? std::format("{} does not have this object any more: {}", link.at, e.description()) : std::format("{} has no object with the interface \"{}\"", link.at, job->interface));
             if (n == int64_t(hrpc::HrpcErrors::LIMIT)) return fail(job, Bad::unavailable, std::format("{} does not take this call: {}", link.at, e.description()));
             if (n == int64_t(hrpc::HrpcErrors::DENIED)) return fail(job, Bad::unavailable, std::format("{} does not let this caller in: {}", link.at, e.description()));
             if (n == int64_t(hrpc::HrpcErrors::CHANGED)) {
@@ -811,6 +888,31 @@ private:
 
 namespace {
 
+class Hold final: public sql::ServiceHold {
+public:
+    Hold(ServiceThread& at, LinkP link): at_(at), link_(std::move(link)) {}
+    ~Hold() override { link_->last = Clock::now(); }
+    void release(const sql::ServiceObjectId& object) noexcept override { at_.give_back(link_, object); }
+    void lost() noexcept override { link_->lost = true; }
+    const LinkP& link() const { return link_; }
+
+private:
+    ServiceThread& at_;
+    const LinkP link_;
+};
+
+}
+
+std::shared_ptr<sql::ServiceHold> ServiceThread::hold(const LinkP& link)
+{
+    if (auto h = link->objects.lock()) return h;
+    auto h = std::make_shared<Hold>(*this, link);
+    link->objects = h;
+    return h;
+}
+
+namespace {
+
 // A job's failure as the errors of a ServicePeer.
 Unexpected failed(Failure& f)
 {
@@ -833,9 +935,12 @@ public:
         const auto m = at_.next(job_);
         job_->interrupt = nullptr;
         if (job_->failure) return failed(*job_->failure);
+        if (job_->gives && !by_ && (m || job_->response)) by_ = at_.hold(job_->link);
         if (m) {
-            LOGOS_TRY(auto image, hrpc::interface_image(*m));
-            return std::optional(std::move(image));
+            auto image = hrpc::interface_image(*m);
+            if (!image && by_) by_->lost();
+            LOGOS_TRY(auto r, std::move(image));
+            return std::optional(std::move(r));
         }
         if (!job_->response) {
             changed_ = true;
@@ -848,10 +953,12 @@ public:
     bool changed() const override { return changed_; }
     bool ready() const override { return ServiceThread::ready(*job_); }
     Bytes reply() override { return std::move(reply_); }
+    std::shared_ptr<sql::ServiceHold> by() const override { return by_; }
 
 private:
     ServiceThread& at_;
     JobP job_;
+    std::shared_ptr<sql::ServiceHold> by_;
     Bytes reply_;
     bool changed_{};
 };
@@ -870,22 +977,26 @@ public:
         return std::move(*job->description);
     }
 
-    Expected<std::optional<Bytes>> call(std::string_view interface, const Digest& digest, std::span<const uint8_t> command, const sql::ServiceCaller& by) override
+    Expected<std::optional<sql::ServiceReply>> call(const sql::ServiceTo& to, const Digest& digest, std::span<const uint8_t> command, const sql::ServiceCaller& by) override
     {
-        const auto job = make(interface, by);
+        const auto job = make(to, by);
         job->digest = digest;
         LOGOS_TRY(job->request, hrpc::interface_request(command, {by.action, std::chrono::duration_cast<milliseconds>(job->until - Clock::now()), key_.user, digest}));
         at_.wait(job);
         if (job->failure) return failed(*job->failure);
-        if (!job->response) return std::optional<Bytes>();
-        LOGOS_TRY(auto reply, hrpc::interface_reply(*job->response));     // here: a reply is as deep as the service likes, and this stack is large
-        return std::optional(std::move(reply));
+        if (!job->response) return std::optional<sql::ServiceReply>();
+        sql::ServiceReply r;
+        if (to.gives) r.by = at_.hold(job->link);
+        auto reply = hrpc::interface_reply(*job->response);     // here: a reply is as deep as the service likes, and this stack is large
+        if (!reply && r.by) r.by->lost();
+        LOGOS_TRY(r.document, std::move(reply));
+        return std::optional(std::move(r));
     }
 
-    Expected<std::shared_ptr<sql::ServiceStream>> open(std::string_view interface, const Digest& digest, std::span<const uint8_t> command,
+    Expected<std::shared_ptr<sql::ServiceStream>> open(const sql::ServiceTo& to, const Digest& digest, std::span<const uint8_t> command,
                                                        std::vector<sql::ServiceMessages> inputs, size_t outputs, const sql::ServiceCaller& by) override
     {
-        const auto job = make(interface, by);
+        const auto job = make(to, by);
         job->digest = digest;
         job->streams = true;
         job->outs = outputs;
@@ -904,6 +1015,14 @@ public:
     }
 
 private:
+    JobP make(const sql::ServiceTo& to, const sql::ServiceCaller& by) const
+    {
+        auto job = make(to.interface, by);
+        job->object = to.object;
+        job->gives = to.gives;
+        if (const auto* h = dynamic_cast<const Hold*>(to.by.get())) job->only = h->link();
+        return job;
+    }
     JobP make(std::string_view interface, const sql::ServiceCaller& by) const
     {
         auto job = std::make_shared<Job>();

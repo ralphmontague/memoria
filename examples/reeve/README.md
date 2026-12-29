@@ -76,4 +76,36 @@ call desk.look();
 select * from seen;
 ```
 
+An actor of the other msqld is an object here, a value with its events and functions. On the first one:
+
+```sql
+create module baskets as $reeve$
+module baskets;
+pub actor basket {
+    pub event put(item: text, n: int);
+    pub state things(item: text, n: int);
+    on put(item, n) { sql insert into things values ($item, $n); }
+    pub fn size() -> int { return value(sql select coalesce(sum(n), 0) from things); }
+}
+$reeve$;
+```
+
+On the second one:
+
+```sql
+create server baskets foreign data wrapper hrpc options (interface 'postgres.baskets', address 'tcp://127.0.0.1:7000');
+create user mapping for current_user server baskets options (user 'postgres');
+create module buyer as $reeve$
+module buyer;
+use service baskets;
+pub task fill() {
+    let mine = baskets.basket_new();
+    mine.put(@{item: "nut", n: 2});
+    mine.put(@{item: "bolt", n: 3});
+    sql insert into seen values ('in my basket', ${mine.size()});
+}
+$reeve$;
+call buyer.fill();
+```
+
 `postgres.shop` is the database and the module. Between machines, `quic://` with certificates says who calls: [reeve-services-design.md](../../docs/reeve-services-design.md), "SV5 in detail".

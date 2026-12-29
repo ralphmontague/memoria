@@ -130,7 +130,7 @@ const Val& element(const ArrayO& a, size_t i, const WireType& t)
 class Writer {
 public:
     // `beside`: what the outermost document may have, and is not in it.
-    Writer(const Description& d, const std::string& who, const MarkHere& mark, std::span<const service::Channel> beside = {}): d_(d), who_(who), mark_(mark), beside_(beside) {}
+    Writer(const Description& d, const std::string& who, const MarkHere& mark, WireObjects* objects, std::span<const service::Channel> beside = {}): d_(d), who_(who), mark_(mark), objects_(objects), beside_(beside) {}
 
     Expected<Image> image(Expected<lw::AnyVal> root)
     {
@@ -166,16 +166,22 @@ public:
             case WireType::bytes: return bytes(t, v, path);
             case WireType::any: return any(v, path);
             case WireType::ref: {
-                if (!v.is(VT::actor)) return wrong(t, v, path, "an actor can be given, `self`; objects of services are not known here yet");
-                if (!mark_) return fail("0A000", std::format("{}: an actor cannot be given here", at(path)));
-                LOGOS_TRY(const auto mark, mark_());
-                const auto ref = ref_of(v.as<ActorO>().id, mark);
-                return octets({reinterpret_cast<const char*>(ref.data()), ref.size()});
+                const auto as = [&](const Ref& ref) { return octets({reinterpret_cast<const char*>(ref.data()), ref.size()}); };
+                if (v.is(VT::actor)) {
+                    if (!mark_) return fail("0A000", std::format("{}: an actor cannot be given here", at(path)));
+                    LOGOS_TRY(const auto mark, mark_());
+                    return as(ref_of(v.as<ActorO>().id, mark));
+                }
+                if (objects_) {
+                    LOGOS_TRY(const auto ref, objects_->given(v, t.name, at(path) + ": "));
+                    if (ref) return as(*ref);
+                }
+                return wrong(t, v, path, "an actor can be given, `self`, or an object that this service gave");
             }
             case WireType::option: return put(t.args[0], v, path);
             case WireType::result: return result(t, v, path);
             case WireType::seq: {
-                if (!v.is(VT::array)) return wrong(t, v, path, v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : "");
+                if (!v.is(VT::array)) return wrong(t, v, path, v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
                 const auto& a = v.as<ArrayO>();
                 LOGOS_TRY(auto to, doc_.make_array(std::max<size_t>(a.v.size(), 1)));
                 for (size_t i = 0; i < a.v.size(); i++) {
@@ -256,6 +262,7 @@ private:
     const Description& d_;
     const std::string& who_;
     const MarkHere& mark_;
+    WireObjects* const objects_;
     std::span<const service::Channel> beside_;
     lw::WritCtr doc_;
     size_t left_{MostCommand};
@@ -434,7 +441,7 @@ private:
                 }
                 return to.to_anyval();
             }
-            default: return fail("42804", std::format("{}: {} cannot be sent", at(path), kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : v.is(VT::stream) ? StreamHint : "");
+            default: return fail("42804", std::format("{}: {} cannot be sent", at(path), kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
         }
     }
 };
@@ -444,8 +451,8 @@ private:
 class Reader {
 public:
     // `shapes`: those of its schemas, kept for the next one. `command`: it is one, and a service reads it.
-    Reader(const Description& d, const std::string& who, const MarkHere& mark, std::span<const uint8_t> image, WireShapes* shapes = nullptr, bool command = false):
-        d_(d), who_(who), mark_(mark), command_(command), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
+    Reader(const Description& d, const std::string& who, const MarkHere& mark, WireObjects* objects, std::span<const uint8_t> image, WireShapes* shapes = nullptr, bool command = false):
+        d_(d), who_(who), mark_(mark), objects_(objects), command_(command), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
     {
         std::ranges::copy(image, reinterpret_cast<uint8_t*>(words_.data()));
     }
@@ -502,10 +509,13 @@ public:
                 for (size_t i = 0; i < ref.size(); i++) ref[i] = *const_cast<lw::ArrayU8*>(a)->slot(i);
                 const std::string here = who_ + ": " + path.text() + (path.empty() ? "" : ": ");
                 const auto is = actor_in(ref);
-                if (!is || !mark_) return fail("0A000", here + "objects of services are not known here yet");
-                LOGOS_TRY(const auto mark, mark_());
-                if (is->mark != mark) return fail("0A000", here + "an actor of another database, and these are not known here yet", "its uuid as a text can be given, and kept");
-                return actor_value(is->id);
+                if (is && mark_) {
+                    LOGOS_TRY(const auto mark, mark_());
+                    if (is->mark == mark) return actor_value(is->id);
+                }
+                if (objects_) return objects_->taken(ref, t.name, here);
+                if (!is) return fail("0A000", here + "an object, and only the service that gave it knows it");
+                return fail("0A000", here + "an actor of another database, and it does not say where that is", "its uuid as a text can be given, and kept");
             }
             case WireType::option: return get(t.args[0], v, path);
             case WireType::result: {
@@ -577,6 +587,7 @@ private:
     const Description& d_;
     const std::string& who_;
     const MarkHere& mark_;
+    WireObjects* const objects_;
     const bool command_;
     size_t left_;                          // what may still be made of it: a node that many refer to is read by each
     std::vector<uint64_t> words_;
@@ -744,7 +755,7 @@ std::optional<ActorRef> actor_in(std::span<const uint8_t> ref)
 
 Expected<Image> Wire::command(const Val& argument) const
 {
-    Writer w(d_, who_, mark_, m_.inputs);
+    Writer w(d_, who_, mark_, objects_, m_.inputs);
     LOGOS_TRY_VOID(w.begin());
     if (argument.null()) return w.image(w.schema(m_.command, DocO{}, {}));
     if (!argument.is(VT::doc) && !argument.is(VT::draft)) {
@@ -778,7 +789,7 @@ Expected<std::vector<ServiceMessages>> Wire::inputs(const Val& argument, const s
         const Path here = field_path(root, c.name);
         for (size_t i = 0; i < from.v.size(); i++) {
             if ((i & 255) == 255) { LOGOS_TRY_VOID(poll()); }
-            Writer w(d_, who_, mark_);
+            Writer w(d_, who_, mark_, objects_);
             LOGOS_TRY_VOID(w.begin());
             LOGOS_TRY(const auto image, w.image(w.put(c.type, element(from, i, c.type), item_path(here, i))));
             if ((bytes += image.size()) > MostInputs) return fail("54000", std::format("{}: more than {} MiB for its streams", who_, MostInputs >> 20), "give it a part at a time, in calls of their own");
@@ -791,7 +802,7 @@ Expected<std::vector<ServiceMessages>> Wire::inputs(const Val& argument, const s
 Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const
 {
     const auto& c = m_.outputs.at(0);
-    Reader r(d_, who_, mark_, image, &shapes);
+    Reader r(d_, who_, mark_, objects_, image, &shapes);
     const Path root;
     const Path here = field_path(root, c.name);
     LOGOS_TRY(const auto is, r.root());
@@ -801,7 +812,7 @@ Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes
 Expected<Image> Wire::message(const Val& v, size_t n) const
 {
     const auto& c = m_.outputs.at(0);
-    Writer w(d_, who_, mark_);
+    Writer w(d_, who_, mark_, objects_);
     LOGOS_TRY_VOID(w.begin());
     const Path root;
     const Path here = field_path(root, c.name);
@@ -810,7 +821,7 @@ Expected<Image> Wire::message(const Val& v, size_t n) const
 
 Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<ServiceMessages>& inputs) const
 {
-    Reader r(d_, who_, mark_, image, nullptr, true);
+    Reader r(d_, who_, mark_, objects_, image, nullptr, true);
     LOGOS_TRY(const auto root, r.root());
     const auto m = lw::as_tinymap_ref(root, nullptr);
     if (m.is_null() || m.schema_type_code() != m_.command.code) return r.bad({}, "another command");
@@ -826,7 +837,7 @@ Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<S
         const Path top;
         const Path here = field_path(top, c.name);
         for (size_t i = 0; i < inputs[k].size(); i++) {
-            Reader x(d_, who_, mark_, inputs[k][i], &shapes, true);
+            Reader x(d_, who_, mark_, objects_, inputs[k][i], &shapes, true);
             LOGOS_TRY(const auto is, x.root());
             LOGOS_TRY(auto one, x.get(c.type, is, item_path(here, i)));
             a->v.push_back(std::move(one));
@@ -840,7 +851,7 @@ Expected<Val> Wire::argument(std::span<const uint8_t> image, const std::vector<S
 
 Expected<Image> Wire::reply(const Val& v) const
 {
-    Writer w(d_, who_, mark_);
+    Writer w(d_, who_, mark_, objects_);
     LOGOS_TRY_VOID(w.begin());
     if (m_.result.kind == WireType::result) return w.image(w.outcome(m_.result, 0, v, {}));
     if (m_.result.kind == WireType::unit) return w.image(lw::AnyVal{});     // what a stub's last statement gives is nobody's
@@ -849,7 +860,7 @@ Expected<Image> Wire::reply(const Val& v) const
 
 Expected<Image> Wire::refusal(const std::string& kind, const Val& data) const
 {
-    Writer w(d_, who_, mark_);
+    Writer w(d_, who_, mark_, objects_);
     LOGOS_TRY_VOID(w.begin());
     const WireType& e = m_.result.args.at(1);
     if (e.kind == WireType::sum) {
@@ -880,7 +891,7 @@ Expected<Image> Wire::failure(const Error& e, bool partly) const
         if (f.name == "partly") d->v.back() = Val::of(partly);
     }
     d->shape = std::move(shape);
-    Writer w(d_, who_, mark_);
+    Writer w(d_, who_, mark_, objects_);
     LOGOS_TRY_VOID(w.begin());
     return w.image(w.outcome(m_.result, 1, doc, {}));
 }
@@ -915,7 +926,7 @@ Unexpected as_there(const std::string& who, const DocO& d)
 
 Expected<Val> Wire::answer(std::span<const uint8_t> image, bool* refused) const
 {
-    Reader r(d_, who_, mark_, image);
+    Reader r(d_, who_, mark_, objects_, image);
     LOGOS_TRY(const auto root, r.root());
     LOGOS_TRY(auto v, r.get(m_.result, root, {}));
     if (m_.result.kind != WireType::result) return v;

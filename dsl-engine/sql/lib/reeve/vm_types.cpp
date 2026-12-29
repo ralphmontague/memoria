@@ -186,7 +186,7 @@ Expected<Val> Run::as_type(const Program& p, Val v, const Type& t, How how, cons
         return fail("22004", std::format("{}null, {} expected", at(path), type_text(t)), std::format("`{}?` takes a null", type_text(t)));
     }
     if (t.elem) {
-        if (!v.is(VT::array)) return fail("42804", std::format("{}{}, {} expected", at(path), kind_of(v), type_text(t)), v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : "");
+        if (!v.is(VT::array)) return fail("42804", std::format("{}{}, {} expected", at(path), kind_of(v), type_text(t)), v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
         const auto& a = v.as<ArrayO>();
         const Type& e = *t.elem;
         if (!e.given() || e.name == "any") return v;

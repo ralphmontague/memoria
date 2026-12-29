@@ -27,9 +27,10 @@
 namespace memoria::sql::reeve {
 
 // A method by its name, in the interface that the server's description has: 42883 with the one meant.
-Expected<const service::Method*> method_of(const ForeignServer& s, const service::Interface& i, std::string_view name);
+// `of`: "the service `store`".
+Expected<const service::Method*> method_of(std::string_view of, const service::Interface& i, std::string_view name);
 // The one document that a call has.
-Expected<Val> argument_of(const std::string& service, const std::string& fn, std::vector<Val> args);
+Expected<Val> argument_of(const std::string& who, std::vector<Val> args);
 
 // A program waits for `what`, outside of the database, and holds nothing of it: the thread has other fibers, and the place among those that
 // run another session.
@@ -49,19 +50,28 @@ private:
 
 // What the service says of itself, asked now: the calling fiber waits, and no transaction is to be held meanwhile.
 Expected<ServiceDescriptionP> ask_description(Session& session, Ctx& ctx, const ForeignServer& s);
+// Whose method a call in a text is, "store" or "store.Snapshot"; none: that is known at the run alone, or it is no object's.
+std::optional<std::string> called_of(const ForeignServer& s, const Reference& call);
 // Where a call in a text does not fit what the service says of itself; nothing is told of what is known at the run alone.
 std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call);
 // `reeve_methods`: of the services that the session may use.
 std::vector<std::vector<SessionCell>> method_rows(const SessionCatalog& cat, const Session& session);
 
+// Whose method is called: a service's, or an object's that it gave.
+struct Callee {
+    std::string service;
+    Val object;                       // null: the service itself
+    std::string shown() const;        // "store", "store.Snapshot"
+};
+Unexpected gone_object(const ObjectO& o);
 // The database's service called by a task, or by an action's try, between its transactions. A method with an `Out<T>`
 // gives a stream.
-Expected<Val> call_service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args);
+Expected<Val> call_service(Run& by, const Callee& of, const std::string& fn, std::vector<Val> args);
 // A stub in its place: what it is given and what it gives goes through the interface's types, if they are known.
 struct Stubbed {
     Expected<Val> value;
     bool wrong{};                     // the stub does what the service cannot
 };
-Stubbed call_stub(Run& by, const std::string& service, const std::string& fn, const Val& with, std::vector<Val> args);
+Stubbed call_stub(Run& by, const Callee& of, const std::string& fn, const Val& with, std::vector<Val> args);
 
 }

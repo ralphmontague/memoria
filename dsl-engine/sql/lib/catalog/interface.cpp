@@ -193,6 +193,13 @@ public:
         std::unordered_set<std::string> names;
         for (uint64_t i = 0; i < all.size(); i++) { LOGOS_TRY_VOID(interface(all.get(i), names)); }
         if (d_->interfaces.empty()) return bad("it has no interface");
+        for (auto& i: d_->interfaces) {
+            for (auto& m: i.methods) {
+                std::vector<bool> seen(d_->schemas.size());
+                m.gives = has_ref(m.result, seen);
+                for (const auto& c: m.outputs) m.gives |= has_ref(c.type, seen);
+            }
+        }
         return DescriptionP(std::move(d_));
     }
 
@@ -201,6 +208,20 @@ private:
     Numbered schemas_, sums_;
     TypeNames types_{schemas_, sums_};
     size_t left_;
+
+    // `seen`: the schemas that have been looked at.
+    bool has_ref(const Type& t, std::vector<bool>& seen) const
+    {
+        const auto in = [&](int schema) {
+            if (seen[size_t(schema)]) return false;
+            seen[size_t(schema)] = true;
+            return std::ranges::any_of(d_->schemas[size_t(schema)].fields, [&](const Field& f) { return has_ref(f.type, seen); });
+        };
+        if (t.kind == Type::ref) return true;
+        if (t.kind == Type::schema) return in(t.of);
+        if (t.kind == Type::sum) return std::ranges::any_of(d_->sums[size_t(t.of)].variants, [&](const Variant& v) { return in(v.schema); });
+        return std::ranges::any_of(t.args, [&](const Type& x) { return has_ref(x, seen); });
+    }
 
     static lw::TinyMapRef map(const lw::AnyVal& v) { return lw::as_tinymap_ref(v, nullptr); }
     static std::optional<uint64_t> number(const lw::AnyVal& v) { return lw::Object(v, nullptr).as_u64(); }

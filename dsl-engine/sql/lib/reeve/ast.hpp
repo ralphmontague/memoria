@@ -258,6 +258,7 @@ struct Reference {
     int args{-1};                     // of a call
     const Expr* argument{};           // a service's: its document
     bool alone{};                     // likewise: a statement of its own, and nobody takes what it gives
+    std::vector<std::string> by;      // likewise: the methods that gave the object whose `name` is, `s.snapshot(..).users(..).name(..)`
 };
 
 struct Module {

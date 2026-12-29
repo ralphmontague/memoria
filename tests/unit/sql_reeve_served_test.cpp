@@ -95,12 +95,12 @@ public:
         if (!r) return service_unavailable(sql_message(r.error()));
         return r;
     }
-    Expected<std::optional<Bytes>> call(std::string_view interface, const Digest& digest, std::span<const uint8_t> command, const ServiceCaller&) override
+    Expected<std::optional<ServiceReply>> call(const ServiceTo& to, const Digest& digest, std::span<const uint8_t> command, const ServiceCaller&) override
     {
-        LOGOS_TRY(auto r, answer(interface, digest, command));
-        if (!r) return std::optional<Bytes>();
+        LOGOS_TRY(auto r, answer(to, digest, command));
+        if (!r) return std::optional<ServiceReply>();
         CHECK(!r->streams);
-        return std::optional(std::move(r->reply));
+        return std::optional(ServiceReply{std::move(r->reply), {}});
     }
     struct Stream: ServiceStream {
         ModuleAnswer from;
@@ -120,12 +120,12 @@ public:
         bool ready() const override { return true; }
         Bytes reply() override { return {}; }
     };
-    Expected<std::shared_ptr<ServiceStream>> open(std::string_view interface, const Digest& digest, std::span<const uint8_t> command, std::vector<ServiceMessages> inputs,
+    Expected<std::shared_ptr<ServiceStream>> open(const ServiceTo& to, const Digest& digest, std::span<const uint8_t> command, std::vector<ServiceMessages> inputs,
                                                   size_t outputs, const ServiceCaller&) override
     {
         CHECK(inputs.empty());
         CHECK(outputs == 1);
-        LOGOS_TRY(auto r, answer(interface, digest, command));
+        LOGOS_TRY(auto r, answer(to, digest, command));
         if (!r && of_.late) return std::make_shared<Changed>();
         if (!r) return std::shared_ptr<ServiceStream>();
         CHECK(r->streams);
@@ -136,11 +136,13 @@ public:
 
 private:
     Shown& of_;
-    Expected<std::optional<ModuleAnswer>> answer(std::string_view interface, const Digest& digest, std::span<const uint8_t> command)
+    Expected<std::optional<ModuleAnswer>> answer(const ServiceTo& to, const Digest& digest, std::span<const uint8_t> command)
     {
         of_.called++;
         if (of_.before) std::exchange(of_.before, {})();
-        ModuleCall c{interface, {}, digest, command, [&](std::string_view m) { of_.begun.emplace_back(m); }};
+        CHECK(!to.by);                            // a module's objects are actors, of no session
+        const auto actor = to.object ? std::span<const uint8_t>(*to.object) : std::span<const uint8_t>();
+        ModuleCall c{to.interface, actor, digest, command, [&](std::string_view m) { of_.begun.emplace_back(m); }};
         auto r = call_module(of_.db, c);
         if (!r) return service_unavailable(sql_message(r.error()));
         if (!*r) of_.changed++;

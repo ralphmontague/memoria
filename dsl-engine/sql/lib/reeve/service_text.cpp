@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <set>
 
 namespace memoria::sql::reeve {
@@ -193,6 +194,34 @@ private:
     }
 };
 
+// The interfaces of the objects that `i` gives, and of those that these give.
+std::vector<const service::Interface*> objects_of(const Description& d, const service::Interface& i)
+{
+    std::vector<const service::Interface*> all{&i};
+    std::vector<bool> seen(d.schemas.size());
+    const auto look = [&](this const auto& self, const WireType& t) -> void {
+        const auto in = [&](int schema) {
+            if (seen[size_t(schema)]) return;
+            seen[size_t(schema)] = true;
+            for (const auto& f: d.schemas[size_t(schema)].fields) self(f.type);
+        };
+        if (t.kind == WireType::ref) {
+            if (const auto* x = d.interface(t.name); x && std::ranges::find(all, x) == all.end()) all.push_back(x);
+        }
+        else if (t.kind == WireType::schema) in(t.of);
+        else if (t.kind == WireType::sum) for (const auto& v: d.sums[size_t(t.of)].variants) in(v.schema);
+        for (const auto& x: t.args) self(x);
+    };
+    for (size_t k = 0; k < all.size(); k++) {
+        for (const auto& m: all[k]->methods) {
+            look(m.result);
+            for (const auto& c: m.outputs) look(c.type);
+        }
+    }
+    all.erase(all.begin());
+    return all;
+}
+
 // ---- As rows
 
 struct Rows {
@@ -236,23 +265,24 @@ struct Rows {
             default: return;
         }
     }
-    void method(const service::Method& m)
+    void method(const service::Method& m, const std::string& of)
     {
+        const std::string name = of + m.name;
         most = out.size() + 1000;         // schemas that name one another many times over have more ways through them than can be shown
-        fields(m.name, m.command, "", "in");
+        fields(name, m.command, "", "in");
         for (const auto& [all, direction]: {std::pair{&m.inputs, "stream in"}, {&m.outputs, "stream out"}}) {
             for (const auto& c: *all) {
-                row(m.name, c.name, d.shown(c.type), true, direction);
-                within(m.name, c.type, c.name, direction);
+                row(name, c.name, d.shown(c.type), true, direction);
+                within(name, c.type, c.name, direction);
             }
         }
         const bool refuses = m.result.kind == WireType::result;
         const auto& r = refuses ? m.result.args[0] : m.result;
-        row(m.name, "", d.shown(r), r.kind != WireType::option, "out");
-        within(m.name, r, "", "out");
+        row(name, "", d.shown(r), r.kind != WireType::option, "out");
+        within(name, r, "", "out");
         if (!refuses) return;
-        row(m.name, "", d.shown(m.result.args[1]), false, "error");
-        within(m.name, m.result.args[1], "", "error");
+        row(name, "", d.shown(m.result.args[1]), false, "error");
+        within(name, m.result.args[1], "", "error");
     }
 };
 
@@ -326,13 +356,38 @@ struct Json {
 
 }
 
-std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call)
+namespace {
+
+// The interface whose method a call in a text is; null: that is not known.
+const service::Interface* interface_of(const ForeignServer& s, const Reference& call)
 {
     const auto* i = s.interface();
+    for (const auto& name: call.by) {
+        const auto* m = i ? i->method(name) : nullptr;
+        if (!m || !m->outputs.empty()) return nullptr;
+        const WireType* t = &m->result;
+        while (t->kind == WireType::result || t->kind == WireType::option) t = &t->args[0];
+        i = t->kind == WireType::ref ? s.described->read->interface(t->name) : nullptr;
+    }
+    return i;
+}
+
+}
+
+std::optional<std::string> called_of(const ForeignServer& s, const Reference& call)
+{
+    if (call.by.empty()) return s.name;
+    const auto* i = interface_of(s, call);
+    return i ? std::optional(shown_object(s.name, i->name)) : std::nullopt;
+}
+
+std::vector<Diag> call_problems(const ForeignServer& s, const Reference& call)
+{
+    const auto* i = interface_of(s, call);
     if (!i) return {};
-    const std::string who = s.name + "." + call.name;
+    const std::string of = *called_of(s, call), who = of + "." + call.name;
     CallCheck c(*s.described->read, who);
-    const auto m = method_of(s, *i, call.name);
+    const auto m = method_of(call.by.empty() ? std::format("the service `{}`", of) : std::format("a `{}`", of), *i, call.name);
     if (!m) c.put(call.pos, sql_message(m.error()), sql_hint(m.error()));
     else if (call.args > 1) c.put(call.pos, std::format("`{}` takes one document, {} arguments given", who, call.args), std::format("`{}(@{{name: value}})`", who));
     else {
@@ -377,15 +432,20 @@ std::vector<std::vector<SessionCell>> method_rows(const SessionCatalog& cat, con
         const auto* i = s->interface();
         if (!i || !session.may_use(*s)) continue;
         Rows rows{*s->described->read, s->name, r};
-        for (const auto& m: i->methods) rows.method(m);
+        for (const auto& m: i->methods) rows.method(m, "");
+        // Those of the objects that it gives: "Snapshot.users".
+        for (const auto* x: objects_of(*s->described->read, *i)) {
+            for (const auto& m: x->methods) rows.method(m, x->name.substr(x->name.rfind('.') + 1) + ".");
+        }
     }
     return r;
 }
 
 namespace {
 
-// `others`: the interfaces beside it, a module's actors.
-std::string described(std::string_view what, std::string_view name, const ServiceDescription& by, const service::Interface& i, bool others)
+// `beside`: a module's actors, a service's objects, called `others`.
+std::string described(std::string_view what, std::string_view name, const ServiceDescription& by, const service::Interface& i, std::string_view others,
+                      const std::vector<const service::Interface*>& beside)
 {
     const auto& d = *by.read;
     Json j{d};
@@ -397,14 +457,13 @@ std::string described(std::string_view what, std::string_view name, const Servic
     for (const uint8_t b: by.digest) digest += std::format("{:02x}", b);
     j.out += ", \"digest\": \"" + digest + "\", \"methods\": ";
     j.interface(i);
-    if (others) {
-        j.out += ", \"actors\": {";
+    if (!beside.empty() || others == "actors") {
+        j.out += std::format(", \"{}\": {{", others);
         bool first = true;
-        for (const auto& x: d.interfaces) {
-            if (&x == &i) continue;
+        for (const auto* x: beside) {
             if (!std::exchange(first, false)) j.out += ", ";
-            j.name(x.name);
-            j.interface(x);
+            j.name(x->name);
+            j.interface(*x);
         }
         j.out += "}";
     }
@@ -433,7 +492,12 @@ std::string described(std::string_view what, std::string_view name, const Servic
 
 }
 
-std::string description_json(const ForeignServer& s) { return described("service", s.name, *s.described, *s.interface(), false); }
-std::string description_json(std::string_view module, const ServiceDescription& d) { return described("module", module, d, d.read->interfaces.at(0), true); }
+std::string description_json(const ForeignServer& s) { return described("service", s.name, *s.described, *s.interface(), "objects", objects_of(*s.described->read, *s.interface())); }
+std::string description_json(std::string_view module, const ServiceDescription& d)
+{
+    std::vector<const service::Interface*> actors;
+    for (const auto& i: d.read->interfaces | std::views::drop(1)) actors.push_back(&i);
+    return described("module", module, d, d.read->interfaces.at(0), "actors", actors);
+}
 
 }

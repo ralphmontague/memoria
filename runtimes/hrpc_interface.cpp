@@ -121,6 +121,30 @@ Expected<InterfaceImage> interfaces_are(std::span<const std::string> all)
     return bytes_of(writ_must(logos::writ::compactify(reply), "compactify"));
 }
 
+InterfaceImage release_command(uint64_t count)
+{
+    auto doc = writ_must(Doc::make(256), "make document");
+    auto map = writ_must(doc.make_root_tiny_map(1), "make a command");
+    map.set_schema_type_code(idl::release_code);
+    if (count != 1) {
+        writ_must(map.put(0, writ_must(idl::Wire<uint64_t>::make(doc.holder(), count), "make a count")), "put a count");
+    }
+    return bytes_of(writ_must(logos::writ::compactify(doc), "compactify"));
+}
+
+std::optional<uint64_t> released(std::span<const uint8_t> command)
+{
+    const auto doc = idl::document_of(command);
+    if (!doc) {
+        return std::nullopt;
+    }
+    const auto map = doc->root_object().as_tiny_map();
+    if (map.is_null() || map.schema_type_code() != idl::release_code) {
+        return std::nullopt;
+    }
+    return logos::writ::Object(map.get(0), nullptr).as_u64().value_or(1);
+}
+
 EndpointID endpoint_id_of_name(std::string_view name) noexcept
 {
     constexpr std::array<uint64_t, 4> SEEDS{0xcbf29ce484222325ull, 0x9e3779b97f4a7c15ull, 0x6c62272e07bb0142ull, 0x517cc1b727220a95ull};

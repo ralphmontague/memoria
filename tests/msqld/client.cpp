@@ -159,6 +159,14 @@ public:
             if (!rq) return R"({"failed": )" + in_json(to_string(rq.error())) + "}";
             return sent(hrpc::endpoint_id_of_name(w[1]), *rq) ? ended() : gone_;
         }
+        if (w[0] == "release" && w.size() == 2) {
+            const auto ref = bytes_of(w[1]);
+            hrpc::EndpointID to;
+            if (ref.size() != sizeof(to)) return R"({"failed": "no Ref"})";
+            std::memcpy(&to, ref.data(), sizeof(to));
+            const auto rq = hrpc::interface_request(hrpc::release_command(), from());
+            return sent(to, *rq) ? ended() : gone_;
+        }
         const size_t at = w[0] == "at" ? 2 : 1;
         if (w.size() < at + 2) return R"({"failed": "what?"})";
         const Bytes ref = at == 2 ? bytes_of(w[1]) : Bytes();

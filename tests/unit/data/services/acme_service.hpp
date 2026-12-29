@@ -24,10 +24,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace acme::service {
@@ -204,5 +206,121 @@ std::optional<Bytes> talk(std::span<const uint8_t> command, Put&& put, Take&& ta
     }
     return std::nullopt;
 }
+
+// What one session has of the interfaces Store, Snapshot and Users: its export table (ADR 0064, I6). The same object is
+// given by the same Ref, and counted once more.
+class Objects {
+public:
+    using Id = logos::idl::ObjectId;
+    explicit Objects(uint64_t session): session_(session) {}
+    int64_t given{}, back{};              // Refs
+    int64_t strange{};                    // commands to objects that are not there, and what was given back once too often
+
+    int64_t held() const { return given - back; }
+
+    // `count` Refs less. False: no such object.
+    bool release(const Id& id, uint64_t count = 1)
+    {
+        const auto it = all_.find(number(id));
+        if (it == all_.end() || it->second.refs < int64_t(count)) return strange++, false;
+        back += int64_t(count);
+        if ((it->second.refs -= int64_t(count)) == 0) {
+            ids_.erase({it->second.users, it->second.at});
+            all_.erase(it);
+        }
+        return true;
+    }
+
+    // None: no such object, or no such command of it. `to`: none is the store. `put`: as talk()'s.
+    template <class Put>
+    std::optional<Bytes> call(const std::optional<Id>& to, std::span<const uint8_t> command, Put&& put)
+    {
+        const auto cmd = must(logos::idl::document_of(command));
+        const auto root = cmd.root_object();
+        auto doc = document();
+        if (!to) return store(doc, root, put);
+        const auto it = all_.find(number(*to));
+        if (it == all_.end()) return strange++, std::nullopt;
+        const One o = it->second;
+        if (!o.users) {
+            if (acme::Snapshot__at::view(root)) return reply(doc, o.at);
+            if (acme::Snapshot__users::view(root)) return reply(doc, logos::idl::Ref<acme::Users>{ref(true, o.at)});
+            if (const auto c = acme::Snapshot__later::view(root)) return reply(doc, !c->than() || o.at > at(c->than()->id));
+            return std::nullopt;
+        }
+        if (const auto c = acme::Users__find::view(root)) {
+            using R = std::optional<std::string_view>;
+            const std::string name = user(o.at, c->id_());
+            return reply(doc, c->id_() < 0 ? R() : R(name));
+        }
+        if (const auto c = acme::Users__scan::view(root)) {
+            int64_t n = 0;
+            for (int64_t i = c->from(); i < 5; i++, n++) {
+                auto one = document();
+                auto u = must(acme::User::make(one));
+                must(u.set_id(i));
+                must(u.set_name(user(o.at, i)));
+                if (!put(reply(one, u))) return std::nullopt;
+            }
+            return reply(doc, n);
+        }
+        return std::nullopt;
+    }
+
+private:
+    struct One {
+        bool users{};                     // else a snapshot
+        int64_t at{}, refs{};
+    };
+    const uint64_t session_;
+    uint64_t last_{};
+    std::map<uint64_t, One> all_;
+    std::map<std::pair<bool, int64_t>, uint64_t> ids_;
+
+    static std::string user(int64_t at, int64_t id) { return "u" + std::to_string(id) + "@" + std::to_string(at); }
+    uint64_t number(const Id& id) const { return id[1] == session_ && id[2] == 0xacce && id[3] == 7 ? id[0] : 0; }
+    int64_t at(const Id& id) const
+    {
+        const auto it = all_.find(number(id));
+        return it == all_.end() || it->second.users ? -1 : it->second.at;
+    }
+    Id ref(bool users, int64_t at)
+    {
+        auto& n = ids_[{users, at}];
+        if (!n) all_[n = ++last_] = {users, at, 0};
+        all_[n].refs++;
+        given++;
+        return Id{n, session_, 0xacce, 7};
+    }
+    logos::idl::Ref<acme::Snapshot> snapshot(int64_t at) { return {ref(false, at)}; }
+
+    template <class Put>
+    std::optional<Bytes> store(lw::WritCtr& doc, const lw::Object& root, Put&& put)
+    {
+        using Ref = logos::idl::Ref<acme::Snapshot>;
+        if (const auto c = acme::Store__snapshot::view(root)) {
+            using R = std::expected<Ref, std::string_view>;
+            return reply<R>(doc, c->at() < 0 ? R(std::unexpected(std::string_view("there is no such time"))) : R(snapshot(c->at())));
+        }
+        if (const auto c = acme::Store__newest::view(root)) return reply(doc, c->there() ? std::optional(snapshot(100)) : std::optional<Ref>());
+        if (const auto c = acme::Store__pair::view(root)) {
+            auto p = must(acme::Pair::make(doc));
+            must(p.set_name("two"));
+            if (c->one() >= 0) must(p.set_one(std::optional(snapshot(c->one()))));
+            if (c->other() >= 0) must(p.set_other(std::optional(snapshot(c->other()))));
+            return reply(doc, p);
+        }
+        if (const auto c = acme::Store__each::view(root)) {
+            for (int64_t i = 0; i < c->n(); i++) {
+                auto one = document();
+                if (!put(reply(one, snapshot(i)))) return std::nullopt;
+            }
+            return image(doc, {});
+        }
+        if (const auto c = acme::Store__at::view(root)) return reply(doc, at(c->of().id));
+        if (acme::Store__held::view(root)) return reply(doc, held());
+        return std::nullopt;
+    }
+};
 
 }

@@ -97,6 +97,7 @@ void Run::ended(StreamO& s) noexcept
 Run::~Run()
 {
     while (!streams_.empty()) (*streams_.begin())->leave();      // those that a closure still holds, itself held by them
+    while (!objects_.empty()) (*objects_.begin())->leave();
     std::vector<Val> held;
     while (cells_) {
         auto* c = cells_;

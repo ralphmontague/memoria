@@ -14,6 +14,8 @@
 
 #include "value.hpp"
 
+#include "objects.hpp"
+
 #include <memoria/sql/array.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/json.hpp>
@@ -66,6 +68,7 @@ std::string kind_of(const Val& v)
         case VT::ruleset: return "a set of rules";
         case VT::actor: return "an actor";
         case VT::stream: return "a stream";
+        case VT::object: return "an object of a service";
         case VT::bound: return "a value";
     }
     return "a value";
@@ -141,7 +144,7 @@ Expected<void> to_json(const Val& v, std::string& out, int depth)
             return {};
         }
         default:
-            return fail("0A000", std::format("{} cannot be stored or sent", kind_of(v)), v.is(VT::relation) ? "its rows can: `rows(q)`" : v.is(VT::stream) ? StreamHint : "");
+            return fail("0A000", std::format("{} cannot be stored or sent", kind_of(v)), v.is(VT::relation) ? "its rows can: `rows(q)`" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
     }
 }
 
@@ -152,7 +155,7 @@ Expected<std::string> show(const Val& v)
         case VT::text: return v.text();
         case VT::actor: return v.as<ActorO>().id;
         case VT::real: case VT::scalar: return scalar_text(v);
-        case VT::fn: case VT::relation: case VT::ruleset: case VT::stream: return "<" + kind_of(v) + ">";
+        case VT::fn: case VT::relation: case VT::ruleset: case VT::stream: case VT::object: return "<" + kind_of(v) + ">";
         default: {
             std::string r;
             LOGOS_TRY_VOID(to_json(v, r));
@@ -388,7 +391,7 @@ Expected<SqlArg> to_sql(const Val& v, TextPool& pool)
             break;
         }
         case VT::doc: case VT::draft: break;
-        default: return fail("42804", std::format("{} is no value of SQL", kind_of(v)), v.is(VT::relation) ? "it can stand in FROM; its one value is `value(q)`" : v.is(VT::stream) ? StreamHint : "");
+        default: return fail("42804", std::format("{} is no value of SQL", kind_of(v)), v.is(VT::relation) ? "it can stand in FROM; its one value is `value(q)`" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
     }
     LOGOS_TRY(auto j, to_jsonb(v, pool));
     return SqlArg{j, SqlType{TypeId::jsonb}};
@@ -438,6 +441,7 @@ Expected<bool> equal(const Val& a, const Val& b)
             case VT::real: return a.d() == b.d() || (std::isnan(a.d()) && std::isnan(b.d()));
             case VT::text: return a.text() == b.text();
             case VT::actor: return a.as<ActorO>().id == b.as<ActorO>().id;
+            case VT::object: return same_object(a.as<ObjectO>(), b.as<ObjectO>());
             case VT::array: {
                 const auto &x = a.as<ArrayO>().v, &y = b.as<ArrayO>().v;
                 if (x.size() != y.size()) return false;

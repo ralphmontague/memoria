@@ -31,7 +31,6 @@ using service::Presence;
 
 constexpr size_t MostFields = 52;             // of a tiny map
 constexpr size_t MostRows = 1 << 30;          // bytes, as an `In<T>` has
-constexpr std::string_view AnyActor = "reeve.Actor";
 
 WireType simple(WireType::Kind k, uint8_t bits = 0, bool sign = false)
 {

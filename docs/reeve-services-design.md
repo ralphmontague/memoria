@@ -1,6 +1,6 @@
 # Services for Reeve
 
-**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 to SV5 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
+**Status:** approved 2026-12-28, all seven questions of section 13 answered by the user as recommended; SV1 to SV6 built 2026-12-28. ML6 of [reeve-design.md](reeve-design.md), whose section 10 has the idea. The transport is [hrpc-transport.md](hrpc-transport.md); actions, which call most of the services, are in [reeve-actors-design.md](reeve-actors-design.md), section 8. What the user decided beforehand is marked **(user)**.
 
 ## 1. What is decided, and what there is
 
@@ -134,7 +134,7 @@ The endpoint of the root is the ADR's own rule (D5). The rest is decided nowhere
 | a `schema enum` | `@{Paid: @{ref: ..}}`, one field with the variant's name | the same, for `match` |
 | `Result<T, E>` | | the `T`; an `E` is an error, below |
 | `WAny` | any document | a document |
-| `Ref<I>` | an actor (section 8), or what a service gave | an object, step SV6 |
+| `Ref<I>` | an actor (section 8), or an object that the same service gave | an object (section 10) |
 
 - **Decimals, times and uuids have no type of their own in Logos's interfaces.** Until they have, an interface writes `&str` for a decimal, `i64` microseconds since 1970 for a time and `&[u8]` for a uuid. A `numeric` is never made a `float` silently. A time is not made a number silently either: the message says how to do it, by SQL's `extract(epoch from ..)`.
 - In a `WAny` a `numeric` goes as Writ's decimal if its digits fit into 64 bits, and is an error if not.
@@ -415,9 +415,63 @@ A login is one of a session of HRPC with a database: `pg_hba.conf` is asked once
 - **`pg_stat_activity`** shows who waits for which service.
 - **A replay** was left for this stage (reeve-design.md, 11.4). `reeve_steps` with the answers, and `stub`, give what it was for. It is not built (Q5).
 
-## 10. Memoria's own objects
+## 10. Objects
 
 A store, a snapshot and a container are to be objects of the same kind (user, 2026-12-28). In the VM a call goes to an `Object` that takes a command and gives a reply; one that is behind a session is the first, a module's stub the second, and one in the process can be the third. For it the containers have to serve commands, which is the ADR's row I8 on our side. It is not in ML6. What ML6 has to do for it is not to assume a session anywhere above that interface.
+
+### SV6 in detail
+
+*Written 2026-12-28, before the code; built the same day.* Code: `lib/reeve/objects.cpp` (how long one lives), `services.cpp` (`OfService`, `OfStub`), `wire.cpp`, `service_text.cpp` (chains); `msqld/services.cpp` (`Hold`, `give_back`); `release_command()` of `memoria/hrpc/interface.hpp`. Tests: `[objects]` of `tests/unit/sql_reeve_services_test.cpp`, the part `objects` of `services_test.py`, `ends` of `modules_test.py`.
+
+**What a program sees.** A method whose result has a `Ref<dyn I>` gives an object there, a value with the methods of `I`:
+
+```
+task names(at: int) {
+    let users = store.snapshot(@{at: $at}).users();
+    for u in users.scan(@{from: 1}) { sql insert into seen values (${u.name}); }
+    return users.find(@{id: 1});
+}
+```
+
+A method of an object is called as one of the service is: one document, the same checks, errors, streams, `within`, `once`, and `reeve_steps`, where it is `store.Snapshot.users`. The transaction ends before it, and it can stand where a call of a service can, in a task or an action. A `Ref` may be anywhere in an answer, in an array, a document, a message of a stream, an `Err`.
+
+An object is of the run that got it. It can be given to functions, kept in variables and documents, compared (`==`: the same object of the same service), and given back to the service that it is of, where a `Ref` of its interface is wanted. It cannot be stored, nor sent to an actor or to another service: `0A000`, with what can be done instead; and it is no value of SQL, `42804`. So an actor that works with an object over many steps keeps what it needs to ask for it again.
+
+**Where an object lives.** By the ADR its 32 bytes are good in one session of HRPC, and the session's end releases it. SV3 hides sessions: a thread has one with a service, closes it after five minutes, and takes a new one when it breaks. So an object keeps hold of the session that it came by. Calls of it go there and nowhere else, and that session is not closed for idleness while a program has an object of it. If it breaks, or the service closes, the object is gone: `unavailable`, nothing was done, and `retry` begins the action anew, with a new object. A `ServicePeer` gives that hold with an answer and takes it with a call, without saying what it is; one in the same process has no use for it.
+
+An actor of another msqld is a `Ref` too (SV5), and outlives sessions. Its last 8 bytes say what it is, so a call of it goes by whichever session there is. `shop.clerk_new(@{..})` gives an object now, with the events and functions of `shop.clerk`. An actor of the same database stays an actor. A module that gets the `Ref` of an actor of another database as an argument refuses it as before: 32 bytes do not say where that database is.
+
+**Release.** The ADR's: `Release { count }`, code `0x0009000000000000`, sent to the object itself; the count is how often the `Ref` was received, since a service that gives the same object twice gives the same bytes and counts two. Here each `Ref` received is a value of its own and sends its own `Release`, so the count is always 1. It goes when the last value that has the object is gone, at the latest at the run's end, however that ends. A variable of a block that is over keeps its value till another one takes its place or its function ends; `s = null` lets go at once. A call that has gone keeps the objects in it till its answer, or its stream's end: over QUIC a `Release` could overtake it. Nobody waits for its answer, nor reads it. What is lost with a session needs none. A run has 10 000 objects at a time at most, `54000`. An actor of Memoria's is not released; msqld answers a `Release` of one with nothing done, as clients made by `logos-idl` send it.
+
+In msqld (`services.cpp`) a session with objects that somebody has stays open past `--service-idle`, and is closed as any other when they are given back. Releases go one after another from a fiber of the session, 32 on the way at most. If none of them is answered for 10 s, the session is not trusted any more, as with a cancel. Some `Ref`s nobody can give back, since nobody has read them: the answer of a call that was cancelled, the rest of a stream that a loop has left, a document that does not fit the description. Then the session gets no new calls and is closed when its last object is given back, and the service lets go of all that it gave there.
+
+**Which interface.** The description of the service has every interface that a `Ref` of it leads to (ADR, I2). An object's methods are looked for there, under the name in the type. If the service says `CHANGED`, the description is asked for again and the command made again, as in SV5. The check at a definition goes along a chain, `store.snapshot(..).users()`; an object in a variable is checked when it is called.
+
+**Stubs.** A stub gives a document of functions where the method gives a `Ref`:
+
+```
+stub store { fn snapshot(q) { return @{users: fn() { return @{find: fn(k) { return "ann"; }}; }}; } }
+```
+
+If the description is known, the program gets an object: each call of it is checked against the interface and goes to the function of that name; a name that the interface does not have is the test's error, at once, and one that is missing is one when it is called. If not, the document is what it is, and `d.users()` calls its function already. So the program under test is the same (V1).
+
+**Costs**, release build, 2026-12-28, instructions of the calling msqld over TCP on one machine, its thread's turning while it waits among them, the least of five runs:
+
+| | |
+|---|---|
+| `bank.balance(@{account: "abc"})`, whose description has no object | 123 thousand, before SV6 120 thousand; runs differ by up to 29 thousand |
+| `talk.tell(..)`, a stream of 100 messages | 1.87 million, before 1.97 |
+| `s.at()` of an object that is kept | 115 thousand |
+| `store.snapshot(@{at: 5})`, given back at once | 141 thousand |
+| `store.snapshot(@{at: 5}).users().find(@{id: 1})`: three calls, two objects given back | 421 thousand |
+
+**What stays so:** a method that is called `push` cannot be called on an object in a variable, `x.push(..)` being the language's own.
+
+**Not here:** the ADR's pipelines (I7), a chain in one round trip. Each call of a chain is a request of its own. A chain could become a pipeline without a change of the language, but its steps that ran keep their effects and the reply does not say which failed, so that a `once` would know less than it does now.
+
+**Laws in tests:** V1 with objects, by stubs and by the service of the tests, whose interface `Store` counts what it has given and what was released. And a new one:
+
+- **V9.** When a run has ended, in any way, the service has as many releases as it gave `Ref`s, or the session is gone. No call goes to an object after its release.
 
 ## 11. Laws
 
@@ -429,6 +483,7 @@ A store, a snapshot and a container are to be objects of the same kind (user, 20
 - **V6.** A module's function gives by HRPC what it gives by SQL: the result, the rights, the errors, and what is committed.
 - **V7.** A cancel ends a wait at once (within 50 ms), and the service is told.
 - **V8.** What a loop gets is the beginning of what the service sent, in its order, and a loop that ends without an error got all of it. The same holds for a service that reads an `In<T>`.
+- **V9.** An object is released as often as it was given, and not used after that (SV6).
 
 **Costs to be stated:** a call from a task to a service on the same machine (HRPC's own round trip is 7.5 us over TCP); the memory of an action that waits, and 1000 of them; statements that call no service have to cost what they did, as the call's path is apart.
 
@@ -441,7 +496,7 @@ Each leaves the suite green and brings its part of the documents and of `example
 3. **SV3. Calls**, built. Sessions of a thread, waiting with a limit and a cancel, errors, `once`; places for actions; the kind `service` of `reeve_steps`; `ctest -R msqld.services` with a service program of the tests. V2, V3, V5, V7.
 4. **SV4. Streams**, out and in, built. V8, and V1, V5, V7 with streams.
 5. **SV5. A module as a service**, built. `--hrpc-listen`, certificates in `pg_hba.conf`, descriptions of modules, actors as references. Two msqld that call each other. V6.
-6. **SV6. Objects**: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.
+6. **SV6. Objects**, built: a `Ref` that a service gives is a value with methods, `store.snapshot(..).users().find(1)`; it lives as long as the run, and is released with it.
 
 After SV3 services can be used; SV4 to SV6 do not depend on each other. Then rounds of hostile testing, as with the actors.
 

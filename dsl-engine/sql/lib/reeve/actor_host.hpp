@@ -77,7 +77,8 @@ public:
     virtual Expected<Val> ask(Run& by, const std::string& actor, const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args) = 0;
     virtual Expected<void> pass(Run& by, int64_t until) = 0;
     virtual void stub(const std::string& service, const std::string& fn, Val with) = 0;
-    virtual Expected<Val> service(Run& by, const std::string& service, const std::string& fn, std::vector<Val> args) = 0;
+    // `of`: an object that the service gave; null: the service itself.
+    virtual Expected<Val> service(Run& by, const std::string& service, const Val& of, const std::string& fn, std::vector<Val> args) = 0;
     // A stub has done what its service cannot: the test's error, though an action takes it for one of its own.
     virtual void wrong(const Error&) {}
     // The rows of a `pub state`, the actor's identifier first; `id`: of this one alone.

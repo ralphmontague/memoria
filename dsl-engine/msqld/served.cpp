@@ -286,6 +286,14 @@ struct ServedModules::Impl {
         }
         if (!ask->at) return refused(Code::INVALID_ENDPOINT, ask->actor.empty() ? "there is no such interface here" : "there is no such actor here");
         if (auto no = login(peer, ask->at, ask->role)) return refused(Code::DENIED, *no);
+        // An actor is there whether somebody has a reference to it or not.
+        if (!ask->actor.empty() && hrpc::released(ask->command)) {
+            static const auto nothing = [] {
+                auto doc = hrpc::detail::writ_must(logos::writ::compactify_root(logos::writ::AnyVal{}), "make nothing");
+                return std::vector<uint8_t>(doc.blob_data(), doc.blob_data() + doc.blob_size());
+            }();
+            return hrpc::interface_response(nothing);
+        }
 
         ctx->set_cancel_listener([a = std::weak_ptr(ask)] { if (const auto x = a.lock()) x->give_up(); });
         std::optional<Clock::time_point> until;

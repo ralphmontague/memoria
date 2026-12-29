@@ -994,8 +994,124 @@ pub actor hurried {
     s.stop()
 
 
+# V9.
+STORE = """create module as $reeve$module o_NAME;
+use service NAME;
+pub task named(k: text, at: int, id: int) { let x = null; try { x = NAME.snapshot(@{at: $at}).users().find(@{id: $id}); } catch e { x = "${e.kind}: ${e.message}"; } sql insert into out values ($k, $x); }
+pub task held(k: text, at: int, s: float) { let x = NAME.snapshot(@{at: $at}); let y = value(sql select 1 from pg_sleep($s)); let z = null;
+    try { z = x.at(); } catch e { z = "${e.kind}: ${e.message}"; } sql insert into out values ($k, $z); }
+pub task many(k: text, n: int, stop: int) { let sum = 0; for s in NAME.each(@{n: $n}) { sum = sum + s.at(); if sum >= stop { break; } } sql insert into out values ($k, $sum); }
+pub task keeps(k: text, n: int) { let all = rows(NAME.each(@{n: $n})); sql insert into out values ($k, ${len(all)}); }
+pub task fails(n: int) { let all = rows(NAME.each(@{n: $n})); fail("mine", "no"); }
+pub actor user {
+    pub event ask(at: int);
+    event got(at: int, name: text);
+    pub state said(at: int, how: text);
+    on ask(at) { do find(at); }
+    on got(at, name) { sql insert into said values ($at, $name); }
+    on find.failed(at, why) { sql insert into said values ($at, 'failed: ' || $why); }
+    do find(at: int) retry 2 { let s = NAME.snapshot(@{at: $at}); send self.got(at, s.users().find(@{id: 1})); }
+}$reeve$"""
+
+
+def objects():
+    pki = os.path.join(WORK, "pki_objects")
+    a = Service("--pki", pki, ports=("port", "h2c", "quic"))
+    keys = os.path.join(WORK, "keys_objects")
+    os.makedirs(keys)
+    shutil.copy(pki + "/ca.pem", keys + "/lab.crt")
+    s = Server("objects", "--service-keys", keys, "--service-idle", "1")
+    c = connect(s)
+    bank(c, "bank", "tcp://127.0.0.1:%d" % a.port)
+    count = lambda what: number(c, "bank", what)
+    held = lambda: count("!given") - count("!back") - count("!ended")
+    for scheme, key in (("tcp", "port"), ("h2c", "h2c"), ("quic", "quic")):
+        service(c, scheme, "%s://127.0.0.1:%d" % (scheme, a.ports[key]), ", ca 'lab'" if scheme == "quic" else "", interface="acme.Store")
+        define(c, STORE.replace("NAME", scheme))
+        before = count("!back")
+        was = value(c, "o_%s.named(5, 1)" % scheme)
+        check(was == "u1@5", "a chain over %s: %s" % (scheme, was))
+        soon("both are given back over " + scheme, lambda: count("!back") == before + 2, 5)
+        check(value(c, "o_%s.many(100, 100000)" % scheme) == "4950", "objects of a stream over " + scheme)
+        check(value(c, "o_%s.keeps(3000)" % scheme) == "3000", "many at once over " + scheme)
+        soon("all are given back over " + scheme, lambda: held() == 0, 10)
+    check(count("!ended") == 0, "no session's end was needed for that: %s" % count("!ended"))
+    # The session stays while somebody has an object of it, and no longer.
+    was = value(c, "o_tcp.held(7, 3)")
+    check(was == "7", "an object of a session that was idle: %s" % was)
+    # Runs that end otherwise.
+    was = error(c, "call o_tcp.fails(50)")
+    check(was and was[0] == "P0001", "it fails: %s" % (was,))
+    soon("what a run had that failed", lambda: held() == 0, 5)
+    x = connect(s)
+    pid = one(x, "select pg_backend_pid()")
+
+    def cancelled(call, there):
+        got = []
+        t = threading.Thread(target=lambda: got.append(error(x, call)))
+        t.start()
+        soon("it waits: " + call, there, 10)
+        q(c, "select pg_cancel_backend(%s)" % pid)
+        t.join()
+        check(got[0] and got[0][0] == "57014", "a cancel of %s: %s" % (call, got))
+        soon("nothing stays of " + call, lambda: held() == 0, 10)
+    cancelled("call o_tcp.held('x', 8, 20)", lambda: held() == 1)
+    # Its answer has an object, and nobody waits for it any more: the session's end gives it back.
+    before = count("!ended")
+    cancelled("call o_tcp.named('x', 1000700, 1)", lambda: count("!sleeping") == 1)
+    soon("the answer that nobody read", lambda: count("!ended") == before + 1, 10)
+    check(value(c, "o_tcp.named(5, 1)") == "u1@5", "and the next one is well")
+    check(int(value(c, "o_tcp.many(5000, 10)")) >= 10, "a loop that is left")
+    soon("the rest of its objects", lambda: held() == 0, 10)
+    # The session breaks under an object.
+    # Two threads have a session each, and a connection is of one of them: two that have an object, and one call that breaks one's.
+    y = connect(s)
+    ts = [threading.Thread(target=lambda z=z, k=k: q(z, "call o_tcp.held('%s', 9, 2)" % k)) for z, k in ((x, "d1"), (y, "d2"))]
+    for t in ts:
+        t.start()
+    soon("they have an object each", lambda: held() == 2, 10)
+    for i in range(4):                             # connections go to the threads by turns
+        q(connect(s), "call o_tcp.named('cut%d', 2000000, 1)" % i)
+    for t in ts:
+        t.join()
+    was = [str(one(c, "select v from out where k = '%s'" % k)) for k in ("d1", "d2")]
+    check(any(w.startswith("unavailable: ") for w in was) and all(w == "9" or w.startswith("unavailable: ") for w in was), "objects, and a session that broke: %s" % was)
+    was = q(c, "select v from out where k like 'cut%'")
+    check(len(was) == 4 and all(w[0].startswith("no_answer: ") for w in was), "the calls that broke them: %s" % was)
+    soon("nothing stays", lambda: held() == 0, 10)
+    # An action.
+    user = one(c, "select o_tcp.user_new()")
+    for i in range(20):
+        q(c, "select o_tcp.user_ask('%s', %d)" % (user, i))
+    soon("the actions have run", lambda: one(c, "select count(*) from o_tcp.user_said") == "20", 20)
+    check(one(c, "select string_agg(how, ',' order by at) from o_tcp.user_said") == ",".join("u1@%d" % i for i in range(20)), "what they found: %s" % one(c, "select string_agg(how, ',' order by at) from o_tcp.user_said"))
+    # Many at once.
+    cs = [connect(s) for _ in range(8)]
+    ks = ["p%d" % i for i in range(8)]
+
+    def works(i):
+        for n in range(10):
+            q(cs[i], "delete from out where k = '%s'" % ks[i])
+            q(cs[i], "call o_%s.keeps('%s', %d)" % (("tcp", "h2c", "quic")[i % 3], ks[i], 50 + n))
+    side_by_side([lambda i=i: works(i) for i in range(8)])
+    soon("nothing stays of them all", lambda: held() == 0, 10)
+    check(count("!strange") == 0, "nothing was given back twice, nor called after that: %s" % count("!strange"))
+    # A service that says nothing to who gives its objects back: its session is given up, and nothing else waits.
+    m = Service("--mute")
+    bank(c, "bank_mute", "tcp://127.0.0.1:%d" % m.port)
+    service(c, "mute", "tcp://127.0.0.1:%d" % m.port, interface="acme.Store")
+    define(c, STORE.replace("NAME", "mute"))
+    t = time.time()
+    check(value(c, "o_mute.named(5, 1)") == "u1@5" and value(c, "o_mute.keeps(300)") == "300", "a service that is mute")
+    check(time.time() - t < 3, "nobody waits for it")
+    was = number(c, "bank_mute", "!sessions")
+    soon("another session", lambda: number(c, "bank_mute", "!sessions") > was, 20)
+    check(value(c, "o_mute.named(6, 1)") == "u1@6", "and it can be called")
+    s.stop()
+
+
 ALL = {"transports": transports, "values": values, "breaks": breaks, "waiting": waiting, "bad": bad, "cancels": cancels,
-       "streams": streams, "torn": torn, "paces": paces, "ends": ends}
+       "streams": streams, "torn": torn, "paces": paces, "ends": ends, "objects": objects}
 
 
 def main():

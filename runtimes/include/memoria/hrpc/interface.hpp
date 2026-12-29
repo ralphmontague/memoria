@@ -84,6 +84,11 @@ void serve_interfaces(st::EndpointRepository& at, std::vector<ServedInterface> a
 // The same in parts, for a server whose interfaces come and go. A call's command, a response with the reply, and
 // one that says that the call has not been run, and why.
 Expected<InterfaceImage> interface_command(const Request& rq);
+// ADR 0064, I6: the command, sent to an object itself, that takes back `count` of the times that it was given. And how many a
+// command takes back; none: it is another one.
+InterfaceImage release_command(uint64_t count = 1);
+std::optional<uint64_t> released(std::span<const uint8_t> command);
+
 Expected<Response> interface_response(std::span<const uint8_t> reply);
 Response interface_refusal(HrpcErrors code, std::string_view why);
 // What is asked of `logos.idl.Describe`: its answers are described_as() and interfaces_are(). UNSUPPORTED for what it does not have.
