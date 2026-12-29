@@ -719,6 +719,18 @@ Expected<std::vector<int64_t>> Storage::lookup(uint64_t ctr, std::span<const Val
     return m.range_ids(*ix, eq, lo, lo_strict, hi, hi_strict);
 }
 
+Expected<void> Storage::index_page(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict, const Value* hi, bool hi_strict,
+                                   bool backward, size_t n, std::string& at, std::vector<int64_t>& ids)
+{
+    auto& m = *impl_;
+    ids.clear();
+    if (const Table* t = m.clustered_by(ctr)) {
+        return m.clustered_page(*t, eq, lo, lo_strict, hi, hi_strict, backward, n, at, ids);
+    }
+    LOGOS_TRY(auto* ix, m.index_ctr(ctr));
+    return m.index_page(*ix, eq, lo, lo_strict, hi, hi_strict, backward, n, at, ids);
+}
+
 Expected<std::vector<int64_t>> Storage::lookup(uint64_t ctr, std::span<const Value> key)
 {
     auto& m = *impl_;

@@ -112,7 +112,8 @@ std::string line(const Plan& p)
             return p.exprs.empty() ? std::format("Nested Loop {} Join", join_name(p.join))
                                    : std::format("Hash {} Join ({} keys)", join_name(p.join), p.exprs.size());
         case PK::aggregate: return std::format("Aggregate ({} keys, {} aggregates)", p.exprs.size(), p.aggs.size());
-        case PK::sort: return std::format("Sort ({} keys)", p.exprs.size());
+        case PK::sort: return p.order ? std::format("Sort ({} keys; by index ({}){})", p.exprs.size(), p.order->cols, p.order->backward ? " backward" : "")
+                                          : std::format("Sort ({} keys)", p.exprs.size());
         case PK::limit: return "Limit";
         case PK::distinct: return p.exprs.empty() ? "Distinct" : std::format("Distinct On ({} keys)", p.exprs.size());
         case PK::setop: {

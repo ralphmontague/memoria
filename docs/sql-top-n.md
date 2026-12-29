@@ -78,3 +78,52 @@ per-tuple memory contexts require. That is part of the next step, bounded statem
 `FETCH FIRST n ROWS WITH TIES` (X-R4) is not bounded either. The rows tied with the n-th
 can lie past any bound, so the sort under it sorts every row, as PostgreSQL's does
 (`compute_tuples_needed` returns -1 for WITH TIES).
+
+## An index's order
+
+**Built 2026-12-29** (QS0 of [sql-queues-design.md](sql-queues-design.md)). `SELECT .. FROM q ORDER BY id LIMIT 100` read all of `q`, so
+a queue made of a table paid for every message that waits with each one that was taken.
+
+An index's keys are in SQL's order of the values, NULLs last, then by row number (`dense_key.hpp`). So a sort under a LIMIT whose keys are the
+order of an index gets its rows by that index, forward or backward, and none is read that nobody asks for. EXPLAIN says it at the sort:
+`Sort (1 keys; by index (id) backward)`.
+
+**When** (`order_read`, `lib/exec/row_planner.cpp`):
+- the sort is over one table, through filters and projections, views and CTEs included, and each key is a column of it;
+- the columns that WHERE gives one value come first in the index, then the keys, all in one direction. Those with one value may stand anywhere
+  among the keys. After a unique key without NULLs nothing is left to order, so what follows it does not matter;
+- NULLs are where the index has them: last, or first with DESC; any way if the column is NOT NULL;
+- a text's collation orders by bytes. An ICU collation does not;
+- a range in WHERE is of the first key, `id > 500 ORDER BY id LIMIT 100`;
+- WHERE is not served by another index: `a = 5 ORDER BY id` reads the rows of 5 and sorts them, unless there is an index `(a, id)`.
+
+Not yet: partitioned tables, joins, `min` and `max`, indexes on expressions or of some rows, a sort without a LIMIT.
+
+**When few rows are wanted.** A row found by an index costs ten times one that a scan comes by. So a read in place of a whole scan gives up after a
+64th of the table was read in vain, or an 8th at all. The rest then comes as from a scan, without what was read, and the sort sorts it: in the index's order all of it is
+behind what was given. The rows' order does not show where that happened.
+
+**Laws.**
+- **T4.** The keys of the rows given are those that the whole sort then the limit gives. Which of the rows with equal keys come, and in which order, the
+  index says, as in PostgreSQL.
+- **T5.** No row is given twice, and none left out, wherever the read changed over.
+
+Tested against a table without indexes: thirteen types, both directions, NULLs, equalities, ranges, rare and frequent conditions, clustered
+and not, on the three stores (`[index-order]` in `tests/unit/sql_top_n_test.cpp`).
+
+**Costs**, `build/release`, `perf stat -e instructions:u`, a memory store, 1M rows `(id int primary key, r int, body text)`, an index on `r`, a million
+instructions less the table's making; the sort's by a key `id + 0`:
+
+| | by the index | by the sort |
+|---|---|---|
+| `ORDER BY id LIMIT 10`, `ORDER BY r LIMIT 10` | 10 (within the noise of the rest) | 1,018 |
+| `ORDER BY r LIMIT 50000` | 663 | 1,808 |
+| `WHERE body = 'n' ORDER BY id LIMIT 10`, no such row | 1,365 | 1,201 |
+| the same by `r`, by `r DESC` | 1,394, 1,393 | |
+
+So the worst is 16 % over what it was. In msqld, pgbench, an NVMe disk, 200,000 rows of 100 bytes:
+
+| | before: 1 client, 64 | after |
+|---|---|---|
+| `ORDER BY id LIMIT 100` | 43, 44 a second | 7,517, 8,011 |
+| `DELETE .. WHERE id = (SELECT id .. ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)` | 34, 46 | 181, 4,954 |

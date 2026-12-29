@@ -742,6 +742,7 @@ private:
                 q.with_ties = n.ties().value_or(0);
                 if (n.presorted() || (!q.limit && !q.offset)) {
                     q.kind = n.presorted() ? PK::limit : PK::sort;
+                    if (q.kind == PK::limit && q.limit && q.in->kind == PK::sort) q.in->order = order_read(*env_.st, *q.in);
                     return {};
                 }
                 // ORDER BY then LIMIT: a sort under the limit, its keys WITH TIES'.
@@ -753,6 +754,7 @@ private:
                 s->exprs = q.exprs;
                 s->desc = std::move(q.desc);
                 s->nulls_first = std::move(q.nulls_first);
+                if (q.limit) s->order = order_read(*env_.st, *s);
                 q.in = std::move(s);
                 q.kind = PK::limit;
                 if (!q.with_ties) q.exprs.clear();
@@ -1045,6 +1047,9 @@ public:
         D(index)
         D(lo_strict)
         D(hi_strict)
+        if (bool(a->order) != bool(b->order) || (a->order && (a->order->ctr != b->order->ctr || a->order->backward != b->order->backward || a->order->eq != b->order->eq))) {
+            return at + ".order";
+        }
         if (auto d = gin(a->gin.get(), b->gin.get(), at + ".gin"); !d.empty()) return d;
         if (auto d = part(a->part.get(), b->part.get(), at + ".part"); !d.empty()) return d;
         D(jit)

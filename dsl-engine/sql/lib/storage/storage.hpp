@@ -613,6 +613,8 @@ public:
     // column is within the bounds (nullptr: unbounded; a NULL bound: none).
     Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict,
                                           const Value* hi, bool hi_strict) override;
+    Expected<void> index_page(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict, const Value* hi, bool hi_strict,
+                              bool backward, size_t n, std::string& at, std::vector<int64_t>& ids) override;
 
     // P1e: the leaf a row of the partitioned table `t` is in (its RID's tag).
     Expected<std::shared_ptr<Table>> part_leaf(const Table& t, int64_t rid);

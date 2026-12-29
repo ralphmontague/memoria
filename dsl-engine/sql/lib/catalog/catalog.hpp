@@ -1203,6 +1203,11 @@ public:
     // column is within the bounds (nullptr: unbounded; a NULL bound: none).
     virtual Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict,
                                                   const Value* hi, bool hi_strict) = 0;
+    // The same rows' ids in the index's order (NULLs after the values, equal keys by row id), or from its end: `n` at
+    // most at a time, `at` where the last call ended (empty: nothing given yet). None: no more. Without bounds the rows
+    // whose next column is NULL are there too.
+    virtual Expected<void> index_page(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict, const Value* hi, bool hi_strict,
+                                      bool backward, size_t n, std::string& at, std::vector<int64_t>& ids) = 0;
     // GIN (docs/sql-gin-design.md): the table's GIN indexes; the RIDs of the
     // rows having all (any) of the entries, ascending.
     virtual std::vector<GinIndex> gin_indexes_of(const Table& t) = 0;

@@ -137,6 +137,10 @@ TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where
 // index has all of them.
 TargetRead plan_key_read(StoreAccess& st, const Table& t, const std::vector<int>& key);
 
+// The index in whose order the sort's rows can be read, a table's rows filtered and projected; null: none, or its rows
+// are found by an index that leaves few of them.
+std::shared_ptr<const OrderRead> order_read(StoreAccess& st, const Plan& sort);
+
 // ---- Datalog's rules (P6)
 
 // A literal of a rule's body, lowered from L4: its columns [lo, hi) of the block's row.

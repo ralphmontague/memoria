@@ -1,6 +1,6 @@
 # Queues, channels and streaming in SQL
 
-**Status:** draft 2026-12-29, for discussion; nothing of it is built. The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
+**Status:** draft 2026-12-29, for discussion. QS0 is built, the rest is not. The second part of M6, after Datalog. It takes the place of what [sql-incremental-design.md](sql-incremental-design.md) left open; the incremental views themselves are built ([sql-datalog-views-design.md](sql-datalog-views-design.md)). What the user decided is marked **(user)**, the rest is proposed, and section 13 has the questions. **Decided 2026-12-29:** queues are an asynchronous mechanism; they may live in the same database for simplicity, and for performance have to be in a transaction domain of their own; a row that leaves a queue leaves the views over it; `now()` in an incremental view, up to a second late.
 
 ## 1. What it is for
 
@@ -32,7 +32,7 @@ A queue made of a plain table, as clients of PostgreSQL make it, on msqld (`buil
 
 Two things follow.
 
-- **Taking is slow for a reason that is no queue's.** `ORDER BY id LIMIT 100` over the primary key reads the whole table and sorts it (EXPLAIN: `Sort` over `Scan`). Whoever has such a queue pays for all rows that wait with each message. This is to be mended first, for plain tables (QS0).
+- **Taking is slow for a reason that is no queue's.** `ORDER BY id LIMIT 100` over the primary key reads the whole table and sorts it (EXPLAIN: `Sort` over `Scan`). Whoever has such a queue pays for all rows that wait with each message. Mended since (QS0, [sql-top-n.md](sql-top-n.md)): 181 and 4,954 a second, whatever the number that waits.
 - **`SKIP LOCKED` cannot help.** A locking SELECT takes the writer, so takers follow one another, and one that calls a service before its COMMIT stops everybody's writes. A message under work must be held by something else than a transaction.
 - **Queue and data stand in each other's way** under one writer: 4,467 puts a second are all that the database commits then. The shards of actors, stores apart whose writer takes what all senders have in one transaction, take 65,000 durable messages a second in one store and 297,000 in 24 ([actors-shard-design.md](actors-shard-design.md), section 10).
 
@@ -317,7 +317,7 @@ They are tested with random histories against a model, on the three stores, W3 w
 
 Each leaves the suite green and states its costs.
 
-1. **QS0. Rows in an index's order under a LIMIT**, for plain tables, `FOR UPDATE` and subqueries too. Section 2's last two rows again. It does not depend on the rest.
+1. **QS0. Rows in an index's order under a LIMIT**, built 2026-12-29, for plain tables, `FOR UPDATE` and subqueries too ([sql-top-n.md](sql-top-n.md), "An index's order").
 2. **QS1. Queues in the database**, with the contract of section 4: the options, the two columns, a put at the COMMIT, a SELECT, `keep`, `once_by`, `memoria_queues`, pg_dump, the test mode of late messages. W1, W5, W8.
 3. **QS2. Readers in a transaction**: the view with `reader = true`, `queue_take` without `hold`, `queue_seek`. W3, with the server killed.
 4. **QS3. Holds**: `hold`, `wait`, `queue_done` and the rest, `in_order`, tries, refused messages. W2, W4.

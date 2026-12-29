@@ -1486,6 +1486,71 @@ TargetRead plan_key_read(StoreAccess& st, const Table& t, const std::vector<int>
     return r;
 }
 
+std::shared_ptr<const OrderRead> order_read(StoreAccess& st, const Plan& sort)
+{
+    // The keys as columns of the table: down through what gives each row as it comes.
+    struct Key {
+        int col;
+        bool desc, nulls_first;
+    };
+    std::vector<Key> keys;
+    auto column = [](const BExprP& e) {
+        // G15 (C2): an index's order is the bytes'; another collation's is not.
+        return e->kind == BK::column && (e->type.coll == 0 || (e->type.coll != CollIndeterminate && collation_desc(e->type.coll).bytes_order()))
+            ? e->index : -1;
+    };
+    for (size_t i = 0; i < sort.exprs.size(); i++) {
+        keys.push_back({column(sort.exprs[i]), bool(sort.desc[i]), bool(sort.nulls_first[i])});
+        if (keys.back().col < 0) return nullptr;
+    }
+    const Plan* p = sort.in.get();
+    for (; p->kind == PK::project || p->kind == PK::filter; p = p->in.get()) {
+        if (p->jit) return nullptr;
+        if (p->kind == PK::filter) continue;
+        for (auto& k: keys) {
+            k.col = column(p->exprs[size_t(k.col)]);
+            if (k.col < 0) return nullptr;
+        }
+    }
+    if (p->kind != PK::scan || p->jit || !p->table || p->table->part_spec || p->part || p->gin || p->keyed || !p->in_items.empty()) return nullptr;
+    const Table& t = *p->table;
+    const size_t neq = p->exprs.size();
+    const bool ranged = p->lo || p->hi;
+    auto bound = [&](int c) { return std::find(p->bind_cols.begin(), p->bind_cols.begin() + ptrdiff_t(neq), uint32_t(c)) - p->bind_cols.begin(); };
+
+    std::shared_ptr<OrderRead> best;
+    for (const auto& [ctr, cols]: st.catalog().indexes_of(t)) {
+        auto r = std::make_shared<OrderRead>();
+        r->ctr = ctr;
+        // The columns that have one value each lead it.
+        if (cols.size() < neq) continue;
+        for (size_t i = 0; i < neq; i++) {
+            if (const auto at = size_t(bound(cols[i])); at < neq) r->eq.push_back(uint32_t(at));
+        }
+        if (r->eq.size() != neq) continue;
+        const auto unique = std::ranges::any_of(t.uniques, [&, c = ctr](const UniqueKey& u) { return u.ctr == c; });
+        size_t at = neq;
+        bool one = unique, ok = true, first = true;   // one: a row at most for the columns so far, once all of them are there
+        for (const auto& k: keys) {
+            if (size_t(bound(k.col)) < neq) continue;
+            if (at == cols.size() && one) break;      // nothing is left to order
+            const auto& c = t.cols[size_t(k.col)];
+            ok = at < cols.size() && cols[at] == k.col && (first || k.desc == r->backward) && (c.not_null || k.nulls_first == k.desc);
+            if (!ok) break;
+            if (first) r->backward = k.desc;
+            first = false;
+            one = one && c.not_null;
+            r->cols += (r->cols.empty() ? "" : ", ") + c.name;
+            at++;
+        }
+        if (!ok || first) continue;
+        // A range of another column is read by its own index.
+        if (ranged && uint32_t(cols[neq]) != p->bind_cols.back()) continue;
+        if (!best || ctr == p->index) best = std::move(r);
+    }
+    return best;
+}
+
 // ---- Datalog's rules (P6): order_literals, as datalog_engine.cpp had it before M5.
 
 namespace {

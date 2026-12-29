@@ -2959,6 +2959,125 @@ struct Storage::Impl {
         return r;
     }
 
+    // Storage::index_page. The keys asked for are those within [from, to) by their bytes, whatever the direction: a column
+    // ends by itself (dense_key.hpp), so the keys with a value begin with its bytes, and end before those bytes' successor.
+    static std::optional<std::string> successor(std::string s)
+    {
+        while (!s.empty() && uint8_t(s.back()) == 0xFF) s.pop_back();
+        if (s.empty()) return std::nullopt;
+        s.back() = char(uint8_t(s.back()) + 1);
+        return s;
+    }
+
+    Expected<void> index_page(ICtrApi<IndexCtr, P>& ix, std::span<const Value> eq, const Value* lo, bool lo_strict, const Value* hi, bool hi_strict,
+                              bool backward, size_t n, std::string& at, std::vector<int64_t>& ids)
+    {
+        for (const auto& v: eq) {
+            if (v.null) return {};
+        }
+        if ((lo && lo->null) || (hi && hi->null)) return {};
+        LOGOS_TRY(auto ek, tuple_key(eq, std::nullopt));
+        const std::string prefix(bytes_of(ek));
+        std::optional<std::string> from = prefix, to;
+        if (lo) {
+            dense::key_append(*lo, *from);
+            if (lo_strict) from = successor(std::move(*from));
+        }
+        if (hi) {
+            to = prefix;
+            dense::key_append(*hi, *to);
+            if (!hi_strict) to = successor(std::move(*to));
+        }
+        else if (lo) {
+            to = prefix + char(dense::NullCode);   // no bounded range has the NULLs
+        }
+        else if (!prefix.empty()) {
+            to = successor(prefix);
+        }
+        if (!from) return {};
+        if (!at.empty()) {
+            if (backward) to = at;
+            else from = at + '\0';
+        }
+        bool corrupt = false;
+        auto take = [&](std::string_view k) {
+            const auto rid = dense::key_rid(k, prefix.size());
+            corrupt = !rid;
+            if (rid) ids.push_back(*rid);
+            return !corrupt;
+        };
+        LOGOS_TRY_VOID(catch_as_error([&]{
+            if (!backward) {
+                std::string last;
+                for (auto cur = ctr::lower_bound(ix, U8StringView(from->data(), from->size())); cur && ids.size() < n; cur.advance()) {
+                    const auto k = bytes_of(cur.key());
+                    if ((to && k >= *to) || !take(k)) break;
+                    last.assign(k);
+                }
+                if (!ids.empty()) at = std::move(last);
+                return;
+            }
+            // A page before the end, read forward.
+            const size_t end = to ? size_t(ctr::lower_bound(ix, U8StringView(to->data(), to->size())).position()) : size_t(ix.size());
+            const size_t begin = end > n ? end - n : 0;
+            auto cur = ctr::cursor(ix, begin);
+            std::string first;
+            for (size_t i = begin; i < end && cur; i++, cur.advance()) {
+                const auto k = bytes_of(cur.key());
+                if (k < *from) continue;
+                if (first.empty()) first.assign(k);
+                if (!take(k)) return;
+            }
+            std::ranges::reverse(ids);
+            if (!ids.empty()) at = std::move(first);
+        }));
+        if (corrupt) return make_error(ErrorCode::CORRUPT_DATA, "an index key without a row id");
+        return {};
+    }
+
+    // The same of a clustered table: its keys, which are the RIDs. The bounds are integers.
+    Expected<void> clustered_page(const Table& t, std::span<const Value> eq, const Value* lo, bool lo_strict, const Value* hi, bool hi_strict,
+                                  bool backward, size_t n, std::string& at, std::vector<int64_t>& ids)
+    {
+        if (eq.size() == 1 && !lo && !hi) {
+            lo = hi = &eq[0];
+            lo_strict = hi_strict = false;
+        }
+        else if (!eq.empty()) return {};
+        if ((lo && lo->null) || (hi && hi->null)) return {};
+        if ((lo && !is_integer(lo->type)) || (hi && !is_integer(hi->type))) return sql_error("XX000", "a table's key within bounds that are no integers");
+        __int128 from = lo ? __int128(lo->i) + lo_strict : __int128(std::numeric_limits<int64_t>::min());
+        __int128 to = hi ? __int128(hi->i) - hi_strict : __int128(std::numeric_limits<int64_t>::max());
+        if (!at.empty()) {
+            int64_t k;
+            std::memcpy(&k, at.data(), sizeof k);
+            if (backward) to = __int128(k) - 1;
+            else from = __int128(k) + 1;
+        }
+        if (from > to || from > std::numeric_limits<int64_t>::max() || to < std::numeric_limits<int64_t>::min()) return {};
+        LOGOS_TRY(auto* c, clustered(t.ctr));
+        LOGOS_TRY_VOID(catch_as_error([&]{
+            if (!backward) {
+                for (auto cur = ctr::lower_bound(*c, int64_t(from)); cur && ids.size() < n; cur.advance()) {
+                    const int64_t k = int64_t(cur.key());
+                    if (k > to) break;
+                    ids.push_back(k);
+                }
+                return;
+            }
+            const size_t end = to < std::numeric_limits<int64_t>::max() ? size_t(ctr::lower_bound(*c, int64_t(to + 1)).position()) : size_t(c->size());
+            const size_t begin = end > n ? end - n : 0;
+            auto cur = ctr::cursor(*c, begin);
+            for (size_t i = begin; i < end && cur; i++, cur.advance()) {
+                const int64_t k = int64_t(cur.key());
+                if (k >= from) ids.push_back(k);
+            }
+            std::ranges::reverse(ids);
+        }));
+        if (!ids.empty()) at.assign(reinterpret_cast<const char*>(&ids.back()), sizeof(int64_t));
+        return {};
+    }
+
     // An index key longer than its container takes (Q-R4: four keys fill a
     // branch; longer ones crashed or hung the tree): PostgreSQL's 54000. The
     // container refuses it before anything changes.

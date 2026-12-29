@@ -34,6 +34,7 @@ struct KeyedRead;
 struct PartRead;
 struct PartRoute;
 struct Plan;
+struct OrderRead;
 
 }   // namespace memoria::sql
 
@@ -248,6 +249,8 @@ struct Plan {
     SetOp setop{};
     bool all{};
     BExprP limit, offset;
+    // sort: under a LIMIT its rows are read in this index's order (docs/sql-top-n.md, "An index's order").
+    std::shared_ptr<const OrderRead> order;
     bool with_ties{};   // limit: the rows tied with the last given on `exprs` too (X-R4)
     int ndistinct{};
     int cte{};
@@ -299,6 +302,15 @@ struct GinRead {
 // asked for; the equalities stay conditions of the reader's.
 struct KeyedRead {
     std::vector<BExprP> keys, vals;
+};
+
+// A sort's keys are the order of an index of the one table that its rows are of: that index, and its columns; the values
+// for the first of them are the scan's equalities, and the bounds of the next one the scan's.
+struct OrderRead {
+    uint64_t ctr{};
+    std::vector<uint32_t> eq;     // the scan's `exprs` in the order of the index's columns
+    bool backward{};
+    std::string cols;             // the columns that order (EXPLAIN's)
 };
 
 struct IndexRead {
@@ -357,6 +369,14 @@ struct KeyedIndex {
     std::vector<std::pair<uint64_t, int64_t>> at;
 };
 
+// A scan while the sort above it asks for its rows in an index's order. They come so until too many were read in vain; the
+// rest then comes as from any scan, and the sort sorts it: all of it is after what was given.
+struct OrderedScan {
+    const OrderRead* by{};
+    bool in_order{};              // the scan says so when it begins
+    size_t wanted{};              // the rows that came to the sort so
+};
+
 // A join's right side, its rows (with the keys that are not its columns after them) and their index.
 struct JoinBuild {
     Rows rows;
@@ -386,6 +406,7 @@ struct Ctx {
     DlState* dl{};
     std::unordered_map<const Plan*, KeyedIndex> keyed;
     std::unordered_map<const Plan*, KeptBuild> builds;
+    std::unordered_map<const Plan*, OrderedScan> ordered;
     bool release_rows{};              // W1: rows given in loops release their consumers' strings (a SELECT's)
     int64_t work_mem{};               // W2: the bytes an operator keeps before it spills (docs/sql-work-mem.md); 0: no bound
     int64_t now{INT64_MIN};           // now(): the statement's first call's clock (a timestamptz)

@@ -346,5 +346,5 @@ TEST_CASE("sql plan cache: PC6, plans unused for a while make room under pressur
     CHECK(budget->used() < full);
     CHECK(budget->used() <= budget->limit() - budget->limit() / 8);
     CHECK_FALSE(budget->pressed());
-    warm(b, "SELECT k FROM t WHERE k = 1");
+    warm(b, "SELECT 7");   // an eighth of the budget is free, 6 KB: a small one fits
 }

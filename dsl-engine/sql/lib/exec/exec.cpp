@@ -1276,6 +1276,56 @@ Expected<bool> run_part_scan(const Plan& p, RowRef outer, Ctx& ctx, const Sink& 
     return true;
 }
 
+// A scan's rows in the order that the sort above it wants (docs/sql-top-n.md, "An index's order").
+Expected<bool> run_ordered_scan(const Plan& p, OrderedScan& os, Ctx& ctx, const Sink& sink)
+{
+    const OrderRead& by = *os.by;
+    os.in_order = true;
+    Row eq(by.eq.size());
+    for (size_t i = 0; i < eq.size(); i++) {
+        LOGOS_TRY(eq[i], eval(*p.exprs[by.eq[i]], RowRef{}, ctx));
+    }
+    Value lo, hi;
+    if (p.lo) { LOGOS_TRY(lo, eval(*p.lo, RowRef{}, ctx)); }
+    if (p.hi) { LOGOS_TRY(hi, eval(*p.hi, RowRef{}, ctx)); }
+    bool stopped = false;
+    auto give_row = [&](int64_t, RowRef row) -> Expected<bool> {
+        if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+        LOGOS_TRY(bool more, give(sink, row, ctx));
+        stopped = !more;
+        return more;
+    };
+    // A scan that is by an index reads no row here that it would not read. One of the whole table costs a tenth a row, so of
+    // rows that nobody wants a 64th of the table is read, and of those that are wanted an 8th.
+    size_t rows = 0, most = SIZE_MAX;
+    std::vector<int64_t> ids, read;
+    std::string at;
+    for (size_t page = 32;; page = std::min<size_t>(page * 2, 1024)) {
+        LOGOS_TRY_VOID(ctx.st->index_page(by.ctr, eq, p.lo ? &lo : nullptr, p.lo_strict, p.hi ? &hi : nullptr, p.hi_strict, by.backward, page, at, ids));
+        if (ids.empty()) return true;
+        LOGOS_TRY_VOID(ctx.st->fetch(*p.table, ids, give_row, p.cols_used.get()));
+        if (stopped) return false;
+        if (p.index) continue;
+        if (read.empty()) {
+            LOGOS_TRY(const int64_t n, ctx.st->row_count(*p.table));
+            rows = size_t(n);
+            if (ctx.work_mem > 0) most = size_t(ctx.work_mem) / (4 * sizeof(int64_t));
+        }
+        read.insert(read.end(), ids.begin(), ids.end());
+        if (read.size() - std::min(read.size(), os.wanted) > rows / 64 || read.size() > rows / 8 || read.size() > most) break;
+    }
+    // Too few of them were wanted. The rest in the table's order, as both lists are.
+    os.in_order = false;
+    std::ranges::sort(read);
+    auto next = read.begin();
+    LOGOS_TRY_VOID(ctx.st->stream(*p.table, [&](int64_t id, RowRef row) -> Expected<bool> {
+        while (next != read.end() && *next < id) ++next;
+        if (next != read.end() && *next == id) return true;
+        return give_row(id, row);
+    }, p.cols_used.get()));
+    return !stopped;
+}
+
 Expected<bool> run_index_scan(const Plan& p, RowRef outer, Ctx& ctx, const Sink& sink)
 {
     if (p.part) return run_part_scan(p, outer, ctx, sink);
@@ -2403,8 +2453,22 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
 // twice the bound, a row not before the last kept one not kept). Past
 // work_mem the rows sorted so far go to a run of a temporary file, the runs
 // merged at the end (docs/sql-work-mem.md, W3).
-static Expected<bool> run_sort(const Plan& p, Ctx& ctx, const Sink& sink, int64_t bound)
+// `ordered`: whoever takes them stops early, so with an index's order (p.order) they are read in it.
+static Expected<bool> run_sort(const Plan& p, Ctx& ctx, const Sink& sink, int64_t bound, bool ordered = false)
 {
+    OrderedScan* os = nullptr;
+    const Plan* scan = nullptr;
+    if (ordered && p.order) {
+        for (scan = p.in.get(); scan->kind == PK::project || scan->kind == PK::filter; scan = scan->in.get()) {}
+        os = &(ctx.ordered[scan] = OrderedScan{p.order.get(), false});
+    }
+    struct Leave {
+        Ctx& ctx;
+        const Plan* scan;
+        ~Leave() { if (scan) ctx.ordered.erase(scan); }
+    } leave{ctx, scan};
+    bool stopped = false;
+
     // The rows with the keys that are not their columns after them; the
     // order sorted by the keys' cells.
     const size_t w = p.in->types.size(), k = p.exprs.size();
@@ -2447,6 +2511,12 @@ static Expected<bool> run_sort(const Plan& p, Ctx& ctx, const Sink& sink, int64_
     };
 
     LOGOS_TRY(bool r1, run(*p.in, ctx, [&](RowRef r) -> Expected<bool> {
+        if (os && os->in_order) {
+            os->wanted++;
+            LOGOS_TRY(bool m, sink(r));
+            stopped = !m;
+            return m;
+        }
         for (size_t j = 0; j < extra.size(); j++) {
             LOGOS_TRY(keys[j], eval(*extra[j], r, ctx));
         }
@@ -2486,6 +2556,8 @@ static Expected<bool> run_sort(const Plan& p, Ctx& ctx, const Sink& sink, int64_
         return true;
     }));
     (void)r1;
+    if (stopped) return false;
+    if (os && os->in_order) return true;
 
     if (!es.spilled() && top) {
         const auto order = es.sorted();
@@ -3023,6 +3095,9 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
         case PK::one: return sink(RowRef{});
 
         case PK::scan: {
+            if (!ctx.ordered.empty()) [[unlikely]] {
+                if (auto it = ctx.ordered.find(&p); it != ctx.ordered.end()) return run_ordered_scan(p, it->second, ctx, sink);
+            }
             if (p.index || p.part) return run_index_scan(p, RowRef{}, ctx, sink);
             if (p.keyed) return run_keyed_scan(p, ctx, sink);
             bool stopped = false;
@@ -3125,8 +3200,8 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
             // (not WITH TIES: the rows tied with the last are past the bound).
             const int64_t bound = !p.with_ties && limit > 0 && limit <= INT64_MAX / 4 && std::max<int64_t>(offset, 0) <= INT64_MAX / 4
                 ? limit + std::max<int64_t>(offset, 0) : -1;
-            LOGOS_TRY(bool r1, p.in->kind == PK::sort && !p.in->jit && bound > 0
-                ? run_sort(*p.in, ctx, take, bound) : run(*p.in, ctx, take));
+            LOGOS_TRY(bool r1, p.in->kind == PK::sort && !p.in->jit && limit > 0
+                ? run_sort(*p.in, ctx, take, bound, true) : run(*p.in, ctx, take));
             (void)r1;
             return !stopped;
         }

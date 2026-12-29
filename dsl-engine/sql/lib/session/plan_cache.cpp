@@ -126,6 +126,10 @@ private:
         vec(p->aggs);
         vec(p->wins);
         vec(p->srfs);
+        if (p->order) {
+            bytes_ += sizeof(OrderRead) + Block + p->order->cols.capacity();
+            vec(p->order->eq);
+        }
         for (const auto* v: {&p->exprs, &p->exprs2, &p->in_items}) add(*v);
         for (const auto& r: p->rows) add(r);
         for (const auto* e: {&p->pred, &p->limit, &p->offset, &p->lo, &p->hi}) add(*e);
