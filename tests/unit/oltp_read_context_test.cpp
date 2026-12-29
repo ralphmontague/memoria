@@ -26,6 +26,8 @@
 #include <memoria/memoria.hpp>
 #include <memoria/store/swmr/common/oltp_reader_hub.hpp>
 
+#include <memoria/fibers/fibers.hpp>
+
 #include "read_context_pin_law.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -680,5 +682,120 @@ TEST_CASE("oltp read context: a pinned point opened by another thread's context 
     write_version(*store, id, 9000, true);
     write_version(*store, id, 9001, true);
     CHECK(store->eviction_queue_blocks() < 400);
+    store->close();
+}
+
+// A thread's fibers share its context, and an open waits for the device: what it opens stays announced to the writer, whatever
+// the other fibers do with the context meanwhile (P3.1-A).
+TEST_CASE("oltp read context: a point being opened is announced while other fibers release and open", "[oltp][read-context]")
+{
+    init_memoria();
+    TempDir dir;
+    const U8String path = U8String((dir.path() / "store").string());
+    const CtrID id{CtrID::make_random()};
+    auto store = create_oltp_store(path, SWMRParams(64));
+    value_or_throw(store->write([&](auto& snp) {
+        snp.set_consistency_point(ConsistencyPoint::YES);
+        auto map = create(snp, MapT(), id);
+        for (int64_t k = 0; k < ENTRIES; k++) map->upsert_key(k, k * 1000);
+    }));
+    auto hub = store->reader_hub();
+
+    auto made = io::IoRing::make(64);
+    if (!made) SKIP("no io_uring here");
+    std::unique_ptr<io::IoRing> ring = std::move(*made);
+    int waited = 0;
+    for (int64_t v = 1; v <= 10; v++) {
+        CAPTURE(v);
+        ContextPtr ctx = open_oltp_read_context(hub, SWMRParams(64));
+        auto drain = [&](auto done) {
+            while (!done()) {
+                if (ring->in_flight()) ring->reap(true);
+                fibers::this_fiber::yield();
+            }
+        };
+        write_version(*store, id, 2 * v - 1, true);
+        const uint64_t first = hub->published_sequence();
+
+        // The opens wait for the ring, the rest of the test does not.
+        std::optional<io::IoRing::Binding> binding(std::in_place, *ring);
+        SharedPtr<ISWMRStoreReadOnlySnapshot<CoreApiProfile>> a, b;
+        std::string failure;
+        auto opens = [&](auto& to) {
+            return [&] {
+                try {
+                    to = ctx->open();
+                }
+                catch (const std::exception& e) {
+                    failure = e.what();
+                    to = {};
+                }
+            };
+        };
+        bool a_done = false, b_done = false;
+        fibers::fiber fa([&] { opens(a)(); a_done = true; });
+        fibers::this_fiber::yield();
+        if (!a_done) {
+            waited++;
+            CHECK(hub->oldest_announced() == first);
+            ctx->release();
+            CHECK(hub->oldest_announced() == first);
+        }
+        fibers::fiber fb([&] { opens(b)(); b_done = true; });
+        fibers::this_fiber::yield();
+        if (!a_done) CHECK(hub->oldest_announced() == first);
+        drain([&] { return a_done && b_done; });
+        (void)fa.join();
+        (void)fb.join();
+        binding.reset();
+        INFO(failure);
+        REQUIRE(failure.empty());
+        CHECK(hub->oldest_announced() == first);
+        write_version(*store, id, 2 * v, true);
+        CHECK(version_of(a, id) == 2 * v - 1);
+        CHECK(version_of(b, id) == 2 * v - 1);
+        a = {};
+        b = {};
+        ctx->release();
+        CHECK(hub->oldest_announced() == OLTPReaderHub::NONE);
+        ctx = {};
+    }
+    CHECK(waited == 10);
+    store->close();
+}
+
+// The file may name a point that is prepared and then rolled back; the next one has its sequence, and its blocks lie where the
+// other's were.
+TEST_CASE("oltp read context: opened over a point that is rolled back", "[oltp][read-context]")
+{
+    init_memoria();
+    TempDir dir;
+    const U8String path = U8String((dir.path() / "store").string());
+    const CtrID id{CtrID::make_random()};
+    auto store = create_oltp_store(path, SWMRParams(4).max_file_size(16));
+    value_or_throw(store->write([&](auto& snp) {
+        snp.set_consistency_point(ConsistencyPoint::YES);
+        auto map = create(snp, MapT(), id);
+        for (int64_t k = 0; k < ENTRIES; k++) map->upsert_key(k, k * 1000);
+    }));
+    auto hub = store->reader_hub();
+    int64_t last = 0;
+    for (int64_t v = 1; v <= 20; v++) {
+        CAPTURE(v);
+        auto writer = store::internal::begin(*store);
+        auto map = find<MapT>(writer, id);
+        for (int64_t k = 0; k < ENTRIES; k++) map->upsert_key(k, k * 1000 + 500);
+        store::internal::prepare(writer, ConsistencyPoint::YES);
+        ContextPtr ctx = open_oltp_read_context(hub, SWMRParams(64).domain_cache_size(64ull << 20));
+        CHECK(version_of(ctx->open(), id) == last);
+        map.reset();
+        store::internal::rollback(writer);
+        writer.reset();
+        for (int i = 0; i < 3; i++) {
+            write_version(*store, id, last = 10 * v + i, true);
+            CHECK(version_of(ctx->open(), id) == last);
+        }
+        ctx->release();
+    }
     store->close();
 }

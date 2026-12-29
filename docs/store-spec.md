@@ -1767,6 +1767,25 @@ estimate).
   this error once on a disk under load, its store sound; the sequence on the cache alone did
   it 40 times of 40.
 
+## E-R14. A read context that forgot what it was opening (2026-12-28)
+
+- The same error came again with BC19 in place, in 3 of 43 runs of the services test's part
+  `torn`. A record of what happened to the position showed a `get()` in progress when the writer
+  gave the block back: the writer did not know of its reader.
+- The fibers of a thread share its read context. An open announces the point, follows it and
+  makes the snapshot, and both of the last wait for the device; the snapshot is in use only at
+  the end. Another fiber's `release()`, or its open of a later point, announced the snapshots in
+  use, without that one. The writer then reused blocks that the open was reading: at best the
+  old bytes went to the domain's cache after the writer had dropped them from it, which is the
+  error above, for all the contexts of the domain. A snapshot could also have read blocks of a
+  later commit; those that are read through a reference would have failed by their seals.
+- **A context's opens go one at a time, and every announcement names the point being opened.**
+- Beside it: a context opened over a file whose header named a point that was then rolled back
+  took itself to follow that one, and passed over what the writer freed until the next point of
+  the same number: the same error, each time. It follows the published one from the start.
+- Tests: oltp_read_context_test.cpp, "a point being opened is announced while other fibers
+  release and open" and "opened over a point that is rolled back"; `torn`, 84 runs of 84.
+
 ---
 
 # Part F. Conformance: law → tests (2026-12-08)

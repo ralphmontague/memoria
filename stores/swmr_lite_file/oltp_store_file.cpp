@@ -322,6 +322,12 @@ class OLTPReadContextImpl final: public IOLTPReadContext<ApiProfileT> {
     SharedPtr<StoreT> store_;
     uint64_t followed_{};
     OLTPPoint opened_{};   // the last open's (X2)
+    // The thread's fibers share the context (P3.2), and an open suspends
+    // between its announcement and the snapshot's first reference: the
+    // opens go one at a time, and each announcement made meanwhile, another
+    // fiber's release() too, names the point being opened (P3.1-A).
+    fibers::mutex opens_;
+    std::optional<uint64_t> opening_;
     // P3.3, P3.4: the second level, the domain's: the thread's domain (set
     // by what bound it, msqld), else the node it runs on. A thread moved to
     // another domain takes that one's at its next open().
@@ -347,6 +353,21 @@ class OLTPReadContextImpl final: public IOLTPReadContext<ApiProfileT> {
         domain_ = std::move(d);   // the one before let go after
     }
 
+    // What the context may read: its snapshots in use and the point being
+    // opened.
+    std::vector<uint64_t> held() const
+    {
+        auto r = store_ ? store_->in_use_sequences() : std::vector<uint64_t>{};
+        if (opening_) r.push_back(*opening_);
+        return r;
+    }
+
+    // From the announcement to the snapshot's reference. Under opens_.
+    struct Opening {
+        std::optional<uint64_t>& of;
+        ~Opening() { of.reset(); }
+    };
+
     // The head to open (the last published; of a store of branches, the
     // branch's): announced with the snapshots in use, then checked to be
     // still published (else announced again). A store of branches' writer
@@ -354,7 +375,6 @@ class OLTPReadContextImpl final: public IOLTPReadContext<ApiProfileT> {
     // docs/sql-branches-design.md 5.0).
     OLTPReaderHub::Head announce(std::string_view branch = {})
     {
-        const auto in_use = store_ ? store_->in_use_sequences() : std::vector<uint64_t>{};
         for (;;) {
             OLTPReaderHub::Head head;
             uint64_t published;
@@ -370,9 +390,8 @@ class OLTPReadContextImpl final: public IOLTPReadContext<ApiProfileT> {
                 head = h->first;
                 published = h->second;
             }
-            auto held = in_use;
-            held.push_back(head.sequence);
-            hub_->announce(*slot_, std::move(held));
+            opening_ = head.sequence;
+            hub_->announce(*slot_, held());
             if (hub_->published_sequence() == published) {
                 return head;
             }
@@ -406,6 +425,7 @@ public:
         hub_(std::move(hub))
     {
         slot_ = hub_->add_slot(OLTPReaderHub::NONE);
+        Opening opening{opening_};
         const auto head = announce();
         // The file's header may name a later consistency point (written, not
         // yet published) or one rolled back: the published one is followed.
@@ -413,12 +433,15 @@ public:
         inspect.read_context();
         store_ = MakeShared<StoreT>(U8String(hub_->path()), inspect);
         store_->do_open_store();
-        followed_ = store_->head_sequence_id();
-        slot_->followed.store(std::min(followed_, head.sequence), std::memory_order_seq_cst);
+        const uint64_t of_file = store_->head_sequence_id();
+        // No later than the published one: a point rolled back gives its
+        // sequence to another, whose blocks may be where its were.
+        followed_ = std::min(of_file, head.sequence);
+        slot_->followed.store(followed_, std::memory_order_seq_cst);
         domain_bound_ = params.domain_cache_size();
         take_domain();
         // Not the published head (X-R10): the history starts at it.
-        follow(head, followed_ != head.sequence);
+        follow(head, of_file != head.sequence);
     }
 
     ~OLTPReadContextImpl() noexcept override
@@ -453,6 +476,8 @@ public:
 
     ReadOnlySnapshotPtr open() override
     {
+        std::lock_guard one(opens_);
+        Opening opening{opening_};
         apply_cache_bounds();
         if (domain_bound_ && domain_key() != domain_key_) take_domain();
         const auto head = announce();
@@ -463,6 +488,8 @@ public:
 
     ReadOnlySnapshotPtr open(U8StringView branch) override
     {
+        std::lock_guard one(opens_);
+        Opening opening{opening_};
         apply_cache_bounds();
         if (domain_bound_ && domain_key() != domain_key_) take_domain();
         const auto head = announce(std::string_view(branch.data(), branch.size()));
@@ -473,19 +500,20 @@ public:
 
     void release() override
     {
-        hub_->announce(*slot_, store_->in_use_sequences());
+        hub_->announce(*slot_, held());
     }
 
     ReadOnlySnapshotPtr open_at(const OLTPPoint& point) override
     {
+        std::lock_guard one(opens_);
+        Opening opening{opening_};
         apply_cache_bounds();
         if (domain_bound_ && domain_key() != domain_key_) take_domain();
         // Announced with the snapshots in use (the caller's pin keeps it
         // until then); the freed log taken up to it if it is past the
         // followed head.
-        auto held = store_->in_use_sequences();
-        held.push_back(point.sequence);
-        hub_->announce(*slot_, std::move(held));
+        opening_ = point.sequence;
+        hub_->announce(*slot_, held());
         const OLTPReaderHub::Head head{point.sequence, point.superblock_pos, point.file_size};
         follow(head);
         opened_ = point;

@@ -394,7 +394,9 @@ with epoch reclamation, and branches are replicated across domains.
     attached as a commit attaches one; old heads go when no snapshot holds them). Its
     `open()`: announce `min(snapshots in use, published head)`, check the head is still
     the published one (else again), drop the freed log's positions since the head
-    followed, follow, open. `release()` announces the snapshots in use only. The file's
+    followed, follow, open. `release()` announces the snapshots in use, and a point that
+    another fiber of the thread is opening (an open waits for the device; the opens of a
+    context go one at a time: docs/store-spec.md, E-R14). The file's
     header is not trusted for the head: it may name a consistency point not published
     yet, or one rolled back; the published one is followed.
   - **A store of branches** (SWMR's block counters, 2026-12-15, docs/sql-branches-design.md
