@@ -7,7 +7,8 @@
 # The Logos sources of that version are taken from <logos-repo> with
 # `git archive` (the repository and its builds are not touched), at the commit
 # that set the version, and Writ/C++ (liblogos-writ, peg_gen_cpp) is built in
-# <work-dir>/logos-<version>-build. Memoria is configured in
+# <work-dir>/logos-<version>-build with LLVM LOGOS_LLVM_VERSION (22; Logos's CMake
+# wants its MLIR too). Memoria is configured in
 # <work-dir>/memoria-<version> as build/dev is (GCC 16.2 from MEMORIA_GCC_ROOT,
 # default $HOME/opt/gcc-16.2; CMake 4 from MEMORIA_CMAKE, default cmake on PATH),
 # built, and tested (ctest -j16 --timeout 900, or the arguments given).
@@ -39,9 +40,10 @@ if [ ! -f "$src/CMakeLists.txt" ]; then
     git -C "$logos_repo" archive "$commit" | tar -x -C "$src"
 fi
 
-llvm=/usr/lib/llvm-20/lib/cmake
+llvm_version="${LOGOS_LLVM_VERSION:-22}"
+llvm="/usr/lib/llvm-$llvm_version/lib/cmake"
 (cd "$lbuild" && /usr/bin/cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_C_COMPILER=clang-20 \
+    "-DCMAKE_CXX_COMPILER=clang++-$llvm_version" "-DCMAKE_C_COMPILER=clang-$llvm_version" \
     -DLOGOS_LLVM_DIR=$llvm/llvm -DLOGOS_CLANG_DIR=$llvm/clang -DLOGOS_MLIR_DIR=$llvm/mlir "$src" > configure.log \
     && ninja lib/logos/writ/liblogos-writ.so peg_gen_cpp > build.log)
 
