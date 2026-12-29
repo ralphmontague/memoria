@@ -20,15 +20,20 @@
 
 #include "actor_host.hpp"
 #include "objects.hpp"
+#include "path.hpp"
 #include "program.hpp"
 #include "streams.hpp"
 #include "trace.hpp"
 
 #include "../exec/exec.hpp"
 
+#include <memoria/core/stack/stack.hpp>
+
 #include <deque>
 #include <map>
+#include <optional>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 
 namespace memoria::sql::reeve {
@@ -108,7 +113,7 @@ public:
     Expected<Val> rows(const Val& relation, size_t most = 0);   // 0: all
     Expected<Val> with_rows(const Val& v, std::unordered_map<const Obj*, Val>& read);
     // A value of a type of the program's, as at a call.
-    Expected<Val> typed(const Program& p, Val v, const Type& t, const std::string& what) { return as_type(p, std::move(v), t, How::call, what); }
+    Expected<Val> typed(const Program& p, Val v, const Type& t, const std::string& what) { return as_type(p, v, t, How::call, what); }
 
     // Why a relation of a set of rules has a row, or has none (why.cpp).
     Expected<std::string> why(const Val& relation, const Val& row);
@@ -122,7 +127,7 @@ public:
     Expected<Val> from_sql_to(const Program& p, int actor, const std::string& what, std::vector<Val> args);
     Expected<Val> ask_actor(const Program& p, int actor, const std::string& what, const std::string& id, std::vector<Val> args, bool event);
     // A value of a service's command: what SQL's types without one of the wire's came as, their texts, read (served.cpp).
-    Expected<Val> of_text(const Program& p, Val v, const Type& t, const std::string& path);
+    Expected<Val> of_text(const Program& p, Val v, const Type& t, const std::string& what);
     // In a task or an action, and in none of its transactions.
     bool between_transactions() const noexcept;
     // Something may be waited for that is not to be held a transaction for: there, in a test, and in the functions without a name that they
@@ -261,9 +266,15 @@ private:
     Expected<void> wrote();           // a statement that may write has run
 
     // ---- types
-    Expected<Val> as_type(const Program& p, Val v, const Type& t, How how, const std::string& path);
-    Expected<Val> as_schema(const Program& p, Val v, const Schema& s, How how, const std::string& path);
-    Expected<Val> as_scalar(Val v, SqlType t, How how, const std::string& path, const std::string& name);
+    // `what` the value is, for an error: "the result", an argument's name.
+    Expected<Val> as_type(const Program& p, const Val& v, const Type& t, How how, std::string_view what);
+    std::optional<Expected<Val>> as_one(const Program& p, const Val& v, const Type& t, How how, const Path& path);
+    Deep<Expected<Val>> as_parts(HeapStack& stack, const Program& p, const Val& v, const Type& t, How how, const Path& path);
+    Deep<Expected<Val>> as_schema(HeapStack& stack, const Program& p, const Val& v, const Schema& s, const Path& path);
+    Expected<Val> as_scalar(Val v, SqlType t, How how, const Path& path, const std::string& name);
+    Expected<bool> one_of_text(const Program& p, Val& v, const Type& t, const Path& path);
+    Deep<Expected<void>> parts_of_text(HeapStack& stack, const Program& p, Val& v, const Type& t, const Path& path);
+    Deep<Expected<Val>> with_rows_in(HeapStack& stack, const Val& v, std::unordered_map<const Obj*, Val>& read);
     Expected<ShapeP> shape_of(const Program& p, const Schema& s);
     Expected<std::pair<const Program*, const Schema*>> schema_of(const Program& p, std::string_view name);
     Expected<SqlType> column_type(const Program& p, const Type& t);

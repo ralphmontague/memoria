@@ -27,6 +27,7 @@
 
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace memoria::sql::reeve {
 
@@ -34,9 +35,29 @@ struct Program;   // a module compiled (program.hpp)
 
 enum class VT : uint8_t { null, boolean, integer, real, text, scalar, array, doc, draft, fn, relation, ruleset, actor, stream, object, bound };
 
+class Val;
+struct Obj;
+
+// Objects that nobody holds any more. A value in a value in a value .. goes one after another, however deep: what an object holds
+// is taken out of it before it is destroyed.
+class Gone {
+public:
+    void take(Val& v) noexcept;
+    void take(std::vector<Val>& vs) noexcept;
+
+private:
+    friend class Val;
+    Obj* first_{};
+};
+
 struct Obj {
-    uint32_t refs{};
+    union {
+        uint32_t refs{};
+        Obj* next;                    // in Gone: nobody counts then
+    };
     virtual ~Obj() = default;
+    // Its values, where they can hold such an object as well: all of them to `to`.
+    virtual void let_go(Gone&) noexcept {}
 };
 struct TextO;
 struct ScalarO;
@@ -61,7 +82,7 @@ public:
         std::swap(i_, o.i_);
         return *this;
     }
-    ~Val() { if (held() && --o_->refs == 0) delete o_; }
+    ~Val() { if (held() && --o_->refs == 0) destroy(o_); }
 
     static Val of(bool b) noexcept { Val v; v.t_ = VT::boolean; v.i_ = b; return v; }
     static Val of_int(int64_t i, TypeId t = TypeId::int4) noexcept { Val v; v.t_ = VT::integer; v.st_ = t; v.i_ = i; return v; }
@@ -83,7 +104,9 @@ public:
     Obj* obj() const noexcept { return held() ? o_ : nullptr; }
 
 private:
+    friend class Gone;
     bool held() const noexcept { return t_ >= VT::text; }
+    static void destroy(Obj* o) noexcept;
     VT t_{VT::null};
     TypeId st_{};
     union {
@@ -116,10 +139,12 @@ struct ArrayO: Obj {
     std::vector<Val> v;
     ShapeP rows;                      // rows of a query, documents of a schema: their columns (none: not known)
     SqlType elem{};                   // its elements' type where one was given: an empty array has no other sign of it
+    void let_go(Gone& to) noexcept override { to.take(v); }
 };
 struct DocO: Obj {                    // a draft too
     ShapeP shape;
     std::vector<Val> v;
+    void let_go(Gone& to) noexcept override { to.take(v); }
 };
 // A boxed variable. A function that is in a variable that it uses itself holds itself: all objects that do so go
 // through a cell, so the run knows its cells and empties those that are left (Run::cell()).
@@ -128,6 +153,7 @@ struct Cell: Obj {
     Cell** at{};
     Cell* next{};
     ~Cell() override { unlink(); }
+    void let_go(Gone& to) noexcept override { to.take(v); }
     void link(Cell*& first) noexcept
     {
         next = first;
@@ -147,6 +173,7 @@ struct FnO: Obj {
     std::shared_ptr<const Program> program;
     int code{};                       // its number there
     std::vector<Val> cells;           // Cell objects (VT::bound)
+    void let_go(Gone& to) noexcept override { to.take(cells); }
 };
 struct RelationO: Obj {               // a query with its captured values
     std::shared_ptr<const Program> program;
@@ -156,12 +183,22 @@ struct RelationO: Obj {               // a query with its captured values
     Val rules;                        // the RulesetO
     int derived{};
     std::string raw;                  // sql_text's
+    void let_go(Gone& to) noexcept override
+    {
+        to.take(rules);
+        to.take(captured);
+    }
 };
 struct RulesetO: Obj {                // rules(..) called
     std::shared_ptr<const Program> program;
     int rules{};
     std::vector<Val> args;            // the relations, by the parameters (null: a value's)
     std::vector<Val> captured;
+    void let_go(Gone& to) noexcept override
+    {
+        to.take(captured);
+        to.take(args);
+    }
 };
 struct ActorO: Obj {
     std::string module, actor;
@@ -178,7 +215,7 @@ inline constexpr std::string_view ObjectHint = "it is of this run alone: keep wh
 std::string kind_of(const Val& v);
 // A value's text, `"${x}"`'s and fail()'s: SQL's text of a scalar, JSON of a document.
 Expected<std::string> show(const Val& v);
-Expected<void> to_json(const Val& v, std::string& out, int depth = 0);
+Expected<void> to_json(const Val& v, std::string& out);
 
 // SQL's value as the program's; strings are copied. A jsonb is a document, an array of it an
 // array, a record a document.

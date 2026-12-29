@@ -183,12 +183,12 @@ def calls():
     check("ok" not in was and "stream" in json.dumps(was), "rows for whom has no stream: %s" % was)
     # Values in one another: some, too many for a program, and too many of a client that has no business here.
     module(ca, Shop + "pub fn any(a) { return @[$a, 5]; }")
-    some = 100 if "/asan/" in MSQLD else 900             # its stack frames are larger
-    for n, code in ((some, None), (1100, "54001"), (4095, "54001"), (100000, "54001")):
+    some = 100 if "/asan/" in MSQLD else 4000            # Writ's own walks are on the system's stack, and there its frames are larger
+    for n, code in ((some, None), (4100, "54001"), (100000, "54001")):
         was = error(cb, "do $reeve$ use service shop; let a = null; for i in 0..%d { a = @[$a]; } shop.any(@{a: $a}); $reeve$ language reeve" % n)
         check(was is None if code is None else was and was[0] == code, "%d arrays in one another: %s" % (n, was))
     for to in ("postgres.shop", "logos.idl.Describe"):
-        for n in (some, 4000, 4096, 100000):
+        for n in (100, 900, 4000, 4096, 100000):
             r = Caller(a.modules[0], "postgres")("deep", to, str(n))
             check("failed" in r or "refused" in r or "gone" in r, "a command so deep: %s" % r)
     check(via(cb, "shop.add(@{a: 1, b: 1})") == 2, "both are there")
@@ -407,6 +407,11 @@ def changes():
     check(r.get("refused") == "CHANGED" and one(ca, "select count(*) from t where n = 9") == "0", "another digest: %s" % r)
     # It changes all the time: a call is done once, or is refused and not done.
     q(ca, "delete from t")
+    # A call that finds another module asks what it is, and is made again: how long that takes here.
+    module(ca, Shop + "pub fn less() { }")
+    began = time.time()
+    ask()
+    pause = max(0.02, 4 * (time.time() - began))
     going = [True]
     good, bad = [], []
 
@@ -416,7 +421,7 @@ def changes():
             if not going[0]:
                 break
             module(x, Shop + "pub fn more%d() { }" % (i % 7))
-            time.sleep(0.02)
+            time.sleep(pause)
         x.terminate()
 
     def puts(k):

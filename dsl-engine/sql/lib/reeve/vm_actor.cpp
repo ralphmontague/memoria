@@ -67,39 +67,51 @@ Expected<void> Run::keep_description(const ForeignServer& of, std::shared_ptr<co
     return ended;
 }
 
+static bool may_have_rows(const Val& v) noexcept { return v.is(VT::relation) || v.is(VT::array) || v.is(VT::doc) || v.is(VT::draft); }
+
 // A document with the rows of the queries in it, read now: a service gets no query. What has none
 // stays as it is; a part that stands in many places is looked at once.
 Expected<Val> Run::with_rows(const Val& v, std::unordered_map<const Obj*, Val>& read)
 {
-    const auto has_parts = [](const Val& x) { return x.is(VT::array) || x.is(VT::doc) || x.is(VT::draft); };
-    if (!v.is(VT::relation) && !has_parts(v)) return v;
-    if (stack_too_deep()) return stack_depth_error();
+    if (!may_have_rows(v)) return v;
+    HeapStack stack;
+    auto r = with_rows_in(stack, v, read).run();
+    if (!r) return fail("54001", "a document is nested too deeply");
+    return std::move(*r);
+}
+
+Deep<Expected<Val>> Run::with_rows_in(HeapStack& stack, const Val& v, std::unordered_map<const Obj*, Val>& read)
+{
     const Obj* at = &v.as<Obj>();
-    const auto same = [&](const Val& a, const Val& b) { return a.type() == b.type() && (!has_parts(a) || &a.as<Obj>() == &b.as<Obj>()); };
-    if (const auto it = read.find(at); it != read.end()) return it->second;
+    if (const auto it = read.find(at); it != read.end()) co_return it->second;
     Val r = v;
-    if (v.is(VT::relation)) { LOGOS_TRY(r, rows(v)); }
+    if (v.is(VT::relation)) r = co_await rows(v);
     else {
-        const auto each = [&]<class O>(const O& of) -> Expected<void> {
-            O* made = nullptr;
-            for (size_t i = 0; i < of.v.size(); i++) {
-                LOGOS_TRY(auto x, with_rows(of.v[i], read));
-                if (!made) {
-                    if (same(x, of.v[i])) continue;
-                    made = new O;
-                    r = Val::of(v.is(VT::array) ? VT::array : VT::doc, made);
-                    if constexpr (requires { made->shape; }) made->shape = of.shape;
-                    made->v = of.v;
+        const auto& of = v.is(VT::array) ? v.as<ArrayO>().v : v.as<DocO>().v;
+        std::vector<Val>* made = nullptr;
+        for (size_t i = 0; i < of.size(); i++) {
+            if (!may_have_rows(of[i])) continue;
+            Val x = co_await co_await with_rows_in(stack, of[i], read);
+            if (x.type() == of[i].type() && x.obj() == of[i].obj()) continue;
+            if (!made) {
+                if (v.is(VT::array)) {
+                    auto* o = new ArrayO;
+                    r = Val::of(VT::array, o);
+                    made = &o->v;
                 }
-                made->v[i] = std::move(x);
+                else {
+                    auto* o = new DocO;
+                    r = Val::of(VT::doc, o);
+                    o->shape = v.as<DocO>().shape;
+                    made = &o->v;
+                }
+                *made = of;
             }
-            return {};
-        };
-        if (v.is(VT::array)) { LOGOS_TRY_VOID(each(v.as<ArrayO>())); }
-        else { LOGOS_TRY_VOID(each(v.as<DocO>())); }
+            (*made)[i] = std::move(x);
+        }
     }
     read.emplace(at, r);
-    return r;
+    co_return r;
 }
 
 Expected<void> Run::may_write() const

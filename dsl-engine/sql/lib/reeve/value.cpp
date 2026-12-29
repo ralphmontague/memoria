@@ -16,6 +16,7 @@
 
 #include "objects.hpp"
 
+#include <memoria/core/stack/stack.hpp>
 #include <memoria/sql/array.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/json.hpp>
@@ -25,6 +26,8 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <ranges>
+#include <utility>
 
 namespace memoria::sql::reeve {
 
@@ -89,9 +92,46 @@ Expected<std::string> scalar_text(const Val& v)
 
 }
 
-Expected<void> to_json(const Val& v, std::string& out, int depth)
+void Gone::take(Val& v) noexcept
 {
-    if (depth > 500) return fail("54001", "a document is nested too deeply");
+    if (!v.held()) return;
+    const VT t = std::exchange(v.t_, VT::null);
+    Obj* o = v.o_;
+    if (--o->refs) return;
+    if (t == VT::text || t == VT::scalar) {
+        delete o;
+        return;
+    }
+    o->next = std::exchange(first_, o);
+}
+void Gone::take(std::vector<Val>& vs) noexcept
+{
+    for (auto& v: std::views::reverse(vs)) take(v);
+}
+
+void Val::destroy(Obj* o) noexcept
+{
+    Gone gone;
+    for (;;) {
+        o->let_go(gone);
+        delete o;
+        o = gone.first_;
+        if (!o) return;
+        gone.first_ = std::exchange(o->next, nullptr);
+    }
+}
+
+namespace {
+
+bool has_parts(const Val& v) noexcept { return v.is(VT::array) || v.is(VT::doc) || v.is(VT::draft); }
+const std::vector<Val>& parts_of(const Val& v) noexcept { return v.is(VT::array) ? v.as<ArrayO>().v : v.as<DocO>().v; }
+Unexpected too_deep() { return fail("54001", "a document is nested too deeply"); }
+
+constexpr size_t MostJson = size_t(1) << 30;
+
+// What has no parts.
+Expected<void> put_json(const Val& v, std::string& out)
+{
     switch (v.type()) {
         case VT::null: out += "null"; return {};
         case VT::boolean: out += v.b() ? "true" : "false"; return {};
@@ -116,35 +156,46 @@ Expected<void> to_json(const Val& v, std::string& out, int depth)
             }
             return {};
         }
-        case VT::array: {
-            out += '[';
-            bool first = true;
-            for (const auto& x: v.as<ArrayO>().v) {
-                if (!std::exchange(first, false)) out += ", ";
-                LOGOS_TRY_VOID(to_json(x, out, depth + 1));
-            }
-            out += ']';
-            return {};
-        }
-        case VT::doc: case VT::draft: {
-            const auto& d = v.as<DocO>();
-            out += '{';
-            for (size_t i = 0; i < d.v.size(); i++) {
-                if (i) out += ", ";
-                json_escape(out, d.shape->names[i]);
-                out += ": ";
-                LOGOS_TRY_VOID(to_json(d.v[i], out, depth + 1));
-            }
-            out += '}';
-            return {};
-        }
-        case VT::actor: {
-            const auto& a = v.as<ActorO>();
-            json_escape(out, a.id);
-            return {};
-        }
+        case VT::actor: json_escape(out, v.as<ActorO>().id); return {};
         default:
             return fail("0A000", std::format("{} cannot be stored or sent", kind_of(v)), v.is(VT::relation) ? "its rows can: `rows(q)`" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
+    }
+}
+
+}
+
+Expected<void> to_json(const Val& v, std::string& out)
+{
+    if (!has_parts(v)) return put_json(v, out);
+    struct Part {
+        const Val* of;
+        size_t next;
+    };
+    [[indeterminate]] HeapFrames<Part> in;
+    for (const Val* x = &v;;) {
+        if (has_parts(*x)) {
+            out += x->is(VT::array) ? '[' : '{';
+            if (!in.push(x, size_t(0))) return too_deep();
+        }
+        else { LOGOS_TRY_VOID(put_json(*x, out)); }
+        // A part that stands in many places is written for each of them.
+        if (out.size() > MostJson) return fail("54000", "a document is longer than 1 GB as a text");
+        for (x = nullptr; !x;) {
+            if (in.empty()) return {};
+            auto& [of, next] = in.top();
+            const auto& parts = parts_of(*of);
+            if (next == parts.size()) {
+                out += of->is(VT::array) ? ']' : '}';
+                in.pop();
+                continue;
+            }
+            if (next) out += ", ";
+            if (!of->is(VT::array)) {
+                json_escape(out, of->as<DocO>().shape->names[next]);
+                out += ": ";
+            }
+            x = &parts[next++];
+        }
     }
 }
 
@@ -432,7 +483,10 @@ Expected<ShapeP> columns_of(const ArrayO& a)
     return ShapeP(std::move(s));
 }
 
-Expected<bool> equal(const Val& a, const Val& b)
+namespace {
+
+// Of two that are not both an array or both a document.
+Expected<bool> equal_one(const Val& a, const Val& b)
 {
     if (a.null() || b.null()) return a.null() && b.null();
     if (a.type() == b.type()) {
@@ -442,26 +496,6 @@ Expected<bool> equal(const Val& a, const Val& b)
             case VT::text: return a.text() == b.text();
             case VT::actor: return a.as<ActorO>().id == b.as<ActorO>().id;
             case VT::object: return same_object(a.as<ObjectO>(), b.as<ObjectO>());
-            case VT::array: {
-                const auto &x = a.as<ArrayO>().v, &y = b.as<ArrayO>().v;
-                if (x.size() != y.size()) return false;
-                for (size_t i = 0; i < x.size(); i++) {
-                    LOGOS_TRY(bool same, equal(x[i], y[i]));
-                    if (!same) return false;
-                }
-                return true;
-            }
-            case VT::doc: case VT::draft: {
-                const auto &x = a.as<DocO>(), &y = b.as<DocO>();
-                if (x.v.size() != y.v.size()) return false;
-                for (size_t i = 0; i < x.v.size(); i++) {
-                    const int j = y.shape->find(x.shape->names[i]);
-                    if (j < 0) return false;
-                    LOGOS_TRY(bool same, equal(x.v[i], y.v[size_t(j)]));
-                    if (!same) return false;
-                }
-                return true;
-            }
             case VT::scalar: {
                 const auto &x = a.as<ScalarO>(), &y = b.as<ScalarO>();
                 if (x.type.id == y.type.id) return compare(x.v, y.v) == 0;
@@ -494,6 +528,42 @@ Expected<bool> equal(const Val& a, const Val& b)
         return v && compare(*v, s.v) == 0;
     }
     return false;
+}
+}
+
+Expected<bool> equal(const Val& a, const Val& b)
+{
+    const auto both = [](const Val& x, const Val& y) { return x.type() == y.type() && has_parts(x); };
+    if (!both(a, b)) return equal_one(a, b);
+    struct Pair {
+        const Val *a, *b;
+        size_t next;
+    };
+    [[indeterminate]] HeapFrames<Pair> in;
+    for (const Val *x = &a, *y = &b;;) {
+        if (both(*x, *y)) {
+            if (x->obj() != y->obj()) {
+                if (parts_of(*x).size() != parts_of(*y).size()) return false;
+                if (!in.push(x, y, size_t(0))) return too_deep();
+            }
+        }
+        else {
+            LOGOS_TRY(const bool same, equal_one(*x, *y));
+            if (!same) return false;
+        }
+        while (!in.empty() && in.top().next == parts_of(*in.top().a).size()) in.pop();
+        if (in.empty()) return true;
+        auto& at = in.top();
+        const size_t i = at.next++;
+        size_t j = i;
+        if (!at.a->is(VT::array)) {
+            const int k = at.b->as<DocO>().shape->find(at.a->as<DocO>().shape->names[i]);
+            if (k < 0) return false;
+            j = size_t(k);
+        }
+        x = &parts_of(*at.a)[i];
+        y = &parts_of(*at.b)[j];
+    }
 }
 
 }

@@ -296,7 +296,7 @@ pub actor teller {
 pub task deep(k: text, n: int) { let a = @[7]; for i in 0..n { a = @[$a]; } let r = kinds.echo(@{any: $a}); sql insert into out values ($k, ${r == a}); }
 pub task wide(k: text, n: int) { let r = kinds.texts(@{s: ${value(sql select repeat('x', $n))}, own: "y", b: ${value(sql select ''::bytea)}}); sql insert into out values ($k, length($r)); }
 $reeve$""")
-    deep = 100 if "/asan/" in MSQLD else 500             # its stack frames are larger
+    deep = 100 if "/asan/" in MSQLD else 4000            # Writ's own walks are on the system's stack, and there its frames are larger
     check(value(c, "k.deep(%d)" % deep) == "true", "%d arrays in one another" % deep)
     check(value(c, "k.wide(20000000)") == "20000002", "20 MB there and back")
     was = error(c, "call k.deep('x', 100000)")

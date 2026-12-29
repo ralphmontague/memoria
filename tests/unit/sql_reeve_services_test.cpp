@@ -323,6 +323,18 @@ void same_command(Database& db, const std::string& expr, const Bytes& want)
 
 }
 
+// As deep as Writ goes, there and back; and deeper.
+TEST_CASE("sql reeve services: a deep document", "[sql][reeve][services]")
+{
+    const Reset reset;
+    auto db = open_db();
+    exec(db, Servers);
+    const auto nested = [](int n) { return std::format("do $reeve$ use service kinds; let a = @[1]; for i in 0..{} {{ a = @[$a]; }} assert(kinds.echo(@{{any: $a}}) == a, \"another\"); $reeve$ language reeve", n); };
+    exec(db, nested(4000));
+    CHECK(wrong(db, nested(4100)).starts_with("54001 "));
+    CHECK(wrong(db, nested(100000)).starts_with("54001 "));
+}
+
 TEST_CASE("sql reeve services: a call and its answer", "[sql][reeve][services]")
 {
     Reset r;

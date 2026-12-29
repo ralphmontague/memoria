@@ -44,6 +44,11 @@ public:
     }
     Val result() override { return std::move(result_); }
     bool unsure() const override { return true; }
+    void let_go(Gone& to) noexcept override
+    {
+        to.take(result_);
+        to.take(messages_);
+    }
 
 private:
     Val messages_, result_;

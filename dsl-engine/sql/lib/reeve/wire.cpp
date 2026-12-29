@@ -17,6 +17,7 @@
 #include "streams.hpp"
 #include "vm.hpp"
 
+#include <memoria/core/stack/stack.hpp>
 #include <memoria/core/tools/writ_documents.hpp>
 #include <memoria/sql/binary_codec.hpp>
 #include <memoria/sql/errors.hpp>
@@ -29,6 +30,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ranges>
 
 namespace memoria::sql::reeve {
@@ -49,39 +51,10 @@ constexpr std::string_view Ok = "Ok", Err = "Err";
 constexpr uint64_t ActorOfReeve = 0x7265657665'616374;     // "reeveact"
 // Bytes, about: a message of HRPC has 64 MiB at most, and one that is larger ends the session, with all calls on it.
 constexpr size_t MostCommand = 63 << 20;
-// Values in one another: Writ copies 4096 at most, and who reads them has a stack that is no larger than ours.
-constexpr int MostDeep = 1000;
+// Documents in one another: as many as Writ copies.
+constexpr int MostDeep = lw::DeepCopyState::kCopyMaxDepth;
 // What goes into a call's streams is made before the call.
 constexpr size_t MostInputs = 1 << 30;
-
-// Where a value stands in its document, "order.items[2].sku": a chain on the stack, made a text only
-// for an error.
-struct Path {
-    const Path* up{};
-    std::string_view name{};
-    int64_t item{-1};
-
-    bool empty() const noexcept { return !up; }
-    std::string text() const
-    {
-        std::vector<const Path*> all;
-        for (const Path* p = this; p->up; p = p->up) all.push_back(p);
-        std::string r;
-        for (const Path* p: std::views::reverse(all)) {
-            if (r.size() > 300) return r + "..";
-            if (p->item >= 0) r += std::format("[{}]", p->item);
-            else {
-                if (!r.empty()) r += '.';
-                size_t n = std::min<size_t>(p->name.size(), 100);
-                while (n < p->name.size() && n > 0 && (uint8_t(p->name[n]) & 0xC0) == 0x80) n--;      // whole letters
-                r += p->name.substr(0, n);
-            }
-        }
-        return r;
-    }
-};
-Path field_path(const Path& path, std::string_view name) noexcept { return {&path, name}; }
-Path item_path(const Path& path, size_t i) noexcept { return {&path, {}, int64_t(i)}; }
 
 std::vector<std::string> names_of(const WireSchema& s)
 {
@@ -148,103 +121,151 @@ public:
 
     Expected<lw::AnyVal> put(const WireType& t, const Val& v, const Path& path)
     {
-        const Level level(depth_);
-        LOGOS_TRY_VOID(deep());
-        LOGOS_TRY_VOID(spend(8));
-        if (v.null()) {
-            if (t.kind == WireType::option || t.kind == WireType::unit || t.kind == WireType::any) return lw::AnyVal{};
-            return wrong(t, v, path);
-        }
-        switch (t.kind) {
-            case WireType::unit: return wrong(t, v, path, "the method gives nothing");
-            case WireType::boolean:
-                if (!v.is(VT::boolean)) return wrong(t, v, path);
-                return lw::AnyVal::pod(v.b(), uint8_t(tc::WA_BOOL));
-            case WireType::integer: return integer(t, v, path);
-            case WireType::real: return real(t, v, path);
-            case WireType::text: return text(t, v, path);
-            case WireType::bytes: return bytes(t, v, path);
-            case WireType::any: return any(v, path);
-            case WireType::ref: {
-                const auto as = [&](const Ref& ref) { return octets({reinterpret_cast<const char*>(ref.data()), ref.size()}); };
-                if (v.is(VT::actor)) {
-                    if (!mark_) return fail("0A000", std::format("{}: an actor cannot be given here", at(path)));
-                    LOGOS_TRY(const auto mark, mark_());
-                    return as(ref_of(v.as<ActorO>().id, mark));
-                }
-                if (objects_) {
-                    LOGOS_TRY(const auto ref, objects_->given(v, t.name, at(path) + ": "));
-                    if (ref) return as(*ref);
-                }
-                return wrong(t, v, path, "an actor can be given, `self`, or an object that this service gave");
-            }
-            case WireType::option: return put(t.args[0], v, path);
-            case WireType::result: return result(t, v, path);
-            case WireType::seq: {
-                if (!v.is(VT::array)) return wrong(t, v, path, v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
-                const auto& a = v.as<ArrayO>();
-                LOGOS_TRY(auto to, doc_.make_array(std::max<size_t>(a.v.size(), 1)));
-                for (size_t i = 0; i < a.v.size(); i++) {
-                    LOGOS_TRY(const auto x, put(t.args[0], element(a, i, t.args[0]), item_path(path, i)));
-                    LOGOS_TRY_VOID(to.push_back(x));
-                }
-                return to.to_anyval();
-            }
-            case WireType::dict: {
-                if (!document(v)) return wrong(t, v, path);
-                const auto& d = v.as<DocO>();
-                LOGOS_TRY(auto to, doc_.make_object_map(std::max<size_t>(d.v.size(), 1)));
-                for (size_t i = 0; i < d.v.size(); i++) {
-                    LOGOS_TRY(const auto x, put(t.args[0], d.v[i], field_path(path, d.shape->names[i])));
-                    LOGOS_TRY_VOID(spend(d.shape->names[i].size()));
-                    LOGOS_TRY_VOID(to.put(d.shape->names[i], x));
-                }
-                return to.to_anyval();
-            }
-            case WireType::schema: {
-                if (!document(v)) return wrong(t, v, path);
-                return schema(d_.schemas[size_t(t.of)], v.as<DocO>(), path);
-            }
-            case WireType::sum: {
-                const auto& s = d_.sums[size_t(t.of)];
-                const std::string hint = std::format("a `{}` is a document with one field, its variant: {}", s.name, listed(names_of(s)));
-                if (!document(v) || v.as<DocO>().v.size() != 1) return wrong(t, v, path, hint);
-                const auto& d = v.as<DocO>();
-                return variant(s, d.shape->names[0], d.v[0], path);
-            }
-        }
-        return wrong(t, v, path);
+        const WireType* of = &t;
+        if (auto one = put_one(of, v, path)) return std::move(*one);
+        return whole(put_parts(stack_, of, v, path));
+    }
+    Expected<lw::AnyVal> variant(const Sum& s, const std::string& name, const Val& v, const Path& path) { return whole(put_variant(stack_, s, name, v, path)); }
+    Expected<lw::AnyVal> schema(const WireSchema& s, const DocO& d, const Path& path) { return whole(put_schema(stack_, s, d, path)); }
+    Expected<lw::AnyVal> outcome(const WireType& t, int which, const Val& v, const Path& path)
+    {
+        LOGOS_TRY(const auto x, put(t.args[size_t(which)], v, path));
+        return outcome(which, x);
+    }
+    Expected<lw::AnyVal> outcome(int which, lw::AnyVal x)
+    {
+        LOGOS_TRY(auto to, doc_.make_tiny_map_view(1));
+        LOGOS_TRY_VOID(to.put(uint8_t(which), x));
+        return to.to_anyval();
     }
 
-    Expected<lw::AnyVal> variant(const Sum& s, const std::string& name, const Val& v, const Path& path)
+private:
+    Expected<lw::AnyVal> whole(Deep<Expected<lw::AnyVal>>&& parts)
+    {
+        auto r = std::move(parts).run();
+        if (!r) return fail("54001", std::format("{}: the document is nested too deeply", who_));
+        return std::move(*r);
+    }
+
+    // A value with no parts. None: it has some, and is a `t`, which is no option any more; null: a document of any form.
+    std::optional<Expected<lw::AnyVal>> put_one(const WireType*& t, const Val& v, const Path& path)
+    {
+        if (auto r = spend(8); !r) return Unexpected(std::move(r.error()));
+        if (v.null()) {
+            if (!t || t->kind == WireType::option || t->kind == WireType::unit || t->kind == WireType::any) return lw::AnyVal{};
+            return wrong(*t, v, path);
+        }
+        while (t && t->kind == WireType::option) t = &t->args[0];
+        if (!t || t->kind == WireType::any) {
+            t = nullptr;
+            return any(v, path);
+        }
+        switch (t->kind) {
+            case WireType::unit: return wrong(*t, v, path, "the method gives nothing");
+            case WireType::boolean:
+                if (!v.is(VT::boolean)) return wrong(*t, v, path);
+                return lw::AnyVal::pod(v.b(), uint8_t(tc::WA_BOOL));
+            case WireType::integer: return integer(*t, v, path);
+            case WireType::real: return real(*t, v, path);
+            case WireType::text: return text(*t, v, path);
+            case WireType::bytes: return bytes(*t, v, path);
+            case WireType::ref: return ref(*t, v, path);
+            case WireType::seq:
+                if (v.is(VT::array)) return std::nullopt;
+                return wrong(*t, v, path, v.is(VT::relation) ? "`rows(q)` makes an array of a query" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
+            case WireType::dict: case WireType::schema:
+                if (document(v)) return std::nullopt;
+                return wrong(*t, v, path);
+            default: return std::nullopt;
+        }
+    }
+
+    Deep<Expected<lw::AnyVal>> put_parts(HeapStack& stack, const WireType* t, const Val& v, const Path& path)
+    {
+        const Level level(depth_);
+        co_await deep();
+        if (t && t->kind == WireType::schema) {
+            co_return co_await put_schema(stack, d_.schemas[size_t(t->of)], v.as<DocO>(), path);
+        }
+        if (t && t->kind == WireType::sum) {
+            const auto& s = d_.sums[size_t(t->of)];
+            if (!document(v) || v.as<DocO>().v.size() != 1) co_return wrong(*t, v, path, std::format("a `{}` is a document with one field, its variant: {}", s.name, listed(names_of(s))));
+            const auto& d = v.as<DocO>();
+            co_return co_await put_variant(stack, s, d.shape->names[0], d.v[0], path);
+        }
+        if (t && t->kind == WireType::result) {
+            const auto* d = document(v) ? &v.as<DocO>() : nullptr;
+            const int which = d && d->v.size() == 1 ? (d->shape->names[0] == Ok ? 0 : d->shape->names[0] == Err ? 1 : -1) : -1;
+            if (which < 0) co_return wrong(*t, v, path, "`@{Ok: ..}` or `@{Err: ..}`");
+            const Path here = field_path(path, d->shape->names[0]);
+            const WireType* of = &t->args[size_t(which)];
+            lw::AnyVal x;
+            if (auto one = put_one(of, d->v[0], here)) x = co_await std::move(*one);
+            else x = co_await co_await put_parts(stack, of, d->v[0], here);
+            co_return outcome(which, x);
+        }
+        if (v.is(VT::array)) {
+            const auto& a = v.as<ArrayO>();
+            auto to = co_await doc_.make_array(std::max<size_t>(a.v.size(), 1));
+            for (size_t i = 0; i < a.v.size(); i++) {
+                const Path here = item_path(path, i);
+                const WireType* of = t ? &t->args[0] : nullptr;
+                const Val& e = t ? element(a, i, t->args[0]) : a.v[i];
+                lw::AnyVal x;
+                if (auto one = put_one(of, e, here)) x = co_await std::move(*one);
+                else x = co_await co_await put_parts(stack, of, e, here);
+                co_await to.push_back(x);
+            }
+            co_return to.to_anyval();
+        }
+        const auto& d = v.as<DocO>();
+        auto to = co_await doc_.make_object_map(std::max<size_t>(d.v.size(), 1));
+        for (size_t i = 0; i < d.v.size(); i++) {
+            const auto& name = d.shape->names[i];
+            const Path here = field_path(path, name);
+            const WireType* of = t ? &t->args[0] : nullptr;
+            lw::AnyVal x;
+            if (auto one = put_one(of, d.v[i], here)) x = co_await std::move(*one);
+            else x = co_await co_await put_parts(stack, of, d.v[i], here);
+            co_await spend(name.size());
+            co_await to.put(name, x);
+        }
+        co_return to.to_anyval();
+    }
+
+    Deep<Expected<lw::AnyVal>> put_variant(HeapStack& stack, const Sum& s, const std::string& name, const Val& v, const Path& path)
     {
         const auto i = std::ranges::find(s.variants, name, &Variant::name);
-        if (i == s.variants.end()) return fail("42703", std::format("{}: `{}` has no variant `{}`", at(path), s.name, name), meant(name, names_of(s), "variants"));
+        if (i == s.variants.end()) co_return fail("42703", std::format("{}: `{}` has no variant `{}`", at(path), s.name, name), meant(name, names_of(s), "variants"));
         const auto& of = d_.schemas[size_t(i->schema)];
-        if (v.null()) return schema(of, DocO{}, field_path(path, name));
-        if (!document(v)) return fail("42804", std::format("{}: {}, a document expected", at(field_path(path, name)), kind_of(v)));
-        return schema(of, v.as<DocO>(), field_path(path, name));
+        const Path here = field_path(path, name);
+        const DocO none{};
+        if (!v.null() && !document(v)) co_return fail("42804", std::format("{}: {}, a document expected", at(here), kind_of(v)));
+        co_return co_await put_schema(stack, of, v.null() ? none : v.as<DocO>(), here);
     }
 
-    Expected<lw::AnyVal> schema(const WireSchema& s, const DocO& d, const Path& path)
+    Deep<Expected<lw::AnyVal>> put_schema(HeapStack& stack, const WireSchema& s, const DocO& d, const Path& path)
     {
-        LOGOS_TRY(auto to, doc_.make_tiny_map_view(std::max<size_t>(s.fields.size(), 1)));
+        auto to = co_await doc_.make_tiny_map_view(std::max<size_t>(s.fields.size(), 1));
         to.set_schema_type_code(s.code);
         size_t seen = 0;
         for (const auto& f: s.fields) {
             const int k = d.shape ? d.shape->find(f.name) : -1;
+            const Path here = field_path(path, f.name);
             if (k < 0) {
                 if (!f.needed()) continue;
                 const auto near = d.shape ? nearest(f.name, d.shape->names) : std::string();
-                return fail("42703", std::format("{}: missing, {} expected", at(field_path(path, f.name)), d_.shown(f.type)),
-                            near.empty() || s.field(near) ? "" : std::format("the document has `{}`", near));
+                co_return fail("42703", std::format("{}: missing, {} expected", at(here), d_.shown(f.type)),
+                               near.empty() || s.field(near) ? "" : std::format("the document has `{}`", near));
             }
             seen++;
             const Val& v = d.v[size_t(k)];
-            const Path here = field_path(path, f.name);
-            if (v.null() && f.presence == Presence::by_default) return fail("42804", std::format("{}: null, {} expected", at(here), d_.shown(f.type)), "a field that is left out has its default");
-            LOGOS_TRY(const auto x, put(f.type, v, here));
-            if (!x.is_null()) { LOGOS_TRY_VOID(to.put(f.key, x)); }
+            if (v.null() && f.presence == Presence::by_default) co_return fail("42804", std::format("{}: null, {} expected", at(here), d_.shown(f.type)), "a field that is left out has its default");
+            const WireType* of = &f.type;
+            lw::AnyVal x;
+            if (auto one = put_one(of, v, here)) x = co_await std::move(*one);
+            else x = co_await co_await put_parts(stack, of, v, here);
+            if (!x.is_null()) co_await to.put(f.key, x);
         }
         if (d.shape && seen != d.v.size()) {
             const auto beside = path.empty() ? beside_ : std::span<const service::Channel>();
@@ -252,13 +273,12 @@ public:
                 if (s.field(n) || std::ranges::contains(beside, n, &service::Channel::name)) continue;
                 auto all = names_of(s);
                 add_names(all, beside);
-                return fail("42703", std::format("{}: there is no such field", at(field_path(path, n))), meant(n, all, "fields"));
+                co_return fail("42703", std::format("{}: there is no such field", at(field_path(path, n))), meant(n, all, "fields"));
             }
         }
-        return to.to_anyval();
+        co_return to.to_anyval();
     }
 
-private:
     const Description& d_;
     const std::string& who_;
     const MarkHere& mark_;
@@ -267,6 +287,7 @@ private:
     lw::WritCtr doc_;
     size_t left_{MostCommand};
     int depth_{};
+    HeapStack stack_;
 
     struct Level {
         int& of;
@@ -276,8 +297,7 @@ private:
     };
     Expected<void> deep() const
     {
-        if (stack_too_deep()) return stack_depth_error();
-        if (depth_ > MostDeep) return fail("54001", std::format("{}: the document has more than {} values in one another", who_, MostDeep));
+        if (depth_ > MostDeep) return fail("54001", std::format("{}: the document has more than {} documents and arrays in one another", who_, MostDeep));
         return {};
     }
 
@@ -370,33 +390,23 @@ private:
         }
         return wrong(t, v, path, v.is(VT::text) ? "`value(sql select convert_to($x, 'UTF8'))` are the bytes of a text" : "");
     }
-    Expected<lw::AnyVal> result(const WireType& t, const Val& v, const Path& path)
+    Expected<lw::AnyVal> ref(const WireType& t, const Val& v, const Path& path)
     {
-        const auto* d = document(v) ? &v.as<DocO>() : nullptr;
-        const int which = d && d->v.size() == 1 ? (d->shape->names[0] == Ok ? 0 : d->shape->names[0] == Err ? 1 : -1) : -1;
-        if (which < 0) return wrong(t, v, path, "`@{Ok: ..}` or `@{Err: ..}`");
-        return outcome(t, which, d->v[0], field_path(path, d->shape->names[0]));
+        const auto as = [&](const Ref& ref) { return octets({reinterpret_cast<const char*>(ref.data()), ref.size()}); };
+        if (v.is(VT::actor)) {
+            if (!mark_) return fail("0A000", std::format("{}: an actor cannot be given here", at(path)));
+            LOGOS_TRY(const auto mark, mark_());
+            return as(ref_of(v.as<ActorO>().id, mark));
+        }
+        if (objects_) {
+            LOGOS_TRY(const auto ref, objects_->given(v, t.name, at(path) + ": "));
+            if (ref) return as(*ref);
+        }
+        return wrong(t, v, path, "an actor can be given, `self`, or an object that this service gave");
     }
-
-public:
-    Expected<lw::AnyVal> outcome(const WireType& t, int which, const Val& v, const Path& path)
+    // In a document of any form; none as put_one's.
+    std::optional<Expected<lw::AnyVal>> any(const Val& v, const Path& path)
     {
-        LOGOS_TRY(const auto x, put(t.args[size_t(which)], v, path));
-        return outcome(which, x);
-    }
-    Expected<lw::AnyVal> outcome(int which, lw::AnyVal x)
-    {
-        LOGOS_TRY(auto to, doc_.make_tiny_map_view(1));
-        LOGOS_TRY_VOID(to.put(uint8_t(which), x));
-        return to.to_anyval();
-    }
-
-private:
-    Expected<lw::AnyVal> any(const Val& v, const Path& path)
-    {
-        const Level level(depth_);
-        LOGOS_TRY_VOID(deep());
-        LOGOS_TRY_VOID(spend(8));
         switch (v.type()) {
             case VT::null: return lw::AnyVal{};
             case VT::boolean: return lw::AnyVal::pod(v.b(), uint8_t(tc::WA_BOOL));
@@ -413,34 +423,18 @@ private:
                     if (!n.is_short() || n.scale < 0 || coef > UINT64_MAX) {
                         return fail("22003", std::format("{}: {} has more digits than a number of a document of any form can have", at(path), n.text()), "\"${x}\" is its text");
                     }
-                    LOGOS_TRY(auto* d, lw::Decimal::create(doc_.arena(), uint64_t(coef), uint32_t(n.scale), minus));
+                    auto d = lw::Decimal::create(doc_.arena(), uint64_t(coef), uint32_t(n.scale), minus);
+                    if (!d) return Unexpected(std::move(d.error()));
                     lw::AnyVal r;
-                    r.set_ref(d);
+                    r.set_ref(*d);
                     return r;
                 }
-                LOGOS_TRY(const auto t, show(v));
-                return string(t);
+                auto t = show(v);
+                if (!t) return Unexpected(std::move(t.error()));
+                return string(*t);
             }
             case VT::actor: return lw::make_str_in(doc_.arena(), v.as<ActorO>().id);
-            case VT::array: {
-                const auto& a = v.as<ArrayO>().v;
-                LOGOS_TRY(auto to, doc_.make_array(std::max<size_t>(a.size(), 1)));
-                for (size_t i = 0; i < a.size(); i++) {
-                    LOGOS_TRY(const auto x, any(a[i], item_path(path, i)));
-                    LOGOS_TRY_VOID(to.push_back(x));
-                }
-                return to.to_anyval();
-            }
-            case VT::doc: case VT::draft: {
-                const auto& d = v.as<DocO>();
-                LOGOS_TRY(auto to, doc_.make_object_map(std::max<size_t>(d.v.size(), 1)));
-                for (size_t i = 0; i < d.v.size(); i++) {
-                    LOGOS_TRY(const auto x, any(d.v[i], field_path(path, d.shape->names[i])));
-                    LOGOS_TRY_VOID(spend(d.shape->names[i].size()));
-                    LOGOS_TRY_VOID(to.put(d.shape->names[i], x));
-                }
-                return to.to_anyval();
-            }
+            case VT::array: case VT::doc: case VT::draft: return std::nullopt;
             default: return fail("42804", std::format("{}: {} cannot be sent", at(path), kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
         }
     }
@@ -469,92 +463,135 @@ public:
 
     Expected<Val> get(const WireType& t, const lw::AnyVal& v, const Path& path)
     {
-        if (stack_too_deep()) return stack_depth_error();
-        const lw::Object o(v, nullptr);
+        const WireType* of = &t;
+        if (auto one = get_one(of, v, path)) return std::move(*one);
+        return whole(get_parts(stack_, of, v, path));
+    }
+    Expected<Val> document(const WireSchema& s, const lw::TinyMapRef& m, const Path& path) { return whole(get_schema(stack_, s, m, path)); }
+
+private:
+    Expected<Val> whole(Deep<Expected<Val>>&& parts)
+    {
+        auto r = std::move(parts).run();
+        if (!r) return fail("54001", std::format("{}: the document is nested too deeply", who_));
+        return std::move(*r);
+    }
+
+    // A value with no parts. None: it has some; `t` is no option any more, and null for a document of any form.
+    std::optional<Expected<Val>> get_one(const WireType*& t, const lw::AnyVal& v, const Path& path)
+    {
         if (v.is_null()) {
-            if (t.kind == WireType::option || t.kind == WireType::unit || t.kind == WireType::any) return Val();
-            return other(t, v, path);
+            if (!t || t->kind == WireType::option || t->kind == WireType::unit || t->kind == WireType::any) return Val();
+            return other(*t, v, path);
         }
-        LOGOS_TRY_VOID(spend(8, path));
-        switch (t.kind) {
+        if (auto r = spend(8, path); !r) return Unexpected(std::move(r.error()));
+        while (t && t->kind == WireType::option) t = &t->args[0];
+        if (!t || t->kind == WireType::any) {
+            t = nullptr;
+            return any(v, path);
+        }
+        const lw::Object o(v, nullptr);
+        switch (t->kind) {
             case WireType::unit: return Val();
             case WireType::boolean:
                 if (const auto b = o.as_bool()) return Val::of(*b);
-                return other(t, v, path);
-            case WireType::integer: {
-                if (!o.is_int()) return other(t, v, path);
-                const auto i = o.as_i64();
-                const auto u = o.as_u64();
-                const i128 n = i ? i128(*i) : i128(*u);
-                const i128 most = t.sign ? (i128(1) << (t.bits - 1)) - 1 : (i128(1) << t.bits) - 1, least = t.sign ? -most - 1 : 0;
-                if (n < least || n > most) return bad(path, std::format("a number out of the range of {}", d_.shown(t)));
-                if (i) return Val::of_int(*i, t.bits + !t.sign <= 32 ? TypeId::int4 : TypeId::int8);
-                return big(*u);
-            }
+                return other(*t, v, path);
+            case WireType::integer: return integer(*t, v, path);
             case WireType::real:
-                if (!o.is_float()) return other(t, v, path);
+                if (!o.is_float()) return other(*t, v, path);
                 return Val::of(o.as_f64().value_or(0));
             case WireType::text:
-                if (!o.is_string()) return other(t, v, path);
+                if (!o.is_string()) return other(*t, v, path);
                 return text(v, path);
             case WireType::bytes:
-                if (!lw::is_ref_of(v, tc::ARRAY_U8)) return other(t, v, path);
+                if (!lw::is_ref_of(v, tc::ARRAY_U8)) return other(*t, v, path);
                 return octets(v, path);
-            case WireType::any: return any(v, path);
-            case WireType::ref: {
-                if (!lw::is_ref_of(v, tc::ARRAY_U8)) return other(t, v, path);
-                const auto* a = reinterpret_cast<const lw::ArrayU8*>(v.resolve());
-                Ref ref{};
-                if (a->size() != ref.size()) return bad(path, std::format("{} bytes, and a `Ref` has {}", a->size(), ref.size()));
-                for (size_t i = 0; i < ref.size(); i++) ref[i] = *const_cast<lw::ArrayU8*>(a)->slot(i);
-                const std::string here = who_ + ": " + path.text() + (path.empty() ? "" : ": ");
-                const auto is = actor_in(ref);
-                if (is && mark_) {
-                    LOGOS_TRY(const auto mark, mark_());
-                    if (is->mark == mark) return actor_value(is->id);
+            case WireType::ref: return ref(*t, v, path);
+            default: return std::nullopt;
+        }
+    }
+
+    Deep<Expected<Val>> get_parts(HeapStack& stack, const WireType* t, const lw::AnyVal& v, const Path& path)
+    {
+        const lw::Object o(v, nullptr);
+        const auto kind = t ? t->kind : o.is_array() ? WireType::seq : o.is_map() ? WireType::dict : WireType::schema;
+        switch (kind) {
+            case WireType::seq: {
+                if (!o.is_array()) co_return other(*t, v, path);
+                const auto a = lw::as_array_ref(v, nullptr);
+                auto* to = new ArrayO;
+                Val r = Val::of(VT::array, to);
+                co_await spend(a.size() * 8, path);
+                for (uint64_t i = 0; i < a.size(); i++) {
+                    const lw::AnyVal x = a.get(i);
+                    const Path here = item_path(path, i);
+                    const WireType* of = t ? &t->args[0] : nullptr;
+                    if (auto one = get_one(of, x, here)) to->v.push_back(co_await std::move(*one));
+                    else to->v.push_back(co_await co_await get_parts(stack, of, x, here));
                 }
-                if (objects_) return objects_->taken(ref, t.name, here);
-                if (!is) return fail("0A000", here + "an object, and only the service that gave it knows it");
-                return fail("0A000", here + "an actor of another database, and it does not say where that is", "its uuid as a text can be given, and kept");
+                co_return r;
             }
-            case WireType::option: return get(t.args[0], v, path);
             case WireType::result: {
                 const auto m = lw::as_tinymap_ref(v, nullptr);
                 const bool err = m.has_key(1);
-                if (m.is_null() || (err && m.has_key(0))) return other(t, v, path);
+                if (m.is_null() || (err && m.has_key(0))) co_return other(*t, v, path);
                 const std::string_view name = err ? Err : Ok;
-                LOGOS_TRY(auto x, get(t.args[err], m.get(err), field_path(path, name)));
-                return one(name, std::move(x));
-            }
-            case WireType::seq: {
-                if (!o.is_array()) return other(t, v, path);
-                const auto a = lw::as_array_ref(v, nullptr);
-                return array(a, path, [&](const lw::AnyVal& x, const Path& p) { return get(t.args[0], x, p); });
-            }
-            case WireType::dict:
-                if (!o.is_map()) return other(t, v, path);
-                return map(v, path, [&](const lw::AnyVal& x, const Path& p) { return get(t.args[0], x, p); });
-            case WireType::schema: {
-                const auto m = lw::as_tinymap_ref(v, nullptr);
-                const auto& s = d_.schemas[size_t(t.of)];
-                if (m.is_null() || m.schema_type_code() != s.code) return other(t, v, path);
-                return document(s, m, path);
+                const Path here = field_path(path, name);
+                const WireType* of = &t->args[err];
+                const lw::AnyVal x = m.get(err);
+                if (auto one = get_one(of, x, here)) co_return only(name, co_await std::move(*one));
+                co_return only(name, co_await co_await get_parts(stack, of, x, here));
             }
             case WireType::sum: {
                 const auto m = lw::as_tinymap_ref(v, nullptr);
-                const auto& s = d_.sums[size_t(t.of)];
-                if (m.is_null()) return other(t, v, path);
+                const auto& s = d_.sums[size_t(t->of)];
+                if (m.is_null()) co_return other(*t, v, path);
                 const auto i = s.by_code.find(m.schema_type_code());
-                if (i == s.by_code.end()) return bad(path, std::format("no variant of {}", s.name));
+                if (i == s.by_code.end()) co_return bad(path, std::format("no variant of {}", s.name));
                 const auto& is = s.variants[size_t(i->second)];
-                LOGOS_TRY(auto x, document(d_.schemas[size_t(is.schema)], m, field_path(path, is.name)));
-                return one(is.name, std::move(x));
+                const Path here = field_path(path, is.name);
+                co_return only(is.name, co_await co_await get_schema(stack, d_.schemas[size_t(is.schema)], m, here));
             }
+            case WireType::schema: {
+                const auto m = lw::as_tinymap_ref(v, nullptr);
+                if (t) {
+                    const auto& s = d_.schemas[size_t(t->of)];
+                    if (m.is_null() || m.schema_type_code() != s.code) co_return other(*t, v, path);
+                    co_return co_await get_schema(stack, s, m, path);
+                }
+                if (const auto s = d_.by_code.find(m.schema_type_code()); s != d_.by_code.end()) co_return co_await get_schema(stack, d_.schemas[size_t(s->second)], m, path);
+                break;
+            }
+            default: break;
         }
-        return other(t, v, path);
+        // Names and values: a map, or what has numbers for names and is not known here.
+        std::vector<std::pair<std::string, lw::AnyVal>> all;
+        if (kind == WireType::dict) {
+            if (!o.is_map()) co_return other(*t, v, path);
+            lw::as_map(v, nullptr).for_each([&](std::string_view k, lw::AnyVal x) { all.emplace_back(k, x); });
+            std::ranges::sort(all, {}, &std::pair<std::string, lw::AnyVal>::first);   // a map of Writ has no order of its own
+        }
+        else {
+            const auto m = lw::as_tinymap_ref(v, nullptr);
+            for (uint8_t k = 0; k < 52; k++) if (m.has_key(k)) all.emplace_back(std::to_string(k), m.get(k));
+        }
+        auto* d = new DocO;
+        Val r = Val::of(VT::doc, d);
+        auto shape = std::make_shared<Shape>();
+        for (const auto& [name, x]: all) {
+            co_await spend(name.size() + 8, path);
+            if (!verify_utf8(name)) co_return bad(path, "a name that is not UTF-8, or has a zero byte");
+            const Path here = field_path(path, name);
+            const WireType* of = t ? &t->args[0] : nullptr;
+            if (auto one = get_one(of, x, here)) d->v.push_back(co_await std::move(*one));
+            else d->v.push_back(co_await co_await get_parts(stack, of, x, here));
+            shape->names.push_back(name);
+        }
+        d->shape = std::move(shape);
+        co_return r;
     }
 
-    Expected<Val> document(const WireSchema& s, const lw::TinyMapRef& m, const Path& path)
+    Deep<Expected<Val>> get_schema(HeapStack& stack, const WireSchema& s, const lw::TinyMapRef& m, const Path& path)
     {
         auto* d = new DocO;
         Val r = Val::of(VT::doc, d);
@@ -567,23 +604,21 @@ public:
         d->shape = shape;
         d->v.reserve(s.fields.size());
         for (const auto& f: s.fields) {
-            const auto v = m.get(f.key);
+            const lw::AnyVal v = m.get(f.key);
             const Path here = field_path(path, f.name);
             if (!v.is_null()) {
-                LOGOS_TRY(auto x, get(f.type, v, here));
-                d->v.push_back(std::move(x));
+                const WireType* of = &f.type;
+                if (auto one = get_one(of, v, here)) d->v.push_back(co_await std::move(*one));
+                else d->v.push_back(co_await co_await get_parts(stack, of, v, here));
+                continue;
             }
-            else if (f.needed()) return bad(here, std::format("missing, {} expected", d_.shown(f.type)));
-            else {
-                if (const auto* s = std::get_if<std::string>(&f.value)) { LOGOS_TRY_VOID(spend(s->size(), here)); }
-                LOGOS_TRY(auto x, by_default(f));
-                d->v.push_back(std::move(x));
-            }
+            if (f.needed()) co_return bad(here, std::format("missing, {} expected", d_.shown(f.type)));
+            if (const auto* s = std::get_if<std::string>(&f.value)) co_await spend(s->size(), here);
+            d->v.push_back(co_await by_default(f));
         }
-        return r;
+        co_return r;
     }
 
-private:
     const Description& d_;
     const std::string& who_;
     const MarkHere& mark_;
@@ -593,6 +628,7 @@ private:
     std::vector<uint64_t> words_;
     WireShapes own_;
     WireShapes& shapes_;
+    HeapStack stack_;
 
     Expected<void> spend(size_t n, const Path& path)
     {
@@ -607,7 +643,7 @@ private:
             : o.is_array() ? "an array" : lw::is_ref_of(v, tc::ARRAY_U8) ? "bytes" : o.is_tiny_map() || o.is_map() || o.is_ordmap() ? "another document" : "another value";
         return bad(path, std::format("{}, {} expected", is, d_.shown(t)));
     }
-    static Val one(std::string_view name, Val x)
+    static Val only(std::string_view name, Val x)
     {
         auto* d = new DocO;
         Val r = Val::of(VT::doc, d);
@@ -649,49 +685,39 @@ private:
         if (a->size()) s.assign(reinterpret_cast<const char*>(const_cast<lw::ArrayU8*>(a)->slot(0)), a->size());
         return scalar(Value::of_text(TypeId::bytea, s), SqlType{TypeId::bytea});
     }
-    template <class Get>
-    Expected<Val> array(const lw::ArrayRef& a, const Path& path, Get&& get)
+    Expected<Val> integer(const WireType& t, const lw::AnyVal& v, const Path& path)
     {
-        auto* o = new ArrayO;
-        Val r = Val::of(VT::array, o);
-        LOGOS_TRY_VOID(spend(a.size() * 8, path));
-        for (uint64_t i = 0; i < a.size(); i++) {
-            LOGOS_TRY(auto x, get(a.get(i), item_path(path, i)));
-            o->v.push_back(std::move(x));
-        }
-        return r;
-    }
-    template <class Get>
-    Expected<Val> map(const lw::AnyVal& v, const Path& path, Get&& get)
-    {
-        std::vector<std::pair<std::string, lw::AnyVal>> all;
-        lw::as_map(v, nullptr).for_each([&](std::string_view k, lw::AnyVal x) { all.emplace_back(k, x); });
-        std::ranges::sort(all, {}, &std::pair<std::string, lw::AnyVal>::first);   // a map of Writ has no order of its own
-        return fields(all, path, get);
-    }
-    template <class Get>
-    Expected<Val> fields(const std::vector<std::pair<std::string, lw::AnyVal>>& all, const Path& path, Get&& get)
-    {
-        auto* d = new DocO;
-        Val r = Val::of(VT::doc, d);
-        auto s = std::make_shared<Shape>();
-        for (const auto& [k, x]: all) {
-            LOGOS_TRY_VOID(spend(k.size() + 8, path));
-            if (!verify_utf8(k)) return bad(path, "a name that is not UTF-8, or has a zero byte");
-            LOGOS_TRY(auto y, get(x, field_path(path, k)));
-            s->names.push_back(k);
-            d->v.push_back(std::move(y));
-        }
-        d->shape = std::move(s);
-        return r;
-    }
-    Expected<Val> any(const lw::AnyVal& v, const Path& path)
-    {
-        if (stack_too_deep()) return stack_depth_error();
-        if (v.is_null()) return Val();
-        LOGOS_TRY_VOID(spend(8, path));
         const lw::Object o(v, nullptr);
-        const auto each = [&](const lw::AnyVal& x, const Path& p) { return any(x, p); };
+        if (!o.is_int()) return other(t, v, path);
+        const auto i = o.as_i64();
+        const auto u = o.as_u64();
+        const i128 n = i ? i128(*i) : i128(*u);
+        const i128 most = t.sign ? (i128(1) << (t.bits - 1)) - 1 : (i128(1) << t.bits) - 1, least = t.sign ? -most - 1 : 0;
+        if (n < least || n > most) return bad(path, std::format("a number out of the range of {}", d_.shown(t)));
+        if (i) return Val::of_int(*i, t.bits + !t.sign <= 32 ? TypeId::int4 : TypeId::int8);
+        return big(*u);
+    }
+    Expected<Val> ref(const WireType& t, const lw::AnyVal& v, const Path& path)
+    {
+        if (!lw::is_ref_of(v, tc::ARRAY_U8)) return other(t, v, path);
+        const auto* a = reinterpret_cast<const lw::ArrayU8*>(v.resolve());
+        Ref ref{};
+        if (a->size() != ref.size()) return bad(path, std::format("{} bytes, and a `Ref` has {}", a->size(), ref.size()));
+        for (size_t i = 0; i < ref.size(); i++) ref[i] = *const_cast<lw::ArrayU8*>(a)->slot(i);
+        const std::string here = who_ + ": " + path.text() + (path.empty() ? "" : ": ");
+        const auto is = actor_in(ref);
+        if (is && mark_) {
+            LOGOS_TRY(const auto mark, mark_());
+            if (is->mark == mark) return actor_value(is->id);
+        }
+        if (objects_) return objects_->taken(ref, t.name, here);
+        if (!is) return fail("0A000", here + "an object, and only the service that gave it knows it");
+        return fail("0A000", here + "an actor of another database, and it does not say where that is", "its uuid as a text can be given, and kept");
+    }
+    // Of a document of any form; none as get_one's.
+    std::optional<Expected<Val>> any(const lw::AnyVal& v, const Path& path)
+    {
+        const lw::Object o(v, nullptr);
         if (const auto b = o.as_bool()) return Val::of(*b);
         if (o.is_int()) {
             if (const auto i = o.as_i64()) return Val::of_literal(*i);
@@ -708,15 +734,7 @@ private:
             if (!n) return bad(path, "a decimal that is no number");
             return scalar(Value::of_numeric(*n), SqlType{TypeId::numeric});
         }
-        if (o.is_array()) return array(lw::as_array_ref(v, nullptr), path, each);
-        if (o.is_map()) return map(v, path, each);
-        if (o.is_tiny_map()) {
-            const auto m = lw::as_tinymap_ref(v, nullptr);
-            if (const auto s = d_.by_code.find(m.schema_type_code()); s != d_.by_code.end()) return document(d_.schemas[size_t(s->second)], m, path);
-            std::vector<std::pair<std::string, lw::AnyVal>> all;
-            for (uint8_t k = 0; k < 52; k++) if (m.has_key(k)) all.emplace_back(std::to_string(k), m.get(k));
-            return fields(all, path, each);
-        }
+        if (o.is_array() || o.is_map() || o.is_tiny_map()) return std::nullopt;
         return bad(path, "a value of a kind that is not known here");
     }
 };

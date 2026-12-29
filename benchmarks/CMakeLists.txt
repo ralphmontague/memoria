@@ -126,6 +126,10 @@ add_executable(sql_bench)
 target_link_libraries(sql_bench PRIVATE MemoriaSql)
 target_sources(sql_bench PRIVATE sql_bench.cpp)
 
+add_executable(json_bench)
+target_link_libraries(json_bench PRIVATE MemoriaSql)
+target_sources(json_bench PRIVATE json_bench.cpp)
+
 # A Datalog program as a view: computed, refreshed, kept by the circuit (docs/sql-datalog-views-design.md, 12).
 add_executable(views_bench)
 target_link_libraries(views_bench PRIVATE MemoriaSql)

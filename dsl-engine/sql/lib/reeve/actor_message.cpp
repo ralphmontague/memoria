@@ -17,8 +17,13 @@
 #include <memoria/sql/dense_row.hpp>
 #include <memoria/sql/errors.hpp>
 
+#include <memoria/core/stack/stack.hpp>
+
 #include <bit>
 #include <format>
+#include <span>
+#include <utility>
+#include <vector>
 
 namespace memoria::sql::reeve {
 
@@ -59,10 +64,14 @@ ShapeP shape_of(PackReader& from)
 
 Unexpected damaged() { return sql_error("XX001", "a message of an actor cannot be read"); }
 
-Expected<Val> value(PackReader& from, int depth)
+Unexpected too_deep() { return fail("54001", "a message has values nested too deeply"); }
+// Of the stack in the heap that a value is written with. Its reader has four times as much, and a part of a value takes it no
+// more than twice: what has been written can be read.
+constexpr size_t WriteLimit = HeapStack::DefaultLimit / 4;
+
+// What has no parts.
+Expected<Val> one_value(VT t, PackReader& from)
 {
-    if (depth > 1000) return damaged();
-    const auto t = VT(from.byte());
     switch (t) {
         case VT::null: return Val();
         case VT::boolean: return Val::of(from.byte() != 0);
@@ -80,35 +89,58 @@ Expected<Val> value(PackReader& from, int depth)
             LOGOS_TRY_VOID(dense::decode(std::span(&type, 1), {reinterpret_cast<const uint8_t*>(own.data()), own.size()}, std::span(&v, 1)));
             return scalar(v, type);
         }
-        case VT::array: {
-            auto* a = new ArrayO;
-            Val r = Val::of(VT::array, a);
-            a->elem = type_of(from);
-            if (from.byte()) a->rows = shape_of(from);
-            for (size_t n = from.count(); n > 0 && from.ok; n--) {
-                LOGOS_TRY(auto x, value(from, depth + 1));
-                a->v.push_back(std::move(x));
-            }
-            // The documents of one shape hold it once again.
-            if (a->rows) {
-                for (auto& x: a->v) {
-                    if (x.is(VT::doc) && x.as<DocO>().shape->names == a->rows->names) x.as<DocO>().shape = a->rows;
-                }
-            }
-            return r;
-        }
-        case VT::doc: {
-            auto* d = new DocO;
-            Val r = Val::of(VT::doc, d);
-            d->shape = shape_of(from);
-            for (size_t n = d->shape->names.size(); n > 0 && from.ok; n--) {
-                LOGOS_TRY(auto x, value(from, depth + 1));
-                d->v.push_back(std::move(x));
-            }
-            return r;
-        }
         case VT::actor: return actor_value(std::string(from.text()));
         default: return damaged();
+    }
+}
+
+Expected<Val> value(PackReader& from)
+{
+    struct Part {
+        Val of;
+        std::vector<Val>* parts;
+        size_t left;
+    };
+    [[indeterminate]] HeapFrames<Part> in;
+    for (;;) {
+        const auto t = VT(from.byte());
+        Val v;
+        bool whole = false;
+        if (t == VT::array) {
+            auto* a = new ArrayO;
+            v = Val::of(VT::array, a);
+            a->elem = type_of(from);
+            if (from.byte()) a->rows = shape_of(from);
+            const size_t n = from.count();
+            if (!in.push(std::move(v), &a->v, n)) return too_deep();
+        }
+        else if (t == VT::doc) {
+            auto* d = new DocO;
+            v = Val::of(VT::doc, d);
+            d->shape = shape_of(from);
+            if (!in.push(std::move(v), &d->v, d->shape->names.size())) return too_deep();
+        }
+        else {
+            LOGOS_TRY(v, one_value(t, from));
+            whole = true;
+        }
+        for (;; whole = true) {
+            if (whole) {
+                if (in.empty()) return v;
+                in.top().parts->push_back(std::move(v));
+                in.top().left--;
+            }
+            if (in.top().left && from.ok) break;
+            v = std::move(in.top().of);
+            in.pop();
+            if (!v.is(VT::array)) continue;
+            // The documents of one shape hold it once again.
+            if (auto& a = v.as<ArrayO>(); a.rows) {
+                for (auto& x: a.v) {
+                    if (x.is(VT::doc) && x.as<DocO>().shape->names == a.rows->names) x.as<DocO>().shape = a.rows;
+                }
+            }
+        }
     }
 }
 
@@ -122,7 +154,7 @@ Expected<std::vector<Val>> values(PackReader& from)
 {
     std::vector<Val> r;
     for (size_t n = from.count(); n > 0 && from.ok; n--) {
-        LOGOS_TRY(auto v, value(from, 0));
+        LOGOS_TRY(auto v, value(from));
         r.push_back(std::move(v));
     }
     return r;
@@ -166,19 +198,21 @@ Val actor_value(std::string id)
     return Val::of(VT::actor, a);
 }
 
-Expected<void> pack(const Val& v, PackWriter& to)
+namespace {
+
+// A value, or the head of one that has parts: those, then.
+Expected<const std::vector<Val>*> pack_head(const Val& v, PackWriter& to)
 {
-    if (stack_too_deep()) return stack_depth_error();
     to.byte(uint8_t(v.is(VT::draft) ? VT::doc : v.type()));
     switch (v.type()) {
-        case VT::null: return {};
-        case VT::boolean: to.byte(v.b()); return {};
+        case VT::null: return nullptr;
+        case VT::boolean: to.byte(v.b()); return nullptr;
         case VT::integer:
             to.number(uint64_t(v.int_type()));
             to.fixed(uint64_t(v.i()));
-            return {};
-        case VT::real: to.fixed(std::bit_cast<uint64_t>(v.d())); return {};
-        case VT::text: to.text(v.text()); return {};
+            return nullptr;
+        case VT::real: to.fixed(std::bit_cast<uint64_t>(v.d())); return nullptr;
+        case VT::text: to.text(v.text()); return nullptr;
         case VT::scalar: {
             const auto& s = v.as<ScalarO>();
             put_type(s.type, to);
@@ -186,30 +220,52 @@ Expected<void> pack(const Val& v, PackWriter& to)
             const SqlType type = s.type;
             LOGOS_TRY_VOID(catch_as_error([&] { dense::encode(std::span(&type, 1), std::span(&s.v, 1), bytes); }));
             to.text({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
-            return {};
+            return nullptr;
         }
         case VT::array: {
             const auto& a = v.as<ArrayO>();
             put_type(a.elem, to);
             to.byte(a.rows != nullptr);
             if (a.rows) put_shape(*a.rows, to);
-            return put_values(a.v, to);
+            to.number(a.v.size());
+            return &a.v;
         }
         case VT::doc: case VT::draft: {
             const auto& d = v.as<DocO>();
             put_shape(*d.shape, to);
-            for (const auto& x: d.v) { LOGOS_TRY_VOID(pack(x, to)); }
-            return {};
+            return &d.v;
         }
-        case VT::actor: to.text(v.as<ActorO>().id); return {};
+        case VT::actor: to.text(v.as<ActorO>().id); return nullptr;
         default: break;
     }
     return fail("42804", std::format("{} cannot be sent", kind_of(v)), v.is(VT::relation) ? "`rows(q)` makes an array of a query, and that can" : v.is(VT::stream) ? StreamHint : v.is(VT::object) ? ObjectHint : "");
 }
 
+}
+
+Expected<void> pack(const Val& v, PackWriter& to)
+{
+    LOGOS_TRY(const auto* parts, pack_head(v, to));
+    if (!parts) return {};
+    [[indeterminate]] HeapFrames<std::span<const Val>> in(WriteLimit);     // what is still to be written
+    if (!in.push(*parts)) return too_deep();
+    while (!in.empty()) {
+        auto& left = in.top();
+        if (left.empty()) {
+            in.pop();
+            continue;
+        }
+        const Val& x = left.front();
+        left = left.subspan(1);
+        LOGOS_TRY(parts, pack_head(x, to));
+        if (parts && !in.push(*parts)) return too_deep();
+    }
+    return {};
+}
+
 Expected<Val> unpack(PackReader& from)
 {
-    LOGOS_TRY(auto v, value(from, 0));
+    LOGOS_TRY(auto v, value(from));
     if (!from.ok) return damaged();
     return v;
 }
@@ -296,7 +352,7 @@ Expected<FromBody> read_from_body(std::span<const uint8_t> bytes)
             ReplyMessage m;
             m.call = from.number();
             m.state = from.text();
-            if (m.state.empty()) { LOGOS_TRY(m.value, value(from, 0)); }
+            if (m.state.empty()) { LOGOS_TRY(m.value, value(from)); }
             else for (auto* s: {&m.what, &m.detail, &m.hint}) *s = from.text();
             return whole<FromBody>(from, std::move(m));
         }

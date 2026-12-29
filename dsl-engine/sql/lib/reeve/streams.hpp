@@ -39,6 +39,7 @@ public:
     // After an error: a stub did what the service cannot, and the test is to know.
     virtual bool wrong() const { return false; }
     size_t bytes{};                   // of the messages so far, as they came
+    virtual void let_go(Gone&) noexcept {}     // Obj's
 };
 
 struct StreamO: Obj {
@@ -53,6 +54,11 @@ struct StreamO: Obj {
     int64_t began{};                  // the call, of a watched run
 
     ~StreamO() override { leave(); }
+    void let_go(Gone& to) noexcept override
+    {
+        to.take(result);
+        if (from) from->let_go(to);
+    }
     // Nobody reads on; the call is given up, if it goes on.
     void leave();
 };

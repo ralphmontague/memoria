@@ -21,6 +21,7 @@
 #include "../types/formatting.hpp"
 #include "../types/jsonpath.hpp"
 
+#include <memoria/core/stack/stack.hpp>
 #include <memoria/sql/array.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/statement_types.hpp>
@@ -36,6 +37,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace memoria::sql {
 
@@ -207,40 +209,43 @@ const JNode* jelement(const JTree& t, const JNode& n, int64_t i)
     return p ? &t.nodes[n.kids[*p]] : nullptr;
 }
 
-// json_strip_nulls: the text again without spaces, strings escaped anew.
-void jstrip(const JTree& t, const JNode& n, bool in_arrays, std::string& out)
+// json_strip_nulls: the text again without spaces, strings escaped anew. False: nested too deep.
+bool jstrip(const JTree& t, const JNode& root, bool in_arrays, std::string& out)
 {
-    switch (n.k) {
-        case JNode::object: {
-            out.push_back('{');
-            bool first = true;
-            for (size_t i = 0; i < n.kids.size(); i++) {
-                const JNode& x = t.nodes[n.kids[i]];
-                if (x.k == JNode::null) continue;
-                if (!first) out.push_back(',');
-                first = false;
-                json_escape(out, n.keys[i]);
+    struct Part {
+        const JNode* of;
+        size_t next;
+        bool first;
+    };
+    [[indeterminate]] HeapFrames<Part> in;
+    for (const JNode* n = &root;;) {
+        switch (n->k) {
+            case JNode::object: case JNode::array:
+                out.push_back(n->k == JNode::object ? '{' : '[');
+                if (!in.push(n, size_t(0), true)) return false;
+                break;
+            case JNode::string: json_escape(out, n->str); break;
+            default: out += n->raw; break;
+        }
+        for (n = nullptr; !n;) {
+            if (in.empty()) return true;
+            auto& at = in.top();
+            const bool object = at.of->k == JNode::object;
+            if (at.next == at.of->kids.size()) {
+                out.push_back(object ? '}' : ']');
+                in.pop();
+                continue;
+            }
+            const size_t i = at.next++;
+            const JNode& x = t.nodes[at.of->kids[i]];
+            if (x.k == JNode::null && (object || in_arrays)) continue;
+            if (!std::exchange(at.first, false)) out.push_back(',');
+            if (object) {
+                json_escape(out, at.of->keys[i]);
                 out.push_back(':');
-                jstrip(t, x, in_arrays, out);
             }
-            out.push_back('}');
-            break;
+            n = &x;
         }
-        case JNode::array: {
-            out.push_back('[');
-            bool first = true;
-            for (uint32_t k: n.kids) {
-                const JNode& x = t.nodes[k];
-                if (in_arrays && x.k == JNode::null) continue;
-                if (!first) out.push_back(',');
-                first = false;
-                jstrip(t, x, in_arrays, out);
-            }
-            out.push_back(']');
-            break;
-        }
-        case JNode::string: json_escape(out, n.str); break;
-        default: out += n.raw; break;
     }
 }
 
@@ -273,7 +278,7 @@ Expected<Value> json_call_json(JsonFn fn, std::span<const Value> args, SqlType r
         case JsonFn::typeof_: return Value::of_text(TypeId::text, jtype(root));
         case JsonFn::strip_nulls: {
             std::string r;
-            jstrip(t, root, args.size() > 1 && args[1].b, r);
+            if (!jstrip(t, root, args.size() > 1 && args[1].b, r)) return sql_error("54001", "stack depth limit exceeded");
             return Value::of_text(TypeId::json, pool.keep(std::move(r)));
         }
         case JsonFn::array_length:
@@ -1659,18 +1664,21 @@ struct Populate {
         return {};
     }
 
-    Expected<void> array_dim(const JNode& n, int ndim, Dims& d, SqlType elem, ArrayBuilder& out, std::string_view col, int depth) const
+    // The first elements' elements down to one that is no array, or has none.
+    int depth_of(const JNode& n) const
     {
-        if (depth > 1000 || stack_too_deep()) return stack_depth_error();
+        int r = 1;
+        for (const JNode* x = &n; !x->kids.empty() && t.nodes[x->kids[0]].k == JNode::array; r++) x = &t.nodes[x->kids[0]];
+        return r;
+    }
+
+    Expected<void> array_dim(const JNode& n, int ndim, Dims& d, SqlType elem, ArrayBuilder& out, std::string_view col) const
+    {
         if (n.k != JNode::array) return expected_array(d, ndim - 1, col);
-        const bool first_scalar = !n.kids.empty() && t.nodes[n.kids[0]].k != JNode::array;
-        if (d.ndims <= 0 && (n.kids.empty() || first_scalar)) {
-            LOGOS_TRY_VOID(assign_ndims(d, ndim, col));
-        }
         for (uint32_t k: n.kids) {
             const JNode& x = t.nodes[k];
-            if (d.ndims > 0 && ndim >= d.ndims) {
-                LOGOS_TRY(auto v, field_value(x, elem, {}, nullptr, depth + 1));
+            if (ndim >= d.ndims) {
+                LOGOS_TRY(auto v, field_value(x, elem, {}, nullptr));
                 if (!v.null && (v.type != elem.id || elem.id == TypeId::array)) {
                     LOGOS_TRY(v, cast(v, elem, pool, true));
                 }
@@ -1678,19 +1686,20 @@ struct Populate {
                 d.sizes[ndim - 1]++;
             }
             else {
-                LOGOS_TRY_VOID(array_dim(x, ndim + 1, d, elem, out, col, depth + 1));
+                LOGOS_TRY_VOID(array_dim(x, ndim + 1, d, elem, out, col));
                 LOGOS_TRY_VOID(check_dimension(d, ndim));
             }
         }
         return {};
     }
 
-    Expected<Value> array(const JNode& n, SqlType type, std::string_view col, int depth) const
+    Expected<Value> array(const JNode& n, SqlType type, std::string_view col) const
     {
         Dims d;
         const SqlType elem = type.element();
         ArrayBuilder out(elem.id);
-        LOGOS_TRY_VOID(array_dim(n, 1, d, elem, out, col, depth));
+        if (n.k == JNode::array) { LOGOS_TRY_VOID(assign_ndims(d, depth_of(n), col)); }
+        LOGOS_TRY_VOID(array_dim(n, 1, d, elem, out, col));
         d.dims[0] = d.sizes[0];
         if (out.size() == 0) return Value::of_text(TypeId::array, pool.keep(empty_array(elem.id)));
         ArrayShape sh;
@@ -1702,24 +1711,25 @@ struct Populate {
 
     // populate_record_field: a column's value from its node (null: no key or
     // JSON null); `dflt` a composite column's base value.
-    Expected<Value> field_value(const JNode& n, SqlType type, std::string_view col, const Value* dflt, int depth) const
+    Expected<Value> field_value(const JNode& n, SqlType type, std::string_view col, const Value* dflt) const
     {
         if (n.k == JNode::null) return Value::null_of(type.id);
         const auto fields = type.id == TypeId::record ? record_shape_fields(type.mod) : std::span<const RecordField>{};
         if (n.k == JNode::string || (type.id != TypeId::array && fields.empty())) return scalar(n, type);
-        if (type.id == TypeId::array) return array(n, type, col, depth);
+        if (type.id == TypeId::array) return array(n, type, col);
         // A composite's object (JsValueToJsObject).
         if (n.k != JNode::object) return param_error(std::format("cannot call populate_composite on {}", n.k == JNode::array ? "an array" : "a scalar"));
         std::vector<Value> base;
         if (dflt && !dflt->null && dflt->type == TypeId::record) base = record_fields(dflt->s);
-        LOGOS_TRY(auto row, record(n, fields, base.empty() ? nullptr : &base, depth + 1));
+        LOGOS_TRY(auto row, record(n, fields, base.empty() ? nullptr : &base));
         return Value::of_text(TypeId::record, pool.keep(make_record(row)));
     }
 
     // populate_record: each column by its key, else the base's value.
-    Expected<std::vector<Value>> record(const JNode& obj, std::span<const RecordField> fields, const std::vector<Value>* base, int depth) const
+    // It goes as deep as the type does, whatever the document.
+    Expected<std::vector<Value>> record(const JNode& obj, std::span<const RecordField> fields, const std::vector<Value>* base) const
     {
-        if (depth > 1000 || stack_too_deep()) return stack_depth_error();
+        if (stack_too_deep()) return stack_depth_error();
         std::vector<Value> row;
         row.reserve(fields.size());
         for (size_t i = 0; i < fields.size(); i++) {
@@ -1729,7 +1739,7 @@ struct Populate {
                 row.push_back(dflt ? *dflt : Value::null_of(fields[i].type.id));
                 continue;
             }
-            LOGOS_TRY(auto v, field_value(*n, fields[i].type, fields[i].name, dflt, depth));
+            LOGOS_TRY(auto v, field_value(*n, fields[i].type, fields[i].name, dflt));
             if (!v.null && (v.type != fields[i].type.id || v.type == TypeId::array)) {
                 LOGOS_TRY(v, cast(v, fields[i].type, pool, true));
             }
@@ -1793,7 +1803,7 @@ Expected<std::vector<std::vector<Value>>> json_populate(const Value& json, std::
     const JNode& root = t.nodes[0];
     if (!set) {
         if (root.k != JNode::object) return param_error(std::format("cannot call populate_composite on {}", root.k == JNode::array ? "an array" : "a scalar"));
-        LOGOS_TRY(auto row, p.record(root, fields, base, 0));
+        LOGOS_TRY(auto row, p.record(root, fields, base));
         rows.push_back(std::move(row));
         return rows;
     }
@@ -1806,7 +1816,7 @@ Expected<std::vector<std::vector<Value>>> json_populate(const Value& json, std::
         if (x.k != JNode::object) {
             return param_error(std::format("argument of {} must be an array of objects", fname));
         }
-        LOGOS_TRY(auto row, p.record(x, fields, base, 0));
+        LOGOS_TRY(auto row, p.record(x, fields, base));
         rows.push_back(std::move(row));
     }
     return rows;

@@ -38,6 +38,7 @@ struct ObjectO: Obj {
     bool gone{};
 
     ~ObjectO() override { leave(); }
+    void let_go(Gone& to) noexcept override { to.take(stub); }
     // Nobody calls it any more; the service hears it.
     void leave();
 };

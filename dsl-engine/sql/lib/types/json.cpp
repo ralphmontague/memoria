@@ -22,6 +22,8 @@
 
 #include "sql_types.hpp"
 
+#include <memoria/core/stack/stack.hpp>
+
 #include <format>
 
 namespace memoria::sql {
@@ -91,10 +93,6 @@ void append_utf8(std::string& out, uint32_t cp)
     }
 }
 
-// PostgreSQL's limit is its stack depth (check_stack_depth); a fixed one
-// here: the recursion's frames are small.
-constexpr int MaxDepth = 6400;
-
 struct Lexer {
     const char* input;
     const char* end;
@@ -108,7 +106,6 @@ struct Lexer {
     Tok token{Tok::invalid};   // PostgreSQL's JSON_TOKEN_INVALID before the first
     std::string strval;
     Error sem_error;
-    int depth{};
 
     Lexer(std::string_view text, bool d, JsonEvents* ev):
         input(text.data()), end(text.data() + text.size()), decode(d), events(ev)
@@ -339,15 +336,6 @@ struct Lexer {
         return Err::sem;
     }
 
-    Err parse_value()
-    {
-        switch (token) {
-            case Tok::object_start: return parse_object();
-            case Tok::array_start: return parse_array();
-            default: return parse_scalar();
-        }
-    }
-
     Err raw_of(const char* begin, const char* end)
     {
         if (!events || !events->wants_raw()) return Err::success;
@@ -381,75 +369,69 @@ struct Lexer {
         return raw_of(begin, end_of);
     }
 
-    Err parse_field()
+    // A field's name and the colon; its value is next.
+    Err parse_name()
     {
         if (token != Tok::string) return parse_error(Ctx::string);
         if (events) {
             const std::string name = decode ? strval : std::string(token_start + 1, size_t(token_terminator - token_start - 2));
             if (const Err e = lex(); e != Err::success) return e;
             if (const Err e = expect(Ctx::object_label, Tok::colon); e != Err::success) return e;
-            if (const Err e = sem(events->key(name)); e != Err::success) return e;
-        }
-        else {
-            if (const Err e = lex(); e != Err::success) return e;
-            if (const Err e = expect(Ctx::object_label, Tok::colon); e != Err::success) return e;
-        }
-        return parse_value();
-    }
-
-    Err parse_object()
-    {
-        const char* begin = token_start;
-        if (++depth > MaxDepth) return Err::nesting;
-        if (events) {
-            if (const Err e = sem(events->object_start()); e != Err::success) return e;
+            return sem(events->key(name));
         }
         if (const Err e = lex(); e != Err::success) return e;
-        Err r = Err::success;
-        switch (token) {
-            case Tok::string:
-                r = parse_field();
-                while (r == Err::success && token == Tok::comma) {
-                    r = lex();
-                    if (r != Err::success) break;
-                    r = parse_field();
-                }
-                break;
-            case Tok::object_end: break;
-            default: r = parse_error(Ctx::object_start);
-        }
-        if (r != Err::success) return r;
-        const char* end_of = token_terminator;
-        if (const Err e = expect(Ctx::object_next, Tok::object_end); e != Err::success) return e;
-        --depth;
-        if (!events) return Err::success;
-        if (const Err e = sem(events->object_end()); e != Err::success) return e;
-        return raw_of(begin, end_of);
+        return expect(Ctx::object_label, Tok::colon);
     }
 
-    Err parse_array()
+    struct Open {
+        const char* begin;
+        bool object;
+    };
+
+    // PostgreSQL's parse_value, parse_object and parse_array. What is open is in the heap: a text nests as deep as its sender
+    // likes (docs/heap-stack-design.md).
+    Err parse_value()
     {
-        const char* begin = token_start;
-        if (++depth > MaxDepth) return Err::nesting;
-        if (events) {
-            if (const Err e = sem(events->array_start()); e != Err::success) return e;
-        }
-        Err r = expect(Ctx::array_start, Tok::array_start);
-        if (r == Err::success && token != Tok::array_end) {
-            r = parse_value();
-            while (r == Err::success && token == Tok::comma) {
-                r = lex();
-                if (r != Err::success) break;
-                r = parse_value();
+        if (token != Tok::object_start && token != Tok::array_start) return parse_scalar();
+        [[indeterminate]] HeapFrames<Open> opened;
+        for (;;) {
+            bool closes = false;         // nothing in it
+            if (token == Tok::object_start || token == Tok::array_start) {
+                const bool object = token == Tok::object_start;
+                if (!opened.push(token_start, object)) return Err::nesting;
+                if (events) {
+                    if (const Err e = sem(object ? events->object_start() : events->array_start()); e != Err::success) return e;
+                }
+                if (const Err e = lex(); e != Err::success) return e;
+                if (object) {
+                    if (token == Tok::object_end) closes = true;
+                    else if (token != Tok::string) return parse_error(Ctx::object_start);
+                    else if (const Err e = parse_name(); e != Err::success) return e;
+                }
+                else closes = token == Tok::array_end;
+                if (!closes) continue;
+            }
+            else if (const Err e = parse_scalar(); e != Err::success) return e;
+
+            // A value has ended, or what is open ends.
+            for (;; closes = false) {
+                if (opened.empty()) return Err::success;
+                const auto [begin, object] = opened.top();
+                if (!closes && token == Tok::comma) {
+                    if (const Err e = lex(); e != Err::success) return e;
+                    if (object) {
+                        if (const Err e = parse_name(); e != Err::success) return e;
+                    }
+                    break;
+                }
+                const char* end_of = token_terminator;
+                if (const Err e = object ? expect(Ctx::object_next, Tok::object_end) : expect(Ctx::array_next, Tok::array_end); e != Err::success) return e;
+                opened.pop();
+                if (!events) continue;
+                if (const Err e = sem(object ? events->object_end() : events->array_end()); e != Err::success) return e;
+                if (const Err e = raw_of(begin, end_of); e != Err::success) return e;
             }
         }
-        if (r != Err::success) return r;
-        const char* end_of = token_terminator;
-        if (const Err e = expect(Ctx::array_next, Tok::array_end); e != Err::success) return e;
-        --depth;
-        if (!events) return Err::success;
-        if (const Err e = sem(events->array_end()); e != Err::success) return e;
-        return raw_of(begin, end_of);
     }
 
     Err parse()

@@ -590,3 +590,49 @@ TEST_CASE("reeve: a module after a reopen", "[reeve]")
     }
     std::filesystem::remove(path);
 }
+
+// docs/heap-stack-design.md, HS3. So many values in one another ended the process: they were destroyed by recursion.
+TEST_CASE("reeve: values in values, as deep as a program makes them", "[reeve]")
+{
+    auto db = memory();
+    module(db, R"(
+module d;
+pub schema Tree { kids: [Tree], n: int? }
+fn arrays(n) { let a = @[]; for i in 0..n { a = @[$a]; } return a; }
+pub fn nest(n: int) -> int { return len(arrays(n)); }
+pub fn docs(n: int) -> int { let a = @{z: 1}; for i in 0..n { a = @{k: $a}; } return len(a); }
+pub fn drafts(n: int) -> int { let a = @{z: 1}; for i in 0..n { let d = draft(); d.a = a; a = d; } return len(a); }
+pub fn fns(n: int) -> int { let f = fn() { return 0; }; for i in 0..n { let g = f; f = fn() { return g; }; } return 1; }
+pub fn queries(n: int) -> int { let q = sql select 1 as a; for i in 0..n { let p = q; q = sql select * from $p; } return 1; }
+pub fn same(n: int) -> bool { return arrays(n) == arrays(n); }
+pub fn other(n: int) -> bool { return arrays(n) == arrays(n + 1); }
+pub fn text(n: int) -> int { return len("${arrays(n)}"); }
+pub fn wide(n: int) -> int { let a = @[1]; for i in 0..n { a = @[$a, $a]; } return len("${a}"); }
+fn trees(n, last) { let t = last; for i in 0..n { t = @{kids: @[$t]}; } return t; }
+pub fn tree(n: int) -> int { let t = trees(n, @{kids: @[], n: 5}) as Tree; for i in 0..n { t = t.kids[0]; } return t.n; }
+pub fn no_tree(n: int) -> int { let t = trees(n, @{kids: 3}) as Tree; return 1; }
+pub actor basket {
+    pub event put(x: any);
+    pub state sizes(n: int);
+    on put(x) { sql insert into sizes values (${len("${x}")}); }
+    pub fn size() -> int { return value(sql select coalesce(sum(n), 0) from sizes); }
+}
+test "a deep message" { let b = basket.new(); send b.put(arrays(2000)); pass(interval("1 second")); assert(ask b.size() == 4002, "${ask b.size()}"); }
+)");
+    for (const auto* f: {"nest", "docs", "drafts", "fns", "queries"}) {
+        INFO(f);
+        CHECK(rows(db, std::format("select d.{}(1500000)", f)) == "1");
+    }
+    CHECK(rows(db, "select d.same(300000), d.other(300000), d.text(300000), d.tree(20000)") == "t|f|600002|5");
+    CHECK(rows(db, "select d.tree(3), d.same(0), d.same(1)") == "5|t|t");
+    // The place of a fault is told as before.
+    const auto refused = [&](std::string_view sql) {
+        auto r = db.exec(sql);
+        return r ? std::string() : sqlstate(r.error()) + " " + sql_message(r.error());
+    };
+    CHECK(refused("select d.no_tree(2)").contains("kids[0].kids[0].kids: an int, [Tree] expected"));
+    CHECK(refused("select d.no_tree(20000)").starts_with("42804 kids[0].kids[0]."));
+    CHECK(refused("select d.no_tree(20000)").ends_with("..: an int, [Tree] expected"));
+    CHECK(refused("select d.wide(40)").starts_with("54000 "));
+    CHECK(rows(db, "select ok, error->>'message' from d.test()") == "t|null");
+}

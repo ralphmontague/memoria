@@ -714,3 +714,29 @@ TEST_CASE("SQL/JSON: JSON_TABLE as PostgreSQL's (J4.3)", "[sql][json]")
           "42P10|JSON_TABLE function has 1 columns available but 2 columns specified|||");
     CHECK(error_of(*db, "SELECT JSON_TABLE('[]', '$')").starts_with("42601|syntax error"));
 }
+
+// docs/heap-stack-design.md, HS3: a text nests as deep as it likes, and what is too deep is an error.
+TEST_CASE("sql json: values as deep as their text", "[sql][json]")
+{
+    auto db = Database::open();
+    const auto deep = [](int n, std::string_view open = "[", std::string_view close = "]", std::string_view in = "") {
+        return std::format("(repeat('{}', {}) || '{}' || repeat('{}', {}))", open, n, in, close, n);
+    };
+    CHECK(one(*db, "SELECT json_typeof(" + deep(100000) + "::json)") == "array");
+    CHECK(one(*db, "SELECT length(" + deep(100000, "{\"a\":", "}", "1") + "::json #>> '{a,a}')") == "599989");
+    CHECK(one(*db, "SELECT length(json_strip_nulls(" + deep(100000, "[ {\"b\":null, \"a\": ", "}]", "1") + "::json)::text)") == "800001");
+    CHECK(one(*db, "SELECT json_strip_nulls('[null,{\"a\":null,\"b\":[null,1,{}],\"c\":\"\\u0041\"},[[]]]')") == "[null,{\"b\":[null,1,{}],\"c\":\"A\"},[[]]]");
+    CHECK(one(*db, "SELECT json_strip_nulls('[null,{\"a\":null,\"b\":[null,1,{}]},[null]]', true)") == "[{\"b\":[1,{}]},[]]");
+    CHECK(error_of(*db, "SELECT json_typeof(" + deep(100000, "[", "") + "::json)").starts_with("22P02|invalid input syntax for type json|The input string ended unexpectedly.|"));
+    // More open at once than there is room for.
+    CHECK(error_of(*db, "SELECT json_typeof(" + deep(5000000) + "::json)").starts_with("54001|stack depth limit exceeded|"));
+    // jsonb is a document of Writ, and has its depth.
+    CHECK(one(*db, "SELECT length(" + deep(4096) + "::jsonb::text)") == "8192");
+    CHECK(error_of(*db, "SELECT " + deep(4097) + "::jsonb").starts_with("54001|stack depth limit exceeded|"));
+    // An array's dimensions are found before its elements are read.
+    CHECK(error_of(*db, "SELECT * FROM json_to_record((" + deep(100000, "[", "]", "1").replace(0, 1, "('{\"a\":' || ") + " || '}')::json) AS x(a int[])") ==
+          "54000|number of array dimensions (100000) exceeds the maximum allowed (6)|||");
+    CHECK(one(*db, "SELECT * FROM json_to_record('{\"a\":[[[1],[2]],[[3],[4]]],\"b\":[[],[]],\"c\":[]}') AS x(a int[], b int[], c int[])") == "{{{1},{2}},{{3},{4}}}|{}|{}");
+    CHECK(error_of(*db, "SELECT * FROM json_to_record('{\"a\":[[1],2]}') AS x(a int[])").starts_with("22P02|expected JSON array|"));
+    CHECK(error_of(*db, "SELECT * FROM json_to_record('{\"a\":[1,[2]]}') AS x(a int[])").starts_with("22P02|invalid input syntax for type integer: \"[2]\"|"));
+}
