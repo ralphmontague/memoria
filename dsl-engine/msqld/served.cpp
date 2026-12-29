@@ -109,6 +109,9 @@ struct ServedModules::Impl {
     struct Peer {
         std::string address, name;                     // an IP address, and the CN of a checked certificate: empty if it has none, or several
         bool secure{}, certified{};
+        bool known{};                                  // it has logged in once, or has a certificate
+        int calls{};                                   // that run
+        Clock::time_point came{Clock::now()};
         std::map<std::pair<const Hosted*, std::string>, LoginP> logins;
     };
     using PeerP = std::shared_ptr<Peer>;
@@ -223,11 +226,21 @@ struct ServedModules::Impl {
     void take(const PoolSharedPtr<st::Session>& session, bool secure)
     {
         // As many as PostgreSQL's port takes, and counted apart from those.
-        if (peers_.size() >= size_t(server_.options_.max_connections)) return session->terminate("too many clients already");
+        // One who has a role is not kept out by those who only hold connections: the oldest of these goes.
+        st::Session* out = nullptr;
+        if (peers_.size() >= size_t(server_.options_.max_connections)) {
+            Clock::time_point first = Clock::time_point::max();
+            for (const auto& [s, p]: peers_) {
+                if (p->known || p->calls || p->came >= first) continue;
+                first = p->came;
+                out = s;
+            }
+            if (!out) return session->terminate("too many clients already");
+        }
         auto peer = std::make_shared<Peer>();
         peer->secure = secure;
         if (const auto id = session->peer_identity()) {
-            peer->certified = true;
+            peer->certified = peer->known = true;
             peer->name = id->common_name;
         }
         // "tcp A.B.C.D:PORT", and after it what the transport knows besides.
@@ -242,6 +255,15 @@ struct ServedModules::Impl {
             peers_.erase(session.get());
             if (peers_.empty()) moved_.notify_all();
         }).detach();
+        if (out) out->terminate("too many clients already, and this one has not logged in");       // its fiber holds it
+    }
+
+    void drop_strangers()
+    {
+        const auto till = Clock::now() - settings_.login;
+        std::vector<st::Session*> out;
+        for (const auto& [s, p]: peers_) if (!p->known && !p->calls && p->came <= till) out.push_back(s);
+        for (auto* s: out) if (peers_.contains(s)) s->terminate("nobody has logged in over this connection for too long");
     }
 
     using Code = hrpc::HrpcErrors;
@@ -252,6 +274,11 @@ struct ServedModules::Impl {
         const auto it = peers_.find(ctx->session().get());
         if (it == peers_.end() || stopping_) return refused(Code::REFUSED, "the server is shutting down");
         const PeerP peer = it->second;
+        struct Runs {
+            Peer& peer;
+            explicit Runs(Peer& p): peer(p) { peer.calls++; }
+            ~Runs() { peer.calls--; }
+        } runs(*peer);
         const auto rq = ctx->request();
         auto by = hrpc::CallerInfo::of(rq);
         // Who calls: the certificate says it, or the call does.
@@ -382,6 +409,7 @@ struct ServedModules::Impl {
         l->db = std::move(ask->interface);
         l->role = role;
         l->there = true;
+        peer->known = true;
         return std::nullopt;
     }
 
@@ -741,6 +769,8 @@ Expected<void> ServedModules::listen() { return impl_->listen(); }
 std::vector<HrpcAddress> ServedModules::addresses() const { return impl_->settings_.listen; }
 void ServedModules::stop() { impl_->stop(); }
 bool ServedModules::signal(int32_t pid, bool terminate) { return impl_->signal(pid, terminate); }
+
+void ServedModules::drop_strangers() { impl_->drop_strangers(); }
 
 void ServedModules::drop_idle(Hosted& h)
 {

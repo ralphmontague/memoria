@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include <pthread.h>
 #include <unistd.h>
 
 using namespace memoria;
@@ -574,6 +575,40 @@ TEST_CASE("sql reeve services: answers that are none", "[sql][reeve][services]")
         }
         return x;
     }).contains("one part of it stands in too many places"));
+    // One that stands in fewer, and would take 100 times the message's bytes.
+    const auto many = [&](int inner) {
+        return [&, inner](lw::WritCtr& d) {
+            auto m = must(d.make_object_map(1));
+            REQUIRE(m.put("a", must(lw::make_i64_in(d.arena(), 1))));
+            auto part = must(d.make_array(uint64_t(inner)));
+            for (int i = 0; i < inner; i++) REQUIRE(part.push_back(m.to_anyval()));
+            auto all = must(d.make_array(10'000));
+            for (int i = 0; i < 10'000; i++) REQUIRE(all.push_back(part.to_anyval()));
+            return all.to_anyval();
+        };
+    };
+    CHECK(with("len(kinds.echo(@{any: 1}))", many(1)).contains("one part of it stands in too many places"));
+    CHECK(with("len(kinds.echo(@{any: 1}))", [&](lw::WritCtr& d) {          // honest: each its own
+        auto all = must(d.make_array(10'000));
+        for (int i = 0; i < 10'000; i++) {
+            auto m = must(d.make_object_map(1));
+            REQUIRE(m.put("a", must(lw::make_i64_in(d.arena(), i))));
+            REQUIRE(all.push_back(m.to_anyval()));
+        }
+        return all.to_anyval();
+    }) == "10000");
+    // A name that is there twice: a map of Writ made so by hand, its second name written over.
+    Acme::instead = [&](std::span<const uint8_t>) -> Expected<Bytes> {
+        auto doc = document();
+        auto m = must(doc.make_object_map(2));
+        REQUIRE((m.put("name_a", must(lw::make_i64_in(doc.arena(), 1))) && m.put("name_b", must(lw::make_i64_in(doc.arena(), 2)))));
+        auto b = image(doc, m.to_anyval());
+        const auto at = std::ranges::search(b, std::string_view("name_b"), [](uint8_t x, char c) { return x == uint8_t(c); });
+        REQUIRE(!at.empty());
+        at.back() = 'a';
+        return b;
+    };
+    CHECK(value(db, "kinds.echo(@{any: 1})") == "P0001 kinds.echo: the answer is not what the interface says: name_a: the name is there twice" + Bad);
     // A long name over many values: the way to them is told, cut, and only when something is wrong there.
     const std::string name(1 << 20, 'n');
     const auto long_way = [&](bool good) {
@@ -771,6 +806,18 @@ struct Made {
     }
 };
 
+// 128 KiB, of which a walk as deep as the data would need more.
+void on_a_small_stack(std::function<void()> f)
+{
+    pthread_attr_t at;
+    REQUIRE(pthread_attr_init(&at) == 0);
+    REQUIRE(pthread_attr_setstacksize(&at, 128 << 10) == 0);
+    pthread_t t;
+    REQUIRE(pthread_create(&t, &at, [](void* x) -> void* { (*static_cast<std::function<void()>*>(x))(); return nullptr; }, &f) == 0);
+    REQUIRE(pthread_join(t, nullptr) == 0);
+    pthread_attr_destroy(&at);
+}
+
 // A megabyte that says very much: neither memory nor time without a bound goes into it.
 TEST_CASE("sql reeve services: descriptions that grow", "[sql][reeve][services]")
 {
@@ -796,6 +843,33 @@ TEST_CASE("sql reeve services: descriptions that grow", "[sql][reeve][services]"
     {
         Made m;
         CHECK(refused(m.of("a.I", std::string(2000, 'x'), {})) == "the description of the service cannot be read: a name in it has 2000 bytes, and 1000 are the most");
+    }
+    {
+        // Thousands of schemas, each in the one before it, and an object in the last: found on a small stack.
+        service::Description d;
+        const int n = 3000;
+        for (int i = 0; i < n; i++) {
+            service::Schema s{std::format("a.S{}", i), uint64_t(i + 1), {}};
+            service::Field f{"a", 0, {}, {}, {}};
+            if (i + 1 < n) f.type = {.kind = service::Type::schema, .of = i + 1};
+            else f.type = {.kind = service::Type::ref, .name = "a.Last"};
+            s.fields.push_back(std::move(f));
+            d.schemas.push_back(std::move(s));
+        }
+        service::Method get;
+        get.name = "get";
+        get.command.code = 1;
+        get.result = {.kind = service::Type::schema, .of = 0};
+        d.interfaces.push_back({"a.I", {get}});
+        get.result = {.kind = service::Type::integer, .bits = 64, .sign = true};
+        d.interfaces.push_back({"a.Last", {get}});
+        const auto bytes = service::write_description(d);
+        REQUIRE(bytes);
+        service::DescriptionP read;
+        on_a_small_stack([&] { if (auto r = service::read_description(*bytes)) read = *r; });
+        REQUIRE(read);
+        CHECK(read->interfaces[0].methods[0].gives);
+        CHECK(!read->interfaces[1].methods[0].gives);
     }
     // 2^40 ways through forty schemas: each is shown, not each way.
     Made m;

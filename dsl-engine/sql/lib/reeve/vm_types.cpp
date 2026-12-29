@@ -135,12 +135,21 @@ Expected<Val> Run::as_scalar(Val v, SqlType t, How how, const Path& path, const 
     return r;
 }
 
+Expected<void> Run::make(size_t values)
+{
+    constexpr size_t Most = size_t(1) << 30;
+    made_ += 96 + values * sizeof(Val);
+    if (made_ > Most) return fail("54000", std::format("a value of a type takes more than {} MiB", Most >> 20), "a part that stands in many places in it becomes one of its own in each");
+    return poll();
+}
+
 Deep<Expected<Val>> Run::as_schema(HeapStack& stack, const Program& p, const Val& v, const Schema& s, const Path& path)
 {
     if (!v.is(VT::doc) && !v.is(VT::draft)) {
         co_return fail("42804", std::format("{}{}, {} expected", at(path), kind_of(v), s.name), v.is(VT::relation) ? "`row(q)` is a query's one row, `rows(q) as [T]` all of them" : "");
     }
     const auto& d = v.as<DocO>();
+    co_await make(s.fields.size());
     auto shape = co_await shape_of(p, s);
     auto* o = new DocO;
     Val r = Val::of(VT::doc, o);
@@ -229,6 +238,7 @@ Deep<Expected<Val>> Run::as_parts(HeapStack& stack, const Program& p, const Val&
         const auto s = co_await schema_of(p, e.name);
         rows = co_await shape_of(*s.first, *s.second);
     }
+    co_await make(a.v.size());
     auto* o = new ArrayO;
     Val r = Val::of(VT::array, o);
     o->rows = std::move(rows);
@@ -250,6 +260,7 @@ Expected<Val> Run::as_type(const Program& p, const Val& v, const Type& t, How ho
     if (auto one = as_one(p, v, t, how, path)) return std::move(*one);
     alignas(HeapStack::Align) std::byte first [[indeterminate]][2048];
     HeapStack stack{std::span<std::byte>(first)};
+    made_ = 0;
     auto r = as_parts(stack, p, v, t, how, path).run();
     if (!r) return too_deep();
     return std::move(*r);

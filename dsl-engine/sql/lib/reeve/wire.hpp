@@ -79,7 +79,7 @@ public:
     // An answer read: `bad_answer` if it is not what the description says, `Err(e)` raised; `refused` is set if that says that nothing was done.
     Expected<Val> answer(std::span<const uint8_t> image, bool* refused = nullptr) const;
     // Message `n` of the method's `Out<T>`, likewise.
-    Expected<Val> message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const;
+    Expected<Val> message(std::span<const uint8_t> image, size_t n, WireShapes& shapes, size_t& took) const;
 
     // The side of a service, or of a stub: the argument as it sees it (22023 if it is none of the method's), and the messages and the answer
     // that it gives.

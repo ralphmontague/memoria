@@ -45,6 +45,7 @@ struct ServedSettings {
     int calls{32};                                     // --hrpc-calls: at once in a database
     int waiting{1000};                                 // and beside them those that wait for a service or for an actor
     std::chrono::milliseconds idle{300'000};           // a session without a call is ended after it
+    std::chrono::milliseconds login{60'000};           // --hrpc-login: a connection nobody has logged in over is closed after it
 };
 
 class ServedModules {
@@ -60,6 +61,8 @@ public:
 
     // Of a database, on its home thread: the sessions that nobody used for long; all of them, when nobody calls any more.
     void drop_idle(Hosted& h);
+    // On the main thread: the connections of those who do not say who they are.
+    void drop_strangers();
     void drop_all(Hosted& h);
     // pg_cancel_backend and pg_terminate_backend, on any thread; false: it is no session of ours.
     bool signal(int32_t pid, bool terminate);

@@ -199,18 +199,11 @@ std::vector<const service::Interface*> objects_of(const Description& d, const se
 {
     std::vector<const service::Interface*> all{&i};
     std::vector<bool> seen(d.schemas.size());
-    const auto look = [&](this const auto& self, const WireType& t) -> void {
-        const auto in = [&](int schema) {
-            if (seen[size_t(schema)]) return;
-            seen[size_t(schema)] = true;
-            for (const auto& f: d.schemas[size_t(schema)].fields) self(f.type);
-        };
-        if (t.kind == WireType::ref) {
+    const auto look = [&](const WireType& of) {
+        service::each_type(d, of, seen, [&](const WireType& t) {
+            if (t.kind != WireType::ref) return;
             if (const auto* x = d.interface(t.name); x && std::ranges::find(all, x) == all.end()) all.push_back(x);
-        }
-        else if (t.kind == WireType::schema) in(t.of);
-        else if (t.kind == WireType::sum) for (const auto& v: d.sums[size_t(t.of)].variants) in(v.schema);
-        for (const auto& x: t.args) self(x);
+        });
     };
     for (size_t k = 0; k < all.size(); k++) {
         for (const auto& m: all[k]->methods) {

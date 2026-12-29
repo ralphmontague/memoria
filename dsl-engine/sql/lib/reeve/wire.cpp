@@ -51,6 +51,7 @@ constexpr std::string_view Ok = "Ok", Err = "Err";
 constexpr uint64_t ActorOfReeve = 0x7265657665'616374;     // "reeveact"
 // Bytes, about: a message of HRPC has 64 MiB at most, and one that is larger ends the session, with all calls on it.
 constexpr size_t MostCommand = 63 << 20;
+constexpr size_t MostMemory = size_t(1) << 30;             // of a document that came
 // Documents in one another: as many as Writ copies.
 constexpr int MostDeep = lw::DeepCopyState::kCopyMaxDepth;
 // What goes into a call's streams is made before the call.
@@ -446,10 +447,11 @@ class Reader {
 public:
     // `shapes`: those of its schemas, kept for the next one. `command`: it is one, and a service reads it.
     Reader(const Description& d, const std::string& who, const MarkHere& mark, WireObjects* objects, std::span<const uint8_t> image, WireShapes* shapes = nullptr, bool command = false):
-        d_(d), who_(who), mark_(mark), objects_(objects), command_(command), left_(image.size() * 16 + (64 << 10)), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
+        d_(d), who_(who), mark_(mark), objects_(objects), command_(command), most_(std::min(image.size() * 32 + (64 << 10), MostMemory)), left_(most_), words_((image.size() + 7) / 8), shapes_(shapes ? *shapes : own_)
     {
         std::ranges::copy(image, reinterpret_cast<uint8_t*>(words_.data()));
     }
+    size_t took() const noexcept { return most_ - left_; }        // bytes of memory, for what was read
     Expected<lw::AnyVal> root()
     {
         auto r = writ_image_root(words_);
@@ -521,7 +523,7 @@ private:
                 const auto a = lw::as_array_ref(v, nullptr);
                 auto* to = new ArrayO;
                 Val r = Val::of(VT::array, to);
-                co_await spend(a.size() * 8, path);
+                co_await spend(OfObject + a.size() * sizeof(Val), path);
                 for (uint64_t i = 0; i < a.size(); i++) {
                     const lw::AnyVal x = a.get(i);
                     const Path here = item_path(path, i);
@@ -537,6 +539,7 @@ private:
                 if (m.is_null() || (err && m.has_key(0))) co_return other(*t, v, path);
                 const std::string_view name = err ? Err : Ok;
                 const Path here = field_path(path, name);
+                co_await spend(OfObject + OfShape + OfName, here);
                 const WireType* of = &t->args[err];
                 const lw::AnyVal x = m.get(err);
                 if (auto one = get_one(of, x, here)) co_return only(name, co_await std::move(*one));
@@ -550,6 +553,7 @@ private:
                 if (i == s.by_code.end()) co_return bad(path, std::format("no variant of {}", s.name));
                 const auto& is = s.variants[size_t(i->second)];
                 const Path here = field_path(path, is.name);
+                co_await spend(OfObject + OfShape + OfName, here);
                 co_return only(is.name, co_await co_await get_schema(stack, d_.schemas[size_t(is.schema)], m, here));
             }
             case WireType::schema: {
@@ -570,16 +574,19 @@ private:
             if (!o.is_map()) co_return other(*t, v, path);
             lw::as_map(v, nullptr).for_each([&](std::string_view k, lw::AnyVal x) { all.emplace_back(k, x); });
             std::ranges::sort(all, {}, &std::pair<std::string, lw::AnyVal>::first);   // a map of Writ has no order of its own
+            const auto two = std::ranges::adjacent_find(all, {}, &std::pair<std::string, lw::AnyVal>::first);
+            if (two != all.end()) co_return bad(field_path(path, two->first), "the name is there twice");
         }
         else {
             const auto m = lw::as_tinymap_ref(v, nullptr);
             for (uint8_t k = 0; k < 52; k++) if (m.has_key(k)) all.emplace_back(std::to_string(k), m.get(k));
         }
+        co_await spend(OfObject + OfShape, path);
         auto* d = new DocO;
         Val r = Val::of(VT::doc, d);
         auto shape = std::make_shared<Shape>();
         for (const auto& [name, x]: all) {
-            co_await spend(name.size() + 8, path);
+            co_await spend(OfName + name.size() + sizeof(Val), path);
             if (!verify_utf8(name)) co_return bad(path, "a name that is not UTF-8, or has a zero byte");
             const Path here = field_path(path, name);
             const WireType* of = t ? &t->args[0] : nullptr;
@@ -593,6 +600,7 @@ private:
 
     Deep<Expected<Val>> get_schema(HeapStack& stack, const WireSchema& s, const lw::TinyMapRef& m, const Path& path)
     {
+        co_await spend(OfObject + s.fields.size() * sizeof(Val), path);
         auto* d = new DocO;
         Val r = Val::of(VT::doc, d);
         auto& shape = shapes_[&s];
@@ -613,7 +621,7 @@ private:
                 continue;
             }
             if (f.needed()) co_return bad(here, std::format("missing, {} expected", d_.shown(f.type)));
-            if (const auto* s = std::get_if<std::string>(&f.value)) co_await spend(s->size(), here);
+            if (const auto* s = std::get_if<std::string>(&f.value)) co_await spend(OfObject + s->size(), here);
             d->v.push_back(co_await by_default(f));
         }
         co_return r;
@@ -624,7 +632,11 @@ private:
     const MarkHere& mark_;
     WireObjects* const objects_;
     const bool command_;
-    size_t left_;                          // what may still be made of it: a node that many refer to is read by each
+    // What may still be made of it, in bytes of memory: a node that many refer to is read by each. A record of 52 fields
+    // that are not there has 23 times its bytes; what else is honest has less.
+    const size_t most_;
+    size_t left_;
+    static constexpr size_t OfObject = 96, OfShape = 160, OfName = 48;       // an object with its vector, a shape, a name in one
     std::vector<uint64_t> words_;
     WireShapes own_;
     WireShapes& shapes_;
@@ -673,14 +685,14 @@ private:
     Expected<Val> text(const lw::AnyVal& v, const Path& path)
     {
         const auto s = lw::as_string_ref(v, nullptr).view();
-        LOGOS_TRY_VOID(spend(s.size(), path));
+        LOGOS_TRY_VOID(spend(OfObject + s.size(), path));
         if (!verify_utf8(s)) return bad(path, "a text that is not UTF-8, or has a zero byte");
         return Val::of_text(std::string(s));
     }
     Expected<Val> octets(const lw::AnyVal& v, const Path& path)
     {
         const auto* a = reinterpret_cast<const lw::ArrayU8*>(v.resolve());
-        LOGOS_TRY_VOID(spend(a->size(), path));
+        LOGOS_TRY_VOID(spend(OfObject + a->size(), path));
         std::string s;
         if (a->size()) s.assign(reinterpret_cast<const char*>(const_cast<lw::ArrayU8*>(a)->slot(0)), a->size());
         return scalar(Value::of_text(TypeId::bytea, s), SqlType{TypeId::bytea});
@@ -817,14 +829,16 @@ Expected<std::vector<ServiceMessages>> Wire::inputs(const Val& argument, const s
     return all;
 }
 
-Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes& shapes) const
+Expected<Val> Wire::message(std::span<const uint8_t> image, size_t n, WireShapes& shapes, size_t& took) const
 {
     const auto& c = m_.outputs.at(0);
     Reader r(d_, who_, mark_, objects_, image, &shapes);
     const Path root;
     const Path here = field_path(root, c.name);
     LOGOS_TRY(const auto is, r.root());
-    return r.get(c.type, is, item_path(here, n));
+    auto v = r.get(c.type, is, item_path(here, n));
+    took += r.took();
+    return v;
 }
 
 Expected<Image> Wire::message(const Val& v, size_t n) const

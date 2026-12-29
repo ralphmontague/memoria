@@ -182,6 +182,8 @@ struct Exec {
     bool strict_params{};                  // #print_strict_params or plpgsql.print_strict_params
     int extra_warnings{}, extra_errors{};  // plpgsql.extra_*: 2 too_many_rows, 4 strict_multi_assignment
     const TriggerCall* trig{};             // F5: a trigger's call
+    using Replaced = std::pair<std::unique_ptr<TextPool>, std::unique_ptr<std::string>>;   // a variable's pool and bytes
+    std::vector<Replaced>* replaced{};     // where assign() puts them, while a row that may refer to them is read
 
     static int checks(std::string_view v)
     {
@@ -394,6 +396,7 @@ struct Exec {
             nv = own(c, *fresh);
         }
         x.v = nv;
+        if (replaced) replaced->emplace_back(std::move(x.pool), std::move(x.bytes));
         x.pool = std::move(fresh);
         x.bytes.reset();
         return {};
@@ -800,6 +803,15 @@ struct Exec {
             }
         }
         LOGOS_TRY_VOID(multi_check(r.rows->arity(), targets.size()));
+        // The row of a simple expression has the variables' own bytes: `select b, a into a, b` reads what the first
+        // target had after it has its new value.
+        struct Keeps {
+            Exec& e;
+            std::vector<Replaced> all;
+            std::vector<Replaced>* const saved;
+            Keeps(Exec& e, bool on): e(e), saved(e.replaced) { e.replaced = on ? &all : nullptr; }
+            ~Keeps() { e.replaced = saved; }
+        } keeps(*this, r.rows->single && targets.size() > 1);
         for (size_t i = 0; i < targets.size(); i++) {
             if (is_field(targets[i])) {
                 // F5: a record's field (INTO NEW.x).

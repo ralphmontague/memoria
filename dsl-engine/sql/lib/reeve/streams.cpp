@@ -29,6 +29,7 @@ namespace {
 
 // As much as one answer can have.
 constexpr size_t MostRead = 64 << 20;
+constexpr size_t MostMemory = size_t(1) << 30;
 
 class Made final: public StreamSource {
 public:
@@ -172,9 +173,9 @@ Expected<Val> Run::gathered(StreamO& s)
         }
         if (!*x) return r;
         a->v.push_back(std::move(**x));
-        if (s.from->bytes > MostRead) {
+        if (const bool much = s.from->memory > MostMemory; much || s.from->bytes > MostRead) {
             s.leave();
-            return fail("54000", std::format("`rows` of the stream of `{}`: more than {} MiB", s.name, MostRead >> 20), "`for x in s { .. }` takes one at a time");
+            return fail("54000", std::format("`rows` of the stream of `{}`: more than {} MiB{}", s.name, (much ? MostMemory : MostRead) >> 20, much ? " in memory" : ""), "`for x in s { .. }` takes one at a time");
         }
         LOGOS_TRY_VOID(poll());
     }

@@ -243,6 +243,46 @@ pub fn into_(n: text) { let t = table(n); sql create table if not exists $t (a i
     CHECK(error_of(db, "select r.many()").message == "`value` wants one row, and there are more");
 }
 
+TEST_CASE("reeve: a value that a query gives back as it is", "[reeve]")
+{
+    auto db = memory();
+    module(db, R"(
+module b;
+pub fn doc_(x: any) { return value(sql select $x::jsonb); }
+pub fn list(x: any) { return value(sql select $x); }
+pub fn each(x: any) { let s = @[]; for r in sql select $x::jsonb as j { s.push(r.j); } return s; }
+pub fn first_(x: any) { return rows(sql select $x::jsonb as j); }
+test "back" {
+    let l = @["abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz", "x"];
+    assert(doc_(@{a: 1}) == @{a: 1});
+    assert(list(l) == l);
+    assert(each(@{a: $l}) == @[@{a: $l}]);
+    assert(first_(@{a: $l}) == @[@{j: @{a: $l}}]);
+}
+)");
+    CHECK(rows(db, "select * from b.test()") == "back|t|null");
+}
+
+TEST_CASE("reeve: a value whose parts stand in many places", "[reeve]")
+{
+    auto db = memory();
+    module(db, R"(
+module d;
+pub schema Tree { kids: [Tree] }
+fn twice(n) { let a = @[1]; for i in 0..n { a = @[$a, $a]; } return a; }
+pub fn same(n: int) { return twice(n) == twice(n); }
+pub fn tree(n: int) { let a = @{kids: @[]}; for i in 0..n { a = @{kids: @[$a, $a]}; } let t = a as Tree; return len(t.kids); }
+)");
+    CHECK(rows(db, "select d.same(10), d.tree(10)") == "true|2");
+    // 2^40 of them: a comparison ends when it is told to, a value of a type has a bound.
+    exec(db, "set statement_timeout = 200");
+    CHECK(error_of(db, "select d.same(40)").state == "57014");
+    CHECK(error_of(db, "select d.tree(40)").state == "57014");
+    exec(db, "set statement_timeout = 0");
+    const auto t = error_of(db, "select d.tree(40)");
+    CHECK((t.state == "54000" && t.message == "a value of a type takes more than 1024 MiB"));
+}
+
 TEST_CASE("reeve: a captured query's names in statements that write", "[reeve]")
 {
     // The statement's WITH has the name of the table that the captured query reads. UPDATE .. FROM, DELETE .. USING and

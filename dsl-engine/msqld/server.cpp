@@ -3628,6 +3628,7 @@ void Server::tick()
 {
     // Not while a CREATE, DROP or RENAME runs (it divides at its end).
     if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) divide_caches();
+    modules_.drop_strangers();
     for (auto& h: hosts()) {
         on(h->home, [&] { checkpoint_if_due(*h, false); modules_.drop_idle(*h); return 0; });
     }

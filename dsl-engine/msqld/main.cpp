@@ -259,6 +259,12 @@ int serve()
         return 2;
     }
 
+    so.served.login = std::chrono::seconds(opts["hrpc-login"].as<int>());
+    if (so.served.login < std::chrono::seconds(1)) {
+        std::cerr << "msqld: --hrpc-login: seconds, 1 or more\n";
+        return 2;
+    }
+
     // A new file's store (docs/msqld-parallelism-design.md, P0): the OLTP
     // store by default, each commit durable; an existing file is opened as
     // the kind it is.
@@ -573,6 +579,8 @@ int main(int argc, char** argv)
          "as services over HRPC (docs/reeve-services-design.md); quic takes --tls-cert and --tls-key")
         ("hrpc-calls", boost::program_options::value<int>()->default_value(32),
          "calls of a database's modules over HRPC that run at once; others wait")
+        ("hrpc-login", boost::program_options::value<int>()->default_value(60),
+         "seconds after which a connection over HRPC is closed if nobody has logged in over it")
         ("no-sync", "no fdatasync and FUA writes: a commit is not durable (PostgreSQL's fsync = off); for measurements")
         ("lock-timeout", boost::program_options::value<int64_t>()->default_value(30000), "ms a statement waits for another session's transaction (a session's lock_timeout overrides)")
         ("checkpoint-interval", boost::program_options::value<int64_t>()->default_value(60), "s between writes of a changed database file")

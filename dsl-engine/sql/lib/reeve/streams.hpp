@@ -39,6 +39,7 @@ public:
     // After an error: a stub did what the service cannot, and the test is to know.
     virtual bool wrong() const { return false; }
     size_t bytes{};                   // of the messages so far, as they came
+    size_t memory{};                  // that they took: a small message can say much (wire.cpp)
     virtual void let_go(Gone&) noexcept {}     // Obj's
 };
 

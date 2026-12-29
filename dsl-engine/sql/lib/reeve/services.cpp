@@ -221,7 +221,7 @@ public:
         if (m) objects_.session = from_->by();
         if (m && *m) {
             bytes += std::max<size_t>((*m)->size(), 64);
-            auto v = settled(by, wire_.message(**m, n_++, shapes_), true, false, who, *server_, unsure_);
+            auto v = settled(by, wire_.message(**m, n_++, shapes_, memory), true, false, who, *server_, unsure_);
             if (!v && objects_.session) objects_.session->lost();
             if (!v) return Unexpected(std::move(v.error()));
             return std::optional(std::move(*v));
@@ -240,6 +240,7 @@ private:
     {
         auto r = instead_->next(by);
         bytes = instead_->bytes;
+        memory = instead_->memory;
         return r;
     }
 
@@ -489,7 +490,7 @@ public:
                 say(image.error(), true);
                 return Unexpected(std::move(image.error()));
             }
-            LOGOS_TRY(auto v, wire.message(*image, n_++, shapes_));
+            LOGOS_TRY(auto v, wire.message(*image, n_++, shapes_, memory));
             return std::optional(std::move(v));
         }
         auto r = as_the_service(wire, d, who_, *method_, x ? Expected<Val>(from_->result()) : Expected<Val>(Unexpected(std::move(x.error()))));

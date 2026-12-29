@@ -30,6 +30,7 @@ struct Run::Iter: Obj {
     std::shared_ptr<NestedStmt> stmt;   // its rows are the result's; given back at the end
     std::string key;
     NestedResult r;
+    TextPool params;                   // a row of a simple expression refers to them
     ShapeP shape;
 
     explicit Iter(SessionState& s): state(s) {}

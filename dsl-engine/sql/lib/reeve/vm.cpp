@@ -1047,7 +1047,7 @@ bool is_numeric(const Val& v) noexcept { return v.is(VT::scalar) && v.as<ScalarO
 Expected<Val> Run::binary(BinOp op, const Val& a, const Val& b)
 {
     if (op == BinOp::eq || op == BinOp::ne) {
-        LOGOS_TRY(const bool same, equal(a, b));
+        LOGOS_TRY(const bool same, equal(a, b, [this] { return ctx_.poll_interrupt(); }));
         return Val::of(same == (op == BinOp::eq));
     }
     if (a.null() || b.null()) return Val();

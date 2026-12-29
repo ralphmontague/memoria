@@ -537,3 +537,25 @@ TEST_CASE("oltp: savepoints by the undo log", "[sql][fn][exception]")
     CHECK(rows(db, "SELECT count(*), sum(k) FROM h") == "100|5050");
     REQUIRE(db.close());
 }
+
+TEST_CASE("plpgsql: INTO reads its row before it changes what the row is made of", "[sql][fn][plpgsql]")
+{
+    auto dbx = Database::open();
+    REQUIRE(dbx);
+    auto& db = *dbx;
+    exec(db, R"(CREATE FUNCTION swapped(n int) RETURNS text LANGUAGE plpgsql AS $$
+        DECLARE a text := repeat('a', n); b text := repeat('b', n);
+        BEGIN SELECT b, a INTO a, b; RETURN a || ' ' || b; END $$)");
+    CHECK(rows(db, "SELECT swapped(3)") == "bbb aaa");
+    CHECK(rows(db, "SELECT swapped(200) = repeat('b', 200) || ' ' || repeat('a', 200)") == "t");
+    exec(db, R"(CREATE FUNCTION turned() RETURNS text LANGUAGE plpgsql AS $$
+        DECLARE a jsonb := '{"a": 1}'; b jsonb := '{"b": [1, 2, 3]}'; r record; l text[] := ARRAY[repeat('x', 50)];
+        BEGIN
+            FOR i IN 1..3 LOOP SELECT b || jsonb_build_object('n', i), a INTO a, b; END LOOP;
+            SELECT l AS x, b AS y INTO r;
+            SELECT ARRAY['y'], r.x INTO l, r.x;
+            RETURN a::text || b::text || l::text || r.x::text;
+        END $$)");
+    CHECK(rows(db, "SELECT turned()") == R"({"b": [1, 2, 3], "n": 3}{"a": 1, "n": 2}{y}{)" + std::string(50, 'x') + "}");
+    REQUIRE(db.close());
+}

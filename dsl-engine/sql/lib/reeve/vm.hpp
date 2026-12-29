@@ -197,6 +197,8 @@ private:
     bool ran_{};                      // the task's transaction has something in it
     bool wrote_{};                    // it may have changed something
     uint32_t ticks_{};
+    size_t made_{};                   // by as_type: bytes, about; a part that stands in many places is made for each
+    Expected<void> make(size_t values);
     int undoes_{};                    // `error_of`s around, whose work is undone
     std::set<StreamO*> streams_;      // that have not ended
     std::set<ObjectO*> objects_;      // that have not been given back

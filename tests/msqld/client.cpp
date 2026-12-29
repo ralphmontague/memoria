@@ -296,7 +296,8 @@ private:
                 const auto more = from->pop(m);
                 if (!more || !*more) break;
                 const auto image = hrpc::interface_image(m);
-                const auto x = image ? wire().message(*image, 0, shapes) : Expected<reeve::Val>(std::unexpect, make_error(ErrorCode::PARSE_ERROR, "no document").error());
+                size_t took = 0;
+                const auto x = image ? wire().message(*image, 0, shapes, took) : Expected<reeve::Val>(std::unexpect, make_error(ErrorCode::PARSE_ERROR, "no document").error());
                 rows.push_back(x ? *reeve::show(*x) : to_string(x.error()));
             }
         }

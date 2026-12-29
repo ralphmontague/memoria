@@ -531,7 +531,7 @@ Expected<bool> equal_one(const Val& a, const Val& b)
 }
 }
 
-Expected<bool> equal(const Val& a, const Val& b)
+Expected<bool> equal(const Val& a, const Val& b, const std::function<Expected<void>()>& poll)
 {
     const auto both = [](const Val& x, const Val& y) { return x.type() == y.type() && has_parts(x); };
     if (!both(a, b)) return equal_one(a, b);
@@ -540,7 +540,9 @@ Expected<bool> equal(const Val& a, const Val& b)
         size_t next;
     };
     [[indeterminate]] HeapFrames<Pair> in;
+    size_t n = 0;
     for (const Val *x = &a, *y = &b;;) {
+        if ((++n & 255) == 0 && poll) { LOGOS_TRY_VOID(poll()); }
         if (both(*x, *y)) {
             if (x->obj() != y->obj()) {
                 if (parts_of(*x).size() != parts_of(*y).size()) return false;

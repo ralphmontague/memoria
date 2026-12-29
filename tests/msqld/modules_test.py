@@ -24,6 +24,7 @@ import itertools
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -367,9 +368,13 @@ def certificates():
     at = p.stdout.readline().split()[-1]
     c1 = Client(int(p.stdout.readline().split("127.0.0.1:")[1].split(",")[0]), user="postgres", params={"database": "any"})
     module(c1, "module shop; pub fn add(a: int, b: int) -> int { return a + b; }")
-    name = Caller(at, "postgres")("names").get("names")
+    first = Caller(at, "postgres")
+    name = first("names").get("names")
     check(name and name[0].endswith(".shop"), "the interfaces of a file: %s" % name)
+    first.end()
+    time.sleep(0.3)
     cs = [Caller(at, "postgres") for _ in range(3)]
+    check(all("names" in c("names") for c in cs), "a login holds a place")
     soon("three are in", lambda: said(cs[0].of(name[0]).call("add", "a=i:1", "b=i:2", interface=name[0])) == "ok: 3", 5)
     r = Caller(at, "postgres")("names")
     check("gone" in r, "one more than there may be: %s" % r)
@@ -702,7 +707,35 @@ pub task t() { let a = shop.clerk_new(@{n: 1}); let b = shop.clerk_new(@{n: 2});
     a.stop()
 
 
-ALL = {"calls": calls, "who": who, "certificates": certificates, "changes": changes, "cancels": cancels, "places": places, "ends": ends}
+def strangers():
+    """Connections that say no more than that they speak HRPC keep nobody out, and do not stay."""
+    a = Server("strangers_a", "--hrpc-listen", "tcp://127.0.0.1:0", "--max-connections", "8", "--hrpc-login", "3", unknown=False)
+    ca = connect(a)
+    module(ca, Shop)
+    at = a.modules[0]
+    first = Caller(at, "postgres").of()
+    silent = [socket.create_connection(("127.0.0.1", int(at.rsplit(":", 1)[1]))) for _ in range(20)]
+    begun = [Caller(at, "-") for _ in range(20)]                   # a session, and no call
+    check(sum("gone" in x.opened for x in begun) == 0, "each of them was let in: %s" % [x.opened for x in begun])
+    again = Caller(at, "postgres").of()
+    check(said(again.call("add", "a=i:1", "b=i:2")) == "ok: 3", "one more comes in: %s" % again.call("add", "a=i:1", "b=i:2"))
+    check(said(first.call("add", "a=i:1", "b=i:2")) == "ok: 3", "one that has logged in stays: %s" % first.call("add", "a=i:1", "b=i:2"))
+    time.sleep(5)
+    left = [x for x in begun if "gone" not in x("names")]
+    check(not left, "%d of those who said nothing are still there" % len(left))
+    check(said(first.call("add", "a=i:1", "b=i:2")) == "ok: 3", "one that has logged in stays, however long")
+    # Those who have a role fill the places: then there is none.
+    full = [Caller(at, "postgres").of() for _ in range(6)]
+    last = Caller(at, "postgres")
+    check("gone" in last.opened or "gone" in last("names"), "a ninth: %s" % last.opened)
+    for s in silent:
+        s.close()
+    for x in [first, again, *begun, *full, last]:
+        x.kill()
+    a.stop()
+
+
+ALL = {"strangers": strangers, "calls": calls, "who": who, "certificates": certificates, "changes": changes, "cancels": cancels, "places": places, "ends": ends}
 
 
 def main():

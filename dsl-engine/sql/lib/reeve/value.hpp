@@ -25,6 +25,7 @@
 #include <memoria/sql/text_pool.hpp>
 #include <memoria/sql/value.hpp>
 
+#include <functional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -237,7 +238,8 @@ Expected<ShapeP> columns_of(const ArrayO& a);
 std::string sql_type_name(SqlType t);
 
 // `==`: null equals null, documents and arrays by content, numbers by value.
-Expected<bool> equal(const Val& a, const Val& b);
+// `poll`, if given, is asked now and then whether to go on: parts that stand in many places each are compared in each.
+Expected<bool> equal(const Val& a, const Val& b, const std::function<Expected<void>()>& poll = {});
 
 Unexpected fail(std::string_view kind, std::string what, std::string_view hint = {});
 

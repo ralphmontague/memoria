@@ -99,6 +99,34 @@ struct Description {
 };
 using DescriptionP = std::shared_ptr<const Description>;
 
+// `at` for `t` and each type within it, in the order they are written, through every schema that is not
+// in `seen`, one for each of the description's. A chain of schemas is as long as the service likes, so
+// what is still to be looked at is in the heap.
+template <class Fn>
+void each_type(const Description& d, const Type& t, std::vector<bool>& seen, Fn&& at)
+{
+    struct Next { const Type* type; int schema; };
+    std::vector<Next> left{{&t, -1}};
+    while (!left.empty()) {
+        const Next n = left.back();
+        left.pop_back();
+        if (!n.type) {
+            if (seen[size_t(n.schema)]) continue;
+            seen[size_t(n.schema)] = true;
+            const auto& fields = d.schemas[size_t(n.schema)].fields;
+            for (size_t i = fields.size(); i-- > 0;) left.push_back({&fields[i].type, -1});
+            continue;
+        }
+        at(*n.type);
+        for (size_t i = n.type->args.size(); i-- > 0;) left.push_back({&n.type->args[i], -1});
+        if (n.type->kind == Type::schema) left.push_back({nullptr, n.type->of});
+        if (n.type->kind == Type::sum) {
+            const auto& variants = d.sums[size_t(n.type->of)].variants;
+            for (size_t i = variants.size(); i-- > 0;) left.push_back({nullptr, variants[i].schema});
+        }
+    }
+}
+
 inline constexpr size_t MostDescription = 1 << 20;   // bytes
 inline constexpr size_t MostName = 1000;             // of anything in it, a type too
 

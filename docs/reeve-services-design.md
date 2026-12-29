@@ -97,7 +97,8 @@ A description is a Writ document (the ADR, D6.1): the interfaces, their methods,
 
 | | Bound |
 |---|---|
-| what is read of a description, and of an answer | 16 times its bytes and 64 KiB, then an error |
+| what is read of a description | 16 times its bytes and 64 KiB, then an error |
+| the memory that a document takes when it is read | 32 times its bytes and 64 KiB, 1 GiB at most, then an error: parts of it may stand in many places |
 | a name or a type in a description | 1000 bytes (Logos has no such limit, and knows of no case near it) |
 | what a program sends | about 63 MiB, a little less than HRPC's `max_message_bytes`; `54000` above it |
 | the rows of one method in `reeve_methods` | documents within documents are shown up to 1000 |
@@ -261,7 +262,7 @@ let used = s.result();
 | | |
 |---|---|
 | `for x in s`, `for i, x in s`, `@[.. for x in s]` | the messages, as they come |
-| `rows(s)` | all of them. 64 MiB at most, as much as one answer can have; `54000` above it |
+| `rows(s)` | all of them. 64 MiB at most, as much as one answer can have, and 1 GiB in memory; `54000` above it |
 | `s.result()` | after the end: the result. Before it `55000`: read the stream first. After an error: that error again |
 | a second `for` over `s`, or one after `break` | `55000`: a stream is read once |
 | `s` to SQL, to an actor, to a service, into a document that goes there | an error; `rows(s)` is an array, and can go |
@@ -388,6 +389,7 @@ A login is one of a session of HRPC with a database: `pg_hba.conf` is asked once
 **Sessions of the database.** To make one takes 11 thousand instructions, but it compiles each module that it uses: 10 million for one of a hundred functions. So sessions stay, by database and role, on the database's thread, and take one call after another, each in a fiber of its own. What a call leaves in one, a setting, a prepared statement, a cursor, a lock of the session, a sequence's `currval`, is taken away after it (`Database::begin_anew`). One with a temporary table or a `LISTEN`, or whose call was cancelled, is thrown away; so is one whose role or database has other settings (`ALTER ROLE .. SET`) by now. Five minutes without a call end it.
 
 - `--hrpc-calls N` (32) run at once in a database. One that waits for a service or an actor gives its place back, as an action does. Others wait for a place, as long as their callers do.
+- As many connections as `--max-connections`, counted apart from those of PostgreSQL's port. Where all places are taken, the connection that has been there longest without a login goes, and if all have logged in the new one is refused. After `--hrpc-login S` (60, PostgreSQL's `authentication_timeout`) one without a login is closed. A caller that begins a session and calls much later has to begin it again.
 - The caller's cancel, its `timeout_ms` and the end of its session cancel the statement. The limit is watched 100 ms longer here than there, so that a caller that watches it too says that its time is over in its own words.
 - `pg_stat_activity` shows a call as the session of its role, with `call of shop.order` as its query and `hrpc` as its `application_name`; a session that waits for the next one is `idle`. `pg_cancel_backend` and `pg_terminate_backend` end a call, and `DROP DATABASE .. WITH (FORCE)` those of its database.
 - A stop of msqld takes no more calls, ends those that run, as it does with clients, and closes. One that has left nothing is refused, `REFUSED`, and may be made elsewhere. One of which something stays gets no answer, since none would be true: its connection breaks, and a `once` of the caller is `unknown`. Rows that a caller does not read are waited for one second, and then its connection is cut.

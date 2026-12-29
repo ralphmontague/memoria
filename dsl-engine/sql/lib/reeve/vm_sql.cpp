@@ -451,6 +451,7 @@ Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
     it->stmt = std::move(stmt);
     it->key = std::move(key);
     it->r = *got;
+    it->params = std::move(t.pool);
     auto s = std::make_shared<Shape>();
     s->names.assign(got->names.begin(), got->names.end());
     s->types.assign(got->types.begin(), got->types.end());
