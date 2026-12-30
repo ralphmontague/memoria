@@ -45,6 +45,13 @@ public:
     virtual ~States() = default;
     // Of a server that leads the group. None: it is not sure yet that its state is as the others' are, and will be asked again.
     virtual Expected<std::unique_ptr<Copy>> copy() = 0;
+    // A state that has parts, of which a server may lack some only. Then a server is given one when it asks, and says what it has: has(), in bytes that only
+    // the user knows, is copy_for()'s there. copy() is not called.
+    virtual bool in_parts() const { return false; }
+    virtual std::vector<uint8_t> has() { return {}; }
+    // The first entry that the state being made for another server needs after it: the log keeps those from there on. None: none is being made.
+    virtual std::optional<uint64_t> needs() const { return {}; }
+    virtual Expected<std::unique_ptr<Copy>> copy_for(ServerID to, std::span<const uint8_t> has) { (void)to; (void)has; return copy(); }
     // One from another server is about to come. What came of another one goes.
     virtual Expected<void> begin(const State& state) = 0;
     virtual Expected<void> add(std::span<const uint8_t> bytes) = 0;     // what next() gave there, in its order
@@ -177,7 +184,7 @@ private:
     void sized(uint64_t first, const Write& write);
     void drop();
     uint64_t held() const noexcept;
-    void give_state(ServerID to, uint64_t least = 0);
+    void give_state(ServerID to, uint64_t least = 0, std::optional<std::span<const uint8_t>> has = {});
     void give_pieces(ServerID to);
     void say(ServerID to, const std::string& why);
     void forget_state(ServerID to);
@@ -219,9 +226,12 @@ private:
     // What comes here.
     struct Taking {
         uint64_t number{}, had{}, term{};
-        unsigned silent{};
+        unsigned silent{};                      // since this server asked, or a piece came
+        uint64_t index{};
+        unsigned since{};                       // the last piece
     };
     Taking taking_;
+    uint64_t begins() const noexcept { return std::max(log_->begin(), dropped_); }
     bool wants_{}, asks_{}, replaced_{};
     uint64_t opening_{};
     std::mt19937_64 random_;

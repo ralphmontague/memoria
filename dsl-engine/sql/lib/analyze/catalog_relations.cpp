@@ -2987,7 +2987,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
         CRows r;
         if (!tls_session) return r;
         for (auto& c: tls_session->copies()) {
-            r.push_back({std::move(c.name), std::move(c.state), c.term, c.number, c.shown, c.stopped.empty() ? Cell{} : Cell{std::move(c.stopped)}});
+            r.push_back({c.name.empty() ? Cell{} : Cell{std::move(c.name)}, std::move(c.state), c.term, c.number, c.shown, c.stopped.empty() ? Cell{} : Cell{std::move(c.stopped)}});
         }
         return r;
     }));

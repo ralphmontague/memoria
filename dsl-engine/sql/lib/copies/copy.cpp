@@ -44,14 +44,36 @@ Expected<void> Copy::Impl::Sink::piece(Storage& from, std::span<const uint8_t> b
 
 void Copy::Impl::Sink::committed() noexcept
 {
+    last->with = std::exchange(with, nullptr);
     of.to->send(*last, false);
     last.reset();
     given = false;
 }
 
+bool Copy::Impl::Sink::committed_with(CommandSink& other) noexcept
+{
+    auto* const o = dynamic_cast<Sink*>(&other);
+    if (!o || !last) return false;
+    o->with = std::make_shared<Piece::With>(of.database, std::move(*last));
+    o->with_to = of.to;
+    last.reset();
+    given = false;
+    return true;
+}
+
+void Copy::Impl::Sink::goes_alone() noexcept
+{
+    if (with) with_to->send(with->piece, false);
+    with.reset();
+}
+
+// Nothing can take back a commit but a lost lead.
+void Copy::Impl::Sink::take_back(const std::string& why) noexcept { of.to->resign(why); }
+
 void Copy::Impl::Sink::dropped() noexcept
 {
     last.reset();
+    with.reset();
     if (std::exchange(given, false)) {
         Piece p{place, Piece::GONE, {}};
         of.to->send(p, false);
@@ -212,11 +234,38 @@ Expected<bool> Copy::Impl::take(Event& e)
             auto r = leads(e.number);
             return r ? Expected<bool>(true) : std::unexpected(std::move(r.error()));
         }
+        case Event::Kind::CONFIRMED: {
+            if (!st().doubt()) return true;
+            auto r = no_more_doubt(true);
+            return r ? Expected<bool>(true) : std::unexpected(std::move(r.error()));
+        }
+        case Event::Kind::COPY:
+            // One that is under way ends when nobody wants it, or looks for the next one. Nothing waits for it here: it needs what comes by the events.
+            if (copying) return true;
+            if (copier.joinable()) (void)copier.join();
+            copying = true;
+            copier = fibers::fiber(fibers::attributes{"copies: copy", Stack}, [this] {
+                while (true) {
+                    const std::string path = to->copy_wanted();
+                    if (path.empty() || ends) break;
+                    make_copy(path);
+                }
+                copying = false;
+            });
+            return true;
         case Event::Kind::LEADER: st().set_leader(std::move(e.text)); return true;
         case Event::Kind::STOP: break;
     }
     ends = true;
     return false;
+}
+
+// The file for another server. It has what is confirmed when the copy begins, or more: all that is shown by now.
+void Copy::Impl::make_copy(const std::string& path)
+{
+    Channel::Copied c{path, st().shown_place(), {}};
+    if (auto r = st().copy_to(path); !r) c.failed = to_string(r.error());
+    to->told_copied(std::move(c));
 }
 
 void Copy::Impl::stop(std::string why)
@@ -256,6 +305,7 @@ void Copy::Impl::run()
             }
         }
     }
+    if (copier.joinable()) (void)copier.join();
     if (begun) follower->drop();
     begun.reset();
     follower.reset();

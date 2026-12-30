@@ -36,15 +36,21 @@ struct Copy::Impl {
         Impl& of;
         std::optional<Piece> last;      // kept until the commit
         bool given{};                   // some piece of the transaction was
+        std::shared_ptr<Piece::With> with;      // goes with `last`
+        std::shared_ptr<Channel> with_to;       // its database's
         explicit Sink(Impl& of): of(of) {}
         Expected<void> piece(Storage& from, std::span<const uint8_t> bytes, bool is_last) override;
         void committed() noexcept override;
         void dropped() noexcept override;
+        bool committed_with(CommandSink& other) noexcept override;
+        void goes_alone() noexcept override;
+        void take_back(const std::string& why) noexcept override;
         size_t piece_bytes() const noexcept override { return of.piece_bytes; }
         SWMRPlace place;
     };
 
     std::shared_ptr<Channel> to;
+    const uint32_t database;            // its number in the group
     Database session;
     Hooks hooks;
     size_t piece_bytes{};
@@ -58,12 +64,13 @@ struct Copy::Impl {
     std::string stopped;
     std::atomic<bool> usable{};
     bool ends{};
+    SWMRPlace place;                    // of a new one, when it was attached
     std::optional<SWMRPlace> told;      // what the group knows to be on the disk
     fibers::mutex mutex;
     fibers::condition_variable shows;   // something was agreed on
 
-    Impl(const Database& s, std::shared_ptr<Channel> to, Hooks hooks, size_t piece_bytes, std::chrono::milliseconds point_every):
-        to(std::move(to)), session(s.session()), hooks(std::move(hooks)), piece_bytes(piece_bytes), point_every(point_every) {}
+    Impl(uint32_t database, const Database& s, std::shared_ptr<Channel> to, Hooks hooks, size_t piece_bytes, std::chrono::milliseconds point_every):
+        to(std::move(to)), database(database), session(s.session()), hooks(std::move(hooks)), piece_bytes(piece_bytes), point_every(point_every) {}
 
     Storage& st() const { return *DatabaseAccess::engine(session).st; }
     void run();
@@ -77,6 +84,9 @@ struct Copy::Impl {
     Expected<void> point();
     void on_disk();
     void show();
+    void make_copy(const std::string& path);
+    fibers::fiber copier;
+    bool copying{};
     void stop(std::string why);
 
     static constexpr size_t Stack = size_t(8) << 20;                    // of a fiber that writes to the store
@@ -85,11 +95,11 @@ struct Copy::Impl {
 
 // The group's part makes them, and a test that is the group itself.
 struct CopyAccess {
-    static std::shared_ptr<Copy> make(const Database& session, std::shared_ptr<copies_impl::Channel> to, Copy::Hooks hooks, size_t piece_bytes,
+    static std::shared_ptr<Copy> make(uint32_t database, const Database& session, std::shared_ptr<copies_impl::Channel> to, Copy::Hooks hooks, size_t piece_bytes,
                                       std::chrono::milliseconds point_every)
     {
         std::shared_ptr<Copy> c(new Copy());
-        c->impl_ = std::make_unique<Copy::Impl>(session, std::move(to), std::move(hooks), piece_bytes, point_every);
+        c->impl_ = std::make_unique<Copy::Impl>(database, session, std::move(to), std::move(hooks), piece_bytes, point_every);
         return c;
     }
     static Copy::Impl& of(Copy& c) { return *c.impl_; }

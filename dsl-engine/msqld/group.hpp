@@ -29,10 +29,14 @@
 
 namespace memoria::msqld {
 
+// The system database's number in the group; the others have their OIDs, which are larger.
+constexpr uint32_t SystemDatabase = 1;
+
 struct GroupSettings {
     std::map<uint64_t, actors::HrpcLinks::Address> servers;     // none: it is no group's
     uint64_t self{};
     bool plain{};
+    uint64_t log_mb{1024};                                      // how much of the log is kept for servers that are away
 
     bool there() const noexcept { return !servers.empty(); }
     // "1=HOST:PORT,2=HOST:PORT", IPv4 addresses or localhost, and the one of them that this server is.

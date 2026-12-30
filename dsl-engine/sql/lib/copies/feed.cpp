@@ -18,13 +18,15 @@
 
 namespace memoria::sql::copies_impl {
 
-void Feed::look()
+std::string Feed::look()
 {
     bool again;
+    std::string resigns;
     std::optional<SWMRPlace> there;
     {
         const std::lock_guard guard(to->lock);
         again = std::exchange(to->again, false);
+        resigns = std::exchange(to->resigns, {});
         there = std::exchange(to->on_disk, std::nullopt);
         if (stopped.empty()) stopped = to->stopped;
     }
@@ -37,6 +39,7 @@ void Feed::look()
         on_disk = *there;
         while (!past.empty() && past.front().number <= on_disk.number) past.pop_front();
     }
+    return resigns;
 }
 
 void Feed::lose()
@@ -74,12 +77,14 @@ Expected<void> Feed::give(uint32_t oid, Confirmed& log)
 {
     for (;;) {
         while (cursor < log.last()) {
-            LOGOS_TRY(const auto e, log.entry(cursor + 1));
+            LOGOS_TRY(const auto e, log.entry(cursor + 1, !led));
             if (e) {
                 if (led && e->heads.term != led) {
                     lose();
                     continue;
                 }
+                // The next entries may be of a database that the statement makes, or need what it was made of as it was.
+                if (e->statement && !led && cursor + 1 > log.done()) return {};
                 if (!give_entry(oid, cursor + 1, *e)) return {};
             }
             cursor++;
@@ -89,7 +94,7 @@ Expected<void> Feed::give(uint32_t oid, Confirmed& log)
     }
     if (!led) {
         if (const uint64_t term = log.term_at(cursor); term > reached && to->give({.kind = Event::Kind::REACHED, .number = term})) reached = term;
-        if (const uint64_t term = log.led(); term && to->give({.kind = Event::Kind::LEAD, .number = term})) led = term;
+        if (const uint64_t term = log.led(); term && log.last() >= after && to->give({.kind = Event::Kind::LEAD, .number = term})) led = term;
     }
     return {};
 }
@@ -107,10 +112,24 @@ std::vector<std::pair<uint32_t, Piece>> waiting(std::map<uint32_t, Feed>& databa
         const std::lock_guard guard(d.to->lock);
         while (!d.to->pieces.empty() && bytes < most) {
             Piece& p = d.to->pieces.front();
+            Feed* other = nullptr;
+            if (p.with) {
+                if (const auto o = databases.find(p.with->database); o != databases.end() && o->second.led == term) other = &o->second;
+                if (other) {
+                    // Its transaction has the writer till both are confirmed, so what is there comes before.
+                    const std::lock_guard theirs(other->to->lock);
+                    if (!other->to->pieces.empty()) break;
+                }
+            }
             const size_t size = p.bytes.size() + sizeof(Piece);
             d.to->piece_bytes -= size;
-            if (p.place.term == term && d.led == term) {
+            // Both or none.
+            if (p.place.term == term && d.led == term && (!p.with || (other && p.with->piece.place.term == term))) {
                 bytes += size;
+                if (p.with) {
+                    bytes += p.with->piece.bytes.size() + sizeof(Piece);
+                    r.emplace_back(p.with->database, std::move(p.with->piece));
+                }
                 r.emplace_back(it->first, std::move(p));
             }
             d.to->pieces.pop_front();

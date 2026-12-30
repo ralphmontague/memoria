@@ -47,6 +47,7 @@ class Server:
         self.log = open(os.path.join(WORK, "log"), "a+")
         self.from_ = self.log.seek(0, 2)
         self.p = subprocess.Popen([MSQLD, "--listen", "127.0.0.1:0", "--threads", "3", *args], stdout=subprocess.PIPE, stderr=self.log, text=True)
+        self.ended = False
         running.append(self)
         line = self.p.stdout.readline()
         self.port = int(line.split("127.0.0.1:")[1].split(",")[0]) if "listening on" in line else None
@@ -58,11 +59,13 @@ class Server:
         return self.log.read()
 
     def stop(self):
+        self.ended = True
         self.p.send_signal(signal.SIGTERM)
         code = self.p.wait(timeout=60)
         check(code == 0, "msqld exits 0 at SIGTERM (was %s): %s" % (code, self.said()))
 
     def kill(self):
+        self.ended = True
         self.p.kill()
         self.p.wait()
 
@@ -148,10 +151,14 @@ class Group:
 
     def start(self, *which):
         for n in which:
-            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), "--copies-plain")
+            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), "--copies-plain", "--copies-log", "1")
             check(self.servers[n].port, "server %d starts: %s" % (n, self.servers[n].said()))
 
     def live(self):
+        for n, s in self.servers.items():
+            if not s.ended and s.port and not s.there():
+                s.ended = True
+                check(False, "server %d is gone, its code is %s: %s" % (n, s.p.returncode, s.said()))
         return {n: s for n, s in self.servers.items() if s.there()}
 
     # The server that leads database `db`, and says so.
@@ -159,7 +166,8 @@ class Group:
         def find():
             for n, s in self.live().items():
                 try:
-                    if ask(s, "SELECT state FROM msql_copies WHERE datname = '%s'" % db) == [["leads"]]:
+                    # The system database too: roles and databases are made there.
+                    if ask(s, "SELECT state FROM msql_copies WHERE datname = '%s' OR datname IS NULL" % db) == [["leads"]] * 2:
                         return n
                 except (PgError, OSError, EOFError):
                     pass
@@ -222,7 +230,7 @@ def refusals():
     # One server is a group too, and stays the server that it was.
     s = Server("--data", d, "--copies", "1=127.0.0.1:4001", "--copy", "1")
     check(s.port, "a group of one server: " + s.said())
-    soon("a group of one server leads", lambda: ask(s, "SELECT state FROM msql_copies") == [["leads"]])
+    soon("a group of one server leads", lambda: ask(s, "SELECT DISTINCT state FROM msql_copies") == [["leads"]])
     ask(s, "CREATE TABLE t(a int); INSERT INTO t VALUES (1)")
     s.stop()
     code, said = one_line("--data", d, "--copies", "2=127.0.0.1:4001", "--copy", "2")
@@ -267,10 +275,18 @@ def sessions(g):
         refused(c, "SELECT * FROM changes_of('t')", "25006")
         # A plan made here stays right when the lead comes and goes.
         c.terminate()
-    # What needs the group's databases or the server's.
-    refused(w, "CREATE DATABASE x", "0A000", "one of a group")
-    refused(w, "DROP DATABASE other", "0A000", "one of a group")
-    refused(w, "CREATE ROLE ann", "0A000", "one of a group")
+    # Roles and what the databases have in the system database.
+    q(w, "CREATE ROLE ann LOGIN")
+    q(w, "BEGIN; CREATE ROLE bob; CREATE TABLE bobs(a int); GRANT SELECT ON bobs TO bob; COMMIT")
+    q(w, "ALTER DATABASE app SET work_mem = '5MB'")
+    for n in others:
+        g.shows(n, "SELECT string_agg(rolname, ' ' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('ann', 'bob')", [["ann bob"]], "app")
+        g.shows(n, "SHOW work_mem", [["5MB"]], "app")
+        g.shows(n, "SELECT has_table_privilege('bob', 'bobs', 'select')", [["t"]], "app")
+        c = Client(g.servers[n].port, user="ann", params={"database": "app"})
+        check(q(c, "SELECT current_user") == [["ann"]], "a new role logs in on a follower")
+        refused(c, "ALTER ROLE ann NOLOGIN", "25006")
+        c.terminate()
     # A temporary table is the session's own.
     q(w, "CREATE TEMP TABLE mine(a int)")
     q(w, "INSERT INTO mine VALUES (1), (2)")
@@ -284,7 +300,7 @@ def sessions(g):
     rows = ask(g.servers[lead], "SELECT server, here, leads, connected FROM msql_group ORDER BY server")
     check(len(rows) == 3 and [r[0] for r in rows if r[1] == "t"] == [str(lead)], "msql_group: %s" % rows)
     rows = ask(g.servers[lead], "SELECT datname, state FROM msql_copies ORDER BY datname")
-    check([r[0] for r in rows] == ["app", "other", "postgres"], "msql_copies: %s" % rows)
+    check([r[0] for r in rows] == ["app", "other", "postgres", None], "msql_copies: %s" % rows)
     w.terminate()
 
 
@@ -302,6 +318,216 @@ def handed(g):
     ask(g.servers[after], "INSERT INTO t VALUES (2002, 'after')", "app")
     g.start(lead)
     g.shows(lead, "SELECT id FROM t WHERE id > 2000 ORDER BY id", [["2001"], ["2002"]], "app")
+
+
+DATABASES = "SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname NOT LIKE 'template%'"
+
+
+# CREATE, DROP and ALTER DATABASE .. RENAME (docs/msqld-copies-design.md, 16).
+def databases(g):
+    lead = g.leader("app")
+    others = [n for n in g.live() if n != lead]
+    s = g.servers[lead]
+    c = connect(s)
+    q(c, "CREATE ROLE owner_d LOGIN")
+    q(c, "CREATE DATABASE made OWNER owner_d")
+    m = connect(s, "made")
+    q(m, "CREATE TABLE t(a int PRIMARY KEY, s text); INSERT INTO t SELECT i, 'x' FROM generate_series(1, 300) i")
+    q(m, "CREATE SEQUENCE sq; SELECT nextval('sq')")
+    refused(c, "CREATE DATABASE made", "42P04")
+    refused(c, "CREATE DATABASE two TEMPLATE made", "55006")
+    m.terminate()
+    q(c, "CREATE DATABASE two TEMPLATE made")
+    m = connect(s, "two")
+    q(m, "INSERT INTO t VALUES (301, 'two'); CREATE INDEX ON t (s); SELECT nextval('sq')")
+    q(connect(s, "made"), "INSERT INTO t VALUES (301, 'made')")
+    for n in others:
+        g.shows(n, "SELECT count(*), max(s) FROM t", [["301", "x"]], "made")
+        g.shows(n, "SELECT s FROM t WHERE a = 301", [["two"]], "two")
+        g.shows(n, "SELECT s FROM t WHERE a = 301", [["made"]], "made")
+        g.shows(n, "SELECT last_value FROM sq", [["2"]], "two")
+        check(ask(g.servers[n], "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'made'") == [["owner_d"]], "the owner on server %d" % n)
+        f = connect(g.servers[n])
+        for sql in ("CREATE DATABASE no", "DROP DATABASE made", "DROP DATABASE made WITH (FORCE)", "ALTER DATABASE made RENAME TO no"):
+            refused(f, sql, "25006")
+        f.terminate()
+    # A session on another server does not hold up a DROP, nor a RENAME, and is told why it ends.
+    m.terminate()
+    watch = connect(g.servers[others[0]], "two")
+    q(c, "ALTER DATABASE two RENAME TO deux")
+    err = {}
+    try:
+        while True:
+            t, b = watch.recv()
+            if t == b"E":
+                err = Client.fields(b)
+    except (EOFError, OSError):
+        pass
+    check(err.get("C") == "57P01" and "another name" in err.get("M", ""), "a session of a database that got another name: %s" % err)
+    for n in g.live():
+        g.shows(n, "SELECT s FROM t WHERE a = 301", [["two"]], "deux")
+    q(connect(s, "deux"), "INSERT INTO t VALUES (302, 'deux')")
+    for n in g.live():
+        g.shows(n, "SELECT s FROM t WHERE a = 302", [["deux"]], "deux")
+    held = connect(s, "deux")
+    refused(c, "DROP DATABASE deux", "55006")
+    q(c, "DROP DATABASE deux WITH (FORCE)")
+    for n in g.live():
+        g.shows(n, DATABASES, [["app made other postgres"]])
+        soon("the file of a dropped database is gone on server %d" % n, lambda: not os.path.exists(os.path.join(g.dirs[n], "deux.mdb")), 10)
+    # The next leader goes on, and a server that was away does what it missed.
+    s.kill()
+    after = g.leader("app")
+    c = connect(g.servers[after])
+    q(c, "CREATE DATABASE away TEMPLATE made")
+    q(connect(g.servers[after], "away"), "INSERT INTO t VALUES (400, 'away')")
+    q(c, "ALTER DATABASE other RENAME TO autre")
+    q(c, "CREATE DATABASE short")
+    q(c, "DROP DATABASE short")
+    g.start(lead)
+    g.shows(lead, DATABASES, [["app autre away made postgres"]])
+    g.shows(lead, "SELECT s FROM t WHERE a = 400", [["away"]], "away")
+    check(ask(g.servers[lead], "SELECT count(*) FROM msql_copies WHERE why IS NOT NULL") == [["0"]], "nothing has stopped")
+
+
+# RD6: a statement on a database is done or not, whenever servers are killed. Each database has a row with its number.
+def databases_killed(g, seconds):
+    ends = threading.Event()
+    names, maybe = {}, set()        # name: number; what nobody knows
+
+    def works():
+        n = 0
+        while not ends.is_set():
+            c = None
+            for s in list(g.live().values()):
+                try:
+                    c = connect(s)
+                    if ask(s, "SELECT count(*) FROM msql_copies WHERE state = 'leads' AND datname IS NULL") == [["1"]]:
+                        break
+                except (PgError, OSError, EOFError):
+                    pass
+                c = None
+            if not c:
+                time.sleep(0.02)
+                continue
+            n += 1
+            known = sorted(k for k in names if k not in maybe)
+            if n % 4 == 0 and known:
+                what, name = "drop", known[0]
+                sql = "DROP DATABASE %s WITH (FORCE)" % name
+            elif n % 4 == 2 and known:
+                what, name = "rename", known[-1]
+                sql = "ALTER DATABASE %s RENAME TO r%d" % (name, n)
+            else:
+                what, name = "make", "d%d" % n
+                sql = "CREATE DATABASE %s%s" % (name, " TEMPLATE made" if n % 2 else "")
+            touched = {name, "r%d" % n} if what == "rename" else {name}
+            try:
+                res, err = c.query(sql)
+                code = err.code if err else None
+            except (OSError, EOFError):
+                code = "40003"
+            if code is None:
+                if what == "drop":
+                    del names[name]
+                elif what == "rename":
+                    names["r%d" % n] = names.pop(name)
+                else:
+                    names[name] = n
+            elif code in ("40003", "57P01", "58030"):
+                maybe.update(touched)
+            done.append((what, code))
+    done = []
+    t = threading.Thread(target=works, daemon=True)
+    t.start()
+    till = time.time() + seconds
+    i = leaders = 0
+    while time.time() < till:
+        time.sleep(0.3 + 0.13 * (i % 5))
+        i += 1
+        # Every other time the one that leads.
+        n = g.leader() if i % 2 else sorted(g.live())[i // 2 % 3]
+        leaders += i % 2
+        g.servers[n].kill()
+        time.sleep(0.05 * (i % 4))
+        g.start(n)
+    ends.set()
+    t.join()
+    lead = g.leader("app")
+    ask(g.servers[lead], "CREATE ROLE after_all")       # all that was confirmed before is done where this is seen
+    want = ask(g.servers[lead], DATABASES)
+    there = set(want[0][0].split())
+    for name in names:
+        check(name in there or name in maybe, "database %s is there" % name)
+    for name in there - {"app", "autre", "away", "made", "postgres"}:
+        check(name in names or name in maybe, "database %s is not to be there" % name)
+    for n in g.live():
+        g.shows(n, DATABASES, want)
+        g.shows(n, "SELECT count(*) FROM msql_copies WHERE why IS NOT NULL", [["0"]])
+        files = lambda: {f[:-4] for f in os.listdir(g.dirs[n]) if f.endswith(".mdb")}
+        soon("the files of server %d are those of the databases %s" % (n, sorted(there)), lambda: files() == there, 10)
+    good = [w for w, code in done if code is None]
+    check(len(good) > 5, "statements that were done: %s" % done[:20])
+    others = {}
+    for _, code in done:
+        if code:
+            others[code] = others.get(code, 0) + 1
+    check(leaders > 5, "leaders that were killed: %d" % leaders)
+    print("databases: %d statements, %d done, others %s; %d kills, %d of the leader" % (len(done), len(good), others, i, leaders))
+
+
+# Files that a server lacks, or that nobody can read any more, come from the server that leads; and so does all that its log has no more.
+def given(g):
+    g.whole()
+    lead = g.leader("app")
+    n, m = [x for x in g.live() if x != lead]
+    s = g.servers[n]
+    c = connect(g.servers[lead], "app")
+    q(c, "CREATE TABLE big(a int PRIMARY KEY, s text)")
+    g.shows(n, "SELECT count(*) FROM big", [["0"]], "app")
+
+    # Away while more is written than the log keeps; databases and roles come and go.
+    s.stop()
+    for i in range(12):
+        q(c, "INSERT INTO big SELECT %d + i, repeat(md5(i::text), 10) FROM generate_series(1, 1000) i" % (i * 1000))
+    q(c, "CREATE ROLE late LOGIN PASSWORD 'x'")
+    q(c, "CREATE DATABASE late OWNER late")
+    q(c, "CREATE DATABASE gone")
+    q(c, "DROP DATABASE gone")
+    q(connect(g.servers[lead], "late"), "CREATE TABLE t(a int); INSERT INTO t VALUES (7)")
+    want = ask(g.servers[lead], DATABASES)
+    soon("the log has lost its beginning", lambda: int(ask(g.servers[lead], "SELECT kept FROM msql_group WHERE here")[0][0]) > 100)
+    g.start(n)
+    s = g.servers[n]
+    g.shows(n, "SELECT count(*), sum(length(s)) FROM big", [["12000", str(12000 * 320)]], "app")
+    g.shows(n, "SELECT a FROM t", [["7"]], "late")
+    g.shows(n, DATABASES, want)
+    check(ask(s, "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'late'") == [["t"]], "a role that was made meanwhile")
+    check("the state of another server came" in s.said(), "a state came: " + s.said())
+    q(c, "INSERT INTO big VALUES (0, 'after')")
+    g.shows(n, "SELECT s FROM big WHERE a = 0", [["after"]], "app")
+
+    # A file that is gone, and one that is damaged: only these come.
+    for spoil in (lambda p: os.remove(p), lambda p: open(p, "r+b").write(os.urandom(1 << 20))):
+        g.whole()
+        s.stop()
+        spoil(os.path.join(g.dirs[n], "app.mdb"))
+        q(c, "INSERT INTO big SELECT coalesce(max(a), 0) + 1, 'more' FROM big")
+        g.start(n)
+        s = g.servers[n]
+        rows = ask(g.servers[lead], "SELECT count(*), max(a) FROM big", "app")
+        g.shows(n, "SELECT count(*), max(a) FROM big", rows, "app")
+        g.shows(n, "SELECT count(*) FROM msql_copies WHERE state <> 'follows'", [["0"]])
+    c.terminate()
+    # It leads like the others.
+    g.whole()
+    g.servers[lead].stop()
+    now = g.leader("app")
+    q(connect(g.servers[now], "app"), "INSERT INTO big VALUES (-1, 'next')")
+    g.start(lead)
+    for x in (lead, n, m):
+        g.shows(x, "SELECT s FROM big WHERE a = -1", [["next"]], "app")
+    q(connect(g.servers[g.leader("late")], "late"), "INSERT INTO t VALUES (8)")
 
 
 def killed(g, rounds):
@@ -407,11 +633,17 @@ def watched(g):
         g.shows(n, "SELECT count(*) FROM t WHERE id = 3001", [["0"]], "app")
 
 
+def timed(fn, *args):
+    t = time.time()
+    fn(*args)
+    print("%s: %.1f s" % (fn.__name__, time.time() - t), flush=True)
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        refusals()
+        timed(refusals)
         g = Group("g", databases=("app", "other"))
         g.start(1)
         # One of three has what the group begins with, and nobody leads.
@@ -420,10 +652,13 @@ def main():
         refused(c, "CREATE TABLE no(a int)", "25006", "no server is known to lead now")
         c.terminate()
         g.start(2, 3)
-        sessions(g)
-        handed(g)
-        watched(g)
-        killed(g, 3)
+        timed(sessions, g)
+        timed(handed, g)
+        timed(watched, g)
+        timed(killed, g, 8)
+        timed(databases, g)
+        timed(databases_killed, g, 12)
+        timed(given, g)
         g.stop()
     finally:
         for s in running:

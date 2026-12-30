@@ -90,7 +90,8 @@ Expected<void> Storage::lead(uint64_t term)
     auto& m = *impl_;
     auto& c = copied(m);
     if (c.waits) return make_error(ErrorCode::CONFLICT, "a COMMIT of the last lead has not ended yet");
-    if (c.doubt || c.leads() || !c.under.empty() || term <= c.place.term) {
+    // A term is led once, but by a server that closed the database meanwhile and opened it again.
+    if (c.doubt || c.leads() || !c.under.empty() || term < c.place.term || (term == c.place.term && c.term == term)) {
         return make_error(ErrorCode::CONFLICT, "{} can't be led in term {}: its last commit is {} of term {}{}", m.sh->path, term,
                           c.place.number, c.place.term, c.doubt ? ", and nobody knows whether it is confirmed" : "");
     }
@@ -1351,7 +1352,8 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 }
                 else {
                     cp->under.push_back({seq, place, id});
-                    m.told(true);
+                    if (m.joint) [[unlikely]] m.joint();
+                    m.told(true);       // unless it was with the other one
                 }
             }
             if (no_sync && !point) m.sh->dirty = true;

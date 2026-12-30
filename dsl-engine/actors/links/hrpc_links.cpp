@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cinttypes>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <format>
 #include <future>
@@ -40,6 +41,7 @@
 #include <utility>
 #include <variant>
 
+#include <elf.h>
 #include <fcntl.h>
 #include <gnu/libc-version.h>
 #include <sys/mman.h>
@@ -73,6 +75,7 @@ const hrpc::EndpointID& endpoint()
     return id;
 }
 
+// Of what is loaded of the program's file. What a debugger reads is most of it, says nothing of what runs, and took seconds of each start.
 std::string program()
 {
     const int fd = ::open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
@@ -87,8 +90,31 @@ std::string program()
     if (at == MAP_FAILED) {
         return "unknown";
     }
-    const auto digest = Sha256::hash(std::span(static_cast<const uint8_t*>(at), size_t(s.st_size)));
+    const std::span file(static_cast<const uint8_t*>(at), size_t(s.st_size));
+    std::vector<uint8_t> parts;
+    const auto add = [&](std::span<const uint8_t> part) {
+        const auto d = Sha256::hash(part);
+        parts.insert(parts.end(), d.begin(), d.end());
+    };
+    Elf64_Ehdr head{};
+    if (file.size() >= sizeof(head)) std::memcpy(&head, file.data(), sizeof(head));
+    bool known = std::memcmp(head.e_ident, ELFMAG, SELFMAG) == 0 && head.e_ident[EI_CLASS] == ELFCLASS64 && head.e_phentsize == sizeof(Elf64_Phdr) &&
+                 head.e_phoff <= file.size() && head.e_phnum * sizeof(Elf64_Phdr) <= file.size() - head.e_phoff;
+    for (size_t i = 0; known && i < head.e_phnum; i++) {
+        Elf64_Phdr p;
+        std::memcpy(&p, file.data() + head.e_phoff + i * sizeof(p), sizeof(p));
+        if (p.p_type != PT_LOAD) continue;
+        known = p.p_offset <= file.size() && p.p_filesz <= file.size() - p.p_offset;
+        // The first one has the file's header, which says where the parts that are not loaded are.
+        const uint64_t skips = p.p_offset == 0 ? std::min<uint64_t>(sizeof(head), p.p_filesz) : 0;
+        if (known) add(file.subspan(p.p_offset + skips, p.p_filesz - skips));
+    }
+    if (!known || parts.empty()) {
+        parts.clear();
+        add(file);
+    }
     ::munmap(at, size_t(s.st_size));
+    const auto digest = Sha256::hash(parts);
     std::string text;
     for (const uint8_t b: digest) {
         text += std::format("{:02x}", b);

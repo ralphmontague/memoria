@@ -254,7 +254,6 @@ Storage::WaitHooks cluster_hooks(const Storage::WaitHooks& h)
 Expected<Storage*> Storage::cluster_writing()
 {
     auto& m = *impl_;
-    if (m.copied()) return sql_error("0A000", "roles and what belongs to the whole server can't be changed yet on a server that is one of a group");
     Storage& c = *m.cl;
     if (!c.explicit_) {
         // The cluster's transaction follows this one's: begun now, ended by
@@ -382,7 +381,7 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
         m.bump(catalog_->version);
     };
     auto check_refs = [&]() -> Expected<void> {
-        if (!(ok && m.writing() && m.catalog_changed(catalog_->version))) return {};
+        if (!(ok && m.writing() && m.catalog_changed(catalog_->version)) || m.applying) return {};      // else the server that leads did it
         return on_cluster([&] { return check_new_role_refs(); });
     };
     if (!c.explicit_) {
@@ -433,6 +432,40 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
         }
         m.bump(catalog_->version);
         return end_statement_local(ok, wrote);
+    }
+    if (m.copied()) {
+        // One entry of the group's log has both, so neither needs the two phases. All that can fail but for the disk comes before the first commit.
+        auto r = on_cluster([&]() -> Expected<void> {
+            if (cm.not_ours()) return cm.not_ours_error();
+            LOGOS_TRY_VOID(cm.assign_keys());
+            LOGOS_TRY_VOID(cm.tell_end());
+            cm.tp_prepared = true;
+            return {};
+        });
+        if (!r) {
+            (void)end_statement_local(false, wrote);
+            cl_rollback();
+            refresh_cluster();
+            return r;
+        }
+        bool tried = false;
+        m.joint = [&] {
+            tried = true;
+            CommandSink& mine = *m.sh->sink;
+            CommandSink& theirs = *cm.sh->sink;
+            const bool with = m.rec && m.rec->committed_with(theirs);
+            if (with) m.rec.reset();
+            r = cl_commit();
+            if (r && with) theirs.goes_alone();         // if it is there still
+            // It may be confirmed all the same, if its commit was made: then the group says so of both.
+            else if (!r && with) mine.take_back(to_string(r.error()));
+        };
+        auto here = end_statement_local(true, true);
+        m.joint = {};
+        if (!tried) cl_rollback();
+        refresh_cluster();
+        m.bump(catalog_->version);
+        return here ? std::move(r) : std::move(here);
     }
     // Two phases. 1: the cluster prepared, its mark this database's OID and a
     // random half.

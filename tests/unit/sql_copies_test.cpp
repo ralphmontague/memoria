@@ -178,6 +178,24 @@ Dir made(const std::vector<uint32_t>& oids, const std::string& setup)
     return d;
 }
 
+// The system database's number in a group: roles are there, and the other databases are its cluster's.
+constexpr uint32_t System = 1;
+Dir made_with_system(const std::vector<uint32_t>& oids, const std::string& setup)
+{
+    Dir d;
+    Database system = must(Database::open_cluster(d.file(System), {}));
+    for (const uint32_t oid: oids) {
+        if (oid == System) continue;
+        Database db = must(Database::open(d.file(oid), StoreKind::oltp));
+        must(db.set_database_oid(oid));
+        must(db.set_cluster(system));
+        must(db.exec("create table t (id int primary key, s text)"));
+        if (!setup.empty()) must(db.exec(setup));
+    }
+    return d;
+}
+
+struct Running;
 struct Server {
     struct One {
         std::optional<Database> db;
@@ -197,13 +215,90 @@ struct Server {
     std::function<void (Copies::Settings&)> with;
     int busy{};                         // sessions of a test's that run
     bool closing{};
+    // States of other servers
+    fibers::fiber takes;
+    int states{};                       // how many came
+    std::set<uint32_t> stayed;          // the last time
+    bool holds{};                       // they are not taken: the next start does it
+    std::function<std::shared_ptr<Running> (Server&)> before_reopen;       // what a session does at the last moment
+    std::function<void (Running&)> after_reopen;        // it is closed: what the session was told
 
     Server(Net& net, uint64_t id, size_t of, const Dir& d, std::vector<uint32_t> oids, std::function<void (Copies::Settings&)> with = {}):
         net(net), id(id), of(of), dir(d), oids(std::move(oids)), with(std::move(with)) {}
     ~Server() { kill(false); }
 
+    auto files() const { return [this](uint32_t oid, const std::string&) { return dir.file(oid); }; }
+    Copy::Hooks hooks(One& o)
+    {
+        return {.end_writers = [&o] { if (Database* w = std::exchange(o.idle, nullptr)) (void)w->exec("rollback"); },
+                .stopped = [&o](const std::string& why) { o.stopped = why; }};
+    }
+    void take()
+    {
+        while (auto g = copies->next()) {
+            if (!g->state) {
+                // The only one that a test asks for: the database is opened again.
+                One& o = dbs.at(g->statement.oid);
+                if (g->statement.what != DatabaseStatement::What::RENAME || !o.copy) {
+                    copies->done(*g, {}, "nobody does it here");
+                    continue;
+                }
+                std::shared_ptr<Running> last;
+                if (before_reopen) last = before_reopen(*this);
+                o.copy->stop();
+                (void)o.runs.join();
+                if (last) after_reopen(*last);
+                last.reset();
+                o.copy.reset();
+                o.db.reset();
+                o.db.emplace(must(Copies::open_database(dir.file(g->statement.oid))));
+                o.copy = must(copies->attach_new(g->statement.oid, *o.db, hooks(o)));
+                copies->done(*g, {{g->statement.oid, o.copy}});
+                o.runs = fibers::fiber([c = o.copy] { c->run(); });
+                continue;
+            }
+            states++;
+            stayed = g->stays;
+            closing = true;
+            while (holds || busy) {
+                if (ends_) return;
+                pass();
+            }
+            for (auto it = dbs.rbegin(); it != dbs.rend(); ++it) {
+                One& o = it->second;
+                if (g->stays.contains(it->first) || !o.copy) continue;
+                o.copy->stop();
+                if (o.runs.joinable()) (void)o.runs.join();
+                o.copy.reset();
+                o.db.reset();
+                o.stopped.clear();
+            }
+            must(Copies::put_incoming(dir.path.string(), files()));
+            Copies::Made made;
+            for (const auto& [oid, name]: g->serves) {
+                One& o = dbs[oid];
+                o.db.emplace(must(Copies::open_database(dir.file(oid))));
+                if (const auto system = dbs.find(System); oid != System && system != dbs.end()) must(o.db->set_cluster(*system->second.db));
+                o.copy = must(copies->attach_new(oid, *o.db, hooks(o)));
+                made.emplace_back(oid, o.copy);
+            }
+            copies->done(*g, made);
+            for (const auto& [oid, c]: made) dbs[oid].runs = fibers::fiber([c] { c->run(); });
+            closing = false;
+        }
+    }
+    void end_takes()
+    {
+        ends_ = true;
+        if (copies) copies->end_statements();
+        if (takes.joinable()) (void)takes.join();
+        ends_ = closing = false;
+    }
+    bool ends_{};
+
     Expected<void> open()
     {
+        LOGOS_TRY_VOID(Copies::put_incoming(dir.path.string(), files()));
         Copies::Settings s;
         s.self = id;
         for (uint64_t i = 1; i <= of; i++) s.servers[i] = std::format("host{}", i);
@@ -217,15 +312,21 @@ struct Server {
         LOGOS_TRY(copies, Copies::open(std::move(s)));
         for (const uint32_t oid: oids) {
             One& o = dbs[oid];
+            if (!fs::exists(dir.file(oid))) continue;       // it is asked of the others
             LOGOS_TRY(auto db, Copies::open_database(dir.file(oid)));
             o.db.emplace(std::move(db));
-            Copy::Hooks hooks;
-            hooks.stopped = [&o](const std::string& why) { o.stopped = why; };
-            hooks.end_writers = [&o] { if (Database* w = std::exchange(o.idle, nullptr)) (void)w->exec("rollback"); };
-            LOGOS_TRY(o.copy, copies->attach(oid, *o.db, std::move(hooks)));
+        }
+        if (const auto system = dbs.find(System); system != dbs.end()) {
+            for (auto& [oid, o]: dbs) {
+                if (oid != System && o.db && system->second.db) { LOGOS_TRY_VOID(o.db->set_cluster(*system->second.db)); }
+            }
+        }
+        for (auto& [oid, o]: dbs) {
+            if (o.db) { LOGOS_TRY(o.copy, copies->attach(oid, *o.db, hooks(o))); }
         }
         LOGOS_TRY_VOID(copies->start());
-        for (auto& [oid, o]: dbs) if (!later.contains(oid)) o.runs = fibers::fiber([c = o.copy] { c->run(); });
+        for (auto& [oid, o]: dbs) if (o.copy && !later.contains(oid)) o.runs = fibers::fiber([c = o.copy] { c->run(); });
+        takes = fibers::fiber([this] { take(); });
         return {};
     }
     void close_databases()
@@ -235,6 +336,7 @@ struct Server {
     }
     void stop()
     {
+        end_takes();
         close_databases();
         must(copies->stop());
         dbs.clear();
@@ -247,6 +349,7 @@ struct Server {
         copies->halt();
         std::optional<Dir> then;
         if (keep) then.emplace(dir);
+        end_takes();
         close_databases();
         dbs.clear();
         copies.reset();
@@ -254,7 +357,8 @@ struct Server {
     }
     bool up() const { return copies != nullptr; }
     Database& db(uint32_t oid) { return *dbs.at(oid).db; }
-    bool leads(uint32_t oid) const { return up() && !closing && dbs.at(oid).copy->status().leads; }
+    bool leads(uint32_t oid) const { return up() && !closing && sound(oid) && dbs.at(oid).copy->status().leads; }
+    bool sound(uint32_t oid) const { return up() && dbs.at(oid).copy && dbs.at(oid).stopped.empty(); }
 };
 
 struct Group {
@@ -264,7 +368,7 @@ struct Group {
     Group(size_t n, std::vector<uint32_t> oids, const std::string& setup, uint64_t seed = 1, std::function<void (Copies::Settings&)> with = {}):
         net(seed), oids(oids)
     {
-        const Dir d = made(oids, setup);
+        const Dir d = std::ranges::contains(oids, System) ? made_with_system(oids, setup) : made(oids, setup);
         for (uint64_t i = 1; i <= n; i++) servers.push_back(std::make_unique<Server>(net, i, n, d, oids, with));
         for (auto& s: servers) must(s->open());
     }
@@ -288,7 +392,7 @@ struct Group {
         std::string r;
         for (auto& s: servers) {
             if (!s->up()) continue;
-            const auto st = s->dbs.at(oid).copy->status();
+            const auto st = s->dbs.at(oid).copy ? s->dbs.at(oid).copy->status() : Copy::Status{.stopped = "not there"};
             const auto of = s->copies->status();
             r += std::format("server {}: leads {}, doubt {}, {} of term {}, shown {}, stopped: {}; the group: leader {}, term {}, {} of {} entries, trouble: {}\n",
                              s->id, st.leads, st.doubt, st.number, st.term, st.shown, st.stopped, of.leader, of.term, of.confirmed, of.last, of.trouble);
@@ -327,6 +431,7 @@ struct Group {
             std::set<std::pair<uint64_t, uint64_t>> places;
             for (auto& s: servers) {
                 if (!s->up()) continue;
+                if (!s->sound(oid) || s->closing) return false;
                 const auto st = s->dbs.at(oid).copy->status();
                 if (st.doubt || st.shown != st.number) return false;
                 places.emplace(st.term, st.number);
@@ -381,7 +486,7 @@ struct Alone {
         if (settled && storage(*db).doubt()) must(storage(*db).settle_doubt(true));
         channel->most = 100000;
         channel->bell = std::make_shared<copies_impl::Bell>();
-        copy = CopyAccess::make(*db, channel, {.end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every);
+        copy = CopyAccess::make(5, *db, channel, {.end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every);
         runs = fibers::fiber([this] { copy->run(); });
     }
     ~Alone() { stop(); }
@@ -598,7 +703,8 @@ struct Script final: copies_impl::Confirmed {
     uint64_t last() const override { return entries.size(); }
     uint64_t term_at(uint64_t i) const override { return i ? entries.at(i - 1).term : 0; }
     uint64_t led() const override { return leads; }
-    Expected<std::optional<Entry>> entry(uint64_t i) override
+    uint64_t done() const override { return entries.size(); }
+    Expected<std::optional<Entry>> entry(uint64_t i, bool) override
     {
         const One& e = entries.at(i - 1);
         if (e.bytes.empty()) return std::nullopt;
@@ -1290,6 +1396,7 @@ TEST_CASE("copies: a database that is another one stops, and no other does", "[s
 {
     Group g(3, {A, B}, "create table u (a int)", 1, [](Copies::Settings& s) {
         if (s.self != 3) return;
+        s.asks = false;
         // It gives another RID to the next row.
         Database db = must(Database::open((fs::path(s.directory) / "5.mdb").string(), StoreKind::oltp));
         if (ask(db, "select count(*) from u") == "0") must(db.exec("insert into u values (100)"));
@@ -1588,6 +1695,412 @@ TEST_CASE("copies: the log loses its beginning when all databases have it", "[sq
     CHECK(ask(g.servers[0]->db(A), "select count(*) from t") == std::to_string(next - 1));
 }
 
+namespace {
+// Till server `s` has taken a state since it had `had`.
+void took(Group& g, Server& s, int had)
+{
+    const bool did = until([&] { return s.states > had && !s.closing; });
+    if (!did) UNSCOPED_INFO(g.tell(A));
+    REQUIRE(did);
+}
+}
+
+TEST_CASE("copies: a server that was away for too long gets the databases", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 1, [](Copies::Settings& s) { s.keep = 5; });
+    Server& away = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    CHECK(tried(g.led(B).db(B), "insert into t values (1, 'r')") == "ok");
+    g.same(A);
+    g.same(B);
+    away.kill();
+    int next = 1;
+    const auto writes = [&](int n) { for (int i = 0; i < n; i++) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, repeat('r', 1000))", next++)) == "ok"); };
+    CHECK(tried(g.led(A).db(A), "create table u (a int)") == "ok");
+    writes(60);
+    // The others have no more what it lacks.
+    REQUIRE(until([&] {
+        writes(1);
+        return g.servers[0]->copies->status().kept > 20 && g.servers[1]->copies->status().kept > 20;
+    }));
+    SECTION("one of them has nothing new, and goes on") {
+        must(away.open());
+        took(g, away, 0);
+        CHECK(away.stayed.contains(B));
+    }
+    SECTION("both have something new, and more comes meanwhile") {
+        CHECK(tried(g.led(B).db(B), "insert into t values (2, 'r')") == "ok");
+        writes(60);
+        must(away.open());
+        while (!away.states) writes(1);
+        took(g, away, 0);
+        CHECK(away.stayed.empty());
+    }
+    SECTION("it goes away once more when the files are there and not in their places") {
+        away.holds = true;
+        must(away.open());
+        REQUIRE(until([&] { return away.states == 1; }));
+        away.kill();
+        away.holds = false;
+        CHECK(fs::exists(away.dir.path / "incoming" / "list"));
+        must(away.open());
+        CHECK_FALSE(fs::exists(away.dir.path / "incoming"));
+    }
+    writes(5);
+    g.same(A);
+    g.same(B);
+    // It is a server like the others.
+    const int had = away.states;
+    away.kill();
+    must(away.open());
+    g.make_lead(A, away);
+    writes(5);
+    g.same(A);
+    CHECK(away.states == had);
+}
+
+TEST_CASE("copies: a server that asked for a state and is gone holds nobody up", "[sql][copies]")
+{
+    Group g(5, {A, B}, "", 1, [](Copies::Settings& s) { s.keep = 5; });
+    Server& lead = *g.servers[0];
+    Server& gone = *g.servers[3];
+    Server& other = *g.servers[4];
+    g.make_lead(A, lead);
+    int next = 1;
+    const auto writes = [&](int n) { for (int i = 0; i < n; i++) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, 'r')", next++)) == "ok"); };
+    const auto goes_on = [&] {
+        const auto had = lead.copies->status().kept;
+        return until([&] { writes(1); return lead.copies->status().kept > had + 20; });
+    };
+    writes(1);
+    g.same(A);
+    gone.kill();
+    other.kill();
+    REQUIRE(goes_on());
+    // It asks, and is gone before it has the state. The leader's log would grow for ever, and another one would get none.
+    const auto outgoing = lead.dir.path / "outgoing";
+    must(gone.open());
+    REQUIRE(until([&] { return fs::exists(outgoing); }));
+    gone.kill();
+    CHECK(goes_on());
+    CHECK(until([&] { return !fs::exists(outgoing); }));
+    must(other.open());
+    took(g, other, 0);
+    CHECK(goes_on());
+    must(gone.open());
+    took(g, gone, 0);
+    g.same(A);
+}
+
+TEST_CASE("copies: a database that is gone or differs comes from the server that leads", "[sql][copies]")
+{
+    Group g(3, {A, B}, "create table u (a int)");
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    for (int i = 1; i < 20; i++) for (const uint32_t oid: {A, B}) CHECK(tried(g.led(oid).db(oid), std::format("insert into t values ({}, 'r')", i)) == "ok");
+    g.same(A);
+    g.same(B);
+    SECTION("its file is gone") {
+        bad.stop();
+        fs::remove(bad.dir.file(A));
+        must(bad.open());
+    }
+    SECTION("it is another one while the server runs") {
+        bad.stop();
+        {
+            Database db = must(Database::open(bad.dir.file(A), StoreKind::oltp));
+            must(db.exec("insert into u values (100)"));
+        }
+        must(bad.open());
+        CHECK(tried(g.led(A).db(A), "insert into u values (1)") == "ok");
+    }
+    took(g, bad, 0);
+    CHECK(bad.stayed == std::set<uint32_t>{B});
+    CHECK(tried(g.led(A).db(A), "insert into t values (100, 'after')") == "ok");
+    CHECK(tried(g.led(B).db(B), "insert into t values (100, 'after')") == "ok");
+    g.same(A);
+    g.same(B);
+    CHECK(ask(bad.db(A), "select count(*) from t") == "20");
+    g.make_lead(A, bad);
+    CHECK(tried(bad.db(A), "insert into u values (2)") == "ok");
+    g.same(A);
+}
+
+TEST_CASE("copies: with the system database all others are opened again", "[sql][copies]")
+{
+    Group g(3, {System, A, B}, "");
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    CHECK(tried(g.led(A).db(A), "begin; create role r1; insert into t values (1, 'one'); commit") == "ok");
+    g.same(System);
+    bad.stop();
+    fs::remove(bad.dir.file(System));
+    CHECK(tried(g.led(A).db(A), "create role r2") == "ok");
+    must(bad.open());
+    took(g, bad, 0);
+    CHECK(bad.stayed.empty());
+    CHECK(tried(g.led(B).db(B), "begin; create role r3; insert into t values (1, 'one'); commit") == "ok");
+    for (const uint32_t oid: {System, A, B}) g.same(oid);
+    CHECK(ask(bad.db(B), "select string_agg(rolname, ' ' order by rolname) from pg_roles where rolname ~ '^r[0-9]'") == "r1 r2 r3");
+}
+
+TEST_CASE("copies: a database that is opened again by a statement goes on in the same term", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 7);
+    Server& s = g.led(A);
+    int next = 1;
+    std::map<int, std::string> told;
+    // It commits when the statement is confirmed already, as a clock may, and hears no more of it.
+    s.before_reopen = [&](Server& x) {
+        auto last = std::make_shared<Running>(x, A, std::format("insert into t values ({}, 'late')", next));
+        for (int i = next % 4; i; i--) fibers::this_fiber::yield();
+        return last;
+    };
+    s.after_reopen = [&](Running& last) {
+        CHECK(last.ends());
+        told[next++] = last.result;
+    };
+    for (int i = 0; i < 40; i++) {
+        g.net.bad = i % 3 ? 5 : 0;
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'x')", next)) == "ok");
+        told[next++] = "ok";
+        const auto r = s.copies->confirm({.what = DatabaseStatement::What::RENAME, .oid = A, .name = "x"});
+        if (!r) break;                  // the lead went: messages are lost
+        if (!until([&] { return s.leads(A) || (g.leader(A) && g.leader(A) != &s); })) UNSCOPED_INFO(g.tell(A));
+        if (!s.leads(A)) break;
+    }
+    g.net.bad = 0;
+    s.before_reopen = {};
+    CHECK(next > 10);
+    CHECK(tried(g.led(A).db(A), "insert into t values (0, 'end')") == "ok");
+    g.same(A);
+    for (const auto& [id, what]: told) {
+        INFO("transaction " << id << " was told " << what);
+        const auto there = ask(s.db(A), std::format("select count(*) from t where id = {}", id));
+        if (what == "ok") CHECK(there == "1");
+        else if (what != "40003") CHECK(there == "0");
+    }
+}
+
+TEST_CASE("copies: statements on databases that contradict earlier ones are refused by all servers alike", "[sql][copies]")
+{
+    using What = DatabaseStatement::What;
+    Group g(3, {A, B}, "", 3);
+    Server& s = g.led(A);
+    const auto says = [&](DatabaseStatement x) {
+        const auto r = s.copies->confirm(std::move(x));
+        return r ? std::string("ok") : std::string(sqlstate(r.error()));
+    };
+    REQUIRE(until([&] { return s.copies->status().settled; }));
+    CHECK(says({.what = What::RENAME, .oid = A, .name = "x"}) == "ok");
+    CHECK(says({.what = What::RENAME, .oid = B, .name = "x"}) == "42P04");
+    CHECK(says({.what = What::RENAME, .oid = A, .name = "x"}) == "ok");
+    CHECK(says({.what = What::MAKE, .oid = A, .name = "y"}) == "40001");
+    CHECK(says({.what = What::MAKE, .oid = 77, .name = "x"}) == "42P04");
+    CHECK(says({.what = What::DROP, .oid = 77}) == "3D000");
+    CHECK(says({.what = What::RENAME, .oid = 77, .name = "z"}) == "3D000");
+    CHECK(says({.what = What::RENAME, .oid = B, .name = "y"}) == "ok");
+    // Nothing has stopped, here or there, also after a start that has the entries once more.
+    for (auto& x: g.servers) {
+        if (x.get() == &s) continue;
+        x->stop();
+        must(x->open());
+    }
+    for (const uint32_t oid: {A, B}) {
+        CHECK(tried(g.led(oid).db(oid), "insert into t values (1, 'x')") == "ok");
+        g.same(oid);
+        for (auto& x: g.servers) CHECK(x->sound(oid));
+    }
+}
+
+TEST_CASE("copies: files that came take their places, whatever cuts it short", "[sql][copies]")
+{
+    using namespace copies_impl;
+    const auto put = [](const fs::path& p, const std::string& text) { must(write_text(p.string(), text)); };
+    const auto text = [](const fs::path& p) {
+        std::ifstream f(p);
+        return f ? std::string(std::istreambuf_iterator<char>(f), {}) : std::string("none");
+    };
+    // Of 5: another name, to that of 6. 6: the name of 5. 7 goes. 8 is new. 9 gets a file and another name, that of 7. 10 as it was, 11 with a file.
+    Kept had, now;
+    had.server = now.server = 3;
+    now.taken = true;
+    now.state.index = 70;
+    now.state.members.members.voters = had.state.members.members.voters = {1, 2, 3};
+    for (const auto& [oid, name]: std::map<uint32_t, std::string>{{5, "five"}, {6, "a b%c\n"}, {7, "seven"}, {9, "nine"}, {10, "ten"}, {11, "eleven"}}) had.databases[oid].name = name;
+    for (const auto& [oid, name]: std::map<uint32_t, std::string>{{5, "a b%c\n"}, {6, "five"}, {8, "eight"}, {9, "seven"}, {10, "ten"}, {11, "eleven"}}) now.databases[oid].name = name;
+    for (const uint32_t oid: {8, 9, 11}) now.databases[oid].file = 5;
+    now.databases[10].same = true;
+    CHECK(to_text(must(kept_of(to_text(now)))) == to_text(now));
+    int done = 0;
+    for (int bad = 0; !done; bad++) {
+        INFO("it is cut short at the path number " << bad);
+        REQUIRE(bad < 100);
+        const Dir d;
+        const auto file = [&](const std::string& name) { return d.path / (name == "a b%c\n" ? "six" : name); };
+        put(d.path / "group.state", to_text(had));
+        for (const auto& [oid, x]: had.databases) put(file(x.name), std::format("old {}", oid));
+        fs::create_directories(d.path / "incoming");
+        put(d.path / "incoming" / "list", to_text(now));
+        for (const uint32_t oid: {8, 9, 11}) put(d.path / "incoming" / std::format("{}.mdb", oid), std::format("new {}", oid));
+        int n = 0;
+        struct Crash {};
+        try {
+            must(Copies::put_incoming(d.path.string(), [&](uint32_t, const std::string& name) {
+                if (n++ == bad) throw Crash{};
+                return file(name).string();
+            }));
+            done = true;
+        }
+        catch (Crash) {}
+        must(Copies::put_incoming(d.path.string(), [&](uint32_t, const std::string& name) { return file(name).string(); }));
+        CHECK(text(file("five")) == "old 6");
+        CHECK(text(file("a b%c\n")) == "old 5");
+        CHECK(text(file("seven")) == "new 9");
+        CHECK(text(file("eight")) == "new 8");
+        CHECK(text(file("nine")) == "none");
+        CHECK(text(file("ten")) == "old 10");
+        CHECK(text(file("eleven")) == "new 11");
+        CHECK_FALSE(fs::exists(d.path / "incoming"));
+        const Kept k = must(kept_of(text(d.path / "group.state")));
+        CHECK(k.state.index == 70);
+        CHECK(k.taken);
+        CHECK(k.databases.size() == 6);
+        CHECK(std::ranges::none_of(k.databases, [](const auto& x) { return x.second.file || x.second.same; }));
+        // Once more it does nothing.
+        must(Copies::put_incoming(d.path.string(), [&](uint32_t, const std::string&) { return (d.path / "nowhere" / "x").string(); }));
+    }
+}
+
+TEST_CASE("copies: roles are on every server", "[sql][copies]")
+{
+    Group g(3, {System, A, B}, "");
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(System) && s.leads(B); }));
+    // Of the system database alone, of both, and of both with much of one's own.
+    CHECK(tried(s.db(A), "create role r1 login") == "ok");
+    CHECK(tried(s.db(A), "begin; create role r2; create table o (a int); grant select on o to r2; insert into o values (1); commit") == "ok");
+    CHECK(tried(s.db(B), "begin; create role r3; insert into t select i, repeat('x', 300) from generate_series(1, 5000) i; commit") == "ok");
+    CHECK(tried(s.db(A), "begin; create role r4; insert into t values (1, 'never'); rollback") == "ok");
+    CHECK(tried(s.db(A), "begin; create role r5; insert into o values (2); create role r5; commit") == "42710");
+    CHECK(tried(s.db(A), "rollback") == "ok");
+    CHECK(tried(s.db(B), "begin; drop role r3; delete from t where id > 10; commit") == "ok");
+    CHECK(tried(s.db(B), "alter role r1 password 'x'") == "ok");
+    for (const uint32_t oid: {System, A, B}) g.same(oid);
+    for (auto& x: g.servers) {
+        CHECK(ask(x->db(A), "select string_agg(rolname, ' ' order by rolname) from pg_roles where rolname ~ '^r[0-9]'") == "r1 r2");
+        CHECK(ask(x->db(A), "select has_table_privilege('r2', 'o', 'select'), (select count(*) from o)") == "t,1");
+        CHECK(ask(x->db(B), "select count(*) from t") == "10");
+        if (x.get() != &s) CHECK(tried(x->db(A), "create role no") == "25006");
+    }
+    // The next leader goes on with both.
+    s.kill();
+    Server& next = g.another(A, s);
+    REQUIRE(until([&] { return next.leads(System) && next.leads(B); }));
+    CHECK(tried(next.db(B), "begin; create role r6; insert into t values (20, ''); commit") == "ok");
+    CHECK(tried(next.db(A), "drop role r2") == "2BP01");
+    must(s.open());
+    for (const uint32_t oid: {System, A, B}) g.same(oid);
+    CHECK(ask(s.db(B), "select rolname, (select count(*) from t) from pg_roles where rolname = 'r6'") == "r6,11");
+}
+
+TEST_CASE("copies: a transaction of two databases is there as a whole, or not at all", "[sql][copies]")
+{
+    const char* const other = std::getenv("MEMORIA_COPIES_SEED");
+    const char* const longer = std::getenv("MEMORIA_COPIES_SECONDS");
+    const uint64_t seed = other ? GENERATE_COPY(values({std::strtoull(other, nullptr, 10)})) : GENERATE(1ull, 2ull);
+    INFO("seed " << seed);
+    std::mt19937_64 dice(seed);
+    const auto pick = [&](uint64_t n) { return dice() % n; };
+    Group g(3, {System, A, B}, "", seed, [&](Copies::Settings& s) {
+        s.piece_bytes = 400;
+        s.queue_bytes = 4000;
+        s.entry_bytes = 1500;
+        s.state_every = 20ms;
+    });
+    g.net.bad = unsigned(pick(6));
+    struct Told {
+        uint32_t oid;
+        int id;
+        std::string what;
+    };
+    std::vector<Told> told;
+    std::vector<fibers::fiber> writers;
+    bool ends = false;
+    int next = 1, commits = 0;
+    for (int w = 0; w < 4; w++) {
+        writers.emplace_back([&, oid = w % 2 ? A : B, w] {
+            while (!ends) {
+                Server* s = g.leader(oid);
+                if (!s) {
+                    pass(2ms);
+                    continue;
+                }
+                s->busy++;
+                std::optional<Database> own(s->db(oid).session());
+                const int id = next++;
+                const std::string row = std::format("insert into t values ({}, '')", id);
+                std::string text;
+                bool role = true;
+                switch (id % 7) {
+                    case 0: text = std::format("begin; {}; create role r{}; create table x{} (a int); commit", row, id, id); break;
+                    case 1: text = std::format("begin; insert into t select 1000000 + i, repeat('y', 50) from generate_series(1, 60) i; "
+                                               "delete from t where id > 1000000; {}; create role r{}; commit", row, id); break;
+                    case 2: case 3: text = row; role = false; break;
+                    default: text = std::format("begin; create role r{}; {}; commit", id, row);
+                }
+                const std::string r = tried(*own, text);
+                if (r != "ok") (void)own->exec("rollback");
+                if (role) {
+                    told.push_back({oid, id, r});
+                    commits += r == "ok";
+                }
+                own.reset();
+                s->busy--;
+                if (w > 1) pass(1ms);
+            }
+        });
+    }
+    const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
+    while (Clock::now() < end) {
+        pass(std::chrono::milliseconds(20 + pick(150)));
+        Server& s = *g.servers[pick(3)];
+        switch (pick(4)) {
+            case 0: s.kill(); pass(std::chrono::milliseconds(pick(200))); must(s.open()); break;
+            case 1: g.net.cut(s.id); pass(std::chrono::milliseconds(pick(400))); g.net.heal(); break;
+            case 2:
+                s.closing = true;
+                REQUIRE(until([&] { return !s.busy; }));
+                s.closing = false;
+                s.stop();
+                must(s.open());
+                break;
+            default: break;
+        }
+    }
+    g.net.bad = 0;
+    REQUIRE(until([&] { return g.leader(A) && g.leader(B) && g.leader(System); }));
+    ends = true;
+    for (auto& w: writers) (void)w.join();
+    INFO(told.size() << " transactions, " << commits << " told that they are there");
+    CHECK(commits > 10);
+    for (const uint32_t oid: {System, A, B}) g.same(oid);
+    const auto ids = [&](uint32_t oid, const std::string& q) {
+        std::set<int> r;
+        auto s = must(g.servers[0]->db(oid).prepare(q));
+        while (must(s.step())) r.insert(std::stoi(*format(s.column(0))));
+        return r;
+    };
+    const auto roles = ids(A, "select substr(rolname, 2)::int from pg_roles where rolname ~ '^r[0-9]+$'");
+    const std::map<uint32_t, std::set<int>> rows{{A, ids(A, "select id from t")}, {B, ids(B, "select id from t")}};
+    for (const Told& t: told) {
+        INFO("transaction " << t.id << " was told " << t.what);
+        CHECK(roles.contains(t.id) == rows.at(t.oid).contains(t.id));
+        if (t.what == "ok") CHECK(roles.contains(t.id));
+        else if (t.what != "40003") CHECK_FALSE(roles.contains(t.id));
+    }
+}
+
 TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
 {
     // MEMORIA_COPIES_SEED and MEMORIA_COPIES_SECONDS: another run, or a longer one.
@@ -1602,6 +2115,8 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         s.queue_bytes = 4000;
         s.entry_bytes = 2000;
         s.state_every = 20ms;
+        // Else no server lacks what the others have no more. A database in messages of 2000 bytes takes longer than anybody leads here.
+        if (seed % 2) s.keep = 30, s.entry_bytes = 200000;
     });
     g.net.bad = unsigned(pick(8));
     // Two rows of one transaction, and what its writer was told.
@@ -1649,7 +2164,20 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         pass(std::chrono::milliseconds(20 + pick(150)));
         Server& s = *g.servers[pick(3)];
         switch (pick(4)) {
-            case 0: s.kill(); pass(std::chrono::milliseconds(pick(200))); must(s.open()); break;
+            case 0: {
+                s.kill();
+                pass(std::chrono::milliseconds(pick(200)));
+                const uint32_t oid = pick(2) ? A : B;
+                // The two others have all databases, and no need of a state: nobody can help if each server lacks something else.
+                uint64_t from = 0;
+                for (auto& x: g.servers) if (x->up()) from = std::max(from, x->copies->status().kept);
+                const bool others = std::ranges::all_of(g.servers, [&](auto& x) {
+                    return x.get() == &s || (x->sound(A) && x->sound(B) && !x->closing && x->copies->status().last >= from);
+                });
+                if (others && !fs::exists(s.dir.path / "incoming") && !pick(3)) fs::remove(s.dir.file(oid));
+                must(s.open());
+                break;
+            }
             case 1: g.net.cut(s.id); pass(std::chrono::milliseconds(pick(400))); g.net.heal(); break;
             case 2:
                 s.closing = true;
@@ -1662,9 +2190,11 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         }
     }
     g.net.bad = 0;
-    REQUIRE(until([&] { return g.leader(A) && g.leader(B); }));
+    const bool well = until([&] { return g.leader(A) && g.leader(B); });
     ends = true;
     for (auto& w: writers) (void)w.join();
+    INFO(g.tell(A) << g.tell(B));
+    REQUIRE(well);
     INFO(told.size() << " transactions, " << commits << " told that they are there");
     CHECK(commits > 20);
     for (const uint32_t oid: {A, B}) {

@@ -1134,6 +1134,10 @@ Expected<bool> Session::startup()
         }
         dbname = clip_name(std::move(dbname));
         host_ = srv_.attach(pid, dbname);
+        if (!host_ && srv_.takes_state_) {
+            fatal_detail("57P03", "the database system is not ready to accept connections", "This server gets its databases from another one of the group.");
+            return false;
+        }
         if (!host_) {
             // Authenticated first: no database's name told to a stranger.
             LOGOS_TRY(bool ok, authenticate(user_, std::nullopt, dbname));
@@ -1142,7 +1146,7 @@ Expected<bool> Session::startup()
             return false;
         }
         // PostgreSQL's words of a server that is not ready, before anybody is asked who they are: no session is to read the database.
-        if (host_->copy && !host_->copy->usable()) {
+        if (srv_.not_ready(*host_)) {
             fatal_detail("57P03", "the database system is not ready to accept connections",
                          "The server's copy of the database has not heard from the other servers yet, or can't be used: msql_copies and the server's log say more.");
             return false;
@@ -2329,6 +2333,10 @@ Expected<void> Server::open()
     }
     if (fs::create_directories(options_.data, ec)) { LOGOS_TRY_VOID(store::flush_directory(fs::path(options_.data).parent_path())); }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
+    if (group) {
+        // What another server gave, if it was not in its place yet.
+        LOGOS_TRY_VOID(sql::Copies::put_incoming((fs::path(options_.data) / "global").string(), [this](uint32_t oid, const std::string& name) { return group_file(oid, name); }));
+    }
     // The directory's databases (D1); `postgres` in an empty one.
     std::vector<std::pair<std::string, std::string>> found;
     for (const auto& e: fs::directory_iterator(options_.data, ec)) {
@@ -2364,7 +2372,13 @@ Expected<void> Server::open()
     std::set<uint32_t> oids;
     uint32_t next = FirstNormalOid;
     for (auto& [name, path]: found) {
-        LOGOS_TRY(auto h, host(name, path, 0));
+        auto hosted = host(name, path, 0);
+        if (!hosted && group && group_id_->server) {
+            // Another server gives it.
+            std::fprintf(stderr, "msqld: database %s can't be opened, and is asked of the other servers: %s\n", name.c_str(), to_string(hosted.error()).c_str());
+            continue;
+        }
+        LOGOS_TRY(auto h, std::move(hosted));
         if (!oids.insert(h->oid).second) again.push_back(h);
         next = std::max(next, h->oid + 1);
         std::lock_guard lk(dbs_mutex_);
@@ -2417,22 +2431,130 @@ Expected<void> Server::make_group()
 Expected<void> Server::open_group()
 {
     LOGOS_TRY(group_, GroupPart::open(options_.group, *group_id_, options_.data, main_));
-    for (const auto& h: hosts()) {
-        LOGOS_TRY(h->copy, on(h->home, [&] { return group_->copies->attach(h->oid, *h->db, copy_hooks(h)); }));
+    if (const auto known = group_->copies->databases()) {
+        for (const auto& h: hosts()) {
+            if (std::ranges::contains(*known, h->oid)) continue;
+            unknown_files_[h->oid] = h->path;
+            {
+                std::lock_guard lk(dbs_mutex_);
+                dbs_.erase(h->name);
+            }
+            unhost(*h);
+        }
     }
+    for (const auto& h: hosts()) {
+        LOGOS_TRY(h->copy, on(h->home, [&] { return group_->copies->attach(h->oid, *h->db, copy_hooks(h), h->name); }));
+    }
+    LOGOS_TRY_VOID(attach_cluster(false));
     // It waits for threads, this one among them.
     LOGOS_TRY_VOID(reactor::engine().run_in_thread_pool([&] { return group_->copies->start(); }));
-    for (const auto& h: hosts()) {
-        on(h->home, [&] {
-            h->copying = fibers::fiber(fibers::attributes{"msqld copy", 8u << 20}, [c = h->copy] { c->run(); });
-            return 0;
-        });
-    }
+    for (const auto& h: hosts()) run_copy(h);
+    run_copy(nullptr);
+    on(main_, [&] {
+        statements_ = fibers::fiber(fibers::attributes{"msqld databases", 8u << 20}, [this] { run_statements(); });
+        return 0;
+    });
     if (!group_id_->server) {
         group_id_->server = options_.group.self;
         LOGOS_TRY_VOID(write_group_id(options_.data, *group_id_));
     }
     return {};
+}
+
+Expected<void> Server::attach_cluster(bool again)
+{
+    sql::Copy::Hooks hooks;
+    hooks.stopped = [this](const std::string& why) {
+        std::fprintf(stderr, "msqld: the copy of the system database on this server has stopped: %s\n", why.c_str());
+        for (const auto& h: hosts()) end_all(*h, "terminating connection: the copy of the roles on this server has stopped");
+    };
+    return on(main_, [&]() -> Expected<void> {
+        LOGOS_TRY(auto c, again ? group_->copies->attach_new(SystemDatabase, *cluster_, std::move(hooks)) : group_->copies->attach(SystemDatabase, *cluster_, std::move(hooks)));
+        const std::lock_guard lk(cluster_mutex_);
+        cluster_copy_ = std::move(c);
+        return {};
+    });
+}
+
+void Server::run_copy(const std::shared_ptr<Hosted>& h)
+{
+    on(h ? h->home : main_, [&] {
+        (h ? h->copying : cluster_copying_) = fibers::fiber(fibers::attributes{"msqld copy", 8u << 20}, [c = h ? h->copy : cluster_copy_] { c->run(); });
+        return 0;
+    });
+}
+
+std::string Server::group_file(uint32_t oid, const std::string& name) const
+{
+    return oid == SystemDatabase ? (std::filesystem::path(options_.data) / "global" / "catalog.mdb").string() : file_of(name);
+}
+
+// Another server's files take the places of those here (docs/msqld-copies-design.md, 16.3).
+void Server::take_state(const sql::Copies::Given& given)
+{
+    static const std::string why = "terminating connection: this server gets the database from another one";
+    takes_state_ = true;
+    for (const auto& h: hosts()) {
+        if (!given.stays.contains(h->oid)) unhost_copy(h, why);
+    }
+    // Of statements that the state has, or that come again.
+    for (const auto& [oid, path]: std::exchange(unknown_files_, {})) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    const bool system = given.serves.contains(SystemDatabase);
+    if (system && cluster_) {
+        // No database has a session of it any more.
+        cluster_copy_->stop();
+        if (cluster_copying_.joinable()) (void)cluster_copying_.join();
+        for (int cpu = 0; cpu < cpus_; cpu++) reactor::engine().run_at_v(cpu, [&] { cluster_->close_thread_reads_of(); });
+        std::shared_ptr<sql::Copy> copy;
+        std::shared_ptr<sql::Database> store;
+        {
+            const std::lock_guard lk(cluster_mutex_);
+            copy.swap(cluster_copy_);
+            store.swap(cluster_);
+        }
+        copy.reset();           // it has a session
+        store.reset();
+    }
+    sql::Copies::Made made;
+    std::vector<std::shared_ptr<Hosted>> opened;
+    auto r = reactor::engine().run_in_thread_pool([&] {
+        return sql::Copies::put_incoming((std::filesystem::path(options_.data) / "global").string(), [this](uint32_t oid, const std::string& name) { return group_file(oid, name); });
+    });
+    if (r && system) {
+        r = open_cluster();
+        if (r) r = attach_cluster(true);
+        if (r) made.emplace_back(SystemDatabase, cluster_copy_);
+    }
+    std::string failed = r ? "" : sql::sql_message(r.error());
+    if (r) {
+        for (const auto& [oid, name]: given.serves) {
+            if (oid == SystemDatabase) continue;
+            auto h = host_copy(name, file_of(name), oid);
+            if (!h) {
+                std::fprintf(stderr, "msqld: database %s came from another server and can't be opened: %s\n", name.c_str(), sql::sql_message(h.error()).c_str());
+                continue;
+            }
+            made.emplace_back(oid, (*h)->copy);
+            opened.push_back(std::move(*h));
+        }
+    }
+    if (r) r = names_changed();
+    if (!r) std::fprintf(stderr, "msqld: the state of another server is not in its place, start msqld again: %s\n", sql::sql_message(r.error()).c_str());
+    group_->copies->done(given, std::move(made), failed);
+    if (!failed.empty()) return;            // nobody logs in
+    if (system) run_copy(nullptr);
+    for (const auto& h: opened) {
+        run_copy(h);
+        {
+            std::lock_guard lk(dbs_mutex_);
+            dbs_[h->name] = h;
+        }
+        divide_caches(h);
+    }
+    takes_state_ = false;
 }
 
 sql::Copy::Hooks Server::copy_hooks(const std::shared_ptr<Hosted>& h)
@@ -2451,21 +2573,321 @@ sql::Copy::Hooks Server::copy_hooks(const std::shared_ptr<Hosted>& h)
         .stopped = [this, w](const std::string& why) {
             const auto h = w.lock();
             std::fprintf(stderr, "msqld: the copy of database %s on this server has stopped: %s\n", h->name.c_str(), why.c_str());
-            std::vector<int32_t> pids;
-            {
-                std::lock_guard lk(dbs_mutex_);
-                pids.assign(h->pids.begin(), h->pids.end());
-            }
-            for (const int32_t pid: pids) (void)signal(pid, true, "terminating connection: the copy of the database on this server has stopped");
+            end_all(*h, "terminating connection: the copy of the database on this server has stopped");
         },
     };
+}
+
+bool Server::leads_group() const { return on(main_, [&] { return cluster_copy_ && cluster_copy_->status().leads; }); }
+
+Unexpected Server::not_led(std::string_view what)
+{
+    return sql_failure("25006", std::format("cannot execute {}: this server does not lead its group", what));
+}
+
+// What earlier leaders have said of databases is done here, and seen in dbs_: a new one would get a name or an OID that is taken. With ddl_.
+Expected<void> Server::settled(const Hosted& from, std::string_view what)
+{
+    if (!group_) return {};
+    while (leads_group()) {
+        if (std::unique_lock closes(replacing_, std::try_to_lock); closes && group_->copies->status().settled) return {};
+        // The statements' fiber may wait for this session to end.
+        if (stopping_ || !serves(from)) return sql_failure("57P01", "terminating connection due to administrator command");
+        fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+    }
+    return not_led(what);
+}
+
+std::shared_ptr<Hosted> Server::hosted(uint32_t oid) const
+{
+    for (auto& h: hosts()) if (h->oid == oid) return h;
+    return nullptr;
+}
+
+// ---- Statements on databases in a group (docs/msqld-copies-design.md, 16)
+
+void Server::run_statements()
+{
+    while (auto given = group_->copies->next()) {
+        const std::unique_lock closes(replacing_);
+        if (given->state) {
+            take_state(*given);
+            continue;
+        }
+        auto h = do_statement(given->statement);
+        if (!h) {
+            const auto why = sql::sql_message(h.error());
+            std::fprintf(stderr, "msqld: a statement on the database with OID %u can't be done here: %s\n", given->statement.oid, why.c_str());
+            group_->copies->done(*given, {}, why);
+            continue;
+        }
+        sql::Copies::Made made;
+        if (*h) made.emplace_back((*h)->oid, (*h)->copy);
+        group_->copies->done(*given, std::move(made));
+        if (!*h) {
+            divide_caches();
+            continue;
+        }
+        run_copy(*h);
+        // On the server that leads whoever made it writes to it at once.
+        const auto till = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto ready = [&] {
+            return (*h)->copy->usable() && (!leads_group() || on((*h)->home, [&] { return (*h)->copy->status().leads; }));
+        };
+        while (!ready() && !group_->copies->takes_state() && std::chrono::steady_clock::now() < till) fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+        divide_caches(*h);
+        std::lock_guard lk(dbs_mutex_);
+        dbs_[(*h)->name] = *h;
+    }
+}
+
+Expected<void> Server::wait_hosted(uint32_t oid)
+{
+    for (int i = 0; i < 30000; i++) {
+        if (const auto h = hosted(oid); h && !h->closed) return {};
+        fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+    }
+    return sql_failure("58030", "the database is not served yet");
+}
+
+Expected<std::shared_ptr<Hosted>> Server::host_copy(const std::string& name, const std::string& path, uint32_t oid)
+{
+    LOGOS_TRY(auto h, host(name, path, 0));
+    if (h->oid != oid) {
+        const auto has = h->oid;
+        unhost(*h);
+        return make_error(ErrorCode::CORRUPT_DATA, "{} has the OID {}, and not {}", path, has, oid);
+    }
+    auto c = on(h->home, [&] { return group_->copies->attach_new(oid, *h->db, copy_hooks(h)); });
+    if (!c) {
+        unhost(*h);
+        return std::unexpected(std::move(c.error()));
+    }
+    h->copy = std::move(*c);
+    return h;
+}
+
+// Its sessions end first, however long that takes: the group has said that it goes.
+void Server::unhost_copy(const std::shared_ptr<Hosted>& h, const std::string& why)
+{
+    for (int i = 0;; i++) {
+        {
+            std::lock_guard lk(dbs_mutex_);
+            h->closed = true;
+            if (h->pids.empty()) break;
+        }
+        if (i % 100 == 0) end_all(*h, why);
+        fibers::this_fiber::sleep_for(std::chrono::milliseconds(10));
+    }
+    h->copy->stop();
+    on(h->home, [&] {
+        if (h->copying.joinable()) (void)h->copying.join();
+        return 0;
+    });
+    {
+        std::lock_guard lk(dbs_mutex_);
+        if (const auto it = dbs_.find(h->name); it != dbs_.end() && it->second == h) dbs_.erase(it);
+    }
+    unhost(*h);
+}
+
+Expected<std::string> Server::make_file(const sql::DatabaseStatement& s, const Hosted* from)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(options_.data) / "global";
+    const std::string path = (dir / (s.mark + ".made")).string(), aside = path + ".new";
+    std::error_code ec;
+    if (fs::exists(path, ec)) return path;          // of the server that led, or of a start before this one
+    fs::remove(aside, ec);
+    auto r = on(from ? from->home : main_, [&]() -> Expected<void> {
+        if (from) { LOGOS_TRY_VOID(from->db->copy_to(aside)); }
+        LOGOS_TRY(auto db, sql::Database::open(aside, sql::StoreKind::oltp));
+        LOGOS_TRY_VOID(db.set_database_oid(s.oid));
+        if (db.locale() != s.locale) {
+            LOGOS_TRY_VOID(db.set_locale(s.locale));
+        }
+        LOGOS_TRY_VOID(sql::Copies::make_member(db));
+        return db.close();
+    });
+    if (r) {
+        fs::rename(aside, path, ec);
+        if (ec) r = make_error(ErrorCode::IO, "{}: {}", path, ec.message());
+        else r = store::flush_directory(dir);
+    }
+    if (!r) {
+        fs::remove(aside, ec);
+        return std::unexpected(std::move(r.error()));
+    }
+    return path;
+}
+
+// Of the server that leads: the file first, then the word of the group.
+Expected<void> Server::make_in_group(sql::DatabaseStatement s, const std::shared_ptr<Hosted>& from, const std::function<Expected<void>(uint32_t oid)>& own)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // Left by statements that nobody confirmed.
+    for (const auto& e: fs::directory_iterator(fs::path(options_.data) / "global", ec)) {
+        std::error_code none;
+        if (e.path().filename().string().contains(".made")) fs::remove(e.path(), none);
+    }
+    s.mark = UUID::make_random().to_u8().to_std_string();
+    // Nobody writes to the template from its copy to the entry: the other servers copy theirs as it is at the entry. It is not closed meanwhile, as for
+    // a session: the lead may go, and the state of another server come.
+    std::optional<sql::Database> holds;
+    const int32_t pid = next_pid_++;
+    struct Ends {
+        Server& server;
+        std::optional<sql::Database>& holds;
+        const std::shared_ptr<Hosted>& from;
+        int32_t pid;
+        ~Ends()
+        {
+            if (holds) {
+                on(from->home, [&] {
+                    (void)holds->exec("ROLLBACK");
+                    holds.reset();
+                    return 0;
+                });
+            }
+            if (from) server.detach(pid, *from);
+        }
+    } ends{*this, holds, from, pid};
+    if (from) {
+        if (!join(pid, *from)) return not_led("CREATE DATABASE");
+        s.from = from->oid;
+        LOGOS_TRY_VOID(on(from->home, [&]() -> Expected<void> {
+            holds.emplace(from->db->session());
+            LOGOS_TRY_VOID(holds->exec("BEGIN; SELECT pg_advisory_xact_lock(0)"));
+            for (;;) {
+                const auto st = from->copy->status();
+                if (!st.leads) return not_led("CREATE DATABASE");
+                s.from_number = st.number;
+                if (st.shown == st.number) return {};
+                fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+            }
+        }));
+    }
+    auto file = make_file(s, from.get());
+    if (!file) {
+        return sql_failure(file_state(file.error()), std::format("could not create database \"{}\": {}", s.name, to_string(file.error())));
+    }
+    auto r = own(s.oid);
+    if (r) r = group_->copies->confirm(s);
+    if (!r) {
+        // One whose outcome is not known may need it.
+        if (sql::sqlstate(r.error()) != "40003") fs::remove(*file, ec);
+        return r;
+    }
+    return wait_hosted(s.oid);
+}
+
+// What every server does with a statement that the group has confirmed. None: its database is gone.
+Expected<std::shared_ptr<Hosted>> Server::do_statement(const sql::DatabaseStatement& s)
+{
+    namespace fs = std::filesystem;
+    using What = sql::DatabaseStatement::What;
+    static const std::string gone = "terminating connection: the database is dropped or gets another name";
+    std::error_code ec;
+    const auto there = hosted(s.oid);
+    const auto unknown = unknown_files_.find(s.oid);
+    const std::string path = s.name.empty() ? std::string() : file_of(s.name);
+    switch (s.what) {
+        case What::MAKE: {
+            if (there) return make_error(ErrorCode::CONFLICT, "database {} has the OID {}", there->name, s.oid);
+            if (unknown != unknown_files_.end()) {
+                // It was made before a crash, and nobody has used it.
+                const std::string has = unknown->second;
+                unknown_files_.erase(unknown);
+                if (has == path) return host_copy(s.name, path, s.oid);
+                fs::remove(has, ec);
+            }
+            std::shared_ptr<Hosted> from;
+            const auto file = fs::path(options_.data) / "global" / (s.mark + ".made");
+            if (s.from && !fs::exists(file, ec)) {
+                if (from = hosted(s.from); !from) return make_error(ErrorCode::CORRUPT_DATA, "its template, OID {}, is not here", s.from);
+                for (;;) {
+                    const auto st = on(from->home, [&] { return from->copy->status(); });
+                    if (!st.stopped.empty()) return make_error(ErrorCode::CORRUPT_DATA, "its template {} has stopped here", from->name);
+                    if (st.number > s.from_number) {
+                        return make_error(ErrorCode::CORRUPT_DATA, "its template {} has transaction {} already, and is to have {}", from->name, st.number, s.from_number);
+                    }
+                    if (st.shown == s.from_number) break;
+                    if (stopping_) return make_error(ErrorCode::CLOSED, "the server stops");
+                    if (group_->copies->takes_state()) return make_error(ErrorCode::CLOSED, "the state of another server came");
+                    fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            LOGOS_TRY(const auto made, make_file(s, from.get()));
+            if (fs::exists(path, ec)) return make_error(ErrorCode::CONFLICT, "file {} already exists", path);
+            fs::rename(made, path, ec);
+            if (ec) return make_error(ErrorCode::IO, "{}: {}", path, ec.message());
+            LOGOS_TRY_VOID(names_changed());
+            return host_copy(s.name, path, s.oid);
+        }
+        case What::DROP: {
+            std::string file;
+            if (there) {
+                file = there->path;
+                unhost_copy(there, gone);
+            }
+            else if (unknown != unknown_files_.end()) {
+                file = unknown->second;
+                unknown_files_.erase(unknown);
+            }
+            if (!file.empty()) {
+                fs::remove(file, ec);
+                if (ec) return make_error(ErrorCode::IO, "{}: {}", file, ec.message());
+                LOGOS_TRY_VOID(names_changed());
+            }
+            return nullptr;
+        }
+        case What::RENAME: {
+            if (!there) return make_error(ErrorCode::CORRUPT_DATA, "it is not here");
+            if (there->name == s.name) return nullptr;           // done before a crash
+            const std::string old = there->path, name = there->name;
+            unhost_copy(there, gone);
+            Expected<void> r{};
+            if (fs::exists(path, ec)) r = make_error(ErrorCode::CONFLICT, "file {} already exists", path);
+            else {
+                fs::rename(old, path, ec);
+                if (ec) r = make_error(ErrorCode::IO, "{}: {}", path, ec.message());
+                else r = names_changed();
+            }
+            if (!r) return std::unexpected(std::move(r.error()));
+            return host_copy(s.name, path, s.oid);
+        }
+    }
+    return make_error(ErrorCode::CORRUPT_DATA, "no such statement on a database");
+}
+
+void Server::end_all(Hosted& h, const std::string& why)
+{
+    std::vector<int32_t> pids;
+    {
+        std::lock_guard lk(dbs_mutex_);
+        pids.assign(h.pids.begin(), h.pids.end());
+    }
+    for (const int32_t pid: pids) (void)signal(pid, true, why);
 }
 
 void Server::leave_group()
 {
     if (!group_) return;
+    group_->copies->end_statements();
+    on(main_, [&] {
+        if (statements_.joinable()) (void)statements_.join();
+        return 0;
+    });
     for (const auto& h: hosts()) {
         if (h->copy) h->copy->stop();
+    }
+    if (cluster_copy_) {
+        cluster_copy_->stop();
+        on(main_, [&] {
+            if (cluster_copying_.joinable()) (void)cluster_copying_.join();
+            return 0;
+        });
     }
     for (const auto& h: hosts()) {
         if (!h->copy) continue;
@@ -2481,12 +2903,15 @@ void Server::leave_group()
 std::vector<sql::CopyRow> Server::copy_rows() const
 {
     std::vector<sql::CopyRow> r;
-    for (const auto& h: hosts()) {
-        if (!h->copy) continue;
-        const auto s = on(h->home, [&] { return h->copy->status(); });
-        r.push_back({.name = h->name, .state = !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
+    const auto add = [&](const std::string& name, int home, const std::shared_ptr<sql::Copy>& copy) {
+        const auto there = on(home, [&] { return copy ? std::optional(copy->status()) : std::nullopt; });
+        if (!there) return;
+        const auto& s = *there;
+        r.push_back({.name = name, .state = !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
                      .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped});
-    }
+    };
+    add({}, main_, cluster_copy_);
+    for (const auto& h: hosts()) add(h->name, h->home, h->copy);
     return r;
 }
 
@@ -2515,10 +2940,14 @@ Expected<void> Server::open_cluster()
                      unsigned(mark.hi()));
         return false;
     };
-    auto c = sql::Database::open_cluster(path, decided);
+    auto c = options_.group.there() ? sql::Copies::open_database(path) : sql::Database::open_cluster(path, decided);
     if (!c) return make_error(ErrorCode::IO, "{}: {}", path, to_string(c.error()));
     tell_dropped_point("the cluster's system database", c->dropped_point());
-    cluster_ = std::make_shared<sql::Database>(std::move(*c));
+    {
+        auto store = std::make_shared<sql::Database>(std::move(*c));
+        const std::lock_guard lk(cluster_mutex_);
+        cluster_ = std::move(store);
+    }
     const int home = main_;
     cluster_->set_cluster_runner([home](const std::function<void ()>& fn) { on(home, [&] { fn(); return 0; }); });
     if (made) {
@@ -2542,6 +2971,7 @@ Expected<void> Server::join_cluster(const std::shared_ptr<Hosted>& h)
 
 std::string Server::superuser() const
 {
+    const std::lock_guard lk(cluster_mutex_);
     return cluster_ ? cluster_->cluster_superuser() : options_.superuser;
 }
 
@@ -2802,12 +3232,6 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
             auto from = w.lock();
             return on(main_, [&] { return rename_database(*from, name, target); });
         };
-    }
-    if (options_.group.there()) {
-        hooks.create_database = [no_group_yet](int32_t, const std::string&, const std::string&, const std::string&,
-                                               const std::function<Expected<void>(uint32_t oid)>&) -> Expected<void> { return no_group_yet("CREATE DATABASE"); };
-        hooks.drop_database = [no_group_yet](int32_t, const std::string&, bool) -> Expected<bool> { return no_group_yet("DROP DATABASE"); };
-        hooks.rename_database = [no_group_yet](int32_t, const std::string&, const std::string&) -> Expected<void> { return no_group_yet("ALTER DATABASE .. RENAME"); };
     }
     if (many()) {
         std::weak_ptr<Hosted> w2 = h;
@@ -3226,6 +3650,7 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
 {
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
+    LOGOS_TRY_VOID(settled(from, "CREATE DATABASE"));
     if (!templ.empty()) wait_others(templ, pid);
     std::shared_ptr<Hosted> src;
     uint32_t oid = FirstNormalOid;
@@ -3281,6 +3706,7 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
         }
         lc = had;
     }
+    if (group_) return make_in_group({.what = sql::DatabaseStatement::What::MAKE, .oid = oid, .name = name, .locale = lc}, src, own);
     auto made_file = [&]() -> Expected<void> {
         // A copy that fails leaves no NAME.mdb.new either (A-R10).
         if (src) {
@@ -3326,6 +3752,7 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
 {
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
+    LOGOS_TRY_VOID(settled(from, "DROP DATABASE"));
     if (!force) wait_others(name, pid);
     std::shared_ptr<Hosted> h;
     std::vector<int32_t> pids;
@@ -3356,6 +3783,13 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
             }
         }
         fibers::this_fiber::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (group_) {
+        auto r = group_->copies->confirm({.what = sql::DatabaseStatement::What::DROP, .oid = h->oid});
+        if (r) return true;
+        std::lock_guard lk(dbs_mutex_);
+        h->closed = false;
+        return std::unexpected(std::move(r.error()));
     }
     {
         std::lock_guard lk(dbs_mutex_);
@@ -3410,6 +3844,7 @@ Expected<void> Server::rename_database(const Hosted& from, const std::string& na
 {
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
+    LOGOS_TRY_VOID(settled(from, "ALTER DATABASE .. RENAME"));
     // The current database is refused at once (below); another's sessions
     // are waited for.
     if (bool other = [&] {
@@ -3435,7 +3870,7 @@ Expected<void> Server::rename_database(const Hosted& from, const std::string& na
                                          others_detail(h->pids.size()));
         }
         h->closed = true;
-        dbs_.erase(it);
+        if (!group_) dbs_.erase(it);
         making_.insert(target);
     }
     struct Made {
@@ -3443,6 +3878,14 @@ Expected<void> Server::rename_database(const Hosted& from, const std::string& na
         const std::string& name;
         ~Made() { std::lock_guard lk(s.dbs_mutex_); s.making_.erase(name); }
     } made{*this, target};
+    if (group_) {
+        auto r = group_->copies->confirm({.what = sql::DatabaseStatement::What::RENAME, .oid = h->oid, .name = target});
+        // It is another one when it is there again.
+        if (r) return wait_hosted(h->oid);
+        std::lock_guard lk(dbs_mutex_);
+        h->closed = false;
+        return r;
+    }
     unhost(*h);
     const auto path = file_of(target);
     std::error_code ec;
@@ -3509,7 +3952,7 @@ void Server::close_all()
         reactor::engine().run_at_v(cpu, [&] { services_.close_here(); });
     }
     // The cluster's store after its databases' (their sessions of it gone).
-    if (cluster_) on(main_, [&] { cluster_.reset(); return 0; });
+    if (cluster_) on(main_, [&] { cluster_copy_.reset(); cluster_.reset(); return 0; });
 }
 
 Expected<std::string> Server::set_domains(std::string_view spec)
@@ -3936,7 +4379,9 @@ void Server::end_clock(Hosted& h)
 void Server::tick()
 {
     // Not while a CREATE, DROP or RENAME runs (it divides at its end).
-    if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) divide_caches();
+    if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) {
+        if (std::unique_lock closes(replacing_, std::try_to_lock); closes) divide_caches();
+    }
     modules_.drop_strangers();
     for (auto& h: hosts()) {
         std::vector<std::shared_ptr<Hosted>> with_branches{h};

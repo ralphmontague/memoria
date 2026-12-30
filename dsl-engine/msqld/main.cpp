@@ -309,6 +309,7 @@ int serve()
             return 2;
         }
         so.group = std::move(*g);
+        so.group.log_mb = opts["copies-log"].as<uint64_t>();
     }
     if (so.makes_group) {
         if (so.data.empty() || opts.count("no-sync")) {
@@ -631,6 +632,8 @@ int main(int argc, char** argv)
          "ID=HOST:PORT,... (IPv4): the servers with the same databases as --data, this one too, and where each listens to the others. One of them leads, and its "
          "sessions write; a COMMIT returns when a majority has it. The sessions of the others read")
         ("copy", boost::program_options::value<uint64_t>(), "ID: which of --copies this server is")
+        ("copies-log", boost::program_options::value<uint64_t>()->default_value(1024),
+         "MiB of the group's log that are kept for servers of --copies that are away. One that lacks more gets the databases as a whole")
         ("copies-plain", "the servers of --copies talk over TCP, and whoever can reach their ports is believed: that has to be so")
         ("commit-flushes", boost::program_options::value<int>()->default_value(1),
          "flushes of the disk for each commit of an OLTP store. 1: if the last commit before a crash is damaged, the server goes back to the one "

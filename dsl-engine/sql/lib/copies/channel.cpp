@@ -17,6 +17,7 @@
 #include <memoria/core/tools/block_hash.hpp>
 
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -110,6 +111,45 @@ Expected<Heads> heads_of(std::span<const uint8_t> entry)
     return r;
 }
 
+std::vector<uint8_t> entry_of(uint64_t term, const DatabaseStatement& s)
+{
+    std::vector<uint8_t> out;
+    put(out, term);
+    put(out, uint64_t(s.what));
+    put(out, s.oid);
+    for (const auto* text: {&s.name, &s.locale, &s.mark}) {
+        put(out, text->size());
+        out.insert(out.end(), text->begin(), text->end());
+    }
+    put(out, s.from);
+    put(out, s.from_number);
+    return out;
+}
+
+Expected<std::pair<uint64_t, DatabaseStatement>> statement_of(std::span<const uint8_t> entry)
+{
+    Reader in{entry};
+    std::pair<uint64_t, DatabaseStatement> r;
+    auto& [term, s] = r;
+    term = in.get();
+    const uint64_t what = in.get(), oid = in.get();
+    s.what = DatabaseStatement::What(what);
+    s.oid = uint32_t(oid);
+    for (auto* text: {&s.name, &s.locale, &s.mark}) {
+        const uint64_t n = in.get();
+        if (in.bad || n > entry.size() - in.at) return make_error(ErrorCode::CORRUPT_DATA, "a statement on a database can't be read");
+        text->assign(reinterpret_cast<const char*>(entry.data()) + in.at, n);
+        in.at += n;
+    }
+    const uint64_t from = in.get();
+    s.from = uint32_t(from);
+    s.from_number = in.get();
+    if (in.bad || in.at != entry.size() || !what || what > 3 || oid > UINT32_MAX || from > UINT32_MAX) {
+        return make_error(ErrorCode::CORRUPT_DATA, "a statement on a database can't be read");
+    }
+    return r;
+}
+
 // ---- The two threads
 
 void Channel::wake(std::unique_lock<std::mutex>& guard)
@@ -186,6 +226,7 @@ void Channel::told_on_disk(const SWMRPlace& place)
     {
         const std::lock_guard guard(lock);
         on_disk = place;
+        doubt.reset();
     }
     bell->ring();
 }
@@ -195,6 +236,41 @@ void Channel::stop(std::string why)
     {
         const std::lock_guard guard(lock);
         if (stopped.empty()) stopped = why.empty() ? "unknown" : std::move(why);
+    }
+    bell->ring();
+}
+
+void Channel::told_copied(Copied c)
+{
+    {
+        const std::lock_guard guard(lock);
+        if (wants_copy == c.path) copied = std::move(c);
+    }
+    bell->ring();
+}
+
+void Channel::ask_copy(std::string path)
+{
+    {
+        const std::lock_guard guard(lock);
+        copied.reset();
+        wants_copy = std::move(path);
+        if (wants_copy.empty()) return;
+    }
+    (void)give({.kind = Event::Kind::COPY});
+}
+
+std::string Channel::copy_wanted()
+{
+    const std::lock_guard guard(lock);
+    return copied ? std::string() : wants_copy;
+}
+
+void Channel::resign(std::string why)
+{
+    {
+        const std::lock_guard guard(lock);
+        resigns = std::move(why);
     }
     bell->ring();
 }
@@ -235,9 +311,37 @@ struct Descriptor {
 
 }
 
+namespace {
+// A database's name without spaces and control characters.
+std::string words_of(std::string_view name)
+{
+    std::string r;
+    for (const char c: name) {
+        if (uint8_t(c) > 0x20 && c != '%' && c != 0x7F) r += c;
+        else r += std::format("%{:02X}", unsigned(uint8_t(c)));
+    }
+    return r;
+}
+std::string name_of(std::string_view words)
+{
+    std::string r;
+    for (size_t i = 0; i < words.size(); i++) {
+        unsigned code = 0;
+        if (words[i] == '%' && i + 2 < words.size() + 0 && std::from_chars(words.data() + i + 1, words.data() + i + 3, code, 16).ec == std::errc{}) {
+            r += char(code);
+            i += 2;
+        }
+        else r += words[i];
+    }
+    return r;
+}
+}
+
 std::string to_text(const Kept& k)
 {
     std::string t = std::format("{}\nserver {}\nstate {} {} {}\n", FirstLine, k.server, k.state.index, k.state.term, k.state.members.index);
+    if (k.taken) t += "taken 1\n";
+    if (k.done) t += std::format("done {}\n", k.done);
     const auto list = [&](std::string_view name, const std::vector<replication::ServerID>& ids) {
         t += name;
         for (const uint64_t id: ids) t += std::format(" {}", id);
@@ -252,6 +356,9 @@ std::string to_text(const Kept& k)
             for (const char c: d.stopped) t += c == '\n' ? ' ' : c;
         }
         t += '\n';
+        if (!d.name.empty()) t += std::format("name {} {}\n", oid, words_of(d.name));
+        if (d.file) t += std::format("file {} {}\n", oid, *d.file);
+        if (d.same) t += std::format("same {} 1\n", oid);
     }
     return t + "sum " + sum(t) + "\n";
 }
@@ -272,6 +379,21 @@ Expected<Kept> kept_of(std::string_view text)
         std::string what;
         words >> what;
         if (what == "server") words >> k.server;
+        else if (what == "done") words >> k.done;
+        else if (what == "taken") words >> k.taken;
+        else if (what == "name" || what == "file" || what == "same") {
+            uint32_t oid{};
+            words >> oid;
+            const auto it = k.databases.find(oid);
+            if (it == k.databases.end()) return bad(line);
+            if (what == "same") words >> it->second.same;
+            else if (what == "file") words >> it->second.file.emplace();
+            else {
+                std::string name;
+                words >> name;
+                it->second.name = name_of(name);
+            }
+        }
         else if (what == "state") words >> k.state.index >> k.state.term >> k.state.members.index;
         else if (what == "voters" || what == "learners") {
             auto& list = what == "voters" ? k.state.members.members.voters : k.state.members.members.learners;
@@ -320,9 +442,11 @@ Expected<void> sync_directory(const std::string& path)
     return {};
 }
 
-Expected<void> write_kept(const std::string& path, const Kept& kept)
+Expected<void> write_kept(const std::string& path, const Kept& kept) { return write_text(path, to_text(kept)); }
+
+Expected<void> write_text(const std::string& path, const std::string& text)
 {
-    const std::string aside = path + ".new", text = to_text(kept);
+    const std::string aside = path + ".new";
     {
         const Descriptor f{::open(aside.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
         if (f.fd < 0) return std::unexpected(failed("make", aside));

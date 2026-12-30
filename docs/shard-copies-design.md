@@ -156,7 +156,7 @@ A server that was left alone notices that after 1 to 2 s, by its own count, and 
 
 **Between two servers** each has a connection to the other, and sends its own messages over it: a call of HRPC that ends with the connection, with one channel. All that waits goes into one message of that channel, up to 1 MiB, packed as the log's entries are, in one field of a Writ document. A document for each message would cost more than the message.
 
-**The first message** has the group's name, which the administrator gives to all servers of a directory, the sender's number, the number of shards, and the build: SHA-256 of the program's file, the version of a turn, glibc's version, and whether the CPU has AVX2, FMA and AVX-512, since mathematical functions choose by these. If something differs the call ends with REFUSED and both sides write why, once.
+**The first message** has the group's name, which the administrator gives to all servers of a directory, the sender's number, the number of shards, and the build: SHA-256 of what is loaded of the program's file, the version of a turn, glibc's version, and whether the CPU has AVX2, FMA and AVX-512, since mathematical functions choose by these. If something differs the call ends with REFUSED and both sides write why, once.
 
 **`shards.group`** has the group's name and this server's number. It is there before the directory is said to be whole. An open with other ones is an error, so nobody starts a copy of a directory as another server by mistake.
 

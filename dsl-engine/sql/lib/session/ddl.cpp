@@ -2199,6 +2199,7 @@ Expected<void> database_statement(Prepared& p)
     if (!attrs_only && (st.in_transaction() || e.implicit_block)) {
         return sql_error("25001", std::format("{} cannot run inside a transaction block", what));
     }
+    if (st.stands_by()) return st.standby_error(std::format("execute {}", what));
     const Who me = current_who(e);
     const bool roles = st.catalog().has_roles();
     std::string templ;

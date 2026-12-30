@@ -1,6 +1,6 @@
 # msqld on several servers
 
-Status: 2026-12-30, draft; MC-a, MC-b and MC-c built (sections 11 and 13). Next is MC-d. Steps RD-c and RD-d of [replication-ddl-design.md](replication-ddl-design.md), which is a part of RP6 of [replication-design.md](replication-design.md). It says how the parts that are there are put together: the commands of a transaction (RD-b), a group and its log (RP3, RP4), commits that are confirmed later (RP5).
+Status: 2026-12-30, draft; MC-a to MC-d built (sections 11, 13 and 16). Next are RD-e and RD-f. Steps RD-c and RD-d of [replication-ddl-design.md](replication-ddl-design.md), which is a part of RP6 of [replication-design.md](replication-design.md). It says how the parts that are there are put together: the commands of a transaction (RD-b), a group and its log (RP3, RP4), commits that are confirmed later (RP5).
 
 Decided before **(user)**: one group for all databases of a msqld, with three rules (section 6 of replication-design.md); what is not deterministic is computed once, on the leader; no two-phase commit in a group (QD5); LISTEN is refused on a follower (QD4).
 
@@ -135,7 +135,7 @@ They are checked by several servers in one process with links that lose, delay a
 1. **MC-a.** The place in the superblock. The storage: commits that are shown when they are confirmed, DDL that waits, going back, a start in doubt.
 2. **MC-b.** The group's thread, the entries, the databases' parts, the state's file. Several servers in one process, MC1 to MC5.
 3. **MC-c.** msqld: options, links, refusals on a follower, `msql_copies`. SIGKILL.
-4. **MC-d** (RD-d). The system database, statements on databases, states.
+4. **MC-d** (RD-d). The system database, statements on databases, states. Section 16.
 
 ## 11. What is built
 
@@ -176,6 +176,18 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 **MC-c (2026-12-30).** msqld itself: section 13, which also says what was built otherwise than proposed. `dsl-engine/msqld/group.{hpp,cpp}`, `--make-group`, `--copies`, `--copy`, `--copies-plain`, the relations `msql_group` and `msql_copies`, `ctest -R msqld.copies`.
 
 *Found by its tests, in MC-b:* a server that had led and then followed read the catalog of the time before, if its last commit was on the disk already. It did not know the tables that its own sessions had made, and its copy stopped ("it has no table of RID n"). `Follower::begin()` refreshes the catalog now, with the writer in its hands.
+
+**MC-d (2026-12-30).** Section 16, all three parts. `lib/copies/states.{hpp,cpp}` gives and takes states, `Copies::confirm()`, `next()`, `done()` carry the statements on databases, `Server::run_statements()` in msqld does them. The log's beginning goes now: `Copies::Settings::keep` and `keep_bytes`, msqld's `--copies-log MIB`, 1024 if it is not given. A server that was away for longer than that gets the databases instead of the entries.
+
+*Found by its tests, and why each was not seen before:*
+
+| | |
+|---|---|
+| A copy was sent with the place of the last commit, and `copy_to()` copies the last confirmed one. The server that took it did not open its database after a crash | the test's messages were so small that a state hardly ever came in time |
+| A state in hand was of an older entry than the log had left, on both sides | likewise. `Group::held()` counts the state that is being made and the one that is coming |
+| The demand for a copy was an event that could be lost, and a new one waited in the fiber that the old one waited for | likewise |
+| Two entries made databases with the same OID: a new leader had not done yet what the old one had made | rare; section 16.2, "What contradicts" |
+| msqld crashed: the division of the caches ran through a database that a statement closed | rare, once in twenty runs |
 
 ## 12. MC-b in detail
 
@@ -267,11 +279,11 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 
 ## 14. What is left
 
-1. MC-d: states for a server that lacks entries that the log has lost, or whose database stopped (of one database, as section 6 of replication-design.md says). Until then `Copies::Settings::keep` has no limit and the log only grows. The system database in the group, and the statements on databases. RD6 of replication-ddl-design.md.
-2. RD-e and RD-f of [replication-ddl-design.md](replication-ddl-design.md).
-3. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
-4. The costs. What telling and applying a transaction costs is in section 15. For the group itself there is no benchmark yet.
-5. Not run yet for MC-a to MC-c: L3, ASan, TSan.
+1. MC-c, section 13.
+2. MC-d, section 16. Of it is left: a server whose `global/catalog.mdb` is damaged does not start (a database's file that is damaged is asked of the others). Copy that file from another server while both are stopped.
+3. RD-e and RD-f of [replication-ddl-design.md](replication-ddl-design.md).
+4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
+5. The costs. What telling and applying a transaction costs is in section 15. For the group itself there is no benchmark yet.
 6. Connections with certificates: QUIC for `HrpcLinks`.
 
 ## 15. Costs
@@ -289,3 +301,76 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 | delete, many | 62.4 | 62.6 | 0.3% | 61.2 | 5 |
 
 A follower's work for small transactions is half of the leader's to two thirds, for large ones about as much: the writes to the store are what costs.
+
+## 16. MC-d in detail
+
+*2026-12-30, before the code of parts 2 and 3. The decisions are mine, by what sections 1 to 7, [replication-design.md](replication-design.md) (6) and [replication-ddl-design.md](replication-ddl-design.md) (6, 7) ask for.*
+
+### 1. The system database
+
+It is a database of the group like any other, with the number 1, and `Copy` runs on the main thread. A transaction that writes roles alone is one of this database.
+
+**A transaction of two databases is one entry.** A commits first, then the system database, both without a point:
+
+1. All that can fail except the disk comes first: the keys of the system database's catalog, its last piece.
+2. A's store commits. A's last piece is not sent. It is handed to the sink of the system database (`CommandSink::committed_with()`).
+3. The system database's store commits, and its last piece goes to the group with A's in it (`Piece::with`). `waiting()` puts the two into one entry, after all pieces that A gave before.
+4. Both wait until the entry is confirmed, each on its own thread.
+
+A has its writer until the end, and so has the system database, so nothing of either comes between. If step 3 fails A's commit is there and nobody was told. Only a lost lead takes a commit back, so the server gives its lead away (`Channel::resign()`), and the COMMIT gets 40003.
+
+There are no two phases in a group (QD5). A follower applies the two parts each in its database, on two threads. A session there may see one of them a moment before the other.
+
+### 2. Statements on databases
+
+*QD1: confirmed first and done after, on every server.* Such a statement is an entry of a kind of its own, `KIND_DATABASES`, with one statement:
+
+| Statement | What it has |
+|---|---|
+| make | the OID, the name, the locale, a mark (a UUID); the template's OID and the number of its last transaction, or 0 |
+| drop | the OID |
+| rename | the OID, the new name |
+
+**One after another, and everybody waits.** On a server that follows no database is given an entry past a statement that is not done. So the template is at the number that the statement names, and a dropped database gets nothing more. *Not taken: that only the template waits.* It is more to get right, and these statements are rare. Databases that are led here do not wait: the leader's have no entries to apply.
+
+**The leader's template runs ahead**, so the leader makes the copy before the entry: it holds the template's writer, waits until all of the template is confirmed, copies it to `global/MARK.made`, durably, and gives the group the statement. The writer is free when the entry is confirmed. When the leader does the statement, or does it again after a crash, it takes this file. A mark that no statement has any more is removed at the start.
+
+**Done once.** The state's file says up to which entry the statements are done, and the list of databases there is what they left. It is written after each statement, and before the new database is served. After a crash in between the statement is done again:
+
+| What is there | |
+|---|---|
+| make, and a file with the OID | it is as it was made, since nobody was served: it is used |
+| drop, and no file with the OID | nothing to do |
+| rename, and the name is right | nothing to do |
+
+So a file whose OID the state's file does not know belongs to a statement that comes again, and a database whose file is not there is one that a DROP is about to forget. If none does, it is a database that stopped.
+
+**A server that can't do it** (its disk is full) says so. The database is then one that stopped on this server, and part 3 brings it. The others go on. The statement has succeeded when the leader has done it.
+
+**What contradicts.** A new leader has the entries of the old one, and perhaps has not done them yet. It would give a new database an OID or a name that is taken. So a session's statement waits until all that was ever confirmed is done (`Copies::Status::settled`). If two entries contradict each other all the same, the group's thread of each server refuses the second one, by the list of names that is the same everywhere at that entry (`Copies::Impl::goes()`): 40001, 42P04, 3D000. Nothing stops, and whoever asked is told.
+
+**A new database's places begin at 0**, also that of a copy: its number is its own, and the entries of its template are none of its.
+
+**The owner and the other attributes** are in the system database and are written there before the statement, as today. A statement that is not done leaves attributes of no database, as a crash does today, and `DROP ROLE` removes them.
+
+### 3. A state
+
+A server needs one if a database stopped there, if a database's file is damaged or gone, or if the log of the others no longer has the entries that it lacks. `replication::States` carries it: pieces that are sent again, one server at a time.
+
+**Of single databases.** The server that asks says of each of its databases that is sound the place of its last commit. The leader compares, and gives the others only. *It changes `replication::States`: what is asked for goes with the question, as bytes of the user (`States::has()`), and `copy()` is given them.*
+
+What the leader gives:
+
+1. the index I that its state's file could have now (`Feed::needs()` of all), with its term and members;
+2. the list of all databases: OID, name, place, and whether the file follows;
+3. the files, each a copy by `copy_to()` of the database at a confirmed commit.
+
+A copy may be ahead of I, since each database passes over what it has. Its place in the list is what was shown when the copy began. A database that goes on without a file keeps the place that it has on the server that asks. A database that the other server has in the same place is confirmed there too: that ends a doubt that no entry could end any more.
+
+**Taking it.** The files go to `global/incoming/`. When all are there and flushed, `global/incoming/list` is written, by a rename. From then on the state is taken, also after a crash: the databases of the list that have a file there are closed, their files replaced, databases that are not in the list removed, names set right, the state's file written with the new index, and the directory removed. Then the group is opened again with that state (`Group::Settings::taken`). Databases that got no file go on without a stop. If the system database has a file, all others are closed for a moment and opened with it.
+
+**The log keeps what a state needs** while the copies are made (`States::needs()`), or a busy leader would never have one that is not older than its log. The server that takes it keeps the entries after it too, since it goes on with them meanwhile. If the one that asked asks no more, the copies go after 50 ticks, and the log with them.
+
+**What nobody can help.** Only a server whose databases are all sound leads and gives states. If two of three servers have lost a database each, not the same one, and the third one is so far behind that it needs a state itself, nobody leads. The way out is by hand: stop the servers and copy the file of the lost database from the one that has it. *Not built: that a server with a lost database leads and asks a follower for it.*
+
+**The log may lose its beginning now**: `Copies::Settings::keep` gets the limits that a shard of actors has.

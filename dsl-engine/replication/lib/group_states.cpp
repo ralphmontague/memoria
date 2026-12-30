@@ -37,6 +37,9 @@ uint64_t Group::held() const noexcept
     for (const auto& [to, g]: giving_) {
         from = std::min(from, std::max(g.state.index, g.has) + 1);
     }
+    if (settings_.states) from = std::min(from, settings_.states->needs().value_or(from));
+    // A server that wants a state goes on with the entries meanwhile, and needs those after the state when it has come.
+    if (taking_.number && taking_.since <= SILENT) from = std::min(from, taking_.index + 1);
     return from;
 }
 
@@ -51,7 +54,7 @@ void Group::say(ServerID to, const std::string& why)
 // `least`: an older one is of no use there. None is given then, and it will ask again.
 // Nor to a server that does not answer. Its shard may be about to open, with all that was sent meanwhile before it: it would take a state that is
 // forgotten here, and lack entries once more.
-void Group::give_state(ServerID to, uint64_t least)
+void Group::give_state(ServerID to, uint64_t least, std::optional<std::span<const uint8_t>> has)
 {
     giving_.erase(to);
     const auto last = answered_.find(to);
@@ -59,7 +62,20 @@ void Group::give_state(ServerID to, uint64_t least)
         core_->state_sent(to, {});
         return;
     }
-    auto copy = settings_.states->copy();
+    const bool parts = settings_.states->in_parts();
+    if (parts && !has) {
+        // It is to ask.
+        Message m;
+        m.kind = Message::Kind::PIECE;
+        m.from = core_->id();
+        m.to = to;
+        m.term = core_->term();
+        m.index = core_->begin() - 1;
+        settings_.send(std::move(m));
+        core_->state_sent(to, {});
+        return;
+    }
+    auto copy = parts ? settings_.states->copy_for(to, *has) : settings_.states->copy();
     if (copy && !*copy) {
         core_->state_sent(to, {});
         return;
@@ -126,7 +142,8 @@ void Group::piece_answered(const Message& m)
     Giving* const had = it == giving_.end() ? nullptr : &it->second;
     const bool again = had && had->opening && had->opening != m.last;       // it was opened since it said something, and has nothing of what was sent
     if (!m.yes && (!had ? !m.opening : again)) {
-        give_state(m.from, m.index);
+        const auto* const data = static_cast<const Entries*>(m.data.get());
+        give_state(m.from, m.index, data && data->list.size() == 1 ? std::optional(data->list[0].bytes) : std::nullopt);
         return;
     }
     if (!had || m.opening != had->number) {
@@ -171,16 +188,30 @@ void Group::answer_piece(ServerID to, uint64_t copy, uint64_t had, bool all)
     m.to = to;
     m.term = core_->term();
     m.opening = copy;
-    m.index = log_->begin() - 1;             // without these entries a state is of no use here
+    m.index = begins() - 1;                  // without these entries a state is of no use here
     m.round = had;
     m.last = opening_;
     m.yes = all;
+    if (!copy && !all && settings_.states && settings_.states->in_parts()) {
+        auto data = std::make_shared<Entries>();
+        data->owned = settings_.states->has();
+        data->list.push_back({data->owned, 0, 0, 0});
+        m.data = std::move(data);
+    }
     settings_.send(std::move(m));
 }
 
 Expected<void> Group::piece_came(const Message& m)
 {
     const auto* const data = static_cast<const Entries*>(m.data.get());
+    if (!m.opening) {
+        // That server has a state, which is given to who asks.
+        if (settings_.states && (wants_ ? asks_ : m.index > confirmed_) && taking_.silent >= AGAIN) {
+            taking_.silent = 0;
+            answer_piece(m.from, 0, 0, false);
+        }
+        return {};
+    }
     if (!settings_.states || m.members.size() != 1 || !data || data->list.size() != 1 || (wants_ && !asks_)) {
         return {};
     }
@@ -188,18 +219,22 @@ Expected<void> Group::piece_came(const Message& m)
         answer_piece(m.from, m.opening, m.round, true);         // it has all that
         return {};
     }
+    if (m.index + 1 < begins()) {
+        if (m.opening == taking_.number) taking_ = {};          // it took too long
+        return {};
+    }
     if (m.opening != taking_.number) {
         if (m.round != 1) {
             answer_piece(m.from, m.opening, 0, false);
             return {};
         }
-        if (m.term < taking_.term || m.index + 1 < log_->begin()) {
+        if (m.term < taking_.term) {
             return {};
         }
         LOGOS_TRY_VOID(settings_.states->begin({m.index, m.index_term, m.members[0]}));
-        taking_ = {m.opening, 0, m.term, 0};
+        taking_ = {m.opening, 0, m.term, 0, m.index, 0};
     }
-    taking_.silent = 0;
+    taking_.silent = taking_.since = 0;
     if (m.round == taking_.had + 1) {
         const auto& bytes = data->list[0].bytes;
         if (!bytes.empty()) {
@@ -217,7 +252,9 @@ Expected<void> Group::piece_came(const Message& m)
 
 void Group::tick_states()
 {
-    if (wants_ && ++taking_.silent >= AGAIN && asks_ && leader()) {
+    taking_.silent++;
+    taking_.since++;
+    if (wants_ && taking_.silent >= AGAIN && asks_ && leader()) {
         taking_.silent = 0;
         answer_piece(leader(), 0, 0, false);
     }

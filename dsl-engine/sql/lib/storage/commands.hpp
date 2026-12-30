@@ -41,6 +41,13 @@ struct CommandSink {
     virtual void committed() noexcept = 0;
     // The transaction some piece of which was given is not: it was rolled back.
     virtual void dropped() noexcept = 0;
+    // In place of committed(): the last piece goes with that of `other`, another database's, whose transaction is about to commit, so that whoever is told
+    // has both or none. False: not possible.
+    virtual bool committed_with(CommandSink& other) noexcept { (void)other; return false; }
+    // After committed_with(), there on the sink that was `other`: its transaction had nothing to tell, the piece goes alone.
+    virtual void goes_alone() noexcept {}
+    // After committed_with(): the other transaction failed, and the commit that was made here is to be taken back.
+    virtual void take_back(const std::string& why) noexcept { (void)why; }
     // A piece's largest size.
     virtual size_t piece_bytes() const noexcept { return size_t(1) << 20; }
 };
@@ -159,6 +166,7 @@ public:
     bool told_any() const noexcept { return given_; }
     void committed() noexcept;
     void dropped() noexcept;
+    bool committed_with(CommandSink& other) noexcept { return given_ && sink_.committed_with(other); }
 
 private:
     // Rows of about so many bytes are one command.

@@ -324,8 +324,40 @@ private:
     // The group: each database's part of it, then the group itself.
     std::unique_ptr<GroupPart> group_;
     std::optional<GroupID> group_id_;
+    // Both are changed when another server's state comes: on the main thread, under the mutex; other threads use them under it.
+    mutable std::mutex cluster_mutex_;
+    std::shared_ptr<sql::Copy> cluster_copy_;       // the system database's, on the main thread
+    std::atomic<bool> takes_state_{};
+    fibers::fiber cluster_copying_;
+    // Nobody is to read `h` yet, or any more. On any thread.
+    bool not_ready(const Hosted& h) const noexcept
+    {
+        const std::lock_guard lk(cluster_mutex_);
+        return (h.copy && !h.copy->usable()) || (group_ && !(cluster_copy_ && cluster_copy_->usable()));
+    }
+    Expected<void> attach_cluster(bool again);
+    void run_copy(const std::shared_ptr<Hosted>& h);        // null: the system database's
+    void take_state(const sql::Copies::Given& given);
+    std::string group_file(uint32_t oid, const std::string& name) const;
     Expected<void> open_group();
+    // Statements on databases (docs/msqld-copies-design.md, 16): what the group has confirmed is done on the main thread, one after another.
+    fibers::fiber statements_;
+    std::map<uint32_t, std::string> unknown_files_;     // files of databases that the group's state does not know: their CREATE comes again
+    void run_statements();
+    Expected<std::shared_ptr<Hosted>> do_statement(const sql::DatabaseStatement& s);
+    Expected<std::shared_ptr<Hosted>> host_copy(const std::string& name, const std::string& path, uint32_t oid);
+    void unhost_copy(const std::shared_ptr<Hosted>& h, const std::string& why);
+    // The new database's file, as each server makes it: global/MARK.made.
+    Expected<std::string> make_file(const sql::DatabaseStatement& s, const Hosted* from);
+    std::shared_ptr<Hosted> hosted(uint32_t oid) const;
+    Expected<void> make_in_group(sql::DatabaseStatement s, const std::shared_ptr<Hosted>& from, const std::function<Expected<void>(uint32_t oid)>& own);
+    bool leads_group() const;
+    Expected<void> settled(const Hosted& from, std::string_view what);
+    static Unexpected not_led(std::string_view what);
+    // Till a statement's database is served here.
+    Expected<void> wait_hosted(uint32_t oid);
     sql::Copy::Hooks copy_hooks(const std::shared_ptr<Hosted>& h);
+    void end_all(Hosted& h, const std::string& why);
     std::vector<sql::CopyRow> copy_rows() const;
 public:
     // The bootstrap superuser's name: the cluster's, else --superuser.
@@ -348,6 +380,9 @@ private:
     std::shared_ptr<Hosted> single_;
     std::vector<int> homes_;                          // databases a thread is home of
     fibers::mutex ddl_;                               // CREATE, DROP, RENAME one at a time
+    // In a group the statements' fiber closes and opens databases, while the session that made the statement has ddl_ and waits for it. Never waited
+    // for with ddl_.
+    fibers::mutex replacing_;
     mutable std::mutex caches_mutex_;                 // Hosted's share, bounds, reads_seen (msql_caches reads them)
     // Each thread's sessions by their process id (BackendKeyData), its own
     // to read and change; `where_`: a process id's thread (a cancel's).

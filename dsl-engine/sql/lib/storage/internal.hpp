@@ -1018,6 +1018,8 @@ struct Storage::Impl {
     std::vector<std::pair<std::string, uint64_t>> cl_sps;
     UUID cl_mark;
     uint64_t db_writes{};   // the transaction's writes of this database's store (write_on's)
+    // Its commit is one with the cluster's, which follows as soon as the store has this one (docs/msqld-copies-design.md, 16).
+    std::function<void ()> joint;
     bool tp_prepared{};   // CL3: the cluster's writer prepared in two phases (its keys given before)
     // G7: the role the objects made are owned by (the current user's; 0 the
     // bootstrap superuser).

@@ -21,6 +21,7 @@
 #include <memoria/core/error.hpp>
 #include <memoria/fibers/future.hpp>
 #include <memoria/replication/core.hpp>
+#include <memoria/sql/copies.hpp>
 
 #include <condition_variable>
 #include <cstdint>
@@ -40,11 +41,18 @@ struct Piece {
     SWMRPlace place;
     uint8_t flags{};
     std::vector<uint8_t> bytes;
+    // The last piece of another database's transaction that is one with this one: both are in one entry.
+    struct With;
+    std::shared_ptr<With> with{};
+};
+struct Piece::With {
+    uint32_t database{};
+    Piece piece;
 };
 
 // ---- An entry
 
-constexpr uint8_t KIND_PIECES = 1;
+constexpr uint8_t KIND_PIECES = 1, KIND_DATABASES = 2;
 
 struct Head {
     uint32_t database{};
@@ -58,11 +66,14 @@ struct Heads {
 };
 std::vector<uint8_t> entry_of(uint64_t term, std::span<const std::pair<uint32_t, Piece>> pieces, Heads& heads);
 Expected<Heads> heads_of(std::span<const uint8_t> entry);
+// An entry of KIND_DATABASES: the term and one statement.
+std::vector<uint8_t> entry_of(uint64_t term, const DatabaseStatement& s);
+Expected<std::pair<uint64_t, DatabaseStatement>> statement_of(std::span<const uint8_t> entry);
 
 // ---- The two threads
 
 struct Event {
-    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, STOP };
+    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, CONFIRMED, COPY, STOP };
     Kind kind{};
     uint64_t number{};              // AGREED: the last transaction's; REACHED, LEAD: the term
     Piece piece;
@@ -105,9 +116,19 @@ struct Channel {
     size_t piece_bytes{};
     std::optional<SWMRPlace> on_disk;   // the last confirmed transaction there
     std::string stopped;
+    std::optional<SWMRPlace> doubt;     // the last commit, of which nobody knows yet whether it is confirmed
+    struct Copied {
+        std::string path;
+        SWMRPlace place;                // that the file has at least
+        std::string failed;
+    };
+    std::optional<Copied> copied;       // the last one that was asked for
+    std::string wants_copy;             // a file to be made for another server, of what is confirmed. None: nobody waits for it any more
+    std::string resigns;                // why this server is to give up its lead now
 
     // The group's thread. False: not taken, everything is to be given again.
     bool give(Event e);
+    void ask_copy(std::string path);        // instead of the one before. It may have to be told again: an event may be lost
     bool room();                    // for the pieces of an entry; else the bell rings when there is some
 
     // The database's. Waits for the next ones.
@@ -116,6 +137,9 @@ struct Channel {
     void once_more();
     void told_on_disk(const SWMRPlace& place);
     void stop(std::string why);
+    void resign(std::string why);
+    std::string copy_wanted();      // not made yet
+    void told_copied(Copied c);
     // False: there is no room for it.
     bool send(Piece& piece, bool wait);
 
@@ -134,8 +158,10 @@ struct Confirmed {
     struct Entry {
         Heads heads;
         std::span<const uint8_t> bytes;
+        bool statement{};                                           // on databases: it has no parts
     };
-    virtual Expected<std::optional<Entry>> entry(uint64_t index) = 0;
+    virtual uint64_t done() const = 0;                              // up to which entry the statements on databases are done
+    virtual Expected<std::optional<Entry>> entry(uint64_t index, bool bytes) = 0;       // `bytes`: also those of its own
 protected:
     ~Confirmed() = default;
 };
@@ -145,6 +171,9 @@ struct Feed {
     uint64_t cursor{};              // the last entry that it was given
     uint64_t reached{};             // the last term it was told of
     uint64_t led{};                 // the term in which it is led here, 0: it is not
+    // It is not led before this entry is confirmed. A database that was opened again may have lost commits that the group has not confirmed yet, but
+    // was given: they come first, or their numbers would be there twice.
+    uint64_t after{};
     SWMRPlace on_disk;
     std::string stopped;
     // The confirmed transactions that are not on its disk, and where each begins. The last one may have no end yet.
@@ -155,7 +184,7 @@ struct Feed {
     std::deque<Transaction> past;
 
     uint64_t needs() const noexcept { return past.empty() ? cursor : past.front().entry - 1; }   // no entry up to this one
-    void look();                                        // what the database has said since the last time
+    std::string look();                                 // what the database has said since the last time. Not empty: why this server is to give up its lead
     Expected<void> give(uint32_t oid, Confirmed& log);  // the confirmed entries that it was not given
     void lose();
 
@@ -173,9 +202,14 @@ struct Kept {
     struct Database {
         SWMRPlace on_disk;
         std::string stopped;
+        std::string name;
+        std::optional<uint64_t> file{};     // of a state for another server: the size of its file, which is there too
+        bool same{};                        // of such a state: the other server has the last commit, and it is confirmed
     };
     uint64_t server{};
+    bool taken{};                           // the state came from another server, and this server's log may end before it
     replication::State state;
+    uint64_t done{};                    // up to which entry the statements on databases are, `databases` is what they left
     std::map<uint32_t, Database> databases;
 };
 std::string to_text(const Kept& kept);
@@ -184,6 +218,7 @@ Expected<Kept> kept_of(std::string_view text);
 Expected<std::optional<Kept>> read_kept(const std::string& path);
 Expected<void> write_kept(const std::string& path, const Kept& kept);
 // The names in a directory are on the disk.
+Expected<void> write_text(const std::string& path, const std::string& text);        // aside, flushed, renamed
 Expected<void> sync_directory(const std::string& path);
 
 }

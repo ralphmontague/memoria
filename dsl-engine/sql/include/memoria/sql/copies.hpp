@@ -74,6 +74,18 @@ private:
     Copy();
 };
 
+// CREATE, DROP and ALTER DATABASE .. RENAME in a group (docs/msqld-copies-design.md, 16): the group confirms it, and then each server does it.
+struct DatabaseStatement {
+    enum class What: uint8_t { MAKE = 1, DROP, RENAME };
+    What what{};
+    uint32_t oid{};
+    std::string name;                               // MAKE, RENAME: the new one
+    std::string locale, mark;                       // MAKE; the mark is no other statement's
+    uint32_t from{};                                // MAKE: its template, 0: none
+    uint64_t from_number{};                         // the last transaction of the template that it has
+    friend bool operator==(const DatabaseStatement&, const DatabaseStatement&) = default;
+};
+
 class Copies {
 public:
     struct Settings {
@@ -90,8 +102,11 @@ public:
         size_t piece_bytes{size_t(256) << 10};
         size_t queue_bytes{size_t(4) << 20};        // of a database, each way
         size_t open_bytes{size_t(64) << 20};        // entries that are not confirmed
-        // How many entries the log keeps that no database here needs any more. A server that lacks one that is gone can't be helped yet.
-        uint64_t keep{~uint64_t{0}};
+        // How many entries the log keeps that no database here needs any more, and how many bytes about. A server that lacks one that is gone gets a state.
+        uint64_t keep{1 << 20};
+        uint64_t keep_bytes{uint64_t(1) << 30};
+        // A database that stopped here is asked of the server that leads. Else it stays as it is, to be looked at.
+        bool asks{true};
         uint64_t chance{};                          // replication::Group's
         // Tests': where the log is, instead of a file.
         std::function<Expected<store::BlockDevicePtr> (const std::string& path, bool make)> device;
@@ -102,6 +117,7 @@ public:
         uint64_t confirmed{}, last{};   // entries
         uint64_t kept{};                // the first entry in the log
         std::string trouble;            // why the group is to be opened again, or this server has no vote; empty: it is well
+        bool settled{};                 // it leads, and all statements on databases that were ever confirmed are done here
     };
 
     // One of its databases: a file of an OLTP store. All servers begin with the same files.
@@ -115,8 +131,40 @@ public:
     // As a process that is killed.
     ~Copies();
 
+    // The databases that the state's file knows of, none for a new group: which one start() finds without an attach() is one that stopped.
+    std::optional<std::vector<uint32_t>> databases() const;
     // `session`: one of the database's for nobody else; on the database's thread, before start().
-    Expected<std::shared_ptr<Copy>> attach(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
+    Expected<std::shared_ptr<Copy>> attach(uint32_t oid, const Database& session, Copy::Hooks hooks = {}, const std::string& name = {});
+
+    // ---- Statements on databases. In a fiber, any thread's.
+    // Of the server that leads: returns when this server has done it. 25006: it does not lead, and nobody is told of it; 40003: nobody knows whether it
+    // will be done.
+    Expected<void> confirm(const DatabaseStatement& statement);
+    // The next one that is confirmed, for one fiber, which does it and says so. None: end_statements() was called. The databases of a server that
+    // follows get nothing that comes after it before that.
+    // Or a state came from another server, since a database stopped here or the log of the others does not have any more what this one lacks. The
+    // databases of `stays` go on. All others are to be closed, then put_incoming(), then those of `serves` are opened with their names and given to
+    // done(). It is no error if that is not done: the next start does it.
+    struct Given {
+        uint64_t entry{};
+        DatabaseStatement statement;
+        bool state{};
+        std::set<uint32_t> stays;
+        std::map<uint32_t, std::string> serves;
+    };
+    std::optional<Given> next();
+    // Returns when it is in the state's file. `made`: a new database's part, or that of one that was opened again, by attach_new(), and it is to run()
+    // after this. `failed`: this server can't do it, and why; its database stops here.
+    // A state came, so what a statement waits for may not come any more: it is to end with an error, and next() is the state. On any thread.
+    bool takes_state() const noexcept;
+    using Made = std::vector<std::pair<uint32_t, std::shared_ptr<Copy>>>;
+    void done(const Given& what, Made made, const std::string& failed = {});
+    // The files that came from another server take their places, those of databases that are gone go: before open(), and for a Given with a state. Does
+    // nothing if none came. `path`: a database's file by its OID and its name.
+    static Expected<void> put_incoming(const std::string& directory, const std::function<std::string (uint32_t oid, const std::string& name)>& path);
+    Expected<std::shared_ptr<Copy>> attach_new(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
+    // Before the databases' parts are stopped.
+    void end_statements();
     Expected<void> start();
     // After Copy::run() of all has returned. If it leads, another server gets the lead first, for which it waits `leave` at most.
     // An error: the state could not be written, and the next start takes longer.

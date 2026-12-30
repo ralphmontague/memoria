@@ -139,7 +139,7 @@ struct GroupRow {
 };
 // A database of this server that has copies (msql_copies).
 struct CopyRow {
-    std::string name;
+    std::string name;                           // empty: the system database, which has the roles
     std::string state;                          // leads, follows, waits, starts, stopped
     int64_t term{}, number{};                   // its last transaction's
     int64_t shown{};                            // the last one that sessions see
