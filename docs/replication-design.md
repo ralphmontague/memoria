@@ -21,7 +21,7 @@ Servers fail by stopping, by losing the network or by a damaged disk. Servers th
 | A group | Its log | What it is |
 |---|---|---|
 | a shard | its own | topics' partitions, queues, actors |
-| msqld's data directory | one for all its databases (Q3) | the databases and the system database |
+| the data directory of a msqld (`--data DIR`) | one for all its databases (user, 2026-12-29; section 6) | the databases and the system database |
 
 A server with 24 shards is in 24 groups. Heartbeats to one server go in one message for all groups, and the logs share their flushes ([shared-device-design.md](shared-device-design.md)).
 
@@ -125,7 +125,7 @@ DDL and rows are in one sequence, so a row always comes to a table of its own fo
 
 **A command says what came out**: the number of rows and a checksum of them. A server that got something else stops, says so, and takes a state from the leader. Without this a difference would stay unseen until that server leads.
 
-**A long command** holds up what comes after it on a follower, and a new leader has to end it before it serves anybody. What is measured in RP6 says from which size on deltas are better.
+**A long command** holds up what comes after it in its database on a follower, and a new leader has to end it before it serves that database. What is measured in RP6 says from which size on deltas are better.
 
 ## 4. The log
 
@@ -267,9 +267,25 @@ The log is not touched. Its last entries stay until the new leader confirms or r
 
 It applies confirmed entries only, so it makes points when it likes and never goes back. A session on it can't write.
 
+### Many databases in one group
+
+*Decided (user, 2026-12-29): one group for all databases of a msqld, with the three rules below.*
+
+Databases have no transactions in common, and the group gives them none. It gives an order of the entries. Each database is a store with its own writer and its own snapshots, and an entry says which database it is of. Confirming and going back are done in each store by itself. The one tie is the one there is today: a transaction that writes its database and roles or rights is an entry of two databases, that one and the system database.
+
+What they share is work: the order in which entries are confirmed, the leader, the disk and the network of the log, and its beginning, which is not freed past the last point of the database that is furthest behind. Three rules keep one database from holding up the others:
+
+1. **Entries of different databases are applied side by side.** Only those of one database have an order. An entry of two databases waits for its turn in both. Making a database from a template waits for the template's last entry.
+2. **A state is that of one database.** Where a database differs from the leader's, or can't be read, that database stops on that server, says so, and is taken from the leader. The others go on.
+3. **A large transaction goes in pieces of a bounded size**, and commits of other databases go between them.
+
+For the first two each store keeps the index of the last entry applied in it. An entry is applied where that index is lower, so a server can stop between the two stores of one entry, and a database that was taken from the leader may be ahead of the others.
+
+*Not taken: a group for each database.* Databases could then have leaders on different servers, and losing one would not stop the writes of all. A transaction that writes roles or rights as well would need an agreement between two groups. Entries are marked with their database, so a group can be divided later, but that is a step of its own.
+
 ## 7. A state for another server
 
-A server that is new, or too far behind, gets a copy of the store. `copy_to()` writes one while the writer goes on. The copy has the index and the term of the last entry applied, the members and the table of clients. The log gives the rest.
+A server that is new, or too far behind, gets a copy of the store. `copy_to()` writes one while the writer goes on. The copy has the index and the term of the last entry applied, the members and the table of clients. The log gives the rest. In msqld it is a copy of each database, or of the one that is wrong (section 6).
 
 This is the one place where blocks are sent. The copy's points have to be confirmed ones.
 
@@ -311,14 +327,15 @@ Later, each a step of its own:
 - **RL9. Once.** A numbered request has its effect once, however often it is sent and to whomever.
 - **RL10. A group of one** gives the same contents as a store without a log.
 - **RL11. A command is its deltas.** The same transaction sent as commands and sent as deltas leaves the same contents.
+- **RL12. Databases do not wait for each other** on a follower: with one that is stopped, or in a long command, entries of the others are applied.
 
-RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simulated network and disk; RL5 and RL8 with a crash or damage at each write; RL3 by comparing contents while a cluster runs; RL11 by running msqld's SQL tests with a follower for each way.
+RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simulated network and disk; RL5 and RL8 with a crash or damage at each write; RL3 by comparing contents while a cluster runs; RL11 by running msqld's SQL tests with a follower for each way; RL12 by stopping one database while others are written.
 
 ## 12. Questions
 
 - **Q1. Where is the log's first entry named?** In the newest block (user, 2026-12-28).
 - **Q2. A flush before "I have it"?** *Recommended: yes.* Without it a loss of power in the whole group loses confirmed data. A shard could later be made without it by its owner's choice.
-- **Q3. One group for msqld's whole directory**, or one for each database? *Recommended: one.* A transaction that writes a database and the system database is then one entry, and a client finds all databases at one leader. The price is one log for all.
+- **Q3. One group for msqld's whole directory**, or one for each database? One, with the rules of section 6 (user, 2026-12-29). A transaction that writes a database and the system database is then one entry, and a client finds all databases at one leader. The price is one log and one leader for all.
 - **Q4. How does DDL travel?** As deltas and commands, mixed (user, 2026-12-28; section 3). Before RP6 each DDL statement is looked at: what it writes, and which commands it is.
 - **Q5. Floating numbers on different CPUs?** *Recommended: build what a step runs with `-ffp-contract=off`*, measure what that costs, and require the same version of Memoria in a group. Whether the functions of the mathematical library differ is to be checked.
 - **Q6. How does a group take a new version of Memoria?** Servers are replaced one by one, so two versions run side by side for a time, and a step must give the same in both. Not thought through.
@@ -332,7 +349,7 @@ RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simul
 3. **RP3. Shards on a group of one** (begun: [shard-log-design.md](shard-log-design.md)): the log before the store, rare points. RL10. This step pays by itself if answers get faster.
 4. **RP4. Shards on several servers** (built, without QUIC: [shard-copies-design.md](shard-copies-design.md)), over HRPC: batches, states for others, the table of clients. RL3, RL6, RL9.
 5. **RP5. The stores** (built: [confirmed-points-design.md](confirmed-points-design.md)): publishing apart, going back. RL7, RL8.
-6. **RP6. msqld**: deltas from `ChangeListener`, the documents of the catalog, the leader ahead of the confirmation, followers; then the commands, one kind after another. RL11.
+6. **RP6. msqld**: deltas from `ChangeListener`, the documents of the catalog, the leader ahead of the confirmation, followers that apply databases side by side; then the commands, one kind after another. RL11, RL12.
 7. **RP7. Reading** by leases and from followers.
 
-**To measure.** In RP3: answers a second and their p99 from 1 and 24 shards with 64 and 512 clients, against today's (`benchmarks/actors_bench`), with points being written beside the log. In RP4: the same with 3 servers; the time without a leader after one is lost. In RP6: a COMMIT of one row and of 10,000 with 3 servers; the bytes of an entry against the bytes of the rows.
+**To measure.** In RP3: answers a second and their p99 from 1 and 24 shards with 64 and 512 clients, against today's (`benchmarks/actors_bench`), with points being written beside the log. In RP4: the same with 3 servers; the time without a leader after one is lost. In RP6: a COMMIT of one row and of 10,000 with 3 servers; the bytes of an entry against the bytes of the rows; a COMMIT in one database while another writes a transaction of a million rows, for the size of a piece.
