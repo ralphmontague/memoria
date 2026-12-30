@@ -530,7 +530,48 @@ private:
 // the store, its one writer, its group commit and durability, its read
 // contexts' hub. Each branch is a Storage::Shared of its own (its catalog,
 // its sessions' state) over it; a store with no branches has one.
+// Tests': between the head of a commit that the group has confirmed and its catalog.
+inline std::function<void ()> point_shown_hook;
+
 struct Storage::StoreHost {
+    // A database that has copies on other servers (docs/msqld-copies-design.md, 4 to 7). All of it is
+    // the home thread's. A commit of the server that leads waits until its group has confirmed it: then
+    // `agreed` says so, the store is told, and the sessions see it.
+    struct Copied {
+        CopyRole role{CopyRole::waits};
+        uint64_t term{};             // that this server leads in, or did last
+        std::string leader;          // who does otherwise, for errors
+        SWMRPlace place;             // of the last commit
+        SWMRPlace agreed;            // confirmed by the group, with all before
+        struct Commit {
+            uint64_t seq{};          // in `commits`
+            SWMRPlace place;
+            ApiProfileSnapshotID<P> id;
+        };
+        std::deque<Commit> under;    // the store has not been told that they are confirmed
+        bool point_waits{};          // the store's last consistency point has one of them
+        uint64_t sure{};             // the lead is lost: the last commit that was confirmed
+        size_t waits{};              // COMMITs in wait_agreed(): one that lost its lead has to see that before the next lead
+        bool doubt{};                // since the open: is the last point confirmed?
+        // A commit that changed the catalog is waited for: what shows its catalog, with its point.
+        uint64_t shows_seq{};
+        std::function<void ()> shows;
+
+        bool leads() const noexcept { return role == CopyRole::leads; }
+        // The last commit that the group has confirmed.
+        uint64_t agreed_seq(uint64_t durable) const noexcept
+        {
+            uint64_t r = durable;
+            for (const Commit& c: under) {
+                if (c.place <= agreed) r = c.seq;
+            }
+            return r;
+        }
+        // It is not known what became of it, or never will be there.
+        bool is_lost(uint64_t seq) const noexcept { return role != CopyRole::leads && seq > sure; }
+    };
+    std::unique_ptr<Copied> copied;
+
     // The OLTP store (P0, docs/msqld-parallelism-design.md): one linear
     // branch, its history ephemeral, its file the database.
     SharedPtr<IOLTPStore<P>> oltp;
@@ -1129,9 +1170,22 @@ struct Storage::Impl {
         return {};
     }
 
+    StoreHost::Copied* copied() const noexcept { return sh->host->copied.get(); }
+    // Another server's to write.
+    bool not_ours() const noexcept { return copied() && !copied()->leads() && !applying; }
+    [[gnu::cold]] Unexpected not_ours_error() const
+    {
+        const auto& c = *copied();
+        return sql_error_fields("25006", c.role == CopyRole::follows ? "cannot write: this server follows another one"
+                                                                     : "cannot write: no server is known to lead now",
+                                c.leader.empty() ? "" : std::format("The server that leads is {}.", c.leader),
+                                c.leader.empty() ? "Try again later." : "Write there.", "");
+    }
+
     Expected<void> acquire_writer_once()
     {
         if (MMA_UNLIKELY(!on_home())) return remote_write_error();
+        if (not_ours()) [[unlikely]] return not_ours_error();
         // A statement cancelled before it writes does not start writing: a
         // cancel (a server's stop among them) asked while it was on its way
         // here, the writer free, ended nothing (msqld: the waiting INSERT
@@ -1225,6 +1279,7 @@ struct Storage::Impl {
                 auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
                 if (bound.count() > 0 && deadline < until) until = deadline;
                 sh->fiber_cv.wait_until(lk, until);
+                if (not_ours()) [[unlikely]] return not_ours_error();
                 if (w.owner && bound.count() > 0 && std::chrono::steady_clock::now() >= deadline) {
                     return wait_timed_out();
                 }
@@ -1296,32 +1351,131 @@ struct Storage::Impl {
         return r;
     }
 
+    [[gnu::cold]] static Unexpected outcome_unknown(std::string_view why)
+    {
+        return sql_error_detail_hint("40003", std::format("it is not known whether the transaction was committed: {}", why),
+                                     "It was sent to the other servers of the group, and they may confirm it yet.",
+                                     "Look for what it wrote before it is tried again.");
+    }
+
+    // The same of a database that has copies: until a consistency point has the commit, and the
+    // group has confirmed all that this point has. The two go on at the same time. The next point is
+    // made when this one is confirmed: the store keeps one that is not.
+    // `last`: the writer is held, so there is no commit after it, and the wait is not cancelled.
+    Expected<void> wait_agreed(uint64_t seq, bool last = false)
+    {
+        auto& c = *copied();
+        const auto settled = [&] { return sh->durable >= seq || c.is_lost(seq); };
+        const auto result = [&]() -> Expected<void> {
+            if (c.is_lost(seq)) return outcome_unknown("this server does not lead the group any more");
+            return {};
+        };
+        if (settled()) return result();
+        StackSuspend suspend;
+        struct Waits {
+            size_t& n;
+            explicit Waits(size_t& n): n(n) { n++; }
+            ~Waits() { n--; }
+        } waits{c.waits};
+        const auto pause = [&] {
+            std::unique_lock lk(sh->fiber_mutex);
+            sh->fiber_cv.wait_for(lk, std::chrono::milliseconds(10));
+        };
+        const auto cancelled = [&] {
+            if (last || !interrupt || !interrupt->requested()) return false;
+            interrupt->clear();
+            return true;
+        };
+        const auto give_up = [] { return outcome_unknown("the wait for the other servers was cancelled"); };
+        while (!settled()) {
+            // Without the lead a point that waits is go_back()'s.
+            if (sh->flushing || (!c.leads() && c.point_waits)) {
+                pause();
+                if (!settled() && cancelled()) return give_up();
+                continue;
+            }
+            sh->flushing = true;
+            struct Flushed {
+                Shared& sh;
+                ~Flushed()
+                {
+                    sh.flushing = false;
+                    std::lock_guard lk(sh.fiber_mutex);
+                    sh.fiber_cv.notify_all();
+                }
+            } flushed{*sh};
+            if (!c.point_waits) {
+                if (!last) let_others_commit();
+                auto r = catch_as_error([&]{ sh->flush_store(); });
+                if (!r) return sql_error("58030", std::format("could not make the commit durable: {}", to_string(r.error())));
+                c.point_waits = true;
+            }
+            auto point = sh->oltp->open_point();
+            if (!point) return sql_error("58030", std::format("could not make the commit durable: {}", to_string(point.error())));
+            // The last commit that the point has.
+            const auto at = std::ranges::find_if(c.under, [id = (*point)->snapshot_id()](const auto& x) { return x.id == id; });
+            if (at == c.under.end()) return sql_error("XX000", "a consistency point of a commit that nobody waits for");
+            const auto of = *at;
+            while (of.place > c.agreed && c.leads()) {
+                pause();
+                if (of.place > c.agreed && cancelled()) return give_up();
+            }
+            if (of.place > c.agreed) continue;
+            LOGOS_TRY_VOID(show(of, std::move(*point)));
+        }
+        return result();
+    }
+
+    // The group has confirmed the commit, and the store's last point is it.
+    Expected<void> show(const StoreHost::Copied::Commit& of, SharedPtr<ISWMRStoreReadOnlySnapshot<P>> point)
+    {
+        auto& c = *copied();
+        // The threads that read take the point and the catalog that goes with it.
+        const bool catalog = c.shows && c.shows_seq <= of.seq;
+        if (catalog) sh->catalog_changing.store(true, std::memory_order_seq_cst);
+        auto r = sh->oltp->confirm(of.id);
+        if (r) {
+            c.point_waits = false;
+            while (!c.under.empty() && c.under.front().seq <= of.seq) c.under.pop_front();
+            sh->set_durable(of.seq, {{sh, std::move(point)}});
+            if (point_shown_hook) [[unlikely]] point_shown_hook();
+            if (catalog) std::exchange(c.shows, nullptr)();
+        }
+        if (catalog) sh->catalog_changing.store(false, std::memory_order_seq_cst);
+        return r;
+    }
+
+    // The other sessions' commits join this consistency point:
+    // the flusher sleeps (the reactor takes their statements)
+    // while commits keep coming, at most commit_delay, until
+    // none came for a tenth of it. Alone, it flushes at once.
+    void let_others_commit()
+    {
+        if (sh->sessions <= 1) return;
+        using clock = std::chrono::steady_clock;
+        const auto start = clock::now();
+        auto last = start;
+        uint64_t seen = sh->commits;
+        while (clock::now() - start < sh->commit_delay) {
+            fibers::this_fiber::sleep_for(std::chrono::microseconds(50));
+            if (sh->commits != seen || branch_busy()) {
+                seen = sh->commits;
+                last = clock::now();
+            }
+            else if (clock::now() - last > sh->commit_delay / 10) break;
+        }
+    }
+
     // Group commit: the session's commit `seq` waited for until durable.
     Expected<void> wait_durable(uint64_t seq)
     {
+        if (copied()) [[unlikely]] return wait_agreed(seq);
         if (sh->durable >= seq) return {};
         StackSuspend suspend;   // the others' statements run, their commits join
         while (sh->durable < seq) {
             if (!sh->flushing) {
                 sh->flushing = true;
-                // The other sessions' commits join this consistency point:
-                // the flusher sleeps (the reactor takes their statements)
-                // while commits keep coming, at most commit_delay, until
-                // none came for a tenth of it. Alone, it flushes at once.
-                if (sh->sessions > 1) {
-                    using clock = std::chrono::steady_clock;
-                    const auto start = clock::now();
-                    auto last = start;
-                    uint64_t seen = sh->commits;
-                    while (clock::now() - start < sh->commit_delay) {
-                        fibers::this_fiber::sleep_for(std::chrono::microseconds(50));
-                        if (sh->commits != seen || branch_busy()) {
-                            seen = sh->commits;
-                            last = clock::now();
-                        }
-                        else if (clock::now() - last > sh->commit_delay / 10) break;
-                    }
-                }
+                let_others_commit();
                 auto r = make_durable();
                 sh->flushing = false;
                 if (!r) {
@@ -1483,11 +1637,14 @@ struct Storage::Impl {
     // published before its end returns: a 23505 met on another session's
     // commit, its rollback, then a read missed the row (the read's head is
     // the durable one). PostgreSQL's: the waiter goes on after the commit.
-    Expected<void> see_durable()
+    // `ok`: it ends well, and what it saw is to stay.
+    Expected<void> see_durable(bool ok)
     {
         const uint64_t seen = std::exchange(writer_seen, 0);
         if (!sh->oltp || seen <= sh->durable) return {};
-        return wait_durable(seen);
+        auto r = wait_durable(seen);
+        if (!r && !ok && copied() && copied()->is_lost(seen)) return {};
+        return r;
     }
     // The SWMR family's store (oltp or swmr): a writer and a head's view.
     bool is_oltp() const noexcept { return sh->oltp || sh->swmr; }
@@ -2182,6 +2339,7 @@ struct Storage::Impl {
     // The session writes what another server's transaction wrote (Follower): nothing is
     // checked or computed again but the indexes' keys, and nobody is told of it.
     bool applying{};
+    SWMRPlace applied_place;     // of the transaction, as the server that leads gave it
     bool telling(const Table& t) const noexcept { return rec && !temp_id(t.oid); }
 
     // The documents that wait, as they are now; the mark of two phases is this server's.
@@ -2643,8 +2801,13 @@ struct Storage::Impl {
     ViewKeeper* keeper_for(const Table& t, uint64_t version)
     {
         if (applying) [[unlikely]] return nullptr;
-        if (views_version != version) [[unlikely]] find_views(version);
+        if (!views_known(version)) [[unlikely]] find_views(version);
         return told_on && !rebuilding && !temp_id(t.oid) ? listener || heard ? &tap : sh->keeper.get() : nullptr;
+    }
+    // False also when the circuit went since (a commit that failed, one that was taken back): another one is made.
+    bool views_known(uint64_t version) const noexcept
+    {
+        return views_version == version && (!views_on || sh->keeper || !view_keeping());
     }
     [[gnu::cold]] void find_views(uint64_t version)
     {

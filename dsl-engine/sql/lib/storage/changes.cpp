@@ -276,6 +276,12 @@ void Changes::durable(uint64_t number)
     }
 }
 
+void Changes::taken_back(uint64_t number)
+{
+    const std::lock_guard lk(mutex_);
+    std::erase_if(pending_, [&](const Told& t) { return t.number > number; });
+}
+
 void Changes::end_all()
 {
     const std::lock_guard lk(mutex_);

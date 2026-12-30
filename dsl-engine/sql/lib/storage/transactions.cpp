@@ -26,6 +26,144 @@ void Storage::tell(std::unique_ptr<CommandSink> to)
     impl_->sh->sink = std::move(to);
 }
 
+// ---- a database that has copies on other servers (docs/msqld-copies-design.md)
+
+namespace {
+Storage::StoreHost::Copied& copied(Storage::Impl& m)
+{
+    if (!m.copied() || !m.on_home()) terminate("a database that has no copies, or another thread than its own");
+    return *m.copied();
+}
+}
+
+void Storage::set_point_shown_hook(std::function<void ()> fn)
+{
+    point_shown_hook = std::move(fn);
+}
+
+CopyRole Storage::copy_role() const noexcept { return impl_->copied() ? impl_->copied()->role : CopyRole::alone; }
+SWMRPlace Storage::last_place() const noexcept { return impl_->copied() ? impl_->copied()->place : SWMRPlace{}; }
+
+SWMRPlace Storage::next_place() const noexcept
+{
+    const auto* c = impl_->copied();
+    return c ? SWMRPlace{c->term, c->place.number + 1} : SWMRPlace{};
+}
+
+std::optional<SWMRPlace> Storage::place_before() const
+{
+    auto& c = copied(*impl_);
+    if (!c.doubt) return std::nullopt;
+    auto p = impl_->sh->oltp->open_confirmed();
+    return p ? std::optional((*p)->place()) : std::nullopt;
+}
+
+Expected<void> Storage::settle_doubt(bool confirmed)
+{
+    auto& m = *impl_;
+    auto& c = copied(m);
+    if (!c.doubt) return make_error(ErrorCode::CONFLICT, "the last commit of {} is known to be confirmed", m.sh->path);
+    if (confirmed) {
+        LOGOS_TRY_VOID(m.sh->oltp->confirm(m.sh->durable_view->snapshot_id()));
+        c.doubt = false;
+        return {};
+    }
+    // The catalog was read from what is taken back.
+    if (m.open() || explicit_) return make_error(ErrorCode::CONFLICT, "a transaction reads what is to be taken back");
+    m.sh->durable_view.reset();
+    LOGOS_TRY_VOID(m.sh->oltp->go_back());
+    c.doubt = false;
+    LOGOS_TRY_VOID(catch_as_error([&]{ m.sh->durable_view = m.sh->open_head(); }));
+    c.place = m.sh->durable_view->place();
+    LOGOS_TRY_VOID(m.open_view());
+    auto r = m.load();
+    m.drop_branch();
+    LOGOS_TRY_VOID(std::move(r));
+    m.keep_committed(catalog_->version);
+    return {};
+}
+
+Expected<void> Storage::lead(uint64_t term)
+{
+    auto& m = *impl_;
+    auto& c = copied(m);
+    if (c.waits) return make_error(ErrorCode::CONFLICT, "a COMMIT of the last lead has not ended yet");
+    if (c.doubt || c.leads() || !c.under.empty() || term <= c.place.term) {
+        return make_error(ErrorCode::CONFLICT, "{} can't be led in term {}: its last commit is {} of term {}{}", m.sh->path, term,
+                          c.place.number, c.place.term, c.doubt ? ", and nobody knows whether it is confirmed" : "");
+    }
+    LOGOS_TRY_VOID(m.make_durable());
+    c.term = term;
+    c.role = CopyRole::leads;
+    c.leader.clear();
+    return {};
+}
+
+void Storage::agreed(uint64_t number)
+{
+    auto& c = copied(*impl_);
+    c.agreed = std::max(c.agreed, SWMRPlace{c.term, number});
+    std::lock_guard lk(impl_->sh->fiber_mutex);
+    impl_->sh->fiber_cv.notify_all();
+}
+
+Expected<void> Storage::show_agreed()
+{
+    auto& m = *impl_;
+    auto& c = copied(m);
+    const uint64_t seq = c.agreed_seq(m.sh->durable);
+    return seq > m.sh->durable && !m.sh->flushing ? m.wait_agreed(seq) : Expected<void>{};
+}
+
+void Storage::stop_leading()
+{
+    auto& c = copied(*impl_);
+    if (c.leads()) c.sure = c.agreed_seq(impl_->sh->durable);
+    c.role = CopyRole::waits;
+}
+
+void Storage::set_leader(std::string who) { copied(*impl_).leader = std::move(who); }
+
+bool Storage::can_go_back() const { return !impl_->sh->flushing && !writers_busy(); }
+
+Expected<void> Storage::go_back()
+{
+    auto& m = *impl_;
+    auto& c = copied(m);
+    if (c.leads() || c.doubt || !can_go_back()) {
+        return make_error(ErrorCode::CONFLICT, "commits can't be taken back while the server leads, or somebody writes");
+    }
+    if (!c.under.empty()) {
+        m.sh->flushing = true;   // no point is made by who waits
+        auto r = [&]() -> Expected<void> {
+            for (const auto& x: c.under) {
+                if (x.seq == c.sure) { LOGOS_TRY_VOID(m.sh->oltp->confirm(x.id)); }
+            }
+            StackSuspend suspend;
+            LOGOS_TRY(const bool any, m.sh->oltp->go_back());
+            (void)any;
+            return {};
+        }();
+        m.sh->flushing = false;
+        LOGOS_TRY_VOID(std::move(r));
+        c.under.clear();
+        c.point_waits = false;
+        m.sh->changes->taken_back(c.sure);
+        LOGOS_TRY_VOID(m.make_durable());
+        c.place = m.sh->durable_view->place();
+    }
+    m.sh->keeper.reset();   // the views' circuit has what was taken back
+    return {};
+}
+
+void Storage::follow() noexcept
+{
+    auto& c = copied(*impl_);
+    if (!c.leads() && c.under.empty() && !c.doubt) c.role = CopyRole::follows;
+}
+
+Expected<void> Storage::checkpoint() { return impl_->make_durable(); }
+
 Expected<void> Storage::begin_statement(bool write)
 {
     auto& m = *impl_;
@@ -938,7 +1076,7 @@ int64_t view_clock()
 Expected<void> Storage::settle_views(ViewFill fill, std::optional<int64_t> now)
 {
     auto& m = *impl_;
-    if (m.views_version != catalog_->version) [[unlikely]] m.find_views(catalog_->version);
+    if (!m.views_known(catalog_->version)) [[unlikely]] m.find_views(catalog_->version);
     if (!m.sh->keeper || !m.writing()) return {};
     return m.sh->keeper->settle(*this, fill, now);
 }
@@ -948,7 +1086,7 @@ Expected<std::optional<int64_t>> Storage::tick_views(int64_t now)
     auto& m = *impl_;
     if (in_transaction()) return sql_error("25001", "the views' clock cannot run inside a transaction block");
     const auto due = [&] {
-        if (m.views_version != catalog_->version) m.find_views(catalog_->version);
+        if (!m.views_known(catalog_->version)) m.find_views(catalog_->version);
         return m.views_on && m.sh->keeper && m.sh->keeper->due(now);
     };
     LOGOS_TRY_VOID(begin_statement());
@@ -1075,7 +1213,8 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         }
     }
     // The relations' keys' OIDs of a changed catalog (series 6 R1); a
-    // cluster's prepared writer had them before its prepare (CL3).
+    // cluster's prepared writer had them before its prepare (CL3), another
+    // server's transaction where it was made: its counter is not to be written.
     if (ok && m.catalog_changed(catalog_->version) && !m.tp_prepared && !m.applying) {
         if (auto w = m.assign_keys(); !w) {
             seq_error = std::move(w.error());
@@ -1084,6 +1223,10 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     }
     if (ok) {
         auto w = m.seq_flush();
+        // From here on it is asked for no more: the store's commit follows.
+        if (w && m.writing() && m.not_ours()) [[unlikely]] {
+            w = sql_error("40001", "the transaction was rolled back: this server does not lead the group any more");
+        }
         if (w) w = m.tell_end();
         if (!w) {
             seq_error = std::move(w.error());
@@ -1122,7 +1265,9 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         // of other threads open the points only (OLTPReaderHub): a server
         // of threads makes each commit one (no device flush: cheap).
         const bool no_sync = store_no_sync();
-        const bool point = catalog || (no_sync && store_no_sync_points());
+        // With copies the point waits until the group has confirmed the commit, unless it comes from there.
+        auto* const cp = m.copied();
+        const bool point = (catalog && (!cp || m.applying)) || (no_sync && store_no_sync_points());
         // P3.2: the readers of other threads wait while the head is
         // published before the catalog version that goes with it.
         struct Changing {
@@ -1130,18 +1275,34 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             bool on;
             void done() { if (std::exchange(on, false)) flag.store(false, std::memory_order_seq_cst); }
             ~Changing() { done(); }
-        } changing{m.sh->catalog_changing, catalog};
-        if (catalog) m.sh->catalog_changing.store(true, std::memory_order_seq_cst);
-        auto r = catch_as_error([&]{
-            store::internal::commit(m.owriter, point ? ConsistencyPoint::YES : ConsistencyPoint::NO);
-        });
+        } changing{m.sh->catalog_changing, catalog && point};
+        if (catalog && point) m.sh->catalog_changing.store(true, std::memory_order_seq_cst);
+        const auto id = m.owriter->snapshot_id();
+        const SWMRPlace place = !cp ? SWMRPlace{} : m.applying ? m.applied_place : m.rec && m.rec->told_any() ? next_place() : cp->place;
+        Expected<void> r = cp ? m.owriter->set_place(place) : Expected<void>{};
+        if (r) {
+            r = catch_as_error([&]{
+                store::internal::commit(m.owriter, point ? ConsistencyPoint::YES : ConsistencyPoint::NO);
+            });
+        }
         const bool done = bool(r);
         uint64_t seq = 0;
         if (done) {
             // Its number at once: another session's consistency point has it from here on, and says so to who listens.
             m.committed_now = true;
             seq = ++m.sh->commits;
+            m.writer_seen = 0;      // its own wait is for that as well
             m.tell_changes(seq, catalog ? catalog_ : nullptr);
+            if (cp) {
+                cp->place = place;
+                if (m.applying) {
+                    r = m.sh->oltp->confirm(id);
+                }
+                else {
+                    cp->under.push_back({seq, place, id});
+                    m.told(true);
+                }
+            }
             if (no_sync && !point) m.sh->dirty = true;
             if (point || no_sync) {
                 auto h = catch_as_error([&]{ return m.sh->open_heads(); });
@@ -1153,21 +1314,34 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             }
             // The session store's after the database's (SS-2). If it fails, the
             // database's commit is there all the same, and counts as any.
-            r = m.tcommit();
+            if (auto t = m.tcommit(); r) r = std::move(t);
         }
         // V-b: which of the two a failed commit left is not known here.
         else m.sh->keeper.reset();
-        if (!r) m.after_failed_commit(catalog_->version, done);
-        else if (catalog) m.keep_committed(catalog_->version);
+        const auto publish = [&] {
+            if (!r) m.after_failed_commit(catalog_->version, done);
+            else if (catalog) m.keep_committed(catalog_->version);
+        };
+        if (done && catalog && cp && !m.applying) {
+            // Nobody writes, and nobody sees the catalog, until the group has it.
+            cp->shows_seq = seq;
+            cp->shows = publish;
+            auto w = m.wait_agreed(seq, true);
+            cp->shows = nullptr;
+            if (!w) m.after_failed_commit(catalog_->version, false);
+            m.drop_branch();
+            return w ? std::move(r) : std::move(w);
+        }
+        publish();
         changing.done();
         // Other sessions may run meanwhile: they see all of the commit, and do not write yet.
         m.told(done);
         m.drop_branch();
         if (!r) {
-            if (done && !point && !no_sync) (void)m.wait_durable(seq);
+            if (done && !point && !no_sync && !(cp && m.applying)) (void)m.wait_durable(seq);
             return r;
         }
-        if (point || no_sync) return {};
+        if (point || no_sync || (cp && m.applying)) return {};
         return m.wait_durable(seq);
     }
     if (ok) {

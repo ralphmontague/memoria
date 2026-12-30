@@ -32,13 +32,24 @@ Unexpected differs(std::string what)
 
 }   // namespace
 
+Follower::Follower(Storage& s): s_(s), m_(*s.impl_)
+{
+    m_.applying = true;
+    m_.sh->keeper.reset();      // the circuit of the incremental views would not be told of what comes: their rows come too
+}
+
 Expected<void> Follower::begin()
 {
     if (active_) return {};
     if (broken_) return make_error(ErrorCode::INVALID_ARGUMENT, "a transaction could not be applied here before: this copy is to be made anew");
+    // What the one before it left, committed or dropped.
+    in_.clear();
+    gone_.clear();
+    last_ = nullptr;
+    stale_ = false;
+    trace_.clear();
     LOGOS_TRY_VOID(m_.writer());
     active_ = true;
-    trace_.clear();
     return {};
 }
 
@@ -73,24 +84,22 @@ Expected<void> Follower::piece(std::span<const uint8_t> bytes, bool last)
     return r;
 }
 
-Expected<void> Follower::commit()
+Expected<void> Follower::commit(SWMRPlace place)
 {
     if (!active_) return {};
+    m_.applied_place = place;
     active_ = false;
-    last_ = nullptr;
-    gone_.clear();
     s_.adopt_writers();
     auto r = s_.end_statement(true, true);
     broken_ = broken_ || !r;
+#ifndef NDEBUG
+    if (m_.sh->keeper) terminate("a follower computed incremental views");
+#endif
     return r;
 }
 
 void Follower::drop() noexcept
 {
-    in_.clear();
-    gone_.clear();
-    last_ = nullptr;
-    stale_ = false;
     if (!active_) return;
     active_ = false;
     s_.adopt_writers();
@@ -108,7 +117,6 @@ Expected<void> Follower::apply(Command c, CommandReader in)
             const auto kind = ContainerKind(in.bytes(1).empty() ? 0 : in.in.data()[-1]);
             if (in.bad || !in.in.empty() || temp_id(n)) return damaged(c);
             trace_ += std::format(" {}", n);
-            gone_.erase(n);
             switch (kind) {
                 case ContainerKind::heap: return m_.make_ctr<Heap>(n);
                 case ContainerKind::clustered: return m_.make_ctr<Clustered>(n);
@@ -124,7 +132,6 @@ Expected<void> Follower::apply(Command c, CommandReader in)
             m_.clustereds.erase(n);
             m_.index_ctrs.erase(n);
             gone_.insert(n);
-            stale_ = true;   // an index may have been there
             return m_.drop_ctr(n);
         }
         case Command::put_row: return put_row(in);
@@ -144,9 +151,7 @@ Expected<void> Follower::apply(Command c, CommandReader in)
             if (in.bad || !in.in.empty() || next < 1) return damaged(c);
             trace_ += std::format(" of {} to {}", n, next);
             LOGOS_TRY(auto* h, m_.heap(n));
-            LOGOS_TRY_VOID(catch_as_error([&]{ h->advance_next_rid(uint64_t(next)); }));
-            m_.rids_given(n, 0);   // asked again
-            return {};
+            return catch_as_error([&]{ h->advance_next_rid(uint64_t(next)); });
         }
         case Command::set_sequence: return set_sequence(in);
         case Command::put_value: {
@@ -178,7 +183,6 @@ Expected<void> Follower::objects(CommandReader& in)
     const uint64_t n = in.varint();
     auto& o = *m_.objects;
     LOGOS_TRY(uint64_t next, catch_as_error([&]{ return o.next_rid(); }));
-    m_.unlogged(false);
     uint64_t before = 0;
     for (uint64_t i = 0; i < n; i++) {
         const uint64_t rid = in.varint();

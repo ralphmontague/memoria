@@ -157,6 +157,7 @@ private:
             for (const auto& ctr_id: src->container_names()) {
                 writer->import_compacted(*src, ctr_id);
             }
+            value_or_throw(snp->set_place(src->place()));
             ::memoria::store::internal::commit(snp, ConsistencyPoint::YES);
             // Both of its points have the data: the one before was the empty
             // store, and an open may go back to it (rollback_last_consistency_point(),
@@ -218,6 +219,10 @@ public:
 
     Expected<ReadOnlySnapshotPtr> open_confirmed() override {
         return store_->open_confirmed();
+    }
+
+    Expected<ReadOnlySnapshotPtr> open_point() override {
+        return store_->open_point();
     }
 
     uint64_t unconfirmed() const override {

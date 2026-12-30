@@ -31,7 +31,7 @@ namespace memoria::sql {
 class Follower {
 public:
     // `s`: a session of the database's thread, with no transaction.
-    explicit Follower(Storage& s): s_(s), m_(*s.impl_) { m_.applying = true; }
+    explicit Follower(Storage& s);
     ~Follower() { m_.applying = false; }
     Follower(const Follower&) = delete;
     Follower& operator=(const Follower&) = delete;
@@ -39,7 +39,8 @@ public:
     // The next piece of a transaction, `last` its last: all of it is written then, and
     // commit() or drop() follows.
     Expected<void> piece(std::span<const uint8_t> bytes, bool last);
-    Expected<void> commit();
+    // `place`: the transaction's, of a database that has copies on other servers.
+    Expected<void> commit(SWMRPlace place = {});
     void drop() noexcept;
 
     // What the contents of two databases differ in (RD1), or nothing: every container of

@@ -440,6 +440,10 @@ struct NamedStatements {
 // Another Database's insides (a server's databases' sessions, D5).
 struct DatabaseAccess {
     static Expected<Database> memory();   // whatever MEMORIA_SQL_STORE says
+    // The same as Database::open(), `copied`: one of the copies of a group of servers
+    // (docs/msqld-copies-design.md).
+    static Expected<Database> open(std::string_view path, StoreKind kind, bool copied);
+    static Expected<Database> open_copied(std::string_view path) { return open(path, StoreKind::oltp, true); }
     static Engine& engine(const Database& d) { return *d.e_; }
     static SessionRegistry& registry(const Database& d) { return *d.e_->registry; }
     // pg_database_size's: its file's bytes; 0 in memory (A-R9).

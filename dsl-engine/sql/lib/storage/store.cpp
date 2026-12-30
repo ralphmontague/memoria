@@ -300,7 +300,7 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
     return std::move(s);
 }   // namespace storage_impl
 
-Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kind)
+Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kind, bool copied)
 {
     std::error_code ec;
     // The path resolved now, symbolic links followed: a save writes the file
@@ -352,6 +352,9 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
             return make_error(ErrorCode::IO, "{}: the database's directory {} cannot be written: {}", path, d, std::strerror(errno));
         }
     }
+    if (copied && !std::filesystem::exists(path, ec)) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}: there is no database here for a copy", path);
+    }
     if (!std::filesystem::exists(path, ec) && kind != StoreKind::memory) {
         return create(std::move(path), false, kind);
     }
@@ -370,6 +373,9 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
     if (!is_oltp && !is_swmr && kind != StoreKind::memory && std::filesystem::is_block_file(path, ec)) {
         return create(std::move(path), false, kind);
     }
+    if (copied && !is_oltp) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}: only an OLTP store has copies on other servers", path);
+    }
     if (is_oltp || is_swmr) {
         std::unique_ptr<Storage> s(new Storage());
         s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
@@ -382,12 +388,18 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
                 finish_resets(m);
             }
             else {
-                m.sh->oltp = open_oltp_store(U8String(m.sh->path), store_params());
+                m.sh->oltp = open_oltp_store(U8String(m.sh->path), copied ? store_params().confirmed_apart() : store_params());
                 m.sh->oltp->set_async(false);
                 m.sh->hub = m.sh->oltp->reader_hub();
             }
             m.sh->fiber_waits = true;
             m.sh->durable_view = m.sh->open_head();
+            if (copied) {
+                auto c = std::make_unique<StoreHost::Copied>();
+                c->place = m.sh->durable_view->place();
+                c->doubt = m.sh->oltp->unconfirmed() > 0;
+                m.sh->host->copied = std::move(c);
+            }
         }));
         LOGOS_TRY_VOID(m.open_view());
         if (!m.objects || !m.names || !m.depends) {
@@ -526,6 +538,7 @@ Expected<void> Storage::save()
         // The file is the store: a consistency point if the head is not one.
         impl_->sh->dirty = false;
         StackSuspend suspend;   // the thread's other statements run during the flush's I/O
+        if (m.copied() && m.copied()->leads()) return m.wait_durable(m.sh->commits);
         return m.make_durable();
     }
     // A database file we may not write is not replaced (review Q-R15: a

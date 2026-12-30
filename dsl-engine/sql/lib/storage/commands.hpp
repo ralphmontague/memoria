@@ -155,6 +155,8 @@ public:
     // The last piece, before the commit: nothing is told after it.
     Expected<void> end();
     bool ended() const noexcept { return ended_; }
+    // After end(): the transaction has commands.
+    bool told_any() const noexcept { return given_; }
     void committed() noexcept;
     void dropped() noexcept;
 

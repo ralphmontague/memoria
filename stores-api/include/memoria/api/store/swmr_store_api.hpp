@@ -20,6 +20,7 @@
 #include <memoria/api/store/store_api_common.hpp>
 #include <memoria/api/store/store_inspect_api.hpp>
 #include <memoria/api/store/txn_ctx.hpp>
+#include <memoria/api/store/swmr_place.hpp>
 #include <memoria/core/strings/string.hpp>
 #include <memoria/core/tools/checks.hpp>
 #include <memoria/core/tools/any_id.hpp>
@@ -82,6 +83,8 @@ struct ISWMRStoreSnapshotBase: virtual IROStoreSnapshotCtrOps<Profile> {
     // Its superblock's position in the file (a SWMR store's; 0: none): a
     // read context opens it there (X2, IOLTPReadContext::open_at).
     virtual uint64_t superblock_position() { return 0; }
+    // Its commit's (an OLTP store's; zeros: none was given).
+    virtual SWMRPlace place() { return {}; }
 };
 
 template <typename Profile>
@@ -89,6 +92,13 @@ struct ISWMRStoreWritableSnapshot: virtual ISWMRStoreSnapshotBase<Profile>, virt
     using SnapshotID = ApiProfileSnapshotID<Profile>;
 
     virtual void set_transient(bool transient) = 0;
+
+    // Before its commit. A commit that is given none has its parent's.
+    // UNSUPPORTED: not an OLTP store.
+    virtual Expected<void> set_place(const SWMRPlace& place) {
+        (void)place;
+        return make_error(ErrorCode::UNSUPPORTED, "Only a commit of an OLTP store has a place");
+    }
 
     // The writer's end is write()'s (docs/write-transactions.md).
     void prepare(ConsistencyPoint cp = ConsistencyPoint::AUTO) = delete(MEMORIA_WRITE_TXN_END_MSG);
@@ -897,6 +907,10 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
 
     // The last confirmed commit.
     virtual Expected<ReadOnlySnapshotPtr> open_confirmed() = 0;
+
+    // The last consistency point, whether it is confirmed or not: what a
+    // flush_head() has just made has these commits.
+    virtual Expected<ReadOnlySnapshotPtr> open_point() = 0;
 
     // How many commits wait for confirm().
     virtual uint64_t unconfirmed() const = 0;

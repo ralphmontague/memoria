@@ -130,13 +130,15 @@ public:
     using AllocationMetadataT = AllocationMetadata<ApiProfile<Profile>>;
 
     static constexpr size_t METADATA_SIZE = 1536;
-    // QUEUE: the end of a snapshot's own metadata area has the hot roots
+    // QUEUE: the end of a snapshot's own metadata area has the commit's place
+    // (SWMRPlace; zeros in a store older than it), the hot roots
     // (docs/hot-roots.md) and the eviction queue's tail
     // (docs/oltp-eviction-queue-design.md, E2); the document there is the
     // branch's name, `main`. A header slot's copy has the store's parameters
     // over the whole area.
     static constexpr size_t EVC_TAIL_OFFSET = METADATA_SIZE - SWMREvictionTail::SIZE;
-    static constexpr size_t QUEUE_METADATA_SIZE = EVC_TAIL_OFFSET - sizeof(HotRoots);
+    static constexpr size_t HOT_ROOTS_OFFSET = EVC_TAIL_OFFSET - sizeof(HotRoots);
+    static constexpr size_t QUEUE_METADATA_SIZE = HOT_ROOTS_OFFSET - sizeof(SWMRPlace);
     static_assert(QUEUE_METADATA_SIZE % 8 == 0 && QUEUE_METADATA_SIZE < EVC_TAIL_OFFSET);
     // The same place in a header slot: the list of the point's new blocks.
     static constexpr size_t NEW_BLOCKS_OFFSET = METADATA_SIZE - SWMRNewBlocks::SIZE;
@@ -363,11 +365,24 @@ public:
     // QUEUE: the roots that are not in the directory, in a snapshot's own
     // superblock only.
     HotRoots& hot_roots() noexcept {
-        return *ptr_cast<HotRoots>(metadata_ + QUEUE_METADATA_SIZE);
+        return *ptr_cast<HotRoots>(metadata_ + HOT_ROOTS_OFFSET);
     }
     const HotRoots& hot_roots() const noexcept {
-        return *ptr_cast<const HotRoots>(metadata_ + QUEUE_METADATA_SIZE);
+        return *ptr_cast<const HotRoots>(metadata_ + HOT_ROOTS_OFFSET);
     }
+    // Of a snapshot's own superblock; COUNTERS has none.
+    SWMRPlace place() const noexcept
+    {
+        SWMRPlace place;
+        if (is_queue_reclamation()) {
+            std::memcpy(&place, metadata_ + QUEUE_METADATA_SIZE, sizeof(place));
+        }
+        return place;
+    }
+    void set_place(const SWMRPlace& place) noexcept {
+        std::memcpy(metadata_ + QUEUE_METADATA_SIZE, &place, sizeof(place));
+    }
+
     // The same of a store of either mode: COUNTERS has none.
     std::span<const typename HotRoots::Entry> hot_root_entries() const noexcept
     {
@@ -629,6 +644,7 @@ public:
         if (is_queue_reclamation()) {
             evc_tail() = other.evc_tail();
             hot_roots() = parent.hot_roots();   // the directory's part
+            set_place(parent.place());
             metadata_size = QUEUE_METADATA_SIZE;
         }
         if (meta) {

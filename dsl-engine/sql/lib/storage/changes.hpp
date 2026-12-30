@@ -151,6 +151,8 @@ public:
     void committed(uint64_t number, const HeardLog& log, const SessionCatalog* now);
     // All up to this one are durable.
     void durable(uint64_t number);
+    // The commits after this one are taken back.
+    void taken_back(uint64_t number);
     // The branch's relations are others.
     void end_all();
 

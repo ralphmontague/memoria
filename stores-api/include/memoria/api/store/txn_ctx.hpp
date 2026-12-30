@@ -178,6 +178,11 @@ public:
         }
     }
 
+    // Of its commit, an SWMR store's (SWMRPlace); before, its parent's.
+    auto place() requires requires (Writer& w) { w.place(); } { return w_->place(); }
+    template <typename Place>
+    auto set_place(const Place& place) requires requires (Writer& w) { w.set_place(place); } { return w_->set_place(place); }
+
     // Applied at the commit (SWMR, OLTP; the others ignore it).
     void set_consistency_point(ConsistencyPoint cp) noexcept { cp_ = cp; }
     ConsistencyPoint consistency_point() const noexcept { return cp_; }

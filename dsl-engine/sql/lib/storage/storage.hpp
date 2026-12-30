@@ -19,6 +19,7 @@
 
 #include "../exec/compile.hpp"
 
+#include <memoria/api/store/swmr_place.hpp>
 #include <memoria/core/tools/block_hash.hpp>
 
 namespace memoria::sql {
@@ -75,6 +76,10 @@ struct CatalogMark {
 class ChangeListener;
 struct CommandSink;
 
+// What a server is to a database of its (docs/msqld-copies-design.md): `alone`, there are no copies;
+// `waits`: nobody is known to lead, or this server has just lost the lead.
+enum class CopyRole: uint8_t { alone, waits, leads, follows };
+
 class Storage final: public StoreAccess {
 public:
     // A new database: in a memory store, or with `path` a store of `kind`
@@ -85,7 +90,8 @@ public:
     // there by save() (T-i).
     // `kind`: what a new file is made (an existing one is opened as the kind
     // it is).
-    static Expected<std::unique_ptr<Storage>> open(std::string path, StoreKind kind = StoreKind::memory);
+    // `copied`: it is one of the copies of a group of servers, below. An OLTP store that is there.
+    static Expected<std::unique_ptr<Storage>> open(std::string path, StoreKind kind = StoreKind::memory, bool copied = false);
     ~Storage();
     // H-R12: the references to the role in the other databases joined to
     // this one's cluster in this process (their names: their files' stems).
@@ -362,6 +368,36 @@ public:
     // Who is given the database's transactions as commands from the next one on; null:
     // nobody. An OLTP store's, while no session of it writes.
     void tell(std::unique_ptr<CommandSink> to);
+
+    // A database that has copies on other servers (docs/msqld-copies-design.md). Called on its own
+    // thread, by whoever speaks for the group. What a session of it does is above: a COMMIT waits
+    // for agreed(), and a write is refused (25006) while the server does not lead.
+    CopyRole copy_role() const noexcept;
+    SWMRPlace last_place() const noexcept;
+    // Of the transaction whose commands are being told.
+    SWMRPlace next_place() const noexcept;
+    // After open(): the last commit may be one that nobody confirmed. The place of the commit that
+    // was then the last one surely confirmed; none: settle_doubt() was called.
+    std::optional<SWMRPlace> place_before() const;
+    Expected<void> settle_doubt(bool confirmed);
+    // The database has all that was confirmed: its sessions write, in the new term. CONFLICT: not yet, a COMMIT of the last lead has not ended.
+    Expected<void> lead(uint64_t term);
+    // The group has confirmed the transactions of this term up to this one.
+    void agreed(uint64_t number);
+    // Shows what is agreed on and nobody waits for: a COMMIT's wait can be cancelled.
+    Expected<void> show_agreed();
+    // Who leads instead of this server, for the errors; empty: nobody knows.
+    void set_leader(std::string who);
+    // No session writes from now on. The sessions that hold the writer are to end their transactions, then go_back() takes back
+    // what was not confirmed, and follow() lets a Follower apply what comes.
+    void stop_leading();
+    bool can_go_back() const;
+    Expected<void> go_back();
+    void follow() noexcept;
+    // A consistency point of what a Follower has applied.
+    Expected<void> checkpoint();
+    // Tests': between the head of a commit that the group has confirmed and its catalog.
+    static void set_point_shown_hook(std::function<void ()> fn);
 
     void set_settings_source(const std::map<std::string, std::string>* settings) noexcept;
     // session_authorization changed: the names resolve anew.

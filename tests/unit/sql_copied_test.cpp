@@ -1,0 +1,902 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A database that has copies on other servers (docs/msqld-copies-design.md, 4 to 7), its storage's
+// part: who sees a commit and when, what a lost lead takes back, an open that is in doubt. The
+// group is the test itself: it says what is confirmed.
+
+#include "../../dsl-engine/sql/lib/storage/follower.hpp"
+#include "../../dsl-engine/sql/lib/session/internal.hpp"
+
+#include <memoria/fibers/fiber.hpp>
+#include <memoria/memoria.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators_all.hpp>
+
+#include <atomic>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <optional>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <unistd.h>
+
+using namespace memoria;
+using namespace memoria::sql;
+using namespace std::chrono_literals;
+
+namespace {
+
+using Raw = std::vector<uint8_t>;
+
+struct File {
+    std::string path;
+    File()
+    {
+        static std::atomic<int> n{0};
+        path = (std::filesystem::temp_directory_path() / std::format("copied_{}_{}.mdb", ::getpid(), n++)).string();
+        std::filesystem::remove(path);
+    }
+    File(File&& f): path(std::exchange(f.path, {})) {}
+    ~File() { if (!path.empty()) std::filesystem::remove(path); }
+    // What a crash now leaves: what is written is there, flushed or not.
+    File copy() const
+    {
+        File f;
+        std::filesystem::copy_file(path, f.path);
+        return f;
+    }
+};
+
+template <typename T>
+T must(Expected<T> r)
+{
+    if (!r) FAIL(to_string(r.error()));
+    if constexpr (!std::is_void_v<T>) return std::move(*r);
+}
+
+Storage& storage(const Database& db) { return *DatabaseAccess::engine(db).st; }
+void exec(Database& db, const std::string& text)
+{
+    INFO(text.substr(0, 300));
+    must(db.exec(text));
+}
+std::string state(const Error& e) { return std::string(sqlstate(e)); }
+// "ok", or the error's SQLSTATE.
+std::string tried(Database& db, const std::string& text)
+{
+    auto r = db.exec(text);
+    return r ? "ok" : state(r.error());
+}
+std::string ask(Database& db, const std::string& q)
+{
+    INFO(q);
+    auto s = db.prepare(q);
+    if (!s) FAIL(to_string(s.error()));
+    std::string out;
+    for (;;) {
+        if (!must(s->step())) return out;
+        if (!out.empty()) out += "; ";
+        for (size_t i = 0; i < s->column_count(); i++) out += (i ? "," : "") + format(s->column(i)).value_or("null");
+    }
+}
+// By a session of another thread: it reads the points that were published.
+std::string ask_elsewhere(Database& db, const std::string& q)
+{
+    std::string out;
+    std::thread t([&] {
+        Database s = db.session();
+        auto st = s.prepare(q);
+        if (!st) out = state(st.error());
+        else if (auto r = st->step(); !r) out = state(r.error());
+        else out = *r ? format(st->column(0)).value_or("null") : "none";
+        st = std::unexpected(Error{});
+        storage(s).release_view();
+        storage(s).close_thread_reads_of();
+    });
+    t.join();
+    return out;
+}
+
+struct Sent {
+    SWMRPlace place;
+    Raw bytes;
+};
+
+// One server's copy.
+struct Server {
+    struct Sink final: CommandSink {
+        Server& of;
+        Raw now;
+        explicit Sink(Server& s): of(s) {}
+        Expected<void> piece(Storage& from, std::span<const uint8_t> bytes, bool) override
+        {
+            of.next = from.next_place();
+            now.insert(now.end(), bytes.begin(), bytes.end());
+            return {};
+        }
+        void committed() noexcept override
+        {
+            auto& st = storage(*of.db);
+            of.sent.push_back({st.last_place(), std::exchange(now, {})});
+            CHECK(of.sent.back().place == of.next);
+            if (of.at_once) st.agreed(st.last_place().number);
+        }
+        void dropped() noexcept override { now.clear(); }
+        size_t piece_bytes() const noexcept override { return 700; }
+    };
+
+    File file;
+    std::optional<Database> db;
+    std::optional<Follower> follower;
+    std::vector<Sent> sent;         // the committed ones, in this server's lead
+    SWMRPlace next;
+    bool at_once{true};             // the group confirms each commit as it comes
+
+    explicit Server(File f): file(std::move(f)) { open(); }
+    ~Server() { close(); }
+    void open() { db.emplace(must(DatabaseAccess::open_copied(file.path))); }
+    void close()
+    {
+        if (!db) return;
+        storage(*db).tell(nullptr);
+        follower.reset();
+        db.reset();
+    }
+    Storage& st() { return storage(*db); }
+
+    void lead(uint64_t term)
+    {
+        follower.reset();
+        must(st().lead(term));
+        st().tell(std::make_unique<Sink>(*this));
+    }
+    void follow()
+    {
+        st().tell(nullptr);
+        st().follow();
+        REQUIRE(st().copy_role() == CopyRole::follows);
+        follower.emplace(st());
+    }
+    void apply(const Sent& t)
+    {
+        INFO("transaction " << t.place.number << " of term " << t.place.term);
+        must(follower->piece(t.bytes, true));
+        must(follower->commit(t.place));
+        CHECK(st().last_place() == t.place);
+    }
+    void go_back()
+    {
+        for (int i = 0; !st().can_go_back() && i < 1000; i++) fibers::this_fiber::sleep_for(1ms);
+        must(st().go_back());
+    }
+};
+
+// A database's file with `setup` in it, and n servers that begin with it.
+File made(const std::string& setup)
+{
+    File f;
+    Database db = must(Database::open(f.path, StoreKind::oltp));
+    exec(db, "create table t (id int primary key, s text)");
+    if (!setup.empty()) exec(db, setup);
+    return f;
+}
+std::unique_ptr<Server> server(const File& f)
+{
+    auto s = std::make_unique<Server>(f.copy());
+    if (s->st().place_before()) must(s->st().settle_doubt(true));
+    return s;
+}
+// As the last commits are.
+std::string difference(Server& a, Server& b)
+{
+    for (Server* s: {&a, &b}) {
+        if (s->st().copy_role() == CopyRole::follows) must(s->st().checkpoint());
+    }
+    return must(Follower::difference(a.st(), b.st()));
+}
+
+// A statement of a session of its own, which may wait.
+struct Running {
+    Database db;
+    std::string result;     // tried()'s, when it ended
+    fibers::fiber f;
+    Running(Database& of, std::string text): db(of.session()), f([this, text = std::move(text)] { result = tried(db, text); }) {}
+    ~Running() { if (f.joinable()) f.join(); }
+    bool ends(std::chrono::milliseconds most = 5000ms)
+    {
+        const auto end = std::chrono::steady_clock::now() + most;
+        while (result.empty() && std::chrono::steady_clock::now() < end) fibers::this_fiber::sleep_for(1ms);
+        return !result.empty();
+    }
+};
+void pass() { fibers::this_fiber::sleep_for(30ms); }
+
+}
+
+TEST_CASE("copied: a COMMIT is seen when the group has it, and returns then", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f), b = server(f);
+    CHECK(tried(*a->db, "insert into t values (1, 'nobody leads')") == "25006");
+    a->lead(1);
+    b->follow();
+    a->at_once = false;
+    Database other = a->db->session();
+
+    Running one(*a->db, "insert into t values (1, 'one')");
+    pass();
+    Running two(*a->db, "insert into t values (2, 'two')");
+    Running three(*a->db, "insert into t values (3, 'three')");
+    pass();
+    // All are committed one after another, and none is seen.
+    REQUIRE(a->sent.size() == 3);
+    CHECK(a->sent[2].place == SWMRPlace{1, 3});
+    CHECK((one.result + two.result + three.result) == "");
+    CHECK(ask(other, "select count(*) from t") == "0");
+    CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "0");
+
+    a->st().agreed(2);
+    CHECK(one.ends());
+    CHECK(one.result == "ok");
+    CHECK(ask(other, "select max(id) from t") == "1");
+    CHECK(ask_elsewhere(*a->db, "select max(id) from t") == "1");
+    // The next point has both of the others, so it waits for the last one.
+    pass();
+    CHECK((two.result + three.result) == "");
+    a->st().agreed(3);
+    CHECK((two.ends() && three.ends()));
+    CHECK((two.result + three.result) == "okok");
+    CHECK(ask_elsewhere(*a->db, "select max(id) from t") == "3");
+
+    // One that wrote nothing is no transaction of the group's.
+    CHECK(tried(*a->db, "delete from t where id > 100") == "ok");
+    CHECK(tried(*a->db, "begin; insert into t values (9, 'x'); rollback") == "ok");
+    CHECK(a->st().last_place() == SWMRPlace{1, 3});
+    for (const Sent& s: a->sent) b->apply(s);
+    CHECK(difference(*a, *b) == "");
+}
+
+TEST_CASE("copied: a change of the catalog is seen with its point, and nobody writes before", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    a->at_once = false;
+    Database other = a->db->session();
+
+    Running ddl(*a->db, "create table n (a int); insert into n values (7)");
+    pass();
+    Running write(*a->db, "insert into t values (1, 'after')");
+    pass();
+    CHECK(a->sent.size() == 1);
+    CHECK((ddl.result + write.result) == "");
+    CHECK(tried(other, "select * from n") == "42P01");
+    CHECK(ask_elsewhere(*a->db, "select count(*) from n") == "42P01");
+    CHECK(ask(other, "select count(*) from t") == "0");
+    a->at_once = true;
+    a->st().agreed(1);
+    CHECK((ddl.ends() && write.ends()));
+    CHECK((ddl.result + write.result) == "okok");
+    CHECK(ask(other, "select a from n") == "7");
+    CHECK(ask_elsewhere(*a->db, "select a from n") == "7");
+    CHECK(ask_elsewhere(*a->db, "select id from t") == "1");
+    for (const Sent& s: a->sent) b->apply(s);
+    must(b->st().checkpoint());
+    CHECK(ask(*b->db, "select a from n") == "7");
+    CHECK(difference(*a, *b) == "");
+}
+
+TEST_CASE("copied: a change of the catalog does not come with an earlier commit", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f);
+    a->lead(1);
+    a->at_once = false;
+    Database other = a->db->session();
+    Running row(*a->db, "insert into t values (1, 'one')");
+    pass();
+    Running ddl(*a->db, "alter table t add c int default 5");
+    pass();
+    REQUIRE(a->sent.size() == 2);
+    a->st().agreed(1);
+    a->st().agreed(0);      // an old word changes nothing
+    CHECK(row.ends());
+    pass();
+    CHECK(ddl.result == "");
+    CHECK(ask(other, "select * from t") == "1,one");
+    CHECK(ask_elsewhere(*a->db, "select count(c) from t") == "42703");
+    // It can't be cancelled.
+    ddl.db.interrupt()->request();
+    pass();
+    CHECK(ddl.result == "");
+    a->st().agreed(2);
+    CHECK(ddl.ends());
+    CHECK(ddl.result == "ok");
+    CHECK(ask(other, "select * from t") == "1,one,5");
+    CHECK(ask_elsewhere(*a->db, "select count(c) from t") == "1");
+}
+
+TEST_CASE("copied: threads that read see a catalog with its rows", "[sql][copied]")
+{
+    const File f = made("insert into t select i, 'x' from generate_series(1, 50) i");
+    // Its rows are there a while before the catalog.
+    struct Hook {
+        Hook() { sql::Storage::set_point_shown_hook([] { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }); }
+        ~Hook() { sql::Storage::set_point_shown_hook({}); }
+    } hook;
+    auto a = server(f);
+    a->lead(1);
+    std::atomic<bool> stop{false};
+    std::string wrong[4];
+    size_t reads[4]{};
+    std::vector<std::thread> threads;
+    for (int n = 0; n < 4; n++) {
+        threads.emplace_back([&, n] {
+            Database s = a->db->session();
+            while (!stop && wrong[n].empty()) {
+                auto st = s.prepare("select * from t where id = 7");
+                if (!st) { wrong[n] = to_string(st.error()); break; }
+                auto r = st->step();
+                if (!r) wrong[n] = to_string(r.error());
+                else if (!*r) wrong[n] = "no row";
+                reads[n]++;
+            }
+            storage(s).release_view();
+            storage(s).close_thread_reads_of();
+        });
+    }
+    // Each time the rows go to another container.
+    for (int i = 0; i < 50; i++) exec(*a->db, std::format("alter table t alter column s type varchar({})", 10 + i % 2));
+    stop = true;
+    for (auto& t: threads) t.join();
+    for (int n = 0; n < 4; n++) {
+        CHECK(wrong[n] == "");
+        CHECK(reads[n] > 0);
+    }
+}
+
+TEST_CASE("copied: a follower reads", "[sql][copied]")
+{
+    const File f = made("insert into t values (1, 'one'); create sequence q");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->st().set_leader("server 1 (10.0.0.1:5432)");
+    b->follow();
+    Database reader = b->db->session();
+    for (const char* text: {"insert into t values (5, 'x')", "create table x (a int)", "select nextval('q')", "create temp table y (a int)",
+                            "begin; select * from t for update"}) {
+        INFO(text);
+        auto r = reader.exec(text);
+        REQUIRE_FALSE(r);
+        CHECK(state(r.error()) == "25006");
+        CHECK(to_string(r.error()).find("cannot write: this server follows another one") != std::string::npos);
+        CHECK(to_string(r.error()).find("The server that leads is server 1 (10.0.0.1:5432)") != std::string::npos);
+        exec(reader, "rollback");
+    }
+    exec(*a->db, "insert into t values (2, 'two')");
+    b->apply(a->sent[0]);
+    // Rows are seen with the next point, a change of the catalog at once.
+    CHECK(ask(reader, "select max(id) from t") == "1");
+    exec(*a->db, "alter table t add c int default 3");
+    b->apply(a->sent[1]);
+    CHECK(ask(*b->db, "select id, c from t order by id") == "1,3; 2,3");
+    CHECK(ask_elsewhere(*b->db, "select sum(c) from t") == "6");
+    // Rows alone are seen after a point.
+    exec(*a->db, "insert into t values (3, 'three')");
+    b->apply(a->sent[2]);
+    must(b->st().checkpoint());
+    CHECK(ask(*b->db, "select max(id) from t") == "3");
+    CHECK(ask_elsewhere(*b->db, "select max(id) from t") == "3");
+}
+
+TEST_CASE("copied: a lost lead", "[sql][copied]")
+{
+    const File f = made("insert into t values (1, 'one')");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    a->at_once = false;
+    const int agreed = GENERATE(0, 1, 2, 3);
+    const bool shown_first = GENERATE(false, true);
+    INFO(agreed << " agreed, " << (shown_first ? "and shown" : "at the last moment"));
+
+    std::vector<std::unique_ptr<Running>> all;
+    for (int i = 0; i < 3; i++) {
+        all.push_back(std::make_unique<Running>(*a->db, std::format("insert into t values ({}, 'x')", 10 + i)));
+        pass();
+    }
+    // Somebody has begun on top of them, and somebody else waits to write.
+    Database open = a->db->session();
+    exec(open, "begin; insert into t values (50, 'open')");
+    Running waits(*a->db, "insert into t values (60, 'x')");
+    Database reads = a->db->session();
+    exec(reads, "begin isolation level repeatable read; select * from t");
+    pass();
+    if (agreed) a->st().agreed(uint64_t(agreed));
+    if (shown_first) pass();
+    a->st().stop_leading();
+    CHECK(a->st().copy_role() == CopyRole::waits);
+    CHECK(waits.ends());
+    CHECK(waits.result == "25006");
+    CHECK_FALSE(a->st().can_go_back());
+    CHECK_FALSE(a->st().go_back());
+    CHECK(tried(open, "commit") == "40001");
+    a->go_back();
+    for (int i = 0; i < 3; i++) {
+        INFO("commit " << i + 1);
+        CHECK(all[size_t(i)]->ends());
+        CHECK(all[size_t(i)]->result == (i < agreed ? "ok" : "40003"));
+    }
+    CHECK(ask(*a->db, "select count(*) from t") == std::to_string(1 + agreed));
+    CHECK(ask_elsewhere(*a->db, "select count(*) from t") == std::to_string(1 + agreed));
+    CHECK(ask(reads, "select count(*) from t") == "1");
+    exec(reads, "commit");
+    CHECK(a->st().last_place() == SWMRPlace{agreed ? 1ull : 0ull, uint64_t(agreed)});
+
+    // The other one has what was confirmed, leads, and its transactions are taken here.
+    for (int i = 0; i < agreed; i++) b->apply(a->sent[size_t(i)]);
+    must(b->st().checkpoint());
+    CHECK(difference(*a, *b) == "");
+    b->st().stop_leading();
+    b->lead(2);
+    a->follow();
+    exec(*b->db, "insert into t values (100, 'of b'); alter table t add c int");
+    exec(*b->db, "insert into t values (101, 'of b', 1)");
+    for (const Sent& s: b->sent) a->apply(s);
+    must(a->st().checkpoint());
+    CHECK(difference(*a, *b) == "");
+    CHECK(b->sent[0].place == SWMRPlace{2, uint64_t(agreed) + 1});
+    // And back.
+    a->st().stop_leading();
+    a->sent.clear();
+    a->at_once = true;
+    a->lead(3);
+    b->st().stop_leading();
+    b->go_back();
+    b->follow();
+    exec(*a->db, "insert into t values (102, 'of a', 2)");
+    for (const Sent& s: a->sent) b->apply(s);
+    must(b->st().checkpoint());
+    CHECK(difference(*a, *b) == "");
+}
+
+TEST_CASE("copied: when a server may lead, follow and go back", "[sql][copied]")
+{
+    const File f = made("create table v (g int, n int); create materialized view s with (incremental = true) as select g, sum(n) as n from v group by g");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    CHECK_FALSE(a->st().go_back());
+    CHECK_FALSE(a->st().lead(2));
+    exec(*a->db, "insert into v values (1, 1000); delete from v");
+    a->sent.clear();
+    a->at_once = false;
+    Running one(*a->db, "insert into v values (1, 10)");
+    pass();
+    a->st().agreed(3);
+    CHECK(one.ends());
+    Running two(*a->db, "insert into v values (1, 100)");
+    pass();
+    // Whoever saw a commit that is taken back is told so, unless it does not want to know.
+    Running saw(*a->db, "begin; select * from v for update; commit"), forgets(*a->db, "begin; select * from v for update; rollback"),
+        locks(*a->db, "begin; select pg_advisory_xact_lock(7); commit");
+    // The same of a transaction that took the writer for nothing.
+    Database idle = a->db->session();
+    std::string idled;
+    fibers::fiber idles([&] {
+        must(storage(idle).begin_statement(true));
+        auto r = storage(idle).end_statement(true, false);
+        idled = r ? "ok" : state(r.error());
+    });
+    pass();
+    CHECK(idled == "");
+    CHECK((saw.result + forgets.result + locks.result) == "");
+    // A point of what is not confirmed is made for nobody.
+    Database saves = a->db->session();
+    std::string saved;
+    fibers::fiber save([&] { auto r = storage(saves).save(); saved = r ? "ok" : state(r.error()); });
+    pass();
+    CHECK(saved == "");
+    CHECK(ask(*a->db, "select n from s") == "10");
+    a->st().stop_leading();
+    a->st().follow();
+    CHECK(a->st().copy_role() == CopyRole::waits);      // it has a commit that nobody may have
+    CHECK_FALSE(a->st().lead(2));
+    a->go_back();
+    save.join();
+    idles.join();
+    CHECK(idled == "40003");
+    CHECK(saved == "40003");
+    CHECK((two.ends() && saw.ends() && forgets.ends() && locks.ends()));
+    CHECK(two.result == "40003");
+    CHECK(saw.result == "40003");
+    CHECK(locks.result == "40003");
+    CHECK(forgets.result == "ok");
+    CHECK_FALSE(a->st().lead(1));                       // a term has one leader, once
+    a->sent.clear();
+    a->at_once = true;
+    a->lead(2);
+    exec(*a->db, "insert into v values (1, 1), (2, 2)");
+    CHECK(ask(*a->db, "select g, n from s order by g") == "1,11; 2,2");
+
+    // With nothing to go back over a server follows at once; one that led before may lead again.
+    a->st().stop_leading();
+    a->follow();
+    a->st().stop_leading();
+    a->lead(3);
+    a->st().stop_leading();
+    a->st().tell(nullptr);
+
+    // A follower that leads shows what it has applied.
+    b->follower.reset();
+    b->follow();
+}
+
+TEST_CASE("copied: who leads has shown all that it applied", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    exec(*a->db, "insert into t values (1, 'one')");
+    exec(*a->db, "insert into t values (2, 'two')");
+    b->apply(a->sent[0]);
+    // One that is dropped waits for nothing.
+    must(b->follower->piece({a->sent[1].bytes.data(), a->sent[1].bytes.size() / 2}, false));
+    b->follower->drop();
+    CHECK(ask(*b->db, "select count(*) from t") == "0");
+    b->apply(a->sent[1]);
+    CHECK(ask(*b->db, "select count(*) from t") == "0");
+    b->st().stop_leading();
+    b->lead(2);
+    CHECK(ask(*b->db, "select count(*) from t") == "2");
+    CHECK(ask_elsewhere(*b->db, "select count(*) from t") == "2");
+}
+
+TEST_CASE("copied: a lead lost and had again before a COMMIT looks", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f);
+    a->lead(1);
+    a->at_once = false;
+    size_t early = 0;
+    for (uint64_t term = 2; term < 40; term++) {
+        INFO("term " << term);
+        Running one(*a->db, "insert into t values (1, 'one')");
+        fibers::this_fiber::sleep_for(std::chrono::milliseconds(1 + term % 11));
+        Running two(*a->db, "insert into t values (2, 'two')");
+        fibers::this_fiber::sleep_for(std::chrono::milliseconds(1 + term % 7));
+        // The first one looks after the point, and is cancelled. The second one would take its place.
+        one.db.interrupt()->request();
+        while (!a->st().can_go_back()) fibers::this_fiber::yield();
+        a->st().stop_leading();
+        must(a->st().go_back());
+        // One of them may not have looked yet: the next lead waits for it.
+        const bool waits = two.result.empty();
+        early += waits;
+        a->st().tell(nullptr);
+        CHECK(bool(a->st().lead(term)) == !waits);
+        CHECK((one.ends() && two.ends()));
+        CHECK((one.result + two.result) == "4000340003");
+        if (waits) must(a->st().lead(term));
+        a->st().tell(std::make_unique<Server::Sink>(*a));
+        CHECK(ask(*a->db, "select count(*) from t") == "0");
+    }
+    CHECK(early > 0);
+}
+
+TEST_CASE("copied: the lead is lost under a change of the catalog", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    a->at_once = false;
+    const bool agreed = GENERATE(false, true);
+    INFO("agreed: " << agreed);
+    Running row(*a->db, "insert into t values (1, 'one')");
+    pass();
+    Running ddl(*a->db, "alter table t add c int default 5; create temp table mine (x int)");
+    pass();
+    REQUIRE(a->sent.size() == 2);
+    if (agreed) a->st().agreed(2);
+    a->st().stop_leading();
+    a->go_back();
+    CHECK((row.ends() && ddl.ends()));
+    CHECK(row.result == (agreed ? "ok" : "40003"));
+    CHECK(ddl.result == (agreed ? "25006" : "40003"));     // the second statement could not write any more
+    CHECK(tried(*a->db, "select c from t") == (agreed ? "ok" : "42703"));
+    CHECK(tried(ddl.db, "select c from t") == (agreed ? "ok" : "42703"));
+    CHECK(ask_elsewhere(*a->db, "select count(c) from t") == (agreed ? "1" : "42703"));
+    if (agreed) for (const Sent& s: a->sent) b->apply(s);
+    CHECK(difference(*a, *b) == "");
+}
+
+TEST_CASE("copied: a COMMIT's wait is cancelled", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f);
+    a->lead(1);
+    a->at_once = false;
+    Running one(*a->db, "insert into t values (1, 'one')");
+    pass();
+    one.db.interrupt()->request();
+    CHECK(one.ends());
+    CHECK(one.result == "40003");
+    CHECK(ask(*a->db, "select count(*) from t") == "0");
+    SECTION("of two that wait") {
+        Running two(*a->db, "insert into t values (2, 'two')");
+        pass();
+        Running three(*a->db, "insert into t values (3, 'three')");
+        pass();
+        REQUIRE(a->sent.size() == 3);
+        three.db.interrupt()->request();
+        CHECK(three.ends());
+        CHECK(three.result == "40003");
+        CHECK(two.result == "");
+        a->st().agreed(3);
+        CHECK(two.ends());
+        CHECK(two.result == "ok");
+        must(a->st().show_agreed());
+        CHECK(ask(*a->db, "select count(*) from t") == "3");
+    }
+    SECTION("nobody waits, and it is shown") {
+        a->st().agreed(1);
+        CHECK(ask(*a->db, "select count(*) from t") == "0");
+        must(a->st().show_agreed());
+        CHECK(ask(*a->db, "select count(*) from t") == "1");
+        CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "1");
+    }
+    SECTION("the next one shows both") {
+        Running two(*a->db, "insert into t values (2, 'two')");
+        pass();
+        CHECK(two.result == "");
+        a->st().agreed(2);
+        CHECK(two.ends());
+        CHECK(two.result == "ok");
+        CHECK(ask(*a->db, "select count(*) from t") == "2");
+    }
+    SECTION("it is taken back") {
+        a->st().stop_leading();
+        a->go_back();
+        CHECK(ask(*a->db, "select count(*) from t") == "0");
+    }
+}
+
+TEST_CASE("copied: an open in doubt", "[sql][copied]")
+{
+    const File f = made("insert into t values (1, 'one')");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    exec(*a->db, "insert into t values (2, 'two')");
+    a->at_once = false;
+    const bool ddl = GENERATE(false, true);
+    const bool confirmed = GENERATE(false, true);
+    INFO("a catalog: " << ddl << ", confirmed: " << confirmed);
+    Running last(*a->db, ddl ? "begin; create table n as select * from t; alter table t add c int default 7; commit" : "insert into t values (3, 'three')");
+    pass();
+    // Its point is on the disk, and the group has not answered.
+    {
+        Server c(a->file.copy());
+        CHECK(c.st().last_place() == SWMRPlace{1, 2});
+        CHECK((c.st().place_before() == SWMRPlace{1, 1}));
+        CHECK_FALSE(c.st().lead(2));
+        CHECK(tried(*c.db, "insert into t values (9, 'x')") == "25006");
+        c.st().follow();
+        CHECK(c.st().copy_role() == CopyRole::waits);
+        CHECK_FALSE(c.st().go_back());
+        // Its sessions have read what may be taken back.
+        std::optional<Database> other(c.db->session());
+        const std::string made = "select count(*) from n";
+        for (Database* d: {&*c.db, &*other}) CHECK(tried(*d, made) == (ddl ? "ok" : "42P01"));
+        const std::string rows = "select * from t where id = 1";
+        for (Database* d: {&*c.db, &*other}) CHECK(ask(*d, rows) == (ddl ? "1,one,7" : "1,one"));
+        exec(*c.db, "begin; select * from t");
+        CHECK_FALSE(c.st().settle_doubt(false));
+        CHECK(ask(*other, rows) == (ddl ? "1,one,7" : "1,one"));
+        exec(*c.db, "commit");
+        must(c.st().settle_doubt(confirmed));
+        for (Database* d: {&*c.db, &*other}) CHECK(tried(*d, made) == (confirmed && ddl ? "ok" : "42P01"));
+        for (Database* d: {&*c.db, &*other}) CHECK(ask(*d, rows) == (confirmed && ddl ? "1,one,7" : "1,one"));
+        other.reset();
+        CHECK(ask_elsewhere(*c.db, made) == (confirmed && ddl ? "2" : "42P01"));
+        CHECK_FALSE(c.st().place_before().has_value());
+        CHECK_FALSE(c.st().settle_doubt(confirmed));
+        CHECK(c.st().last_place() == SWMRPlace{1, confirmed ? 2ull : 1ull});
+        CHECK(ask(*c.db, "select count(*) from t") == (confirmed && !ddl ? "3" : "2"));
+        CHECK(tried(*c.db, "select * from n") == (confirmed && ddl ? "ok" : "42P01"));
+        b->apply(a->sent[0]);
+        if (confirmed) b->apply(a->sent[1]);
+        CHECK(difference(c, *b) == "");
+        // It writes, and what it writes is there after the next open.
+        c.lead(2);
+        exec(*c.db, "insert into t (id, s) values (20, 'new'); create table m (a int)");
+        REQUIRE(c.sent.size() == 2);
+        for (const Sent& s: c.sent) b->apply(s);
+        CHECK(difference(c, *b) == "");
+        c.close();
+        c.open();
+        must(c.st().settle_doubt(true));
+        CHECK(c.st().last_place() == c.sent.back().place);
+        CHECK(difference(c, *b) == "");
+    }
+    a->st().agreed(2);
+    CHECK(last.ends());
+}
+
+TEST_CASE("copied: changes_of tells what is confirmed", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f);
+    a->lead(1);
+    Database hears = a->db->session();
+    auto st = must(hears.prepare("select id from changes_of('t')"));
+    std::vector<std::string> told;
+    bool stop = false;
+    fibers::fiber listener([&] {
+        while (!stop) {
+            auto r = st.step();
+            if (!r || !*r) break;
+            told.push_back(format(st.column(0)).value_or("null"));
+        }
+    });
+    pass();
+    a->at_once = false;
+    Running one(*a->db, "insert into t values (1, 'one')");
+    pass();
+    Running two(*a->db, "insert into t values (2, 'two')");
+    pass();
+    CHECK(told.size() == 0);
+    a->st().agreed(1);
+    CHECK(one.ends());
+    pass();
+    CHECK(told == std::vector<std::string>{"1"});
+    a->st().stop_leading();
+    a->go_back();
+    CHECK(two.ends());
+    a->lead(2);
+    // Two commits in one point, and only the first of them is confirmed: shown when the server goes back.
+    Running three(*a->db, "insert into t values (3, 'three')"), four(*a->db, "insert into t values (4, 'four')");
+    pass();
+    a->st().agreed(2);
+    a->st().stop_leading();
+    a->go_back();
+    CHECK((three.ends() && four.ends()));
+    CHECK((three.result + four.result) == "ok40003");
+    a->lead(3);
+    a->at_once = true;
+    exec(*a->db, "insert into t values (5, 'five')");
+    pass();
+    CHECK(told == std::vector<std::string>{"1", "3", "5"});
+    stop = true;
+    hears.interrupt()->request();
+    listener.join();
+}
+
+TEST_CASE("copied: what cannot have copies", "[sql][copied]")
+{
+    File none;
+    CHECK_FALSE(DatabaseAccess::open_copied(none.path));
+    CHECK_FALSE(std::filesystem::exists(none.path));
+    File f;
+    { Database db = must(Database::open(f.path, StoreKind::swmr)); }
+    CHECK_FALSE(DatabaseAccess::open_copied(f.path));
+}
+
+// MC2 to MC4: any order of commits, confirmations and lost leads. Every COMMIT that returned is there, one that
+// got 40003 is there everywhere or nowhere, and the servers do not differ.
+TEST_CASE("copied: a random schedule", "[sql][copied]")
+{
+    const unsigned seed = GENERATE(range(1u, 13u));
+    INFO("seed " << seed);
+    std::mt19937 rng(seed);
+    const auto chance = [&](unsigned n) { return rng() % n == 0; };
+    const File f = made("create index on t (s); create sequence q");
+    std::vector<std::unique_ptr<Server>> all;
+    for (int i = 0; i < 2; i++) all.push_back(server(f));
+    size_t lead = 0;
+    all[0]->lead(1);
+    all[1]->follow();
+    all[0]->at_once = false;
+    struct One {
+        int id;
+        std::unique_ptr<Running> run;
+        bool later{};       // it may be confirmed after its COMMIT failed: never here
+    };
+    std::vector<One> under;
+    std::set<int> there, gone;
+    int id = 0, tables = 0;
+    size_t applied = 0;
+    uint64_t term = 1, agreed = 0, first = 0;   // first: the number that the lead began with
+
+    const auto finish = [&] {
+        for (One& o: under) {
+            REQUIRE(o.run->ends());
+            INFO("transaction of " << o.id << ": " << o.run->result);
+            if (o.run->result == "ok") there.insert(o.id);
+            else if (o.run->result == "40003" || o.run->result == "25006" || o.run->result == "40001") gone.insert(o.id);
+            else FAIL("another error");
+        }
+        under.clear();
+    };
+    const auto compare = [&](Server& l, Server& o) {
+        CHECK(difference(l, o) == "");
+        std::string ids;
+        for (int i: there) ids += (ids.empty() ? "" : "; ") + std::to_string(i);
+        CHECK(ask(*l.db, "select id from t order by id") == ids);
+    };
+    for (int step = 0; step < 60; step++) {
+        Server& l = *all[lead];
+        Server& o = *all[1 - lead];
+        switch (rng() % 8) {
+            case 0: case 1: case 2: case 3: {
+                const int n = ++id;
+                std::string text = std::format("insert into t values ({}, 's' || nextval('q'))", n);
+                if (chance(6)) text = std::format("begin; create table n{} (a int); {}; commit", ++tables, text);
+                else if (chance(5)) text = std::format("begin; {}; insert into t select -g, repeat('x', 200) from generate_series(1, 40) g; delete from t where id < 0; commit", text);
+                under.push_back({n, std::make_unique<Running>(*l.db, text)});
+                if (chance(2)) fibers::this_fiber::sleep_for(std::chrono::milliseconds(rng() % 8));
+                break;
+            }
+            case 4: case 5: {
+                // Some more of what was sent is confirmed.
+                if (l.sent.empty()) break;
+                const uint64_t last = l.sent.back().place.number;
+                if (last > agreed) agreed += 1 + rng() % (last - agreed);
+                l.st().agreed(agreed);
+                for (; applied < l.sent.size() && l.sent[applied].place.number <= agreed; applied++) o.apply(l.sent[applied]);
+                break;
+            }
+            case 6: must(l.st().show_agreed()); break;
+            case 7: {
+                if (!chance(3)) break;
+                l.st().stop_leading();
+                l.go_back();
+                finish();
+                for (; applied < l.sent.size() && l.sent[applied].place.number <= agreed; applied++) o.apply(l.sent[applied]);
+                compare(l, o);
+                // The other one, or the same again.
+                l.st().tell(nullptr);
+                if (chance(2)) {
+                    lead = 1 - lead;
+                    l.follow();
+                    all[lead]->st().stop_leading();
+                }
+                term++;
+                all[lead]->sent.clear();
+                applied = 0;
+                first = all[lead]->st().last_place().number;
+                agreed = first;
+                all[lead]->lead(term);
+                all[lead]->at_once = false;
+                break;
+            }
+        }
+    }
+    Server& l = *all[lead];
+    l.at_once = true;
+    if (!l.sent.empty()) l.st().agreed(l.sent.back().place.number);
+    finish();
+    for (; applied < l.sent.size(); applied++) all[1 - lead]->apply(l.sent[applied]);
+    must(l.st().show_agreed());
+    compare(l, *all[1 - lead]);
+}

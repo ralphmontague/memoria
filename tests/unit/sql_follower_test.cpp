@@ -104,12 +104,13 @@ struct Heard final: CommandSink {
     Raw now;                    // of the transaction that runs
     std::vector<Raw> ended;     // the committed ones
     size_t pieces{}, largest{}, drops{};
-    bool last{};
+    bool last{}, some{};        // of the transaction that runs: its last piece came; one came
     std::function<Expected<void>()> refuse;
 
     Expected<void> piece(Storage&, std::span<const uint8_t> bytes, bool l) override
     {
         CHECK_FALSE(last);
+        some = true;
         if (refuse) { LOGOS_TRY_VOID(refuse()); }
         pieces++;
         largest = std::max(largest, bytes.size());
@@ -121,12 +122,13 @@ struct Heard final: CommandSink {
     {
         CHECK(last);
         ended.push_back(std::exchange(now, {}));
-        last = false;
+        last = some = false;
     }
     void dropped() noexcept override
     {
+        CHECK(some);
         now.clear();
-        last = false;
+        last = some = false;
         drops++;
     }
     size_t piece_bytes() const noexcept override { return size; }
@@ -232,6 +234,11 @@ TEST_CASE("follower: what a statement is told as", "[sql][follower]")
     CHECK(made.ends_with(std::format("fill index {} of {}", ictr("ha"), h)));
     CHECK(p.told("begin; alter table h rename to h2; alter table h2 rename a to b; comment on table h2 is 'c'; commit").starts_with("objects "));
     CHECK(p.told("drop index ha").starts_with("drop container "));
+    // The table's document comes before what the statement does to its rows, a dropped object's RID is skipped.
+    const auto fresh = p.told("begin; create table f1 (a int); drop table f1; create table f2 (a int); truncate f2; insert into f2 values (1); commit");
+    INFO(fresh);
+    CHECK(fresh.find(std::format("+{0}; empty table of {0}; put row 1 of {0}", rid(*p.a, "f2"))) != std::string::npos);
+    CHECK(p.told("begin; create table f3 (a int); drop table f3; commit").find("objects") != std::string::npos);
     // A transaction that wrote nothing is not told of, nor one of the session's own tables.
     exec(*p.a, "select * from h2; begin; commit; create temp table tt (a int primary key, s text); insert into tt values (1, 'x'); drop table tt");
     CHECK(p.heard->ended.empty());
@@ -297,6 +304,11 @@ TEST_CASE("follower: transactions that end otherwise", "[sql][follower]")
     exec(*p.a, "begin; insert into t values (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'); create table u (a int); rollback");
     CHECK(p.heard->ended.empty());
     CHECK(p.heard->drops == 1);
+    // One that nothing was given of ends without a word.
+    p.heard->size = 1 << 20;
+    exec(*p.a, "begin; insert into t values (2, 'b'); rollback");
+    CHECK(p.heard->drops == 1);
+    p.heard->size = 16;
     CHECK(error_of(*p.a, "insert into t values (3, 'cccccccccccccccccccccccc'), (1, 'd')").find("23505") != std::string::npos);
     CHECK(p.heard->ended.empty());
     CHECK(difference(*p.a, *p.b) == "");
@@ -401,6 +413,10 @@ TEST_CASE("follower: incremental views go on with a new leader", "[sql][follower
         CHECK(ask(db, "select * from s order by g") == ask(db, "select g, sum(v), count(*) from t group by g order by g"));
         CHECK(ask(db, "select * from j order by id") == ask(db, "select n.name, t.id from t left join n on n.g = t.g order by t.id"));
     };
+    // Its circuit from before, of a transaction of its own, is not used.
+    p.follower.reset();
+    exec(*p.b, "begin; insert into t values (1, 1, 1); rollback");
+    p.follower.emplace(storage(*p.b));
     exec(*p.a, "insert into n values (1, 'one'), (2, 'two'); insert into t select i, i % 4, i * 3 from generate_series(1, 40) i");
     exec(*p.a, "delete from t where g = 3; update n set name = 'uno' where g = 1; begin; update t set v = v + 1 where id < 9; savepoint x;"
                "delete from t; rollback to x; commit");
@@ -408,6 +424,9 @@ TEST_CASE("follower: incremental views go on with a new leader", "[sql][follower
     CHECK(difference(*p.a, *p.b) == "");
     right(*p.b);
     CHECK(ask(*p.b, "select count(*) from s") == "3");
+    // It keeps no circuit: the views' rows came as rows.
+    CHECK(storage(*p.a).view_circuit());
+    CHECK_FALSE(storage(*p.b).view_circuit());
     storage(*p.a).tell(nullptr);
     p.heard = nullptr;
     p.follower.reset();
@@ -535,5 +554,224 @@ TEST_CASE("follower: the outbox", "[sql][follower]")
     CHECK(difference(*p.a, *p.b) != "");
     p.follow();
     CHECK(p.trace.find("drop values to 7") != std::string::npos);
+    CHECK(difference(*p.a, *p.b) == "");
+}
+
+TEST_CASE("follower: computed keys are the leader's", "[sql][follower]")
+{
+    // The indexes' function depends on a setting that only the leader's session has.
+    Pair p("create function g(text) returns text immutable language sql as $$ select $1 || coalesce(current_setting('my.s', true), '') $$;"
+           "create table t (id int primary key, s text); insert into t values (1, 'one'), (2, 'two');"
+           "create index tg on t (g(s)); create index tw on t using gin (to_tsvector('simple', g(s)));"
+           "create materialized view v as select id, s from t; create index vg on v (g(s)); create index vw on v using gin (to_tsvector('simple', g(s)))");
+    exec(*p.a, "set my.s = ' leader'");
+    const auto same = [&](const std::string& text) {
+        INFO(text);
+        exec(*p.a, text);
+        p.follow(300);
+        CHECK(difference(*p.a, *p.b) == "");
+    };
+    same("insert into t values (3, 'three')");
+    same("update t set s = 'zwei' where id = 2");
+    same("delete from t where id = 3");
+    // Rows of a statement appended together.
+    same("refresh materialized view v");
+    CHECK(p.trace.find("append rows 2 of") != std::string::npos);
+    same("create index tg2 on t (g(s || s)); create index tw2 on t using gin (to_tsvector('simple', g(s || s)))");
+    same("drop materialized view v; alter table t alter column s type varchar(400)");
+
+    // Many keys do not wait for their statement's end.
+    exec(*p.a, "insert into t select i, repeat('k', 90) || i from generate_series(100, 3000) i");
+    p.follow();
+    exec(*p.a, "create index big on t (g(s))");
+    p.follow();
+    size_t commands = 0;
+    for (size_t at = 0; (at = p.trace.find("index keys", at)) != std::string::npos; at++) commands++;
+    CHECK(commands > 3);
+    CHECK(difference(*p.a, *p.b) == "");
+}
+
+TEST_CASE("follower: the recorder's last keys", "[sql][follower]")
+{
+    Pair p("create table t (a int)");
+    Heard h;
+    {
+        storage_impl::Recorder r(h, storage(*p.a));
+        REQUIRE(r.index_key(77, true, "ab"));
+        REQUIRE(r.index_key(77, false, "c"));
+        REQUIRE(r.end());
+        r.committed();
+    }
+    REQUIRE(h.ended.size() == 1);
+    CHECK(h.ended[0] == Raw{7, uint8_t(storage_impl::Command::index_keys), 77, 5, 'a', 'b', 2, 'c'});
+}
+
+TEST_CASE("follower: a dropped transaction leaves nothing to the next one", "[sql][follower]")
+{
+    // Two leaders of one database, one after the other: the first one's transaction was not confirmed.
+    const std::string setup = "create table h (a int, s text); create index hs on h (s); create index ha on h (a); insert into h values (1, 'one')";
+    for (const bool whole: {true, false}) {
+        for (const std::string next: {"insert into h values (2, 'two')", "alter table h add column n int default 5", "comment on table h is 'c'"}) {
+            INFO(whole << " " << next);
+            Pair lost(setup), p(setup);
+            exec(*lost.a, "begin; insert into h values (7, 'x'); drop index hs; alter table h drop column a; insert into h values ('y'); create table z (a int); commit");
+            const Raw t = lost.heard->ended.at(0);
+            REQUIRE(p.follower->piece(t, whole));
+            CHECK(p.follower->trace().find("drop container") != std::string::npos);
+            p.follower->drop();
+            const auto version = storage(*p.b).catalog().version;
+            exec(*p.a, next);
+            p.follow();
+            if (next.starts_with("insert")) CHECK(storage(*p.b).catalog().version == version);
+            CHECK(difference(*p.a, *p.b) == "");
+            exec(*p.a, "insert into h values (3, 'three')");
+            p.follow();
+            CHECK(difference(*p.a, *p.b) == "");
+            // The next one after a commit.
+            exec(*p.a, "drop index ha; alter table h drop column s");
+            exec(*p.a, "insert into h (a) values (4)");
+            p.follow();
+            CHECK(difference(*p.a, *p.b) == "");
+        }
+    }
+}
+
+TEST_CASE("follower: its sessions read what is there now", "[sql][follower]")
+{
+    Pair p("create table h (a int, s text); insert into h values (1, 'one')");
+    auto other = p.b->session();
+    const std::string q = "select * from h";
+    CHECK(ask(*p.b, q) == "1,one");
+    CHECK(ask(other, q) == "1,one");
+    auto held = p.b->prepare(q);
+    REQUIRE(held);
+    exec(*p.a, "alter table h add column c int default 3");
+    p.follow();
+    CHECK(ask(*p.b, q) == "1,one,3");
+    CHECK(ask(other, q) == "1,one,3");
+    REQUIRE(held->step());
+    CHECK(held->column_count() == 3);
+    held = std::unexpected(Error{});
+    exec(*p.a, "alter table h drop column s");
+    p.follow();
+    CHECK(ask(*p.b, q) == "1,3");
+    CHECK(ask(other, q) == "1,3");
+}
+
+TEST_CASE("follower: a cluster's databases", "[sql][follower]")
+{
+    Pair p("create table t (a int)");
+    File system;
+    auto cluster = Database::open_cluster(system.path, [](const UUID&) { return false; });
+    if (!cluster) FAIL(to_string(cluster.error()));
+    REQUIRE(p.a->set_cluster(*cluster));
+    // The mark is in the system database as it was between the two phases.
+    File between;
+    Database::set_two_phase_hook([&](int step) {
+        if (step == 1) std::filesystem::copy_file(system.path, between.path);
+    });
+    exec(*p.a, "begin; create role follower_one; insert into t values (1); commit");
+    Database::set_two_phase_hook({});
+    UUID mark;
+    REQUIRE(Database::open_cluster(between.path, [&](const UUID& m) { mark = m; return false; }));
+    REQUIRE(p.heard->ended.size() == 1);
+    p.follow();
+    // It is the leader's own.
+    CHECK(p.a->decided(mark));
+    CHECK_FALSE(p.b->decided(mark));
+    CHECK(difference(*p.a, *p.b) == "");
+
+    // The system database is told of before either has committed.
+    auto h = std::make_unique<Heard>();
+    auto& roles = *h;
+    storage(*cluster).tell(std::move(h));
+    roles.refuse = []() -> Expected<void> { return make_error(ErrorCode::IO, "no such luck"); };
+    CHECK(error_of(*p.a, "begin; create role follower_two; insert into t values (2); commit").find("no such luck") != std::string::npos);
+    CHECK(ask(*p.a, "select count(*) from t") == "1");
+    CHECK(p.heard->ended.empty());
+    roles.refuse = nullptr;
+    exec(*p.a, "begin; create role follower_two; insert into t values (2); commit");
+    CHECK(roles.ended.size() == 1);
+    p.follow();
+    CHECK(difference(*p.a, *p.b) == "");
+    storage(*cluster).tell(nullptr);
+}
+
+TEST_CASE("follower: a command that says what can't be", "[sql][follower]")
+{
+    using storage_impl::Command;
+    Pair p("create table h (a int, s text); create index hs on h (s); create index hl on h (lower(s)); create sequence q;"
+           "insert into h values (1, 'one'), (2, 'two')");
+    const auto& c = storage(*p.a).catalog();
+    const auto key = [&](const char* name) { return rel_key(*c.schema_oid("public"), name); };
+    const uint64_t h = rid(*p.a, "h"), hl = c.index(key("hl"))->ctr, heap = c.table(key("h"))->ctr;
+    exec(*p.a, "insert into h values (3, 'three')");
+    // Its row, after the index's key, the length, the command, the table, no old row and the RID.
+    const Raw& all = p.heard->ended.at(0);
+    REQUIRE(all[1] == uint8_t(Command::index_keys));
+    const Raw row(all.begin() + 1 + all[0] + 5, all.end());
+
+    const auto body = [](Command what, std::initializer_list<uint64_t> numbers, const Raw& rest = {}) {
+        Raw r{uint8_t(what)};
+        for (uint64_t n: numbers) storage_impl::put_varint(r, n);
+        r.insert(r.end(), rest.begin(), rest.end());
+        Raw all;
+        storage_impl::put_varint(all, r.size());
+        all.insert(all.end(), r.begin(), r.end());
+        return all;
+    };
+    const auto error = [&](const Raw& bytes) {
+        p.follower.emplace(storage(*p.b));
+        const auto r = p.follower->piece(bytes, true);
+        p.follower->drop();
+        return r ? std::string("taken") : to_string(r.error());
+    };
+    const auto damaged = [&](Command what, const Raw& bytes) {
+        const std::string e = error(bytes);
+        INFO(e);
+        CHECK(e.find(std::format("a damaged command of another server: {}", storage_impl::command_name(what))) != std::string::npos);
+    };
+    const uint64_t temp = TempBase + 9;
+    // The numbers below that have a sign are twice their value.
+    REQUIRE(error(body(Command::put_row, {h, 1, 2, 2}, row)) == "taken");
+    CHECK(error(body(Command::put_row, {h, 1, 2, 4}, row)).find("got the RID 1, not 2") != std::string::npos);
+    REQUIRE(error(body(Command::objects, {1, h + 50, 0})) == "taken");
+    damaged(Command::objects, body(Command::objects, {2, h + 50, 0, h + 50, 0}));
+    damaged(Command::objects, body(Command::objects, {2, h + 51, 0, h + 50, 0}));
+    damaged(Command::objects, body(Command::objects, {1, temp, 0}));
+    damaged(Command::objects, body(Command::objects, {1, h + 50, 0, 1}));
+    REQUIRE(error(body(Command::make_container, {90, 3})) == "taken");
+    damaged(Command::make_container, body(Command::make_container, {temp, 3}));
+    damaged(Command::make_container, body(Command::make_container, {90, 4}));
+    REQUIRE(error(body(Command::drop_container, {hl})) == "taken");
+    damaged(Command::drop_container, body(Command::drop_container, {temp}));
+    damaged(Command::drop_container, body(Command::drop_container, {FirstCtr - 1}));
+    REQUIRE(error(body(Command::index_keys, {hl, 3, 'x'})) == "taken");
+    damaged(Command::index_keys, body(Command::index_keys, {hl}));
+    damaged(Command::index_keys, body(Command::index_keys, {hl, 1}));
+    damaged(Command::index_keys, body(Command::index_keys, {temp, 3, 'x'}));
+    REQUIRE(error(body(Command::skip_rids, {heap, 200})) == "taken");
+    damaged(Command::skip_rids, body(Command::skip_rids, {heap, 0}));
+    damaged(Command::skip_rids, body(Command::skip_rids, {heap, 1}));
+    const uint64_t q = c.sequence(key("q"))->ctr;
+    REQUIRE(error(body(Command::set_sequence, {q, 14, 1})) == "taken");
+    damaged(Command::set_sequence, body(Command::set_sequence, {q, 14, 2}));
+    REQUIRE(error(body(Command::fill_index, {h, c.index(key("hs"))->ctr})) == "taken");
+    damaged(Command::fill_index, body(Command::fill_index, {h, hl}));
+    // Rows with a gap: a heap's are one after another.
+    const auto rows = [&](uint64_t step) {
+        Raw r;
+        for (const uint64_t s: {uint64_t(4), step}) {
+            storage_impl::put_varint(r, s);
+            storage_impl::put_varint(r, row.size());
+            r.insert(r.end(), row.begin(), row.end());
+        }
+        return body(Command::append_rows, {h, 2}, r);
+    };
+    REQUIRE(error(rows(0)) == "taken");
+    damaged(Command::append_rows, rows(2));
+    CHECK(difference(*p.a, *p.b) != "");
+    p.follower.emplace(storage(*p.b));
+    p.follow();
     CHECK(difference(*p.a, *p.b) == "");
 }

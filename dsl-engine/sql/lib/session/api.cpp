@@ -103,14 +103,16 @@ Expected<Database> Database::open(std::string_view path)
     return open(path, StoreKind::memory);
 }
 
-Expected<Database> Database::open(std::string_view path, StoreKind kind)
+Expected<Database> Database::open(std::string_view path, StoreKind kind) { return DatabaseAccess::open(path, kind, false); }
+
+Expected<Database> DatabaseAccess::open(std::string_view path, StoreKind kind, bool copied)
 {
     // jsonb's numbers in the file's values and keys (Q-R23).
     if (jsonb_supported()) {
         LOGOS_TRY_VOID(register_writ_numeric());
     }
     auto e = std::make_shared<Engine>(std::make_shared<Core>());
-    LOGOS_TRY(e->st, Storage::open(std::string(path), kind));
+    LOGOS_TRY(e->st, Storage::open(std::string(path), kind, copied));
     e->st->set_settings_source(&e->settings);
     e->st->set_interrupt(e->interrupt.get());
     e->st->set_wait_hooks(wait_hook(*e));

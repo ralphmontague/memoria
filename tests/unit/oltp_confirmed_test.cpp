@@ -183,6 +183,7 @@ TEST_CASE("oltp confirmed: without the mode nothing changes", "[store][swmr][olt
     CHECK(has(error_of(st->confirm(id)), "SWMRParams::confirmed_apart()"));
     CHECK(has(error_of(st->go_back()), "SWMRParams::confirmed_apart()"));
     CHECK(has(error_of(st->open_confirmed()), "SWMRParams::confirmed_apart()"));
+    CHECK(has(error_of(st->open_point()), "SWMRParams::confirmed_apart()"));
     commit(st, NO, model, 2);
     CHECK(st->flush_head());
     commit(st, YES, model, 3);
@@ -569,6 +570,111 @@ TEST_CASE("oltp confirmed: an open", "[store][swmr][oltp][confirmed]")
         commit(plain, YES, model, 7);
         commit(plain, YES, model, 8);
     }
+}
+
+TEST_CASE("oltp confirmed: the place of a commit", "[store][swmr][oltp][confirmed]")
+{
+    Disk disk(Raw(4 * MB, 0));
+    auto st = create_store(disk);
+    Entries model;
+    const auto placed = [&](ConsistencyPoint cp, const SWMRPlace& place) {
+        SnapshotID id;
+        value_or_throw(st->write([&](auto& snp) {
+            snp.set_consistency_point(cp);
+            change(snp, model, int(place.number), 5);
+            CHECK(snp.place() < place);             // its parent's
+            REQUIRE(snp.set_place(place));
+            CHECK(snp.place() == place);
+            id = snp.snapshot_id();
+        }));
+        return id;
+    };
+    const auto last = [](const StoreP& s) { return s->open()->place(); };
+    const auto sure = [](const StoreP& s) { return value_or_throw(s->open_confirmed())->place(); };
+    CHECK(last(st) == SWMRPlace{});
+
+    const uint64_t large = uint64_t(-1);
+    REQUIRE(st->confirm(placed(YES, {1, 1})));
+    // A commit keeps the one it was made with.
+    {
+        auto snp = ::memoria::store::internal::begin(*st);
+        REQUIRE(snp->set_place({1, 1}));
+        ::memoria::store::internal::commit(snp, NO);
+        CHECK(error_of(snp->set_place({9, 9})) != "");
+        CHECK(last(st) == SWMRPlace{1, 1});
+        REQUIRE(st->confirm(snp->snapshot_id()));
+    }
+    // One that is given none has its parent's.
+    REQUIRE(st->confirm(commit(st, NO, model, 50)));
+    CHECK(last(st) == SWMRPlace{1, 1});
+    placed(NO, {1, 2});
+    placed(YES, {2, large});
+    CHECK(last(st) == SWMRPlace{2, large});
+    CHECK(sure(st) == SWMRPlace{1, 1});
+    const auto point = [](const StoreP& s) { return value_or_throw(s->open_point())->place(); };
+    CHECK(point(st) == SWMRPlace{2, large});
+    placed(NO, {3, 1});
+    CHECK(point(st) == SWMRPlace{2, large});
+    CHECK(last(st) == SWMRPlace{3, 1});
+
+    SECTION("a return has the one of the commit that it returns to") {
+        REQUIRE(*st->go_back());
+        CHECK(last(st) == SWMRPlace{1, 1});
+        CHECK(check(st) == "");
+        CHECK(point(st) == SWMRPlace{1, 1});
+        REQUIRE(st->confirm(placed(YES, {3, 2})));
+        CHECK(last(st) == SWMRPlace{3, 2});
+    }
+    SECTION("an open finds the places of both points") {
+        Disk after(kept(disk));
+        auto again = open_store(after);
+        CHECK(last(again) == SWMRPlace{2, large});
+        CHECK(point(again) == SWMRPlace{2, large});
+        CHECK(sure(again) == SWMRPlace{1, 1});
+        CHECK(check(again) == "");
+        REQUIRE(*again->go_back());
+        CHECK(last(again) == SWMRPlace{1, 1});
+    }
+    SECTION("a copy has it") {
+        const bool compaction = GENERATE(false, true);
+        const auto path = std::filesystem::temp_directory_path() / ("placed-copy-" + std::to_string(::getpid()));
+        std::filesystem::remove(path);
+        st->copy_to(U8String(path.string()), compaction);
+        {
+            auto copy = open_oltp_store(U8String(path.string()), params());
+            CHECK(last(copy) == SWMRPlace{1, 1});
+            CHECK(sure(copy) == SWMRPlace{1, 1});
+        }
+        std::filesystem::remove(path);
+    }
+    SECTION("as many hot roots as there can be, and a long eviction queue") {
+        // The place is between the metadata document and these.
+        for (int c = 0; c < 40; c++) {
+            const SWMRPlace place{4, uint64_t(c) + 1};
+            value_or_throw(st->write([&](auto& snp) {
+                snp.set_consistency_point(NO);
+                create(snp, MapT());
+                change(snp, model, 900 + c, 400);
+                REQUIRE(snp.set_place(place));
+            }));
+            REQUIRE(last(st) == place);
+            REQUIRE(st->confirm(st->open()->snapshot_id()));
+        }
+        CHECK(check(st) == "");
+        CHECK(head(st) == model);
+    }
+}
+
+TEST_CASE("oltp confirmed: a store with block counters gives no places", "[store][swmr][oltp][confirmed]")
+{
+    introspect::store::init_memoria();
+    Raw image(4 * MB, 0);
+    auto st = create_lite_raw_swmr_store(Span<uint8_t>(image.data(), image.size()));
+    auto snp = store::internal::begin(*st);
+    CHECK(has(error_of(snp->set_place({1, 1})), "OLTP store"));
+    CHECK(snp->place() == SWMRPlace{});
+    store::internal::commit(snp);
+    CHECK(snp->place() == SWMRPlace{});
 }
 
 TEST_CASE("oltp confirmed: a copy is of the confirmed commit", "[store][swmr][oltp][confirmed]")

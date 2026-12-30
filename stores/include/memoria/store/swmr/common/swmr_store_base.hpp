@@ -1077,6 +1077,18 @@ public:
         return catch_as_error([&]() -> ReadOnlySnapshotPtr { return open_copied_snapshot(); });
     }
 
+    Expected<ReadOnlySnapshotPtr> open_point()
+    {
+        LOGOS_TRY_VOID(check_confirming());
+        return catch_as_error([&]() -> ReadOnlySnapshotPtr {
+            const CDescrPtr point = [&] {
+                LockGuard lock(history_mutex_);
+                return history_tree_.consistency_point1();
+            }();
+            return do_open_readonly(point);
+        });
+    }
+
     // What copy_to() copies: the last confirmed commit, which both points of
     // the copy have.
     CDescrPtr copied_commit() const

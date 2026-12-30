@@ -847,7 +847,7 @@ Expected<void> Storage::Impl::tell_row(const Table& t, std::optional<int64_t> ol
         std::vector<SqlType> types;
         for (const auto& c: t.cols) types.push_back(c.type);
         row_bytes.clear();
-        dense::encode(types, t.cluster >= 0 ? scratch_row : row, row_bytes);
+        dense::encode(types, row, row_bytes);
     }
     return rec->put_row(t.oid, old, rid, row_bytes);
 }

@@ -306,6 +306,10 @@ public:
         return get_superblock()->sequence_id();
     }
 
+    SWMRPlace place()  {
+        return get_superblock()->place();
+    }
+
     CtrSizeT allocation_map_size() {
         init_allocator_ctr();
         return allocation_map_ctr_->size();

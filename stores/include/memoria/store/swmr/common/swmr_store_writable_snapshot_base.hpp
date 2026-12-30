@@ -3400,6 +3400,21 @@ public:
         return uint64_t(snapshot_descriptor_->sequence_id());
     }
 
+    SWMRPlace place() {
+        return get_superblock()->place();
+    }
+
+    Expected<void> set_place(const SWMRPlace& place)
+    {
+        if (!queue_mode_) {
+            return make_error(ErrorCode::UNSUPPORTED, "Only a commit of an OLTP store has a place");
+        }
+        if (!is_active()) {
+            return make_error(ErrorCode::CONFLICT, "Snapshot {} can't be given a place: {}", snapshot_id(), state_description());
+        }
+        return catch_as_error([&]{ get_superblock()->set_place(place); });
+    }
+
 
     // born: QUEUE, the block was made by this snapshot.
     void remove_block(const BlockID& id, bool born = false)

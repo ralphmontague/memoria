@@ -335,7 +335,7 @@ Expected<void> Storage::end_statement(bool ok, bool wrote)
     // A transaction's end: what its writer saw is published (a commit's own
     // wait covers it; a rollback, an error's end wait here).
     if (!explicit_ && impl_->writer_seen) {
-        auto w = impl_->see_durable();
+        auto w = impl_->see_durable(ok);
         if (r && !w) return w;
     }
     return r;
