@@ -23,6 +23,7 @@
 
 #include "hrpc_tests_common.hpp"
 
+#include <logos/writ/image_check.hpp>
 #include <memoria/reactor/hrpc/hrpc.hpp>
 #include <memoria/reactor/reactor.hpp>
 #include <memoria/reactor/socket.hpp>
@@ -791,6 +792,37 @@ TEST_CASE( "TCP: a peer from before SESSION_DRAIN gets none, and its late call i
     CHECK(!drained);
     CHECK(refused);
     CHECK(finished);
+}
+
+
+TEST_CASE( "TCP: a peer's document of too many values ends the session, its call unrun" ) {
+    if (!memoria::hrpc::detail::CountsValues<logos::writ::ImageCheckOpts>) SKIP("this Logos does not count values");
+    using memoria::hrpc::detail::writ_must;
+    for (const bool cycle: {false, true}) {
+        TcpServerSide server;
+        RawTcpClient client(server.server->port(), true);
+        // 2^31 values in some hundred bytes, or without an end.
+        auto doc = *logos::writ::WritCtr::make(8192);
+        auto map = *doc.make_tiny_map_view(2);
+        auto inner = *doc.make_array(1);
+        if (cycle) writ_must(inner.push_back(inner.to_anyval()), "push");
+        for (int i = 0; i < (cycle ? 1 : 30); i++) {
+            auto outer = *doc.make_array(2);
+            writ_must(outer.push_back(inner.to_anyval()), "push");
+            writ_must(outer.push_back(inner.to_anyval()), "push");
+            inner = std::move(outer);
+        }
+        writ_must(map.put(1, inner.to_anyval()), "put");
+        doc.set_root(map.to_anyval());
+        client.send(doc_frame(MessageType::CALL, 2, HeaderOptF::ENDPOINT_ID | 0, doc, [&](MessageHeader& h) { h.set_opt_endpoint_id(TCP_SIZE); }));
+        bool answered = false;
+        for (auto& f: client.frames_to_end()) {
+            answered = answered || message_type_of(f) == MessageType::RETURN;
+        }
+        (void)server.loop.join();
+        CHECK(!answered);
+        CHECK(server.result == "PARSE_ERROR");
+    }
 }
 
 

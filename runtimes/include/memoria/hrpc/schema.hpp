@@ -827,6 +827,15 @@ public:
 // Values in one another in a message, at most (docs/hrpc-transport.md): a rule of the protocol, whatever Writ copies.
 inline constexpr int MAX_DOCUMENT_DEPTH = 4096;
 
+// Values in a message as a tree, at most: this, or its document's bytes if they are more (docs/hrpc-transport.md). A value that is
+// in it twice counts twice, so a document of a few KiB may be 2^60 of them to whoever writes it out, compares or hashes it. One
+// where no value is twice is always within it: each has 8 bytes of its own. Agreed with Logos, whose sessions count the same.
+inline constexpr uint64_t MAX_DOCUMENT_VALUES = uint64_t(1) << 24;
+constexpr uint64_t document_values_limit(size_t image_bytes) noexcept
+{
+    return image_bytes > MAX_DOCUMENT_VALUES ? uint64_t(image_bytes) : MAX_DOCUMENT_VALUES;
+}
+
 namespace detail {
 
 // A Logos whose walks are recursions has no such option, and the same limit.
@@ -834,6 +843,25 @@ template <typename Options>
 constexpr Options within_depth(Options options) noexcept
 {
     if constexpr (requires { options.max_depth; }) options.max_depth = MAX_DOCUMENT_DEPTH;
+    return options;
+}
+
+// Whether this Logos counts values. One that does not takes any number of them, and cycles.
+template <typename Options>
+concept CountsValues = requires(Options options) { options.max_nodes; };
+
+template <typename Options>
+constexpr Options within_values(Options options, size_t image_bytes) noexcept
+{
+    if constexpr (CountsValues<Options>) options.max_nodes = document_values_limit(image_bytes);
+    return options;
+}
+
+// `twice`: set if the copy has a value that is in it more than once.
+template <typename Options>
+constexpr Options telling_twice(Options options, bool& twice) noexcept
+{
+    if constexpr (requires { options.reached_twice; }) options.reached_twice = &twice;
     return options;
 }
 

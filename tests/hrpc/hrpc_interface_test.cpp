@@ -18,6 +18,7 @@
 #include "hrpc_tests_common.hpp"
 #include "hrpc_test_transport.hpp"
 
+#include <logos/writ/image_check.hpp>
 #include <memoria/core/tools/sha256.hpp>
 #include <memoria/fibers/alarm.hpp>
 #include <memoria/hrpc/interface.hpp>
@@ -87,6 +88,37 @@ InterfaceImage deep_command(int n)
     return InterfaceImage(doc.blob_data(), doc.blob_data() + doc.blob_size());
 }
 
+// A command with `n` arrays in one another, each holding the next twice: 2^(n + 1) values as a tree.
+InterfaceImage ladder_command(int n)
+{
+    using memoria::hrpc::detail::writ_must;
+    auto doc = *logos::writ::WritCtr::make(size_t(n) * 128 + 4096);
+    auto map = *doc.make_tiny_map_view(2);
+    auto inner = *doc.make_array(1);
+    for (int i = 0; i < n; i++) {
+        auto outer = *doc.make_array(2);
+        writ_must(outer.push_back(inner.to_anyval()), "push");
+        writ_must(outer.push_back(inner.to_anyval()), "push");
+        inner = std::move(outer);
+    }
+    writ_must(map.put(1, inner.to_anyval()), "put");
+    doc.set_root(map.to_anyval());
+    return InterfaceImage(doc.blob_data(), doc.blob_data() + doc.blob_size());
+}
+
+// A command with an array that holds itself.
+InterfaceImage cycle_command()
+{
+    using memoria::hrpc::detail::writ_must;
+    auto doc = *logos::writ::WritCtr::make(4096);
+    auto map = *doc.make_tiny_map_view(2);
+    auto self = *doc.make_array(1);
+    writ_must(self.push_back(self.to_anyval()), "push");
+    writ_must(map.put(1, self.to_anyval()), "put");
+    doc.set_root(map.to_anyval());
+    return InterfaceImage(doc.blob_data(), doc.blob_data() + doc.blob_size());
+}
+
 struct Fixture {
     int answered = 0;
     CallerInfo from;
@@ -105,6 +137,9 @@ struct Fixture {
             }
             if (from.action == "deep") {
                 return deep_command(100'000);
+            }
+            if (from.action == "many") {
+                return ladder_command(60);
             }
             while (from.action == "wait" && !ctx->is_cancelled()) {
                 fibers::this_fiber::sleep_for(2ms);
@@ -279,6 +314,25 @@ TEST_CASE( "Interface: a document nested too deep" ) {
     const auto r = f.call("test.Echo", command_of(5), {"deep", {}});
     REQUIRE(!r);
     CHECK(describe(r.error()).contains("nested too deep"));
+    CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
+}
+
+// Nor are its values more than 2^24 as a tree, whatever its size, or without an end.
+TEST_CASE( "Interface: a document of too many values" ) {
+    if (!memoria::hrpc::detail::CountsValues<logos::writ::ImageCheckOpts>) SKIP("this Logos does not count values");
+    Fixture f;
+    CHECK(f.call("test.Echo", ladder_command(20)));
+    CHECK(f.call("test.Echo", ladder_command(22)));
+    for (const auto& command: {ladder_command(24), ladder_command(60), ladder_command(2000), cycle_command()}) {
+        const auto r = f.call("test.Echo", command);
+        REQUIRE(!r);
+        CHECK(error_code(r.error()) == ErrorCode::INVALID_ARGUMENT);
+        CHECK(describe(r.error()).contains("too many, or in a cycle"));
+    }
+    CHECK(f.answered == 2);
+    const auto r = f.call("test.Echo", command_of(5), {"many", {}});
+    REQUIRE(!r);
+    CHECK(describe(r.error()).contains("too many, or in a cycle"));
     CHECK(require_value(f.call("test.Echo", command_of(5))) == command_of(5));
 }
 

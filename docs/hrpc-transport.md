@@ -156,6 +156,22 @@ does not go: `call()` and `push()` return `INVALID_ARGUMENT`, a handler's result
 the call's error, and the session goes on. One that comes nevertheless is a message that cannot be
 read: `PARSE_ERROR`, the end of the session.
 
+The values of a message's document are at most `MAX_DOCUMENT_VALUES` (2^24, 16.8 million), or as many
+as its image has bytes if that is more, and none of them holds itself. It is a rule for both sides
+too, agreed with Logos on 2026-12-29. They are counted as a tree: a value that is in the document
+twice counts twice, with all that is in it. A Writ document may share values, so one of a few KiB can
+be 2^60 values to whoever writes it out, compares or hashes it, and one with a cycle never ends.
+
+- **What counts as one:** the root, each element of an array, value of a map, field of a record or a
+  typed value, column of a row, parameter. A typed array, a text and a number are one each. Keys of
+  maps are not counted.
+- **Both sides count the image that is sent**, so they agree. A document that shares nothing is always
+  within the limit, since each value has 8 bytes of its own; the sender counts only those that share.
+- **Past the limit** all is as with the depth: `INVALID_ARGUMENT` at the sender, the call's error for a
+  handler's result, `PARSE_ERROR` for one that comes nevertheless.
+
+A build with a Logos older than its commit `6daafd867` (2026-12-29) does not count, and takes such documents.
+
 Between messages nothing is read-timed: an idle session stays. One reactor timer (a timerfd) per
 thread looks at the thread's TCP providers every 100 ms, for the message timeout and the write
 timeout; a fiber that waits with a deadline would make the fiber scheduler read the clock at

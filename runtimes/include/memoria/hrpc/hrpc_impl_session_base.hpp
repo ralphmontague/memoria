@@ -433,7 +433,8 @@ public:
         if (message_size >= header_size + Doc::minimum_ctr_size())
         {
             std::span<const uint8_t> image(buffer.get() + header_size, message_size - header_size);
-            if (auto fault = logos::writ::check_image(image, memoria::hrpc::detail::within_depth(logos::writ::ImageCheckOpts{}))) {
+            const auto limits = memoria::hrpc::detail::within_values(memoria::hrpc::detail::within_depth(logos::writ::ImageCheckOpts{}), image.size());
+            if (auto fault = logos::writ::check_image(image, limits)) {
                 return make_error(ErrorCode::PARSE_ERROR,
                     "HRPC: the document of a message from {} is malformed at {}: {}", peer(), fault->path, fault->what);
             }
@@ -655,13 +656,15 @@ public:
     };
 
     // A document in a buffer of its own, with room for the header. The values
-    // in it are the application's, and may be nested deeper than a message has them:
-    // INVALID_ARGUMENT, and the session goes on.
+    // in it are the application's, and may be nested deeper than a message has them, or be
+    // too many as a tree, or a cycle: INVALID_ARGUMENT, and the session goes on.
     Expected<Packed> pack_message(uint32_t optionals, const Doc& ctr)
     {
         optionals |= default_header_opt_fields_;
         size_t header_size = MessageHeader::header_size_for(optionals);
-        auto packed = logos::writ::compactify(ctr, memoria::hrpc::detail::within_depth(logos::writ::CompactifyOpts{.front = header_size}));
+        bool twice = false;
+        auto packed = logos::writ::compactify(ctr, memoria::hrpc::detail::telling_twice(
+            memoria::hrpc::detail::within_depth(logos::writ::CompactifyOpts{.front = header_size}), twice));
         if (MMA_UNLIKELY(!packed && packed.error().is_scalar() && packed.error().code() == uint64_t(logos::writ::ErrCode::too_deep))) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "HRPC: the values of a message are nested too deep");
         }
@@ -673,6 +676,13 @@ public:
             panic("HRPC: a compactified message has no frame");
         }
         auto data = *framed;
+        // The image as the peer counts it. Without a value that is there twice it is within the limit.
+        if (MMA_UNLIKELY(twice)) {
+            const std::span<const uint8_t> image = data.subspan(header_size);
+            if (auto fault = logos::writ::check_image(image, memoria::hrpc::detail::within_values(logos::writ::ImageCheckOpts{}, image.size()))) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "HRPC: the values of a message are too many, or in a cycle: {}", fault->what);
+            }
+        }
         return Packed{std::move(ctr_imm), data, optionals};
     }
 
