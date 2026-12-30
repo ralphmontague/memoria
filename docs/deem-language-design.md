@@ -176,7 +176,7 @@ abroad: ship(o, "week")     :- paid(o), abroad(o).
 
 So an order that is heavy and goes abroad has two rows in the gap with the cause `conflict`, and nothing is sent. The same if it is not known whether it goes abroad. `gap ship(o, _)` is the call for a procedure that resolves it, by a simple heuristic or by getting more information **(user)**. The library has both.
 
-`over` is a relation, and `.over a b` is a row of it. So precedence can be data: given from outside, learned, derived in an earlier stratum. It must have no circles; a rule that would make one is refused. The narrower rule does not win by itself: what "narrower" means is disputed, and a wrong guess would be silent.
+`over` is a relation, and `.over a b` is a row of it. So precedence can be data: given from outside, learned, derived in an earlier stratum. Labels in a circle are not over each other, and conflict. The narrower rule does not win by itself: what "narrower" means is disputed, and a wrong guess would be silent.
 
 The meaning is that of the rules it stands for, one relation of candidates and one of the beaten a side. Tried 2026-12-29 by writing them out: all the cases above come out as described.
 
@@ -357,7 +357,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 
 0. **DL0.** Built: `mdatalog` renamed to `deem`, with its sources and the tests' options. No change of behaviour.
 1. **DL1.** Two sides from `open` and `cut` ([deem-sides-design.md](deem-sides-design.md)). What acts reads `must`. B1, B2, B4, B5.
-2. **DL2.** Labels, `key`, `over`. B6. With DL1 this carries the first agent of the library.
+2. **DL2.** Labels, `key`, `over` ([deem-exceptions-design.md](deem-exceptions-design.md)). B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `sys_trace`, kinds and places, `dated`, `sys_suppose`. B7.
 4. **DL4.** `path`, `fact`, `bits`, `draw` and `pick`. B9.
 5. **DL5.** Rules in and out by rules, budgets by rules and in time.
