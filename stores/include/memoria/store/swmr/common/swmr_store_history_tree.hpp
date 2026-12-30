@@ -29,6 +29,7 @@
 #include <memoria/store/swmr/common/swmr_store_datatypes.hpp>
 #include <memoria/store/swmr/common/superblock.hpp>
 
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <unordered_set>
@@ -525,6 +526,26 @@ public:
         if (consistency_point1_ != descr) {
             consistency_point2_ = consistency_point1_;
             consistency_point1_ = descr;
+        }
+    }
+
+    // `to` is the head again, and the commits after it, `dropped`, oldest
+    // first, are none of the history (docs/confirmed-points-design.md, 4),
+    // in use as they may be. The caller holds them, so none is queued for
+    // eviction; each is deleted when it lets them go.
+    void go_back(const CDescrPtr& to, const std::deque<CDescrPtr>& dropped)
+    {
+        head_ = to;
+        branch_heads_[get_branch_name(to)] = to;
+        if (consistency_point1_->sequence_id() > to->sequence_id()) {
+            consistency_point1_ = std::exchange(consistency_point2_, CDescrPtr{});
+        }
+        for (auto ii = dropped.rbegin(); ii != dropped.rend(); ++ii)
+        {
+            const CDescrPtr& descr = *ii;
+            descr->set_new();
+            snapshots_.erase(descr->snapshot_id());
+            descr->detach_from_tree();
         }
     }
 

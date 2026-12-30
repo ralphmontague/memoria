@@ -119,6 +119,7 @@ public:
         this->set_max_file_size(mb > std::numeric_limits<uint64_t>::max() / MB ? 0 : mb * MB);
         this->trim_ = params.trim();
         this->single_flush_ = swmr_single_flush(params.is_single_flush());
+        this->confirmed_apart_ = params.is_confirmed_apart();
     }
 
     void attach(Span<uint8_t> buffer)

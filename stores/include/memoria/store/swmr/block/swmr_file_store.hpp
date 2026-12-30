@@ -156,6 +156,7 @@ public:
         this->set_max_file_size(max_file_bytes(params.max_file_size()));
         this->trim_ = params.trim();
         this->single_flush_ = swmr_single_flush(params.is_single_flush());
+        this->confirmed_apart_ = params.is_confirmed_apart();
         open_ = true;
 
     }
@@ -185,6 +186,7 @@ public:
         this->set_max_file_size(max_file_bytes(params.max_file_size()));
         this->trim_ = params.trim();
         this->single_flush_ = swmr_single_flush(params.is_single_flush());
+        this->confirmed_apart_ = params.is_confirmed_apart();
         open_ = true;
 
     }

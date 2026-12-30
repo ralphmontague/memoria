@@ -521,11 +521,7 @@ public:
     uint64_t head_file_size()
     {
         this->check_if_open();
-        typename Base::CDescrPtr head;
-        {
-            typename Base::LockGuard lock(this->history_mutex_);
-            head = history_tree_.head();
-        }
+        const typename Base::CDescrPtr head = this->copied_commit();
         return this->get_superblock(head->superblock_ptr())->file_size();
     }
 
@@ -535,11 +531,7 @@ public:
         if (MMA_UNLIKELY(!this->is_queue_mode())) {
             MEMORIA_MAKE_GENERIC_ERROR("A head image is written of an OLTP store only").do_throw();
         }
-        typename Base::CDescrPtr head;
-        {
-            typename Base::LockGuard lock(this->history_mutex_);
-            head = history_tree_.head();
-        }
+        const typename Base::CDescrPtr head = this->copied_commit();
         // In use before anything suspends (EQ2): a commit meanwhile released
         // the queue entries only the head reached, and reused their blocks.
         auto snp = do_open_readonly(head);

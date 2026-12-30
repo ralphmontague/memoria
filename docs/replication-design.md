@@ -1,6 +1,6 @@
 # Copies on other servers
 
-**Status:** draft 2026-12-28. RP1, RP2 and RP3 are built (section 13), the rest is not. What the user decided is marked **(user)**. The rest is proposed; the questions are in section 12.
+**Status:** draft 2026-12-28. RP1 to RP5 are built (section 13), the rest is not. What the user decided is marked **(user)**. The rest is proposed; the questions are in section 12.
 
 A shard of topics and actors, and msqld's databases, are kept on several servers. If one is lost, the others go on with everything that was confirmed. Topics and msqld get this together **(user, 2026-12-27)**. It takes the place of what [queues-design.md](queues-design.md), section 10, says about copies, and answers Q7 of [actors-design.md](actors-design.md).
 
@@ -231,7 +231,7 @@ A shard's store never holds anything unconfirmed, so it never goes back.
 
 Today a commit is seen by other sessions once it is durable (`durable_view`). It will be seen once it is confirmed. The COMMIT returns then, too.
 
-`flush_head()` publishes a point to the readers of other threads as it writes it. The two are to be separated: the point is written, and published after its confirmation.
+`flush_head()` publishes a point to the readers of other threads as it writes it. In a store whose commits are confirmed apart the two are separated: the point is written, and published after its confirmation. This and the rest of the store's part is built: [confirmed-points-design.md](confirmed-points-design.md).
 
 ### Points
 
@@ -253,9 +253,9 @@ A deposed leader puts its store back to the last confirmed commit, R, while it r
 1. The open write transaction is rolled back.
 2. If the last point is later than R, its header slot is made invalid, durably. The point before it is R or older.
 3. R becomes the head. What came after it leaves the history.
-4. The blocks of the dropped commits leave the cache. What one writer hands to the next is cleared: the roots of containers, the list of new blocks.
+4. What one writer hands to the next is not taken from a dropped commit: the roots of containers, the list of new blocks. New commits get higher numbers than the dropped ones had.
 
-R's blocks are all there, since `durable_view` holds R open. The queue of blocks to be freed and the pool are in R's superblock and come back with it. Steps 2 and 4 are done today when a prepared transaction is rolled back; going back over several commits is new.
+R's blocks are all there, since the store holds every commit that waits. The queue of blocks to be freed and the pool are in R's superblock and come back with it.
 
 **Sessions stay.** They saw confirmed commits only. A transaction that was writing gets an error. A COMMIT that waited gets an error that says its outcome is not known: the new leader may have the entry and confirm it.
 
@@ -330,8 +330,8 @@ RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simul
 1. **RP1. The log**: a commit with one flush (built: F1 and F2 of [oltp-single-flush-design.md](oltp-single-flush-design.md)), then the list (built: [log-list-design.md](log-list-design.md)): adding, both ends, the table, opening, damage. RL4 and RL5 with crashes and damage at each write.
 2. **RP2. The core** (built: [raft-core-design.md](raft-core-design.md)): elections with pre-vote, confirming, changing members, in a simulation. RL1, RL2. With it the core's log on the disk (section 7 there).
 3. **RP3. Shards on a group of one** (begun: [shard-log-design.md](shard-log-design.md)): the log before the store, rare points. RL10. This step pays by itself if answers get faster.
-4. **RP4. Shards on several servers** (a draft: [shard-copies-design.md](shard-copies-design.md)), over HRPC: batches, states for others, the table of clients. RL3, RL6, RL9.
-5. **RP5. The stores**: publishing apart, going back. RL7, RL8. It depends on no other step.
+4. **RP4. Shards on several servers** (built, without QUIC: [shard-copies-design.md](shard-copies-design.md)), over HRPC: batches, states for others, the table of clients. RL3, RL6, RL9.
+5. **RP5. The stores** (built: [confirmed-points-design.md](confirmed-points-design.md)): publishing apart, going back. RL7, RL8.
 6. **RP6. msqld**: deltas from `ChangeListener`, the documents of the catalog, the leader ahead of the confirmation, followers; then the commands, one kind after another. RL11.
 7. **RP7. Reading** by leases and from followers.
 

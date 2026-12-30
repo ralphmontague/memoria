@@ -727,7 +727,20 @@ public:
         return in_doubt_;
     }
 
+    // An OLTP store whose commits are confirmed later, by
+    // IOLTPStore::confirm() (docs/confirmed-points-design.md): what other
+    // servers have to agree to first. Not kept in the file.
+    SWMRParams& confirmed_apart(bool on = true) noexcept {
+        confirmed_apart_ = on;
+        return *this;
+    }
+
+    bool is_confirmed_apart() const noexcept {
+        return confirmed_apart_;
+    }
+
 private:
+    bool confirmed_apart_{false};
     bool rollback_last_cp_{false};
     InDoubtResolver in_doubt_;
 };
@@ -862,6 +875,31 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
     // call waits only for its own I/O (and for a writer between its prepare
     // and its commit). False: the head was one already.
     virtual bool flush_head() = 0;
+
+    // Commits that are confirmed later (docs/confirmed-points-design.md), of
+    // a store with SWMRParams::confirmed_apart(); UNSUPPORTED without it.
+    // While the last consistency point has a commit that is not confirmed,
+    // no other is made: AUTO makes none, and ConsistencyPoint::YES,
+    // flush_head() and flush() are refused (CONFLICT). Read contexts see
+    // confirmed points only.
+
+    // The commit whose snapshot has this ID and all before it. The one that
+    // is confirmed already does nothing; CONFLICT for an ID that is not
+    // waiting: confirmed before, or taken back.
+    virtual Expected<void> confirm(const ApiProfileSnapshotID<Profile>& commit) = 0;
+
+    // Every commit after the last confirmed one is taken back: the store is
+    // as if they had not been made. False: there are none. CONFLICT, and
+    // nothing has changed, while a writer is open or somebody reads one of
+    // them; who reads the confirmed one or an older one goes on. If the
+    // device fails, writers may be refused until the store is opened again.
+    virtual Expected<bool> go_back() = 0;
+
+    // The last confirmed commit.
+    virtual Expected<ReadOnlySnapshotPtr> open_confirmed() = 0;
+
+    // How many commits wait for confirm().
+    virtual uint64_t unconfirmed() const = 0;
 
     // modify(fn) is gone: write(fn) is the writer as a function
     // (docs/write-transactions.md).

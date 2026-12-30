@@ -33,6 +33,7 @@
 #include <memoria/store/swmr/device_swmr_store.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -622,4 +623,66 @@ TEST_CASE("new blocks: a store of format 13 opens and goes over", "[store][swmr]
             }
         }
     }
+}
+
+// docs/confirmed-points-design.md, 5: the slot of the point before the last
+// is left as it is while the last one is not confirmed.
+TEST_CASE("new blocks: a store of format 13 whose commits are confirmed later", "[store][swmr][oltp][new-blocks][confirmed]")
+{
+    const bool by_head = GENERATE(false, true);
+    INFO("flush_head() " << by_head);
+    auto two = two_points();
+    Image img(two->second);
+    img.as_version_13();
+    const int last = img.newer();
+    const std::vector<uint8_t> slot(img.slot_bytes(last).begin(), img.slot_bytes(last).end());
+
+    const auto params = SWMRParams().confirmed_apart();
+    auto st = open_store(img, params);
+    st->set_cp_timeout(-1);
+    CHECK(read(st) == two->last);
+    REQUIRE(st->confirm(st->open()->snapshot_id()));
+
+    auto point = [&](Entries& model, int seed) {
+        commit(st, by_head ? ConsistencyPoint::NO : ConsistencyPoint::YES, model, seed, 5);
+        if (by_head) CHECK(st->flush_head());
+    };
+    Entries model = two->last;
+    point(model, 9);
+    CHECK(img.newer() == 1 - last);
+    CHECK(img.slot(1 - last)->version() == 14);
+    CHECK(std::ranges::equal(slot, img.slot_bytes(last)));
+    {
+        // The new point is lost: the one before it is there.
+        Image crashed(img);
+        std::memset(crashed.slot_bytes(1 - last).data(), 0, Slot);
+        auto back = open_store(crashed, params);
+        CHECK(read(back) == two->last);
+        CHECK(check(back) == "");
+        back->close();
+    }
+    {
+        // Taken back.
+        Image crashed(img);
+        auto back = open_store(crashed, params);
+        CHECK(read(back) == model);
+        const auto went = back->go_back();
+        REQUIRE(went);
+        CHECK(*went);
+        CHECK(read(back) == two->last);
+        CHECK(check(back) == "");
+        back->close();
+    }
+    // The second point takes the slot.
+    REQUIRE(st->confirm(st->open()->snapshot_id()));
+    point(model, 10);
+    CHECK(img.newer() == last);
+    CHECK(img.slot(0)->version() == 14);
+    CHECK(img.slot(1)->version() == 14);
+    REQUIRE(st->confirm(st->open()->snapshot_id()));
+    st->close();
+    auto again = open_store(img);
+    CHECK(read(again) == model);
+    CHECK(check(again) == "");
+    again->close();
 }

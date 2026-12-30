@@ -257,6 +257,19 @@ protected:
     // The point an open that says so is at; 0: none was left.
     uint64_t left_at_point_{};
 
+    // docs/confirmed-points-design.md: asked for (SWMRParams::confirmed_apart()),
+    // and on, from the end of the open or the creation.
+    bool confirmed_apart_{false};
+    bool confirming_{false};
+    // The last confirmed commit, and those after it, oldest first. Each is
+    // in use (SnapshotDescriptor::ref()): what it reaches is kept, since it
+    // may be the one to go back to. Under the history mutex.
+    CDescrPtr confirmed_;
+    std::deque<CDescrPtr> unconfirmed_;
+    // The highest number of a commit that was taken back: none after it has
+    // that one or a lower one.
+    SequenceID dropped_through_{};
+
     // CC1 (docs/msqld-concurrency-design.md): a writer between the start
     // of its prepare and its commit or rollback, and a flush_head()
     // running. Neither starts while the other runs: both write consistency
@@ -409,7 +422,8 @@ public:
         }
         if (!reader_hub_) {
             LockGuard lock(history_mutex_);
-            auto cp = history_tree_.consistency_point1();
+            // The point before the last is confirmed when the last is not.
+            auto cp = point_confirmed() ? history_tree_.consistency_point1() : history_tree_.consistency_point2();
             reader_hub_ = std::make_shared<OLTPReaderHub>(std::move(path), OLTPReaderHub::Head{
                 cp->sequence_id(), cp->superblock_ptr(), buffer_size()
             });
@@ -916,6 +930,7 @@ public:
         if (!head || head == cp1) {
             return false;
         }
+        check_point_confirmed();
         if (MMA_UNLIKELY(!writer_refusal_.empty())) {
             throw_error(make_error(ErrorCode::CONFLICT, "The store takes no writers: {}", writer_refusal_));
         }
@@ -955,12 +970,226 @@ public:
         {
             LockGuard lock(history_mutex_);
             history_tree_.make_consistency_point(head);
-            if (reader_hub_) {
-                reader_hub_->publish(OLTPReaderHub::Head{head->sequence_id(), head->superblock_ptr(), buffer_size()});
+            publish_point();
+        }
+        return true;
+    }
+
+    // Whether the last consistency point has confirmed commits only
+    // (docs/confirmed-points-design.md, 2): another one may be made, and
+    // the read contexts may open it.
+    bool point_confirmed() const
+    {
+        if (MMA_LIKELY(!confirming_)) {
+            return true;
+        }
+        LockGuard lock(history_mutex_);
+        return history_tree_.consistency_point1()->sequence_id() <= confirmed_->sequence_id();
+    }
+
+    void check_point_confirmed() const
+    {
+        if (MMA_UNLIKELY(!point_confirmed())) {
+            throw_error(make_error(ErrorCode::CONFLICT,
+                "No consistency point can be made: the last one has commits that are not confirmed"));
+        }
+    }
+
+    // QUEUE: the last consistency point to the read contexts, if it is
+    // confirmed. Under the history mutex.
+    void publish_point()
+    {
+        if (reader_hub_ && point_confirmed()) {
+            auto cp = history_tree_.consistency_point1();
+            reader_hub_->publish(OLTPReaderHub::Head{cp->sequence_id(), cp->superblock_ptr(), buffer_size()});
+        }
+    }
+
+    // From here on commits wait for confirm(). The point before the last is
+    // the confirmed commit; without one, as in a new store, the last is
+    // (docs/confirmed-points-design.md, 5).
+    void begin_confirming()
+    {
+        if (!confirmed_apart_ || read_only_) {
+            return;
+        }
+        LockGuard lock(history_mutex_);
+        confirming_ = true;
+        confirmed_ = history_tree_.head();
+        if (const CDescrPtr before = history_tree_.consistency_point2()) {
+            hold_unconfirmed(confirmed_);
+            confirmed_ = before;
+        }
+        confirmed_->ref();
+    }
+
+    void hold_unconfirmed(const CDescrPtr& commit)
+    {
+        commit->ref();
+        unconfirmed_.push_back(commit);
+    }
+
+    Expected<void> check_confirming()
+    {
+        LOGOS_TRY_VOID(catch_as_error([&]{ check_if_open(); }));
+        if (!confirming_) {
+            return make_error(ErrorCode::UNSUPPORTED,
+                "The store's commits are confirmed as they are made: open it with SWMRParams::confirmed_apart()");
+        }
+        return {};
+    }
+
+    Expected<void> confirm(const SnapshotID& commit)
+    {
+        LOGOS_TRY_VOID(check_confirming());
+        LockGuard lock(history_mutex_);
+        if (confirmed_->snapshot_id() == commit) {
+            return {};
+        }
+        auto ii = std::find_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const CDescrPtr& d) {
+            return d->snapshot_id() == commit;
+        });
+        if (ii == unconfirmed_.end()) {
+            return make_error(ErrorCode::CONFLICT,
+                "Commit {} does not wait to be confirmed: a later one is, or it was taken back", commit);
+        }
+        // Their count goes first: what lets a descriptor go looks at it.
+        confirmed_->unref();
+        for (auto jj = unconfirmed_.begin(); jj != ii; ++jj) {
+            (*jj)->unref();
+        }
+        confirmed_ = *ii;
+        unconfirmed_.erase(unconfirmed_.begin(), ii + 1);
+        publish_point();
+        return {};
+    }
+
+    uint64_t unconfirmed() const
+    {
+        LockGuard lock(history_mutex_);
+        return unconfirmed_.size();
+    }
+
+    Expected<ReadOnlySnapshotPtr> open_confirmed()
+    {
+        LOGOS_TRY_VOID(check_confirming());
+        return catch_as_error([&]() -> ReadOnlySnapshotPtr { return open_copied_snapshot(); });
+    }
+
+    // What copy_to() copies: the last confirmed commit, which both points of
+    // the copy have.
+    CDescrPtr copied_commit() const
+    {
+        LockGuard lock(history_mutex_);
+        return confirming_ ? confirmed_ : history_tree_.head();
+    }
+
+    SWMRReadOnlySnapshotPtr open_copied_snapshot()
+    {
+        check_if_open();
+        return do_open_readonly(copied_commit());
+    }
+
+    // docs/confirmed-points-design.md, 4.
+    Expected<bool> go_back()
+    {
+        LOGOS_TRY_VOID(check_confirming());
+        return catch_as_error([&]() -> bool { return do_go_back(); });
+    }
+
+    // A new commit's number: the one after its parent's, and after those
+    // that were taken back.
+    SequenceID next_sequence(SequenceID after_parent) const noexcept {
+        return std::max<SequenceID>(after_parent, dropped_through_ + 1);
+    }
+
+private:
+    bool do_go_back()
+    {
+        // As a writer: none begins meanwhile, and no flush_head() runs.
+        writer_mutex_.lock();
+        check_no_writers();
+        struct Unlock {
+            SWMRStoreBase& s;
+            ~Unlock() { s.unlock_writer(); }
+        } unlock{*this};
+        begin_preparing();
+        struct EndPreparing {
+            SWMRStoreBase& s;
+            ~EndPreparing() { s.end_preparing(); }
+        } end{*this};
+
+        std::deque<CDescrPtr> dropped;
+        bool drops_point = false;
+        uint64_t point_slot = 0;
+        while (true)
+        {
+            const CDescrPtr to = copied_commit();
+            // What can fail and changes nothing.
+            auto sb = get_superblock(to->superblock_ptr());
+            if (MMA_UNLIKELY(sb->snapshot_id() != to->snapshot_id())) {
+                throw_error(make_error(ErrorCode::CORRUPT_DATA,
+                    "The confirmed commit is snapshot {}, and block {} has the superblock of snapshot {}",
+                    to->snapshot_id(), to->superblock_ptr() / BASIC_BLOCK_SIZE, sb->snapshot_id()));
+            }
+            check_loaded_evictions(sb.get());
+            decltype(allocation_pool_) pool{SuperblockT::alc_pool_data_capacity()};
+            pool.load(sb->allocation_pool_data(), HEADER_SIZE / BASIC_BLOCK_SIZE, sb->file_size() / BASIC_BLOCK_SIZE);
+
+            // From here nothing suspends until the store is at `to`.
+            LockGuard lock(history_mutex_);
+            if (unconfirmed_.empty()) {
+                return false;
+            }
+            if (confirmed_ != to) {
+                continue;       // confirm() came during the read
+            }
+            for (const CDescrPtr& d: unconfirmed_) {
+                if (MMA_UNLIKELY(d->uses() > 1)) {
+                    throw_error(make_error(ErrorCode::CONFLICT,
+                        "Commit {} can't be taken back: somebody reads it", d->snapshot_id()));
+                }
+            }
+            // If it is dropped there is one before it: section 2.
+            const CDescrPtr point = history_tree_.consistency_point1();
+            drops_point = point->sequence_id() > to->sequence_id();
+            point_slot = point->consistency_point_sequence_id() % 2;
+
+            dropped.swap(unconfirmed_);
+            dropped_through_ = std::max(dropped_through_, dropped.back()->sequence_id());
+            history_tree_.go_back(to, dropped);
+            allocation_pool_ = pool;
+            // Which blocks `to` has that the last point has not is known
+            // where it is that point only: else the next one takes two
+            // flushes. born_since_cp_ stays: what of it `to` does not reach
+            // is free there.
+            if (history_tree_.is_clean()) {
+                new_since_cp_.clear();
+            }
+            else {
+                new_since_cp_.lose();
+            }
+            break;
+        }
+
+        // The blocks of the dropped commits may stay in the cache: a new one
+        // takes the place of what is there (BlockCache::create()).
+        if (drops_point)
+        {
+            try {
+                invalidate_header_slot(point_slot);
+            }
+            catch (const std::exception& ex) {
+                refuse_writers(fmt::format(
+                    "the header of a point that was taken back could not be invalidated ({}); open the store again",
+                    ex.what()));
+                throw;
             }
         }
         return true;
     }
+
+public:
 
     // CC1: a writer's prepare waits for a flush_head() running and holds
     // the next one off until its commit or rollback.
@@ -1522,7 +1751,10 @@ public:
     // head's. A prepared one may be rolled back to the slot rewritten here.
     void upgrade_other_slot(uint64_t sb_slot)
     {
-        if (MMA_LIKELY(!older_slots_)) {
+        // Not where commits are confirmed later: torn, it would leave the
+        // point just made alone, and that one is not confirmed. The next
+        // point takes the slot (docs/confirmed-points-design.md, 5).
+        if (MMA_LIKELY(!older_slots_) || confirming_) {
             return;
         }
         const uint64_t other = 1 - sb_slot;
@@ -1657,16 +1889,19 @@ public:
             // QUEUE keeps CP2 as SWMR does (CL2): its blocks wait in the
             // eviction queue until a newer consistency point retires it.
             history_tree_.attach_snapshot(snapshot_descriptor, do_consistency_point);
+            if (confirming_) {
+                hold_unconfirmed(snapshot_descriptor);
+            }
             // A consistency point is durable (do_prepare()): the read
             // contexts may open it (P3.1).
             if (do_consistency_point && reader_hub_) {
-                const OLTPReaderHub::Head head{
-                    snapshot_descriptor->sequence_id(), snapshot_descriptor->superblock_ptr(), buffer_size()
-                };
                 if (is_queue_mode()) {
-                    reader_hub_->publish(head);
+                    publish_point();
                 }
                 else {
+                    const OLTPReaderHub::Head head{
+                        snapshot_descriptor->sequence_id(), snapshot_descriptor->superblock_ptr(), buffer_size()
+                    };
                     // Every branch's head (each durable: the point wrote them).
                     reader_hub_->publish(head, published_branch_heads(head.sequence));
                 }
@@ -2599,8 +2834,9 @@ protected:
         }
 
         // Writers refused (refuse_writers()): nothing more is written; the
-        // store reopens at what is on disk, as after a crash.
-        if (!this->active_writer_ && writer_refusal_.empty())
+        // store reopens at what is on disk, as after a crash. So does one
+        // whose last point is not confirmed.
+        if (!this->active_writer_ && writer_refusal_.empty() && point_confirmed())
         {
             // The store is left clean (its counters stored) by a consistency
             // point of its own, FULL, in the other header slot: a crash that
@@ -2779,6 +3015,9 @@ protected:
         if (!read_only_ && sb0->is_queue_reclamation()) {
             flush_device();
         }
+        if (confirmed_apart_ && !sb0->is_queue_reclamation()) {
+            refuse_confirmed_apart();
+        }
         older_slots_ = sb0->is_older_version() || sb1->is_older_version();
 
         // CL2 (docs/msqld-cluster-design.md): the last consistency point
@@ -2874,7 +3113,19 @@ protected:
                     newer->snapshot_id(), newer->superblock_file_pos() / BASIC_BLOCK_SIZE,
                     get_superblock(newer->superblock_file_pos())->snapshot_id()));
             }
-            one_slot = one_slot || (older->snapshot_id().is_set() && !has_its_superblock(older));
+            if (MMA_UNLIKELY(older->snapshot_id().is_set() && !has_its_superblock(older)))
+            {
+                // Alone, the last point would pass for confirmed
+                // (docs/confirmed-points-design.md, 5).
+                if (confirmed_apart_ && !read_only_) {
+                    throw_error(make_error(ErrorCode::CORRUPT_DATA,
+                        "the consistency point before the last is snapshot {}, and block {} has the superblock of "
+                        "snapshot {}: whether the last one was confirmed is not known",
+                        older->snapshot_id(), older->superblock_file_pos() / BASIC_BLOCK_SIZE,
+                        get_superblock(older->superblock_file_pos())->snapshot_id()));
+                }
+                one_slot = true;
+            }
         }
 
         CDescrPtr consistency_point1_ptr;
@@ -2981,6 +3232,7 @@ protected:
                     cp1_sb->file_size() / BASIC_BLOCK_SIZE
                 );
             }
+            begin_confirming();
             return;
         }
 
@@ -3180,8 +3432,17 @@ protected:
 
 
 
+    [[noreturn]] void refuse_confirmed_apart()
+    {
+        throw_error(make_error(ErrorCode::UNSUPPORTED,
+            "Commits can be confirmed later in an OLTP store only (SWMRParams::confirmed_apart())"));
+    }
+
     void init_store()
     {
+        if (confirmed_apart_ && !is_queue_mode()) {
+            refuse_confirmed_apart();
+        }
         // HS6, E23: an old store's slots are zeroed, durable, before either
         // new one is written: a create that crashed after its first slot
         // write opened the old store from the other slot (over a device
@@ -3212,6 +3473,7 @@ protected:
 
         auto ptr = do_create_writable_for_init(snapshot_descriptor_ptr);
         ptr->finish_store_initialization();
+        begin_confirming();
     }
 
 private:

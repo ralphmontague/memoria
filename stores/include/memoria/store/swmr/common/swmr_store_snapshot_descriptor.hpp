@@ -404,6 +404,10 @@ public:
         return uses_.load() > 0;
     }
 
+    int32_t uses() const noexcept {
+        return uses_.load();
+    }
+
     const SnapshotID& snapshot_id() const  {
         return snapshot_id_;
     }

@@ -141,7 +141,7 @@ private:
     // blocks by levels, so a scan of the copy reads forward.
     void copy_compacted(U8String path, bool& created)
     {
-        auto src = store_->open_head_snapshot();
+        auto src = store_->open_copied_snapshot();
 
         // The copy starts at the smallest store and grows to its data
         // (docs/swmr-file-growth-design.md).
@@ -158,6 +158,11 @@ private:
                 writer->import_compacted(*src, ctr_id);
             }
             ::memoria::store::internal::commit(snp, ConsistencyPoint::YES);
+            // Both of its points have the data: the one before was the empty
+            // store, and an open may go back to it (rollback_last_consistency_point(),
+            // IOLTPStore::go_back()).
+            snp = copy->begin();
+            ::memoria::store::internal::commit(snp, ConsistencyPoint::FULL);
         }
         catch (...) {
             if (!snp->is_committed()) {
@@ -201,6 +206,22 @@ public:
 
     bool flush_head() override {
         return store_->flush_head();
+    }
+
+    Expected<void> confirm(const ApiProfileSnapshotID<ApiProfileT>& commit) override {
+        return store_->confirm(commit);
+    }
+
+    Expected<bool> go_back() override {
+        return store_->go_back();
+    }
+
+    Expected<ReadOnlySnapshotPtr> open_confirmed() override {
+        return store_->open_confirmed();
+    }
+
+    uint64_t unconfirmed() const override {
+        return store_->unconfirmed();
     }
 
     uint64_t set_cp_snapshot_threshold(uint64_t commits) override {

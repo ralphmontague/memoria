@@ -33,14 +33,21 @@
 // (default 8), and on every copy and reopen: every block the head's
 // allocation map holds is reached by a live snapshot or waits in the
 // eviction queue, and none is both reached and free.
+//
+// model.store.oltp.confirmed is the same with commits that are confirmed
+// later (docs/confirmed-points-design.md): the model has the commits that
+// wait, and confirmations and returns come between the other steps, also
+// under an open writer.
 
 #include "store_model_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <vector>
 
 namespace memoria::tests::model {
@@ -71,10 +78,20 @@ void remove_file(const std::string& path) {
     std::filesystem::remove(path, ec);
 }
 
+using StoreSnapshotID = ApiProfileSnapshotID<Profile>;
+
 struct HeldReader {
     ROSnapshotPtr snp;
     std::string what;
     Content content;
+    StoreSnapshotID id{};
+};
+
+// A commit that waits to be confirmed.
+struct WaitingCommit {
+    StoreSnapshotID id;
+    Content content;
+    bool point{};
 };
 
 void check_store(Trace& trace, const OLTPStorePtr& st, const std::string& when)
@@ -102,13 +119,22 @@ class OLTPModel {
     bool async{true};
     uint64_t check_every;
 
+    // Commits are confirmed later. `sure` is the last confirmed one's
+    // content, `before` that of the point before the last; none after a
+    // return that dropped a point.
+    bool apart;
+    std::vector<WaitingCommit> waiting;
+    Content sure;
+    std::optional<Content> before;
+    std::vector<StoreSnapshotID> gone;
+
 public:
-    OLTPModel(Trace& t, Rng& r, const std::string& test):
-        trace(t), rng(r), path(oltp_path(test)),
+    OLTPModel(Trace& t, Rng& r, const std::string& test, bool confirmed_apart = false):
+        trace(t), rng(r), path(oltp_path(test)), apart(confirmed_apart),
         check_every(env_u64("MEMORIA_STORE_CHECK_EVERY", 8))
     {
         remove_file(path);
-        store = create_oltp_store(path, cache_params(SWMRParams(env_u64("MEMORIA_STORE_MB", 256))));
+        store = create_oltp_store(path, params(SWMRParams(env_u64("MEMORIA_STORE_MB", 256))));
     }
 
     ~OLTPModel()
@@ -126,6 +152,10 @@ public:
     {
         for (size_t c = 0; c < steps; c++)
         {
+            if (apart && rng.coin(0.25)) {
+                if (rng.coin(0.65)) confirm();
+                else go_back();
+            }
             uint64_t r = rng(100);
             if (r < 66) write();
             else if (r < 78) hold();
@@ -138,6 +168,10 @@ public:
 
             verify_held();
             verify(store->open(), head, "the head");
+            if (apart) {
+                verify(value_or_throw(store->open_confirmed()), sure, "the confirmed commit");
+                trace.expect(store->unconfirmed() == waiting.size(), "the commits that wait");
+            }
             if (check_every && step % check_every == 0) {
                 check_store(trace, store, "the store check");
             }
@@ -150,19 +184,121 @@ public:
         // superblock it replaces and the allocation map nodes its release
         // copied (a path of the map: a few blocks).
         held.clear();
-        for (int c = 0; c < 2; c++) {
+        // The last confirmed commit is held as by a reader: one more.
+        confirm_all();
+        for (int c = 0; c < (apart ? 3 : 2); c++) {
             begin("an empty commit, a consistency point");
-            value_or_throw(store->write([](auto& ctx) { ctx.set_consistency_point(ConsistencyPoint::YES); }));
+            StoreSnapshotID id;
+            value_or_throw(store->write([&](auto& ctx) {
+                ctx.set_consistency_point(ConsistencyPoint::YES);
+                id = ctx.snapshot_id();
+            }));
+            committed(id, true);
+            confirm_all();
         }
-        durable = head;
         trace.expect(store->eviction_queue_blocks() <= 8,
             format_u8("the eviction queue holds {} blocks with no reader", store->eviction_queue_blocks()).to_std_string());
         check_store(trace, store, "the store check at the end");
     }
 
 private:
+    SWMRParams params(SWMRParams p) const {
+        p = cache_params(p);
+        return apart ? p.confirmed_apart() : p;
+    }
+
     void begin(const std::string& what) {
         trace.begin(++step, what);
+    }
+
+    // The last point has commits that are not confirmed: no other one can
+    // be made.
+    bool point_waits() const {
+        return std::ranges::any_of(waiting, [](const auto& c) { return c.point; });
+    }
+
+    void committed(const StoreSnapshotID& id, bool point)
+    {
+        if (apart) {
+            waiting.push_back({id, head, false});
+        }
+        if (point) {
+            point_made();
+        }
+    }
+
+    // The head is the last point now.
+    void point_made()
+    {
+        before = std::move(durable);
+        durable = head;
+        if (!waiting.empty()) {
+            waiting.back().point = true;
+        }
+    }
+
+    void expect_refused(const auto& result, const std::string& what)
+    {
+        trace.expect(!result.has_value(), what + " is not refused");
+        trace.expect(has_error_code(result.error(), ErrorCode::CONFLICT), what + ": " + memoria::to_string(result.error()));
+    }
+
+    // flush_head() on whatever the last point is.
+    void make_point()
+    {
+        if (point_waits() && !waiting.back().point) {
+            expect_refused(catch_as_error([&]{ store->flush_head(); }), "a point after one that waits");
+        }
+        else if (store->flush_head()) {
+            point_made();
+        }
+        trace.expect(point_waits() || durable == head, "flush_head() made no point");
+    }
+
+    void confirm()
+    {
+        if (!gone.empty() && rng.coin(0.2)) {
+            begin("confirm what was taken back");
+            expect_refused(store->confirm(gone[rng(gone.size())]), "a commit that was taken back");
+        }
+        if (waiting.empty()) return;
+        const size_t upto = rng(waiting.size());
+        begin(format_u8("confirm {}, {} of {}", waiting[upto].id, upto + 1, waiting.size()).to_std_string());
+        value_or_throw(store->confirm(waiting[upto].id));
+        sure = waiting[upto].content;
+        waiting.erase(waiting.begin(), waiting.begin() + ptrdiff_t(upto + 1));
+    }
+
+    void confirm_all()
+    {
+        if (waiting.empty()) return;
+        begin("confirm all");
+        value_or_throw(store->confirm(waiting.back().id));
+        sure = waiting.back().content;
+        waiting.clear();
+    }
+
+    void go_back()
+    {
+        begin(format_u8("go back over {} commits", waiting.size()).to_std_string());
+        auto read = [&](const HeldReader& h) {
+            return std::ranges::any_of(waiting, [&](const auto& c) { return c.id == h.id; });
+        };
+        if (std::ranges::any_of(held, read)) {
+            expect_refused(store->go_back(), "a return under a reader");
+            if (rng.coin(0.5)) return;
+            std::erase_if(held, read);
+        }
+        trace.expect(value_or_throw(store->go_back()) == !waiting.empty(), "what go_back() says");
+        if (point_waits()) {
+            durable = std::move(before).value();
+            before.reset();
+        }
+        for (const auto& c: waiting) {
+            gone.push_back(c.id);
+        }
+        waiting.clear();
+        head = sure;
     }
 
     void write()
@@ -171,6 +307,8 @@ private:
         Content cur = head;
         bool rolled_back = false;
         bool cp = false;
+        bool refused = false;
+        StoreSnapshotID id;
         auto r = store->write([&](auto& snp) {
             size_t ops = rng.in(1, 8);
             for (size_t c = 0; c < ops; c++) {
@@ -181,11 +319,15 @@ private:
                 // opens at the head, without this writer's changes.
                 if (rng.coin(0.08)) {
                     begin("flush_head() under an open writer");
-                    store->flush_head();
-                    durable = head;
+                    make_point();
                     if (rng.coin(0.3)) {
                         crash();
                     }
+                }
+                if (apart && rng.coin(0.08)) {
+                    begin("a confirmation under an open writer");
+                    confirm();
+                    expect_refused(store->go_back(), "a return under an open writer");
                 }
             }
 
@@ -196,18 +338,23 @@ private:
                 return;
             }
 
-            cp = !async || rng.coin(0.2);
+            // A synchronous commit is AUTO: a point where one can be made.
+            cp = async ? rng.coin(0.2) : !point_waits();
+            refused = cp && point_waits();
+            id = snp.snapshot_id();
             begin(format_u8("commit {}{}", snp.snapshot_id(), cp ? ", a consistency point" : "").to_std_string());
             snp.set_consistency_point(async ? (cp ? ConsistencyPoint::YES : ConsistencyPoint::NO) : ConsistencyPoint::AUTO);
         });
         if (rolled_back) {
             return;
         }
+        if (refused) {
+            expect_refused(r, "a commit with a point after one that waits");
+            return;
+        }
         value_or_throw(std::move(r));
         head = std::move(cur);
-        if (cp) {
-            durable = head;
-        }
+        committed(id, cp);
     }
 
     void hold()
@@ -217,7 +364,7 @@ private:
         }
         begin("hold the head");
         auto snp = store->open();
-        held.push_back(HeldReader{snp, format_u8("held {}", snp->snapshot_id()).to_std_string(), head});
+        held.push_back(HeldReader{snp, format_u8("held {}", snp->snapshot_id()).to_std_string(), head, snp->snapshot_id()});
     }
 
     void release()
@@ -234,11 +381,51 @@ private:
         held.clear();
         store->close();
         store.reset();
-        store = open_oltp_store(path, cache_params(SWMRParams()));
+        store = open_oltp_store(path, params(SWMRParams()));
         store->set_async(async);
-        // close() makes a consistency point of the head.
-        durable = head;
+        if (apart) {
+            reopened();
+        }
+        else {
+            // close() makes a consistency point of the head.
+            durable = head;
+        }
         check_store(trace, store, "the store check after the reopen");
+    }
+
+    // The last point is the head: the one close() made, or, when the one
+    // there was waits, that. The point before it is confirmed, and the last
+    // one waits.
+    void reopened()
+    {
+        const bool lost = point_waits();
+        for (const auto& c: waiting) {
+            gone.push_back(c.id);
+        }
+        waiting.clear();
+        if (lost) {
+            head = durable;
+        }
+        else {
+            // close() makes a point of its own also of a head that is one.
+            // One point alone, after a return, may stay so.
+            const bool made = head != durable || (store->unconfirmed() &&
+                (!before || !snapshot_differences(value_or_throw(store->open_confirmed()), *before, "").empty()));
+            if (made) {
+                before = std::move(durable);
+                durable = head;
+            }
+        }
+        sure = before ? *before : durable;
+        if (store->unconfirmed()) {
+            const auto id = store->open()->snapshot_id();
+            std::erase(gone, id);
+            waiting.push_back({id, head, true});
+        }
+        trace.expect(before.has_value() == !waiting.empty(), "the points after an open");
+        if (rng.coin(0.5)) {
+            confirm_all();
+        }
     }
 
     // A copy of the file while the store has it open: the last consistency
@@ -250,20 +437,30 @@ private:
         remove_file(copy);
         std::filesystem::copy_file(path, copy);
         {
-            auto st = open_oltp_store(copy, cache_params(SWMRParams()));
+            auto st = open_oltp_store(copy, params(SWMRParams()));
             check_store(trace, st, "the crash copy: the store check");
             verify(st->open(), durable, "the crash copy: the head");
 
+            const Content* expected = &durable;
+            if (apart) {
+                expected = before ? &*before : &durable;
+                verify(value_or_throw(st->open_confirmed()), *expected, "the crash copy: the confirmed commit");
+                trace.expect(value_or_throw(st->go_back()) == before.has_value(), "the crash copy: what go_back() says");
+                check_store(trace, st, "the crash copy after a return: the store check");
+                verify(st->open(), *expected, "the crash copy after a return: the head");
+            }
+
             value_or_throw(st->write([](auto& ctx) { ctx.set_consistency_point(ConsistencyPoint::YES); }));
             check_store(trace, st, "the crash copy after a commit: the store check");
-            verify(st->open(), durable, "the crash copy after a commit: the head");
+            verify(st->open(), *expected, "the crash copy after a commit: the head");
             st->close();
         }
         remove_file(copy);
     }
 
-    // copy_to(): the head, durable, in a new file; with compaction the
-    // containers are laid anew, without it every block keeps its place.
+    // copy_to(): the head, durable, in a new file, or the last confirmed
+    // commit; with compaction the containers are laid anew, without it every
+    // block keeps its place.
     void copy_to()
     {
         bool compaction = rng.coin(0.5);
@@ -273,14 +470,27 @@ private:
         store->copy_to(U8String(copy), compaction);
         {
             const std::string what = std::string("the copy_to() copy") + (compaction ? " with compaction" : "");
-            auto st = open_oltp_store(copy, cache_params(SWMRParams()));
+            const Content& copied = apart ? sure : head;
+            auto st = open_oltp_store(copy, params(SWMRParams()));
             check_store(trace, st, what + ": the store check");
-            verify(st->open(), head, what + ": the head");
+            verify(st->open(), copied, what + ": the head");
+            if (apart) {
+                if (rng.coin(0.5)) {
+                    value_or_throw(st->confirm(st->open()->snapshot_id()));
+                }
+                else {
+                    value_or_throw(st->go_back());
+                    check_store(trace, st, what + " after a return: the store check");
+                    verify(st->open(), copied, what + " after a return: the head");
+                }
+                st->close();
+                st = open_oltp_store(copy, cache_params(SWMRParams()));
+            }
 
             value_or_throw(st->write([](auto& ctx) { ctx.set_consistency_point(ConsistencyPoint::YES); }));
             value_or_throw(st->write([](auto& ctx) { ctx.set_consistency_point(ConsistencyPoint::YES); }));
             check_store(trace, st, what + " after two commits: the store check");
-            verify(st->open(), head, what + " after two commits: the head");
+            verify(st->open(), copied, what + " after two commits: the head");
             st->close();
         }
         remove_file(copy);
@@ -290,8 +500,7 @@ private:
     void flush_head()
     {
         begin("flush_head()");
-        store->flush_head();
-        durable = head;
+        make_point();
     }
 
     void set_async()
@@ -299,10 +508,20 @@ private:
         async = !async;
         begin(std::string("set_async(") + (async ? "true" : "false") + ")");
         store->set_async(async);
-        if (!async) {
-            store->flush(true);
-            durable = head;
+        if (async) return;
+        // flush() makes a point by a commit of its own.
+        const bool point = apart ? !waiting.empty() && waiting.back().point : false;
+        if (point_waits() && !point) {
+            expect_refused(catch_as_error([&]{ store->flush(true); }), "flush() after a point that waits");
+            return;
         }
+        const auto last = store->open()->snapshot_id();
+        store->flush(true);
+        const auto id = store->open()->snapshot_id();
+        if (id != last) {
+            committed(id, true);
+        }
+        trace.expect(durable == head, "flush() made no point");
     }
 
     void verify_held()
@@ -326,6 +545,21 @@ private:
 TEST_CASE("model.store.oltp") {
     run_seeds("model.store.oltp", 8301, [&](Trace& trace, Rng& rng) {
         OLTPModel m(trace, rng, "model.store.oltp");
+        try {
+            m.run(scaled(300));
+        }
+        catch (const ModelFailure&) {
+            throw;
+        }
+        catch (const std::exception& ex) {
+            trace.fail(std::string("an exception: ") + ex.what());
+        }
+    });
+}
+
+TEST_CASE("model.store.oltp.confirmed") {
+    run_seeds("model.store.oltp.confirmed", 8317, [&](Trace& trace, Rng& rng) {
+        OLTPModel m(trace, rng, "model.store.oltp.confirmed", true);
         try {
             m.run(scaled(300));
         }

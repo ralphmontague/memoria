@@ -93,6 +93,11 @@ public:
         }
     }
 
+    // What the list should have is not known: of no use until clear().
+    void lose() noexcept {
+        overflow_ = 1;
+    }
+
     // A block of the list, or of none, is no longer reached.
     void remove(uint64_t block) noexcept
     {

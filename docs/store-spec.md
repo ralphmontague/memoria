@@ -1028,6 +1028,8 @@ head's size, the head's superblock, the queue (old + young) in the slot area, tw
 container's blocks re-allocated in a walk by levels. Either copy is durable before return,
 written between the writer's steps.
 
+With commits confirmed apart (B22) it is the last confirmed commit in place of the head.
+
 ## B20. Inspection and check()
 
 `check()` (takes the writer mutex): walk every snapshot (check each, rebuild counters);
@@ -1050,6 +1052,26 @@ device; damaged structures are rows with errors.
   ID of no type prints as `{?type|atoms}`.
 - **ER4** Panics are reserved for the store's own invariants: counters below zero, window
   overruns, overlapping plug requests, misaligned device calls, QUEUE negative references.
+
+## B22. Commits confirmed apart
+
+An OLTP store opened or created with `SWMRParams::confirmed_apart()` (another store:
+`UNSUPPORTED`); not kept in the file ([confirmed-points-design.md](confirmed-points-design.md)).
+A commit waits until `confirm(id)` names it or a later one, and is in use meanwhile (R1 as for
+a reader). With `confirmed` the last confirmed commit:
+
+- **CF1** CP1 ≤ `confirmed`, or CP2 exists and CP2 ≤ `confirmed`. So a commit with a point,
+  `flush_head()` and `flush()` are refused (`CONFLICT`) while CP1 is not confirmed, before
+  anything has changed; AUTO makes none, `close()` neither.
+- **CF2** Read contexts are given a point when it is confirmed.
+- **CF3** `go_back()`: the head is `confirmed` again, with its pool; CP1 after it is made
+  invalid in its slot, durably, and CP2 becomes CP1. Refused (`CONFLICT`) under a writer or a
+  reader of a later commit. An I/O error before the head changes changes nothing; one of the
+  slot's write refuses writers.
+- **CF4** No sequence number is given again: a commit's is above those taken back.
+- **CF5** After an open `confirmed` is CP2, or CP1 if there is no other. A CP2 whose
+  superblock is another's is `CORRUPT_DATA`, not left out. A slot of an older format is not
+  written anew behind a point (B9).
 
 ---
 
@@ -1978,6 +2000,11 @@ change of a law changes its row; a new test of a law adds itself here.
 | ER2 | failed_mutation_test.cpp: "a read that fails halfway through a mutation fails the snapshot, and a rollback leaves the store as it was" | |
 | ER3 | swmr_damaged_image_test.cpp: "damaged images: a Cow root ID not in the BlockMap"; swmr_damaged_image_test.cpp: "damaged images: node header words set to ~0"; swmr_misuse_test.cpp: "check() over damaged blocks reports findings"; swmr_misuse_test.cpp: "the head reads the same after check() walked a damaged older snapshot" | |
 | ER4 | swmr_counters_test.cpp: "swmr counters: deltas below zero terminate, stored counters below one fail the open"; io_queue_test.cpp: "io queue: overlapping requests in one plug terminate with a message (R2)"; block_cache_test.cpp: "block cache: clear() and a call that came in meanwhile" | partial |
+| CF1 | oltp_confirmed_test.cpp: "oltp confirmed: a point waits for the one before it"; oltp_confirmed_test.cpp: "oltp confirmed: a crash at any write"; oltp_confirmed_test.cpp: "oltp confirmed: a refused point lets others make theirs"; oltp_store_model_test.cpp: "model.store.oltp.confirmed" | |
+| CF2 | oltp_confirmed_test.cpp: "oltp confirmed: read contexts see confirmed points only" | |
+| CF3 | oltp_confirmed_test.cpp: "oltp confirmed: commits are taken back"; oltp_confirmed_test.cpp: "oltp confirmed: when commits can't be taken back"; oltp_confirmed_test.cpp: "oltp confirmed: the disk fails while commits are taken back"; oltp_confirmed_test.cpp: "oltp confirmed: a confirmation comes while commits are taken back"; oltp_confirmed_test.cpp: "oltp confirmed: flush_head() and a return wait for each other"; oltp_store_model_test.cpp: "model.store.oltp.confirmed" | |
+| CF4 | oltp_confirmed_test.cpp: "oltp confirmed: a number is not given twice" | |
+| CF5 | oltp_confirmed_test.cpp: "oltp confirmed: an open"; oltp_confirmed_test.cpp: "oltp confirmed: the commit to go back to is damaged"; swmr_new_blocks_test.cpp: "new blocks: a store of format 13 whose commits are confirmed later" | |
 
 Held by the code, no test through the API: **SD6** (descriptors copy fields; structural),
 **HT4**, **HT5** (the history's CP1/CP2 shift; internal state), **AM3** and **BM4** (no

@@ -1446,6 +1446,8 @@ public:
         auto superblock = new_superblock(pos);
         if (parent_branch) {
             superblock->init_from(*head_sb, *parent_sb, pos, snapshot_id, nullptr);
+            // An OLTP store has one branch: after a go_back() too it is here.
+            superblock->sequence_id() = store_->next_sequence(superblock->sequence_id());
             return ResultT{pos, superblock};
         }
 
@@ -1962,7 +1964,14 @@ public:
                 "(flush the store before the writer begins)", snapshot_id()));
         }
         two_phase_mark_ = mark;
-        prepare(ConsistencyPoint::YES);
+        try {
+            prepare(ConsistencyPoint::YES);
+        }
+        catch (...) {
+            // If it was refused, the writer can go on, without the mark.
+            two_phase_mark_ = UUID{};
+            throw;
+        }
     }
     void rollback_writer() override { rollback(); }
     void adopt_writer() override { adopt_writer_lock(); }
@@ -1991,6 +2000,19 @@ public:
         if (!preparing_set_) {
             store_->begin_preparing();
             preparing_set_ = true;
+        }
+
+        // Nothing has changed yet: the writer can be committed without a
+        // point still.
+        if (cp == ConsistencyPoint::YES || cp == ConsistencyPoint::FULL)
+        {
+            try {
+                store_->check_point_confirmed();
+            }
+            catch (...) {
+                end_preparing();
+                throw;
+            }
         }
 
         // A failure in the middle of prepare() leaves the snapshot's trees
@@ -2302,9 +2324,9 @@ private:
                     consistency_point_snapshot_descriptor_->start_time() == 0) {
                     consistency_point_snapshot_descriptor_->set_start_time(store_->opened_at_);
                 }
-                do_consistency_point_ = store_->sync_commits() ||
+                do_consistency_point_ = store_->point_confirmed() && (store_->sync_commits() ||
                         consistency_point_snapshot_descriptor_
-                    ->should_make_consistency_point(snapshot_descriptor_);
+                    ->should_make_consistency_point(snapshot_descriptor_));
             }
             else {
                 do_consistency_point_ = cp == ConsistencyPoint::YES || cp == ConsistencyPoint::FULL;
