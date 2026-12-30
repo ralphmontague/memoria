@@ -620,6 +620,8 @@ TEST_CASE("a machine: what is refused, and why", "[machine]")
     CHECK_THAT(run(".decl e(x: number) event\n"), ContainsSubstring("t.dl:1:7: 'e' is an event: it needs steps, and this is a run"));
     CHECK_THAT(run(".decl e(x: number)\n.decl f(x: number)\nf(x) :- +e(x).\n"), ContainsSubstring("t.dl:3:9: `+e(...)` asks what changed"));
     CHECK_THAT(run(".decl p(x: number)\n.budget p 5\n"), ContainsSubstring("t.dl:2:1: a budget for 'p': it needs steps, and this is a run"));
+    CHECK_THAT(run(".decl p(x: fact)\n"), ContainsSubstring("t.dl:1:7: 'p' has facts as values: it needs steps, and this is a run"));
+    CHECK_THAT(run(".decl p(x: number)\np(1) :- fact p(2) = fact p(2).\n"), ContainsSubstring("t.dl:2:9: `fact p(..)`: it needs steps, and this is a run"));
 }
 
 // ---- E1 to E4: against section 2 done over sets, each phase a run of the batch engine

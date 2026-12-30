@@ -61,6 +61,7 @@ constexpr std::string_view instructions =
     "may paid(i) :- order(i, _).                    where an open state can be so at all\n"
     "fast: ship(i, \"today\") :- paid(i).            a rule with a label; .over fast slow says that it wins over rules labeled slow\n"
     "ask(i) :- order(i, _), gap ship(i, _).         r(..) is what is certain, may r(..) what may be so, gap r(..) what may be and is not certain\n"
+    "+doubt(fact ship(i, d)) :- ship(i, d), odd(i).  a row as a value, of the type fact; doubt(fact ship(i, _)) takes it apart\n"
     ".use time  .init h = time.Held<symbol>(hot)    a component of the library, given your relation hot: its own are h.came, h.held; library tells\n"
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"

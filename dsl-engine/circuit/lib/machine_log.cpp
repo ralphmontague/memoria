@@ -226,13 +226,17 @@ struct Type {
     const ee::Program& p;
     const std::vector<std::string>* branches{};
     const std::vector<ee::Attr>* fields{};
+    bool fact{};                        // of the type `fact`: its fields go by the relation's name
 
     Type(const ee::Program& program, const std::string& name): p(program)
     {
         if (name.empty()) {
             return;
         }
-        if (const auto a = p.adts.find(name); a != p.adts.end()) {
+        if (name == ee::Program::FACT) {
+            fact = true;
+        }
+        else if (const auto a = p.adts.find(name); a != p.adts.end()) {
             branches = p.is_enum(name) ? nullptr : &a->second;
         }
         else if (const auto r = p.records.find(name); r != p.records.end()) {
@@ -243,7 +247,8 @@ struct Type {
     {
         return tag < 0 || size_t(tag) >= branches->size() ? nullptr : p.records.get("$" + (*branches)[size_t(tag)]);
     }
-    explicit operator bool() const noexcept { return branches || fields; }
+    const std::vector<ee::Attr>* of(std::string_view relation) const { return p.records.get(ee::Program::fact_type(relation)); }
+    explicit operator bool() const noexcept { return branches || fields || fact; }
 };
 
 constexpr uint64_t NIL = 0, NEW = 1, AGAIN = 2;         // of a record; the last and more: one that the row had already
@@ -270,8 +275,9 @@ void put_cells(PackWriter& w, const ee::Program& p, flow::Symbols& symbols, cons
             w.number(uint64_t(c.kind));
         }
         if (const Type type(p, *c.type); type) {
-            const auto tag = type.branches ? records.field(c.word, 0) : std::nullopt;
-            const auto* const fields = !type.branches ? type.fields : tag ? type.branch(flow::int_of_word(tag->word)) : nullptr;
+            const auto tag = type.branches || type.fact ? records.field(c.word, 0) : std::nullopt;
+            const auto* const fields = type.fact ? (tag && tag->kind == ee::Kind::symbol ? type.of(symbols.text(tag->word)) : nullptr)
+                                     : !type.branches ? type.fields : tag ? type.branch(flow::int_of_word(tag->word)) : nullptr;
             if (c.word == Records::NIL || !fields) {
                 w.number(NIL);
                 continue;
@@ -282,7 +288,10 @@ void put_cells(PackWriter& w, const ee::Program& p, flow::Symbols& symbols, cons
                 continue;
             }
             w.number(NEW);
-            if (tag) {
+            if (tag && type.fact) {
+                w.text(symbols.text(tag->word));
+            }
+            else if (tag) {
                 put_int(w, flow::int_of_word(tag->word));
             }
             for (size_t i = fields->size(); i-- > (tag ? 1u : 0u);) {
@@ -330,6 +339,11 @@ std::vector<Word> get_cells(PackReader& r, const ee::Program& p, flow::Symbols& 
                     const int64_t tag = get_int(r);
                     fields = type.branch(tag);
                     got.push_back({ee::Kind::number, flow::word_of_int(tag)});
+                }
+                else if (type.fact) {
+                    const std::string relation = string_of(r);
+                    fields = type.of(relation);
+                    got.push_back({ee::Kind::symbol, symbols.intern(relation)});
                 }
                 r.ok = r.ok && fields;
                 if (!r.ok) {

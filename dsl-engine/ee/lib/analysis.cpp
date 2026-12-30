@@ -541,6 +541,10 @@ private:
             return err(e->loc, std::format("a record, where '{}' is a {}", a.name, to_string(a.kind)));
         }
         std::string type = a.record;
+        if (a.record == Program::FACT) {
+            // What is in a fact the reader has looked at: it knows the relation.
+            return Program::is_fact_type(e->text) ? std::nullopt : std::optional(err(e->loc, "a record where a fact is wanted: `fact r(..)`"));
+        }
         if (const auto adt = p_.adts.find(a.record); adt != p_.adts.end()) {
             const auto is = [&](const std::string& b) { return "$" + b == e->text; };
             if (std::ranges::none_of(adt->second, is)) {
@@ -1241,6 +1245,25 @@ std::optional<std::string> needs_steps(const Program& program)
                 const bool side = l.atom.change == 'm' || l.atom.change == 'g';
                 return at(l.atom.loc, std::format("`{}{}(...)` asks what {}", sign_text(l.atom.change), l.atom.rel, side ? "is possible" : "changed"));
             }
+        }
+    }
+    std::optional<std::string> fact;
+    for (const auto& r: program.rels) {
+        for (const auto& a: r.attrs) {
+            if (a.record == Program::FACT) {
+                return at(r.loc, std::format("'{}' has facts as values", r.name));
+            }
+        }
+    }
+    for (const auto& r: program.rules) {
+        const auto look = [&](const ExprPtr& e) {
+            if (!fact && e->op == ExprOp::functor && e->name == "@pack" && Program::is_fact_type(e->text)) {
+                fact = at(e->loc, std::format("`{}(..)`", e->text));
+            }
+        };
+        for_each_expr(r.body, look);                // in a head it is of a column that has facts
+        if (fact) {
+            return fact;
         }
     }
     for (const auto& b: program.budgets) {

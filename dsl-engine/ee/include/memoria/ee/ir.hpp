@@ -198,6 +198,17 @@ struct Program {
     // then its fields; an ADT of branches without fields (an enumeration) is its
     // tag itself.
     OverMap<std::string, std::vector<std::string>, std::less<>> adts;
+    // A fact as a value (docs/deem-traces-design.md, 1): the type `fact`, and for each relation `r` that some text makes one of, the record type `fact r`:
+    // the relation's name, then the columns. `fact !r` is of a row known not to be so, and its name is `!r`. A machine has these types for the facts that it met.
+    static constexpr std::string_view FACT = "fact";
+    static std::string fact_type(std::string_view name) { return std::string(FACT) + " " + std::string(name); }
+    static std::vector<Attr> fact_fields(const RelDecl& r)
+    {
+        std::vector<Attr> fields{{"$relation", Kind::symbol, "symbol", ""}};
+        fields.insert(fields.end(), r.attrs.begin(), r.attrs.end());
+        return fields;
+    }
+    static constexpr bool is_fact_type(std::string_view record) noexcept { return record.starts_with("fact "); }
     // Other names of types (`.type Id = number`): what an attribute of one is.
     OverMap<std::string, Attr, std::less<>> types;
     // The components defined, as written, for a text that comes later; and the texts of the library that are used, by their names

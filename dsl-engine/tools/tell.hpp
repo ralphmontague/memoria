@@ -44,7 +44,24 @@ std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& ty
         const int64_t n = flow::int_of_word(x);
         const auto* const a = p.adts.find(t);
         const auto* const r = a ? nullptr : p.records.find(t);
-        if (a && p.is_enum(t)) {
+        if (t == ee::Program::FACT && n == 0) {
+            s += "nil";
+        }
+        else if (t == ee::Program::FACT) {
+            const auto tag = c.records().field(x, 0);
+            const auto* const fields = tag && tag->kind == ee::Kind::symbol ? p.records.get(ee::Program::fact_type(c.symbols().text(tag->word))) : nullptr;
+            if (!fields) {
+                s += "?";
+                return;
+            }
+            s += ee::Program::fact_type(c.symbols().text(tag->word)) + "(";
+            if (s.size() > most) {
+                s += "...)";
+                return;
+            }
+            open.push_back({fields, x, 1, 1, ')'});
+        }
+        else if (a && p.is_enum(t)) {
             s += n >= 0 && size_t(n) < a->second.size() ? "$" + a->second[size_t(n)] : std::string("?");
         }
         else if (a) {

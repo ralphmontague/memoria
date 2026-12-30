@@ -130,6 +130,8 @@ public:
     ee::ExprPtr nil(ee::Loc loc);
     // `$B(e, ...)`, `$B`.
     ee::ExprPtr constructor(std::string_view branch, ee::Loc loc, std::vector<ee::ExprPtr> args);
+    // `fact r(e, ...)`, `fact !r(e, ...)`.
+    ee::ExprPtr fact(std::string_view relation, bool denied, ee::Loc loc, std::vector<ee::ExprPtr> args);
 
     // Resolves the declarations' types and the directives' relations; the
     // program, or the first error.
@@ -175,6 +177,7 @@ private:
         ee::Loc loc;
     };
     std::vector<Io> ios_;
+    void new_type(std::string_view name, ee::Loc at);
     std::vector<DatalogError> errors_;
 };
 

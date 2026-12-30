@@ -2537,9 +2537,47 @@ bool Machine::is_fact(const ee::Rule& rule) const
            && known_[size_t(r)].sys == Sys::none;
 }
 
+// The types of the facts that the rule makes values of. They are declared as any other, so a journal and an image have them before the rows.
+Expected<void> Machine::know_facts(const ee::Rule& rule)
+{
+    ee::Program more;
+    const auto look = [&](const auto& self, const ee::ExprPtr& e) -> void {
+        if (!e) {
+            return;
+        }
+        if (e->op == ExprOp::functor && e->name == "@pack" && ee::Program::is_fact_type(e->text) && !user_.records.contains(e->text)) {
+            std::string_view name = std::string_view(e->text).substr(ee::Program::FACT.size() + 1);
+            name.remove_prefix(name.starts_with('!'));
+            if (const int r = user_.find_rel(name); r >= 0) {
+                more.records.emplace(e->text, ee::Program::fact_fields(user_.rels[size_t(r)]));
+            }
+        }
+        for (const auto& a: e->args) {
+            self(self, a);
+        }
+        for (const auto& l: e->body) {
+            self(self, l.cond);
+            for (const auto& a: l.atom.args) {
+                self(self, a);
+            }
+        }
+    };
+    for (const auto& a: rule.head.args) {
+        look(look, a);
+    }
+    for (const auto& l: rule.body) {
+        look(look, l.cond);
+        for (const auto& a: l.atom.args) {
+            look(look, a);
+        }
+    }
+    return more.records.empty() ? Expected<void>{} : declare(more);
+}
+
 Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
 {
     LOGOS_TRY_VOID(may_change());
+    LOGOS_TRY_VOID(know_facts(rule));
     LOGOS_TRY(rule, plainly(std::move(rule), file));
     const Operation operation(*this);
     if (is_fact(rule)) {
@@ -2737,6 +2775,7 @@ void Machine::enlist(uint64_t id, const Kept& k, std::string product)
 Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
 {
     LOGOS_TRY_VOID(may_change());
+    LOGOS_TRY_VOID(know_facts(rule));
     LOGOS_TRY(rule, plainly(std::move(rule), file));
     const Operation operation(*this);
     if (is_fact(rule)) {
@@ -2898,6 +2937,7 @@ Expected<void> Machine::remove(uint64_t number)
 Expected<std::vector<Note>> Machine::check(ee::Rule rule, const std::string& file)
 {
     LOGOS_TRY_VOID(may_change());
+    LOGOS_TRY_VOID(know_facts(rule));
     LOGOS_TRY(rule, plainly(std::move(rule), file));
     const Operation operation(*this);
     if (is_fact(rule)) {
@@ -4338,8 +4378,8 @@ void Machine::suspect(size_t relation)
 void Machine::note(size_t relation, bool filled, const std::string& place, std::vector<Note>& out) const
 {
     const auto& d = user_.rels[relation];
-    if (d.is != RelKind::plain || known_[relation].sys != Sys::none) {
-        return;
+    if (d.is != RelKind::plain || known_[relation].sys != Sys::none || state_of(relation)) {
+        return;                                     // what may be so of an open state is read whether a rule says something of it or not
     }
     if (filled) {
         if (!d.output && !d.printsize && !d.demand && !ee::of_library(place)) {
@@ -4448,6 +4488,7 @@ Expected<std::pair<size_t, std::vector<std::optional<Word>>>> Machine::cells_of(
         return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: ask for '{}' itself: what may be is told with what is", file, fact.loc.line, fact.loc.column,
                           fact.head.rel);
     }
+    LOGOS_TRY_VOID(know_facts(fact));
     ee::Rule r = copy_of(fact);
     if (r.head.change) {
         LOGOS_TRY(r, plainly(std::move(r), file));

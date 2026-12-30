@@ -499,6 +499,7 @@ private:
         return open(relation) ? std::optional(relation) : relation >= 1 && open(relation - 1) ? std::optional(relation - 1) : std::nullopt;
     }
     bool two_sides(size_t relation) const noexcept { return open(relation) || known_[relation].may; }
+    Expected<void> know_facts(const ee::Rule& rule);
     Expected<ee::Rule> plainly(ee::Rule rule, const std::string& file) const;
     // A relation with a key (docs/deem-exceptions-design.md) is declared with one after it, "by r": its rows with the labels of the rules that
     // give them, which are the heads of these rules. The relation itself is filled by rules of ours. The relation that one is this of:

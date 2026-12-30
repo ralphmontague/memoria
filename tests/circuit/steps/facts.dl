@@ -1,0 +1,71 @@
+// A row as a value (docs/deem-traces-design.md, 1).
+.type Shape = Point {} | Circle { r: float, of: Pair }
+.type Pair = [a: number, b: symbol]
+.decl decided(q: symbol, w: symbol) state
+.decl measured(x: number, f: float, u: unsigned, s: Shape) state
+.decl safe(x: symbol) state open
+.decl weak(q: symbol) input
+.decl look(q: symbol) event
+
+.decl doubt(f: fact, why: symbol) state
++doubt(fact decided(q, w), "weak") :- decided(q, w), weak(q).
++doubt(fact measured(x, f, u, s), "small") :- measured(x, f, u, s), f < 0.5.
++doubt(fact safe(x), "believed") :- safe(x).
++doubt(fact !safe(x), "feared") :- !safe(x), look(x).
+// Of a fact about a fact, and of a row that is not there.
++doubt(fact doubt(f, "weak"), "twice") :- doubt(f, "weak"), look("doubts").
++doubt(fact decided(q, "nothing"), "absent") :- look(q), !decided(q, _).
+
+// Taken apart: what of another relation, or of other cells, does not fit.
+.decl again(q: symbol, w: symbol)
+.output again
+again(q, w) :- doubt(fact decided(q, w), _).
+.decl sized(x: number, r: float)
+.output sized
+sized(x, r) :- doubt(fact measured(x, _, _, $Circle(r, [_, "big"])), _).
+.decl twice(q: symbol)
+.output twice
+twice(q) :- doubt(fact doubt(fact decided(q, _), _), _).
+.decl sides(x: symbol, s: symbol)
+.output sides
+sides(x, "for") :- doubt(f, _), f = fact safe(x).
+sides(x, "against") :- doubt(f, _), f = fact !safe(x).
+
+// Compared as wholes, counted, in an absence, between relations.
+.decl known(f: fact)
+.output known
+known(fact decided(q, w)) :- decided(q, w).
+known(fact measured(x, 0.25, u, s)) :- measured(x, _, u, s).
+.decl still(f: fact)
+.output still
+still(f) :- doubt(f, _), known(f).
+.decl trusted(q: symbol)
+.output trusted
+trusted(q) :- decided(q, w), !doubt(fact decided(q, w), "weak").
+.decl doubts(n: number)
+.output doubts
+doubts(n) :- n = count : doubt(_, _).
+.decl tell(f: fact, n: number) action
+tell(f, n) :- look(_), doubt(f, _), doubts(n).
+
+// A fact of a relation that no other rule makes one of, wherever in a rule it stands.
+.decl one(x: symbol) input
+.decl two(x: symbol) input
+.decl three(x: symbol) input
+.decl four(x: symbol) input
+.decl calm(x: symbol, n: number)
+.output calm
+calm(x, 1) :- weak(x), !doubt(fact one(x), "a").
+calm(x, 2) :- weak(x), f = fact two(x), !doubt(f, "a").
+calm("all", n) :- n = count : { weak(x), !doubt(fact three(x), "a") }.
+calm("each", n) :- n = count : { weak(x), f = fact four(x), !doubt(f, "a") }.
+
+// In a component the name is the instance's, or that of the relation given.
+.comp Weighed(on(q: symbol, w: symbol)) {
+    .decl own(x: symbol) state
+    .decl heavy(f: fact)
+    .output heavy
+    heavy(fact on(q, w)) :- on(q, w), w = "stay".
+    heavy(fact own(x)) :- own(x).
+}
+.init h = Weighed(decided)

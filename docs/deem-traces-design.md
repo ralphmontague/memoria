@@ -1,6 +1,6 @@
 # Deem: facts as values, traces, suppositions, dated states (DL3)
 
-**Status:** draft 2026-12-30, nothing built. Section 5 of [deem-language-design.md](deem-language-design.md) made precise. That a rule may ask for a supposition was decided by the user on 2026-12-30; the rest was left to the author and can be changed.
+**Status:** DL3a (facts as values) built 2026-12-30, the rest a draft. Section 5 of [deem-language-design.md](deem-language-design.md) made precise. That a rule may ask for a supposition was decided by the user on 2026-12-30; the rest was left to the author and can be changed.
 
 ## 1. A fact as a value
 
@@ -16,7 +16,8 @@ again(q) :- doubt(fact decided(q, _), _).
 - **`fact`** is a type of its own. Two facts are equal when the relation and all cells are. There is no order among them.
 - **`fact !r(x)`** says that the row of an open state is known not to be so.
 - Whether the fact holds is another question: `fact r(1, 2)` can be written of a row that is not there.
-- Inside it is a record, with the relation's name as the first field. It is a name and no number, since a program's relations come while it runs. It is printed as it is written: `decided("ice", "stay")`.
+- Inside it is a record, with the relation's name as the first field. It is a name and no number, since a program's relations come while it runs. It is printed as it is written: `fact decided("ice", "stay")`.
+- A machine keeps the type `fact r` from the first fact of `r` that it meets, in its record too. A program without steps has no facts as values, and is refused with the place.
 - **An open cell** is written `_` in a fact that the machine makes (section 2, `absent`). It is met by `_` only.
 
 ## 2. A trace

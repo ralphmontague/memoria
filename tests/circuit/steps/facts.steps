@@ -1,0 +1,49 @@
+decided("ice", "stay"). decided("road", "go"). weak("ice"). h.own("me").
+measured(1, 0.25, 7u, $Circle(2.0, [3, "big"])). measured(2, 0.1, 8u, $Circle(1.5, [3, "little"])). measured(3, 0.75, 9u, $Point()).
+@1
+? known
+? h.heavy
+@2 safe("bridge"). !safe("ford"). look("ford"). look("sea").
+? doubt
+? again
+? sized
+? sides
+? still
+? trusted
+? why again("ice", "stay")
+? why not again("road", "go")
+? why calm("ice", 1)
+? why calm("ice", 2)
+? why calm("all", 1)
+? why calm("each", 1)
+@3 look("doubts").
+@4
+? twice
+? doubt(fact decided("ice", "stay"), _)
+? doubt(fact measured(1, 0.25, 7u, $Circle(2.0, [3, "big"])), _)
+? doubt(fact doubt(fact decided("ice", "stay"), "weak"), _)
+// Of a relation that no rule makes one of; given, and taken away.
+doubt(fact look("anybody"), "guess"). doubt(nil, "none").
+- doubt(fact safe("bridge"), "believed").
+@5
+? doubt
++doubt(fact weak(q), "too") :- weak(q).
+@6
+? doubt(fact weak("ice"), _)
+// What is wrong.
+again(q, "") :- doubt(fact dcided(q, _), _).
+again(q, "") :- doubt(fact decided(q), _).
+again(q, "") :- doubt(fact decided(q, _, _), _).
+again(q, "") :- doubt(fact !decided(q, _), _).
+again(q, "") :- doubt(fakt decided(q, _), _).
++doubt(fact decided(q, _), "") :- weak(q).
++doubt([q, "x"], "") :- weak(q).
++doubt(q, "") :- weak(q).
++doubt(7, "") :- weak(_).
++doubt(fact decided(q, 7), "") :- weak(q).
+again(fact weak(q), "") :- weak(q).
+again("x", "") :- measured(_, _, _, fact weak("x")).
+again("x", "") :- doubt(f, _), doubt(g, _), f < g.
+.type fact = number
+.type fact = [a: number]
+.type fact = Yes {} | No {}

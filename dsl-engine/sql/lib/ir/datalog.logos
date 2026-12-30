@@ -90,6 +90,8 @@ pub schema Over : code(0x0001000000000031) { items: WSeq<WRef<QName>> = 2, span:
 pub schema Use : code(0x0001000000000032) { name: &str = 1, span: i64 = 51 }
 // A relation that a component is given: its name inside, and args: Attrs.
 pub schema Formal : code(0x0001000000000033) { name: WRef<NameRef> = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+// `fact r(a, b)`: a row as a value; op: `!`, that it is known not to be so. name: the word before it.
+pub schema Fact : code(0x0001000000000034) { name: &str = 1, value: WRef<Atom> = 3, op: Option<&str> = 4, span: i64 = 51 }
 
 // A program's or a component's item.
 pub schema enum Item : category(0x0001000000000000) {
@@ -102,7 +104,7 @@ pub schema enum Item : category(0x0001000000000000) {
 pub schema enum Expr : category(0x0001000000000000) {
     Binop(Binop), NegExpr(NegExpr), Unop(Unop), Functor(Functor), Var(Var), IntConst(IntConst),
     UintConst(UintConst), FloatConst(FloatConst), StrConst(StrConst), Record(Record), Nil(Nil),
-    Ctor(Ctor), Aggregate(Aggregate),
+    Ctor(Ctor), Aggregate(Aggregate), Fact(Fact),
 }
 
 // A clause's head.

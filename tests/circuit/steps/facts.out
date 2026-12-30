@@ -1,0 +1,119 @@
+note: facts.dl:49:1: nothing joins doubt(f, _) with doubts(n): each match of the one meets each of the other
+@1
+known
+  known(fact decided("ice", "stay"))
+  known(fact decided("road", "go"))
+  known(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])))
+  known(fact measured(2, 0.25, 8, $Circle(1.5, [3, "little"])))
+  known(fact measured(3, 0.25, 9, $Point))
+h.heavy
+  h.heavy(fact decided("ice", "stay"))
+  h.heavy(fact h.own("me"))
+@2
+  tell(fact decided("ice", "stay"), 3)
+  tell(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])), 3)
+  tell(fact measured(2, 0.10000000000000001, 8, $Circle(1.5, [3, "little"])), 3)
+doubt
+  doubt(fact !safe("ford"), "feared")
+  doubt(fact !safe("sea"), "feared")
+  doubt(fact decided("ford", "nothing"), "absent")
+  doubt(fact decided("ice", "stay"), "weak")
+  doubt(fact decided("sea", "nothing"), "absent")
+  doubt(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])), "small")
+  doubt(fact measured(2, 0.10000000000000001, 8, $Circle(1.5, [3, "little"])), "small")
+  doubt(fact safe("bridge"), "believed")
+again
+  again("ford", "nothing")
+  again("ice", "stay")
+  again("sea", "nothing")
+sized
+  sized(1, 2)
+sides
+  sides("bridge", "for")
+  sides("ford", "against")
+  sides("sea", "against")
+still
+  still(fact decided("ice", "stay"))
+  still(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])))
+trusted
+  trusted("road")
+why
+  again("ice", "stay")  by facts.dl:22:1
+    doubt(fact decided("ice", "stay"), "weak")  given
+why not
+  no again("road", "go")
+    by facts.dl:22:1  lacks one condition:
+      doubt(fact decided("ice", "stay"), "weak")
+      FALSE  "ice" = "road"
+why
+  calm("ice", 1)  by facts.dl:58:1
+    weak("ice")  by facts.steps:1:48
+    no doubt(fact one("ice"), "a")
+why
+  calm("ice", 2)  by facts.dl:59:1
+    weak("ice")  by facts.steps:1:48
+    no doubt(fact two("ice"), "a")
+why
+  calm("all", 1)  by facts.dl:60:1
+    count = 1 for "three", "a"
+      of a match
+        weak("ice")  by facts.steps:1:48
+        no doubt(fact three("ice"), "a")
+why
+  calm("each", 1)  by facts.dl:61:1
+    count = 1 for "a", "four"
+      of a match
+        weak("ice")  by facts.steps:1:48
+        no doubt(fact four("ice"), "a")
+@3
+  tell(fact !safe("ford"), 8)
+  tell(fact !safe("sea"), 8)
+  tell(fact decided("ford", "nothing"), 8)
+  tell(fact decided("ice", "stay"), 8)
+  tell(fact decided("sea", "nothing"), 8)
+  tell(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])), 8)
+  tell(fact measured(2, 0.10000000000000001, 8, $Circle(1.5, [3, "little"])), 8)
+  tell(fact safe("bridge"), 8)
+@4
+twice
+  twice("ice")
+doubt(fact decided("ice", "stay"), _)
+  doubt(fact decided("ice", "stay"), "weak")
+doubt(fact measured(1, 0.25, 7u, $Circle(2.0, [3, "big"])), _)
+  doubt(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])), "small")
+doubt(fact doubt(fact decided("ice", "stay"), "weak"), _)
+  doubt(fact doubt(fact decided("ice", "stay"), "weak"), "twice")
+@5
+doubt
+  doubt(fact !safe("doubts"), "feared")
+  doubt(fact !safe("ford"), "feared")
+  doubt(fact !safe("sea"), "feared")
+  doubt(fact decided("doubts", "nothing"), "absent")
+  doubt(fact decided("ford", "nothing"), "absent")
+  doubt(fact decided("ice", "stay"), "weak")
+  doubt(fact decided("sea", "nothing"), "absent")
+  doubt(fact doubt(fact decided("ice", "stay"), "weak"), "twice")
+  doubt(fact look("anybody"), "guess")
+  doubt(fact measured(1, 0.25, 7, $Circle(2, [3, "big"])), "small")
+  doubt(fact measured(2, 0.10000000000000001, 8, $Circle(1.5, [3, "little"])), "small")
+  doubt(fact safe("bridge"), "believed")
+  doubt(nil, "none")
+@6
+doubt(fact weak("ice"), _)
+  doubt(fact weak("ice"), "too")
+refused: facts.steps:34:23: fact dcided(..): relation 'dcided' is not declared
+refused: facts.steps:35:23: fact decided(..): 'decided' has 2 columns, given 1
+refused: facts.steps:36:23: fact decided(..): 'decided' has 2 columns, given 3
+refused: facts.steps:37:23: fact !decided(..): only of an open state it is known that a row is not so, and 'decided' is none
+refused: facts.steps:38:23: 'fakt' before 'decided': only `fact` can be there; or an operator or a comma is missing
+refused: facts.steps:39:24: '_' in a fact that is made, not read
+refused: facts.steps:40:8: a record where a fact is wanted: `fact r(..)`
+refused: facts.steps:41:8: variable q is a symbol, not a number
+refused: facts.steps:42:8: 7 is a number, where 'f' is of the type 'fact'
+refused: facts.steps:43:24: 7 is a number, not a symbol
+refused: facts.steps:44:7: attribute 1 of 'again' is not a record
+refused: facts.steps:45:37: a fact, where a value of the type 'Shape' is wanted
+refused: facts.steps:46:45: variable f is a record, and '<' is not of records
+refused: facts.steps:47:7: the type 'fact' is there already: a row of any relation as a value, `fact r(..)`
+refused: facts.steps:48:7: the type 'fact' is there already: a row of any relation as a value, `fact r(..)`
+refused: facts.steps:49:7: the type 'fact' is there already: a row of any relation as a value, `fact r(..)`

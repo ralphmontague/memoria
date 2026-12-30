@@ -431,6 +431,31 @@ TEST_CASE("a machine's commit costs by what was given, not by its rules (S4)", "
     CHECK(one_more[1] < one_more[0] + 32'768);
 }
 
+TEST_CASE("what a fact is of is told a machine's record once", "[machine][state][facts]")
+{
+    Kept k;
+    k.settings.least = 1 << 20;
+    k.open();
+    REQUIRE(k.m->declare(read(".decl r(a_column_with_a_long_name: number, another_one_with_a_long_name: number) input\n.decl kept(f: fact) state\n")));
+    REQUIRE(k.m->step(1));
+    k.commit();                         // the image
+    std::vector<uint64_t> commits;
+    for (int i = 0; i < 4; i++) {
+        const auto fact = sql::parse_datalog(std::format("kept(fact r({}, 1)).", i), "t.dl", &k.m->declared());
+        REQUIRE(fact);
+        REQUIRE(k.m->add(fact->rules[0], "t.dl"));
+        REQUIRE(k.m->step(2 + i));
+        k.commit();
+        commits.push_back(k.shelf.written);
+        k.open();
+    }
+    CHECK(commits[0] > commits[1] + 50);
+    CHECK(commits[1] == commits[3]);
+    size_t rows = 0;
+    k.m->rows(size_t(k.m->declared().find_rel("kept")), [&](auto) { rows++; });
+    CHECK(rows == 4);
+}
+
 TEST_CASE("a machine's state: what is refused, and what is not kept", "[machine][state]")
 {
     Kept k;

@@ -252,29 +252,33 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
     return true;
 }
 
-bool DatalogState::add_type(std::string_view name, Loc at, const std::vector<std::string>& parts)
+void DatalogState::new_type(std::string_view name, Loc at)
 {
+    if (name == Program::FACT) {
+        add_error(at, "the type 'fact' is there already: a row of any relation as a value, `fact r(..)`");
+    }
     if (types_.contains(name) || records_.contains(name) || adts_.contains(name)) {
         add_error(at, std::format("type '{}' is declared twice", name));
     }
+}
+
+bool DatalogState::add_type(std::string_view name, Loc at, const std::vector<std::string>& parts)
+{
+    new_type(name, at);
     types_[std::string(name)] = {parts, at};
     return true;
 }
 
 bool DatalogState::add_adt(std::string_view name, Loc at, std::vector<std::pair<std::string, std::vector<Attr>>> branches)
 {
-    if (types_.contains(name) || records_.contains(name) || adts_.contains(name)) {
-        add_error(at, std::format("type '{}' is declared twice", name));
-    }
+    new_type(name, at);
     adts_[std::string(name)] = {std::move(branches), at};
     return true;
 }
 
 bool DatalogState::add_record_type(std::string_view name, Loc at, std::vector<Attr> fields)
 {
-    if (types_.contains(name) || records_.contains(name) || adts_.contains(name)) {
-        add_error(at, std::format("type '{}' is declared twice", name));
-    }
+    new_type(name, at);
     records_[std::string(name)] = {std::move(fields), at};
     return true;
 }
@@ -359,6 +363,16 @@ ExprPtr DatalogState::record(Loc at, std::vector<ExprPtr> fields)
     return e;
 }
 
+ExprPtr DatalogState::fact(std::string_view relation, bool denied, Loc at, std::vector<ExprPtr> args)
+{
+    auto e = std::make_shared<Expr>();
+    e->op = ExprOp::record;
+    e->name = Program::fact_type((denied ? "!" : "") + std::string(relation));
+    e->args = std::move(args);
+    e->loc = at;
+    return e;
+}
+
 ExprPtr DatalogState::constructor(std::string_view branch, Loc at, std::vector<ExprPtr> args)
 {
     auto e = std::make_shared<Expr>();
@@ -412,7 +426,7 @@ std::optional<DatalogError> DatalogState::finish()
         if (name == "unsigned") return Kind::unsigned_;
         if (name == "float") return Kind::float_;
         if (name == "symbol") return Kind::symbol;
-        if (records_.contains(name) || adts_.contains(name)) return Kind::number;   // a record's reference, an ADT's
+        if (name == Program::FACT || records_.contains(name) || adts_.contains(name)) return Kind::number;   // a record's reference, an ADT's
         auto it = types_.find(name);
         if (it == types_.end() && known) {
             if (known->records.contains(name) || known->adts.contains(name)) return Kind::number;
@@ -459,7 +473,7 @@ std::optional<DatalogError> DatalogState::finish()
     }
     // A type's record type: itself, or the one it names (`.type A = R`, `<: R`).
     std::function<std::string(const std::string&, int)> record_of = [&](const std::string& name, int depth) -> std::string {
-        if (records_.contains(name) || adts_.contains(name)) return name;
+        if (name == Program::FACT || records_.contains(name) || adts_.contains(name)) return name;
         auto it = types_.find(name);
         if (it == types_.end() && known) {
             if (known->records.contains(name) || known->adts.contains(name)) return name;
@@ -471,7 +485,7 @@ std::optional<DatalogError> DatalogState::finish()
     // SQL's type that a type is or stands for. A union has parts of one.
     std::map<std::string, std::string, std::less<>> domains;
     std::function<std::string(const std::string&, int)> domain_of = [&](const std::string& name, int depth) -> std::string {
-        if (!sql_types || records_.contains(name) || adts_.contains(name) || depth > MaxTypes) return {};
+        if (!sql_types || name == Program::FACT || records_.contains(name) || adts_.contains(name) || depth > MaxTypes) return {};
         auto it = types_.find(name);
         if (it == types_.end()) return datalog_domain_kind(name) ? name : std::string();
         const auto [was, fresh] = domains.try_emplace(name);
@@ -748,6 +762,10 @@ void DatalogState::lower_records()
     // The fields of a record type, or null after an error.
     auto fields_of = [&](const std::string& rtype, const ExprPtr& rec) -> const std::vector<Attr>* {
         auto it = recs.find(rtype);
+        if (it == recs.end() && rtype == Program::FACT) {
+            add_error(rec->loc, "a record where a fact is wanted: `fact r(..)`");
+            return nullptr;
+        }
         if (it == recs.end()) {
             add_error(rec->loc, "a record where the type is not a record type");
             return nullptr;
@@ -769,7 +787,45 @@ void DatalogState::lower_records()
     for (const auto& [adt, names]: program.adts) {
         for (size_t i = 0; i < names.size(); i++) branches[names[i]] = {adt, int64_t(i)};
     }
+    // `fact r(..)` as the record `["r", ..]` of the type `fact r`.
+    std::vector<std::string> facts;             // their types, for this text only: a machine makes its own
+    auto fact = [&](const ExprPtr& rec, const std::string& given) -> std::pair<ExprPtr, std::string> {
+        const std::string name = rec->name.substr(Program::FACT.size() + 1), relation = name.starts_with('!') ? name.substr(1) : name;
+        const auto refused = [&](std::string what) {
+            add_error(rec->loc, std::move(what));
+            return std::pair{ExprPtr{}, std::string()};
+        };
+        if (!given.empty() && given != Program::FACT) {
+            return refused(std::format("a fact, where a value of the type '{}' is wanted", given));
+        }
+        const ee::Program* p = &program;
+        int id = p->find_rel(relation);
+        if (id < 0 && known) id = (p = known)->find_rel(relation);
+        if (id < 0) {
+            return refused(std::format("fact {}(..): relation '{}' is not declared", name, relation));
+        }
+        const RelDecl& r = p->rels[size_t(id)];
+        if (name != relation && !r.open) {
+            return refused(std::format("fact {}(..): only of an open state it is known that a row is not so, and '{}' is none", name, relation));
+        }
+        if (r.attrs.size() != rec->args.size()) {
+            return refused(std::format("fact {}(..): '{}' has {} {}, given {}", name, relation, r.attrs.size(), r.attrs.size() == 1 ? "column" : "columns", rec->args.size()));
+        }
+        if (recs.emplace(rec->name, Program::fact_fields(r))) facts.push_back(rec->name);
+        auto tag = std::make_shared<Expr>();
+        tag->op = ExprOp::constant;
+        tag->literal_string = true;
+        tag->text = name;
+        tag->loc = rec->loc;
+        auto e = std::make_shared<Expr>();
+        e->op = ExprOp::record;
+        e->loc = rec->loc;
+        e->args.push_back(std::move(tag));
+        e->args.insert(e->args.end(), rec->args.begin(), rec->args.end());
+        return {e, rec->name};
+    };
     auto constructor = [&](const ExprPtr& rec, const std::string& given) -> std::pair<ExprPtr, std::string> {
+        if (Program::is_fact_type(rec->name)) return fact(rec, given);
         auto it = branches.find(std::string_view(rec->name).substr(1));
         if (it == branches.end()) {
             add_error(rec->loc, std::format("constructor '{}' is not declared", rec->name));
@@ -798,7 +854,7 @@ void DatalogState::lower_records()
         r->args.insert(r->args.end(), rec->args.begin(), rec->args.end());
         return {r, rec->name};
     };
-    auto is_ctor = [](const ExprPtr& e) { return e->name.starts_with("$"); };
+    auto is_ctor = [](const ExprPtr& e) { return e->name.starts_with("$") || Program::is_fact_type(e->name); };
 
     // A record built from its fields (rtype empty: its type is the analysis's to check).
     std::function<ExprPtr(const ExprPtr&, const std::string&)> pack = [&](const ExprPtr& rec0, const std::string& rtype0) -> ExprPtr {
@@ -817,7 +873,7 @@ void DatalogState::lower_records()
         for (size_t i = 0; i < rec->args.size(); i++) {
             const auto& f = rec->args[i];
             if (f->op == ExprOp::unnamed) {
-                add_error(f->loc, "'_' in a record that is made, not read");
+                add_error(f->loc, std::format("'_' in a {} that is made, not read", Program::is_fact_type(rtype) ? "fact" : "record"));
             }
             args.push_back(is_record(f) ? pack(f, fs ? (*fs)[i].record : std::string()) : lower_expr(f));
         }
@@ -1012,6 +1068,7 @@ void DatalogState::lower_records()
             a = is_record(a) ? pack(a, rt) : lower_expr(a);
         }
     }
+    for (const auto& name: facts) recs.erase(name);
 }
 
 namespace {
@@ -1895,6 +1952,13 @@ private:
             [&](const dl::Record& x) { return st_.record(at(x), exprs(x.args())); },
             [&](const dl::Nil& x) { return st_.nil(at(x)); },
             [&](const dl::Ctor& x) { return st_.constructor(x.name(), at(x), exprs(x.args())); },
+            [&](const dl::Fact& x) {
+                Atom a = atom(x.value());
+                if (x.name() != Program::FACT) {
+                    st_.add_error(at(x), std::format("'{}' before '{}': only `fact` can be there; or an operator or a comma is missing", x.name(), a.rel));
+                }
+                return st_.fact(a.rel, x.op().has_value(), at(x), std::move(a.args));
+            },
             [&](const dl::Aggregate& x) {
                 std::vector<Literal> lits;
                 x.body().visit(overloaded{
