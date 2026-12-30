@@ -1,0 +1,93 @@
+// Of the ways that a fact has come into a step the trace tells the first (docs/deem-traces-design.md, 2).
+.phase one
+.phase two
+.phase three
+.phase four
+.decl step(g: fact, h: fact) action
+.decl end(g: fact, kind: symbol, place: symbol) action
+.phase one
+step(g, h) :- sys_step(_, g, _, h).
+end(g, k, p) :- sys_end(_, g, k, p).
+.decl ask(x: number) event
+
+// Two states wish one another, a phase after the other.
+.decl p(x: number) state
+.decl q(x: number) state
++p(x) :- ask(x).
+.phase two
++q(x) :- p(x).
+.phase three
++p(x) :- q(x).
+.phase four
++sys_trace(fact q(x), 100) :- ask(x), q(x).
++sys_trace(fact p(x), 100) :- ask(x), p(x).
+.phase one
+
+// A relation on demand, asked for by its first column and by its second.
+.decl edge(x: number, y: number) input
+.decl like(x: number, y: number) demand
+like(x, y) :- like(y, x).
+like(x, y) :- edge(x, y).
+.decl from(x: number, y: number)
+from(x, y) :- ask(x), like(x, y).
+.decl to(x: number, y: number)
+to(x, y) :- from(y, _), like(x, y).
++sys_trace(fact to(x, y), 100) :- ask(y), to(x, y).
+.decl alike(x: number, y: number) demand
+alike(x, y) :- alike(y, x).
+alike(x, y) :- edge(x, y).
+.decl into(x: number, y: number)
+into(x, y) :- ask(y), alike(x, y).
+.decl out(x: number, y: number)
+out(x, y) :- into(_, x), alike(x, y).
++sys_trace(fact out(x, y), 100) :- ask(x), out(x, y).
+// One way to ask stands on another, which does not stand on it.
+.decl near(x: number, y: number) demand
+.decl back(x: number, y: number) demand
+near(x, x) :- ask(x), back(x, _).
+near(x, x) :- edge(_, x).
+back(x, y) :- near(y, x).
+.decl both(x: number, y: number)
+both(x, y) :- ask(x), near(x, y).
++sys_trace(fact both(x, y), 100) :- ask(x), both(x, y).
+// And a phase on another.
+.decl r(x: number) state
+.decl by(x: number) demand
+by(x) :- r(x).
+by(x) :- edge(x, _).
++r(x) :- ask(x), by(x).
+.phase two
+.decl then(x: number)
+then(x) :- ask(x), by(x).
++sys_trace(fact then(x), 100) :- ask(x), then(x).
+.phase one
+
+// What is so and what may be, by other rules.
+.decl sure(x: number) state open
+.decl unsure(x: number) state open
+.decl item(x: number) input
+may unsure(x) :- item(x).
+.decl d(x: number)
+d(x) :- unsure(x).
+d(x) :- sure(x).
+.decl g(x: number)
+g(x) :- may d(x), unsure(x).
++sys_trace(fact g(x), 100) :- ask(x), gap g(x).
+.decl h(x: number)
+h(x) :- gap d(x), ask(x).
++sys_trace(fact h(x), 100) :- ask(x), h(x).
+
+.decl next(x: number, y: number) input
+// Without a row: an aggregate of none, and what a rule makes of the time alone.
+.decl nothing(n: number)
+nothing(n) :- n = count : { next(_, _) }.
+.decl early(t: number)
+early(t) :- now(t), t < 0.
++sys_trace(fact nothing(0), 5) :- ask(1).
++sys_trace(fact early(1), 5) :- ask(1).
+
+// What is so because something may be, round about.
+.decl hop(x: number)
+hop(y) :- may hop(x), next(x, y).
+hop(x) :- unsure(x), x < 0.
++sys_trace(fact hop(x), 100) :- ask(x), hop(x).

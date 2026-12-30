@@ -14,6 +14,7 @@
 
 
 #include <memoria/sql/datalog.hpp>
+#include <memoria/ee/analysis.hpp>
 #include <memoria/sql/datalog_state.hpp>
 
 #include "datalog_parser.hpp"
@@ -229,6 +230,9 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "open") {
             d.open = true;
         }
+        else if (q == "said") {
+            d.said = true;
+        }
         else if (q == "eqrel") {
             eqrels_.emplace_back(d.name, q_loc);
         }
@@ -241,6 +245,9 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
     }
     if (!d.key.empty() && d.key.size() == d.attrs.size()) {
         add_error(d.loc, std::format("relation '{}': a key of every column leaves nothing in which two rows could exclude each other", name));
+    }
+    if (d.said && d.is != RelKind::event) {
+        add_error(d.loc, std::format("relation '{}' is said: only an event can be, `event said`", name));
     }
     if (d.open && d.is != RelKind::state) {
         add_error(d.loc, std::format("relation '{}' is open: only a state can be, `state open`", name));
@@ -1916,6 +1923,13 @@ private:
         rename(n.name(), name, a.rel);
         a.loc = at(n);
         a.args = exprs(n.args());
+        // Some of a machine's own relations are there once a text names them.
+        if (a.rel.starts_with("sys_") && st_.program.find_rel(a.rel) < 0 && !(st_.known && st_.known->find_rel(a.rel) >= 0)) {
+            for (RelDecl& d: ee::relations_with(a.rel)) {
+                d.loc = a.loc;
+                st_.program.add_rel(std::move(d));
+            }
+        }
         if (!ctx_.inst || a.rel != "sys_over") return a;
         // Labels that are written out are the instance's.
         size_t i = 0;

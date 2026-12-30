@@ -1,0 +1,56 @@
+order("zoe", 1). order("zoe", 2). order("zoe", 3). order("ann", 9). told("ann").
+@1 seen("zoe").
+@2 seen("ann").
+// From here on: whose the rows are that were there nobody can say.
+.decl ask(c: symbol, work: number) event
++sys_trace(fact big(c), n) :- ask(c, n).
+.decl step(g: fact, h: fact) action
+.decl end(g: fact, kind: symbol, place: symbol) action
+step(g, h) :- sys_step(_, g, _, h).
+end(g, k, p) :- sys_end(_, g, k, p).
+// A cell that the rule leaves open is open in the fact.
+.decl gone(g: fact) state
++gone(g) :- sys_end(_, g, "absent", _).
+.decl kept(g: fact) state
+kept(fact block("zoe", 7)).
+.decl which(c: symbol)
+which(c) :- gone(fact block(c, _)).
+@3 ask("zoe", 100).
+? gone
+? which
+// An aggregate is worked through row by row.
+@4 ask("zoe", 2).
+@5 ask("zoe", 4).
+@6 ask("zoe", 5).
+@7 ask("zoe", 1). sys_trace(fact big("zoe"), 100).
+// Of many rows the first by what they say: "ann" came after "zoe", and an open cell after a number.
+.decl some(x: number)
+some(1) :- order(_, _).
+some(2) :- gone(_).
+gone(fact block("zoe", 7)). -gone(fact quiet("zoe")).
+@7 sys_trace(fact some(1), 9).
+some(3) :- kept(_).
+@7 sys_trace(fact some(2), 9). kept(fact block("zoe", 7)).
++kept(g) :- gone(g), g != fact block("zoe", 7).
+@7
+? kept
+@7 sys_trace(fact some(3), 9).
+// Rows from outside, or from rules, after it was asked for: each by itself.
+quiet("bob"). order("bob", 7).
+@8 seen("bob"). sys_trace(fact known("bob"), 9).
+-quiet("bob").
+@9 ask("bob", 100). sys_trace(fact told("ann"), 9). sys_trace(fact told("bob"), 9).
+// Who wrote a state is taken back with the step, and with a supposition.
+.decl fresh(c: symbol) state
++fresh(c) :- seen(c), c = "dan".
+! suppose
+fresh("dan").
+@10
+! drop
+! history 10
+@10 seen("dan").
+@11 sys_trace(fact fresh("dan"), 5).
+! back 4
+fresh("dan").
+@11
+@12 sys_trace(fact fresh("dan"), 5).

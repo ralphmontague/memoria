@@ -1,0 +1,29 @@
+weight("ice", "walk", 4). weight("ice", "walk", 6). weight("ice", "swim", 1). rule_of_thumb("walk"). mood("fire").
+@1 ask("ice", 50).
+? why
+@2 ask("ice", 50).
+? why
+@3 verdict("road", "drive"). ask("fire", 3).
+@4 ask("road", 100).
+? why
+@5 verdict("road", "swim"). ask("road", 100).
+? why
+? unfounded
+@5 !banned("drive"). ask("road", 2).
+@6 ask("road", 100).
+? why
+// Asked from outside; of a row that is not there, of one that nobody derives, of what the machine says of itself.
+@7 sys_trace(fact decided("road", "drive"), 100). sys_trace(fact decided("road", "fly"), 100). sys_trace(fact weight("ice", "swim", 1), 1). sys_trace(fact go("ice", "fly"), 5).
+@8 sys_trace(fact rule_of_thumb("walk"), 0). sys_trace(nil, 5). sys_trace(fact banned("drive"), 5). sys_trace(fact !banned("drive"), 5).
+@9 sys_trace(fact sys_rule(1, "", "", "", ""), 5). sys_trace(fact now(9), 5). sys_trace(fact sys_over("late", "usual"), 5). sys_trace(fact sys_over("storm", "late"), 5).
+? why
+veto("road"). mood("road").
+@10 sys_trace(fact mood("road"), 10). sys_trace(fact veto("road"), 10). sys_trace(fact mood("ice"), 10).
+// What is wrong.
+unfounded(f) :- sys_trace(f, _).
+.decl asked(f: fact) state
++asked(f) :- sys_trace(f, _).
+sys_step(f, f, 1, f) :- sys_end(f, _, _, _).
+sys_end(nil, nil, "given", "world").
++sys_trace(fact decided(q, w), 10) :- decided(q, w).
+.decl said_so(x: symbol) state said

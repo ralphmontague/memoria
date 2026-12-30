@@ -1,0 +1,42 @@
+// Why, as rows (docs/deem-traces-design.md, 2).
+.decl ask(q: symbol, work: number) event
+.decl decided(q: symbol, w: symbol)
+.output decided
+.decl fits(q: symbol, w: symbol)
+.decl weight(q: symbol, w: symbol, n: number) input
+.decl verdict(q: symbol, w: symbol) event said
+.decl heard(q: symbol, w: symbol) state
+.decl veto(q: symbol) state
+.decl mood(q: symbol) state
+.decl banned(w: symbol) state open
+.decl rule_of_thumb(w: symbol) state
+
+decided(q, w) :- fits(q, w), !veto(q), mood(q).
+fits(q, w) :- weight(q, w, _), rule_of_thumb(w), 9 < n, n = sum m : weight(q, w, m).
+fits(q, w) :- heard(q, w), !banned(w).
+fits(q, w) :- verdict(q, w), !banned(w).
++heard(q, w) :- verdict(q, w).
++mood(q) :- ask(q, _).
+
++sys_trace(fact decided(q, w), n) :- ask(q, n), fits(q, w).
+
+.decl why(of: fact, what: fact, on: fact)
+.output why
+why(f, g, h) :- sys_step(f, g, _, h).
+.decl ends(of: fact, at: fact, kind: symbol, place: symbol) action
+ends(f, g, k, p) :- sys_end(f, g, k, p).
+
+// Read by rules: what of the decision was somebody's word alone; what is worth more work.
+.decl unfounded(q: symbol) state
++unfounded(q) :- sys_end(fact decided(q, _), _, "said", _).
++sys_trace(f, 1000) :- sys_end(f, _, "cost", _).
+
+// A relation with a key: the labels that put a row over others are among the reasons.
+.decl go(q: symbol, way: symbol) key q
+.output go
+usual: go(q, "left") :- ask(q, _).
+late: go(q, "right") :- ask(q, _), mood(q).
+storm: go(q, "stay") :- ask(q, _), !mood(q).
+sys_over("late", "usual"). 
+sys_over("storm", "late") :- rule_of_thumb("walk").
++sys_trace(fact go(q, w), 100) :- ask(q, _), go(q, w).

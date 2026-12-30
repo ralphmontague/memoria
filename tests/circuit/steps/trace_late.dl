@@ -1,0 +1,13 @@
+// A program that is asked for its reasons only later (docs/deem-traces-design.md, 2).
+.decl order(c: symbol, n: number) input
+.decl seen(c: symbol) event
+.decl known(c: symbol) state
+.decl told(c: symbol) state
+.decl quiet(c: symbol) state
+.decl block(c: symbol, n: number) state
+.decl total(c: symbol, s: number)
+.decl big(c: symbol)
+.output big
+total(c, s) :- order(c, _), s = sum n : order(c, n).
+big(c) :- total(c, s), 5 < s, known(c), !quiet(c), !block(c, _).
++known(c) :- seen(c), !known(c).

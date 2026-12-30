@@ -19,6 +19,8 @@
 #include <memoria/circuit/machine.hpp>
 #include <memoria/sql/datalog.hpp>
 
+#include "tell.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -28,6 +30,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -38,9 +41,16 @@ using circuit::Machine;
 using circuit::Word;
 using Lines = std::vector<std::string>;
 
+// What the texts of a story with facts as values are read with.
+inline std::optional<ee::Program>& lent()
+{
+    static std::optional<ee::Program> is;
+    return is;
+}
+
 inline ee::Program read(const std::string& text)
 {
-    auto p = sql::parse_datalog(text, "t.dl");
+    auto p = sql::parse_datalog(text, "t.dl", lent() && text.contains("fact ") ? &*lent() : nullptr);
     if (!p) FAIL(p.error().message());
     return std::move(*p);
 }
@@ -396,7 +406,11 @@ inline std::map<std::string, Lines> told(Machine& m, bool ask)
     const auto text = [&](size_t rel, std::span<const Word> row) {
         std::string s;
         for (size_t i = 0; i < row.size(); i++) {
-            const auto k = m.declared().rels[rel].attrs[i].kind;
+            const auto& [name, k, type, record, domain] = m.declared().rels[rel].attrs[i];
+            if (!record.empty()) {
+                s += deem::circuit_text(m, m.declared(), record, k, row[i], true) + " ";
+                continue;
+            }
             s += (k == ee::Kind::symbol ? std::string(m.symbols().text(row[i])) : std::to_string(flow::int_of_word(row[i]))) + " ";
         }
         return s;
@@ -449,11 +463,13 @@ inline size_t give(Machine& m, const Given& g)
 struct Story {
     Dice dice;
     size_t phases;
+    bool traced;                        // rules ask why
     bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
     std::string decls{};
     std::vector<std::string> texts{};
 
-    explicit Story(uint64_t seed): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24))
+    explicit Story(uint64_t seed): Story(seed, seed % 5 == 4) {}
+    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24))
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
@@ -474,6 +490,27 @@ struct Story {
         for (int d = 0; demand && d < 5; d++) {
             if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, 1 + dice(3));
         }
+        lent().reset();
+        if (traced) lent() = read(decls + ASKS);
+    }
+    static const std::string& phase(size_t n) { return PHASES[n]; }
+    // A text that names what asks why; its rule never fits.
+    static constexpr const char* ASKS = ".decl asks(x: number)\n.output asks\nasks(1) :- sys_end(_, _, _, _), 1 > 2.\n";
+    // `+sys_trace(fact ..)`, and what reads the answers.
+    std::string asking()
+    {
+        const std::string phase = ".phase " + PHASES[dice(phases)] + "\n", work = std::array{"1000", "1000", "7", "2"}[dice(4)];
+        if (dice(6) == 0) {
+            const std::vector<std::string> reads{"a(x, y) :- sys_end(_, fact s(x, y), _, _)", "a(n, 0) :- sys_step(_, _, _, _), n = count : { sys_step(_, _, _, _) }",
+                                                 "+s(x, y) :- sys_step(_, fact " + std::string(demand ? "d1" : "d") + "(x, y), _, _)", "+sys_trace(g, 5) :- sys_end(_, g, \"cost\", _)"};
+            return phase + dice.of(reads) + ".";
+        }
+        const std::string of = dice.of(demand ? std::vector<std::string>{"d0", "d1", "d2", "d3", "d4", "s", "e", "i"} : std::vector<std::string>{"d", "g", "h", "s", "r", "e", "t", "a"});
+        const std::string is = open && dice(3) == 0 ? dice(2) ? "o" : "!o" : of;
+        const std::string cells = std::array{"(x, y)", "(x, 1)", "(2, y)", "(1, 2)"}[dice(4)];
+        const std::string when = dice(3) ? "now(_)" : "e(x, _)";
+        const bool reads = is != "a" && (when == "now(_)" || dice(3)), bound = cells == "(1, 2)";
+        return phase + "+sys_trace(fact " + is + (reads || bound ? cells : "(x, 1)") + ", " + work + ") :- " + when + (reads ? ", " + is + cells : is != "a" || bound ? "" : ", s(x, _)") + ".";
     }
     // What the phases did is told once a rule has asked, and then on, whether the rule is taken back or not: all ask from the beginning.
     std::unique_ptr<Machine> made() const
@@ -490,6 +527,7 @@ struct Story {
     void rules_of_all(Machine& m) const
     {
         REQUIRE(m.declare(read(decls)));
+        if (traced) REQUIRE(m.declare(read(ASKS)));
         for (size_t p = 0; p < phases; p++) {
             std::vector<std::string> asks{"sys_fired(_, _, x, y)", "sys_changed(_, _, x, y)"};
             for (const auto& n: demand ? std::vector<std::string>{"e"} : EVENTS) asks.push_back("sys_unanswered_" + n + "(x, y)");
@@ -514,6 +552,7 @@ struct Story {
     }
     std::string rule()
     {
+        if (traced && dice(3) == 0) return asking();
         if (keyed && dice(6) == 0) {
             static const std::vector<std::string> LABELS{"\"a\"", "\"b\"", "\"c\""};
             const std::string over = ".phase " + PHASES[dice(phases)] + "\nsys_over(" + dice.of(LABELS) + ", " + dice.of(LABELS) + ")";

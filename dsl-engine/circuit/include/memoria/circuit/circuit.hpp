@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -230,6 +231,14 @@ public:
     // now, by the rules that are there. NOT_FOUND if the row is not; CONFLICT if something was given or a rule
     // changed since the last step.
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
+    // For WhyLimits::indexes.
+    static std::shared_ptr<Indexes> shared_indexes();
+    // Whether the rules of one relation, or of those that they read, read the other.
+    bool rests_on(size_t relation, size_t other) const;
+    // Where a row stands among those that rules derive, below all that a rule makes with it: how deep the rules under its relation are, then the
+    // round of its recursion. The same in each circuit with these rules and rows. `depths`: what one call has found out for the next, while no
+    // rule changes.
+    std::pair<uint64_t, uint64_t> standing(size_t relation, std::span<const flow::Word> row, std::map<size_t, uint64_t>& depths) const;
     // Why no row has these cells: the rules that could give one, and how far each gets. CONFLICT as above;
     // if there is such a row, why it is.
     Expected<Explanation> why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits = {});

@@ -1,0 +1,125 @@
+@1
+@2
+note: trace_late.steps:17:1: no rule reads 'which', and it is no output
+@3
+@3 +1
+  end(fact block("zoe", _), "absent", "world")
+  end(fact known("zoe"), "lost", "unseen")
+  end(fact order("zoe", 1), "given", "world")
+  end(fact order("zoe", 2), "given", "world")
+  end(fact order("zoe", 3), "given", "world")
+  end(fact quiet("zoe"), "absent", "world")
+  step(fact big("zoe"), fact block("zoe", _))
+  step(fact big("zoe"), fact known("zoe"))
+  step(fact big("zoe"), fact quiet("zoe"))
+  step(fact big("zoe"), fact total("zoe", 6))
+  step(fact order("zoe", 1), nil)
+  step(fact order("zoe", 2), nil)
+  step(fact order("zoe", 3), nil)
+  step(fact total("zoe", 6), fact order("zoe", 1))
+  step(fact total("zoe", 6), fact order("zoe", 2))
+  step(fact total("zoe", 6), fact order("zoe", 3))
+gone
+  gone(fact block("zoe", _))
+  gone(fact quiet("zoe"))
+which
+  which("zoe")
+@4
+@4 +1
+  end(fact block("zoe", _), "absent", "world")
+  end(fact known("zoe"), "cost", "unseen")
+  end(fact order("zoe", 1), "cost", "world")
+  end(fact quiet("zoe"), "absent", "world")
+  end(fact total("zoe", 6), "cost", "world")
+  step(fact big("zoe"), fact block("zoe", _))
+  step(fact big("zoe"), fact known("zoe"))
+  step(fact big("zoe"), fact quiet("zoe"))
+  step(fact big("zoe"), fact total("zoe", 6))
+  step(fact total("zoe", 6), fact order("zoe", 1))
+@5
+@5 +1
+  end(fact block("zoe", _), "absent", "world")
+  end(fact known("zoe"), "cost", "unseen")
+  end(fact order("zoe", 1), "cost", "world")
+  end(fact order("zoe", 2), "cost", "world")
+  end(fact quiet("zoe"), "absent", "world")
+  end(fact total("zoe", 6), "cost", "world")
+  step(fact big("zoe"), fact block("zoe", _))
+  step(fact big("zoe"), fact known("zoe"))
+  step(fact big("zoe"), fact quiet("zoe"))
+  step(fact big("zoe"), fact total("zoe", 6))
+  step(fact total("zoe", 6), fact order("zoe", 1))
+  step(fact total("zoe", 6), fact order("zoe", 2))
+@6
+@6 +1
+  end(fact block("zoe", _), "absent", "world")
+  end(fact known("zoe"), "cost", "unseen")
+  end(fact order("zoe", 1), "cost", "world")
+  end(fact order("zoe", 2), "cost", "world")
+  end(fact order("zoe", 3), "cost", "world")
+  end(fact quiet("zoe"), "absent", "world")
+  step(fact big("zoe"), fact block("zoe", _))
+  step(fact big("zoe"), fact known("zoe"))
+  step(fact big("zoe"), fact quiet("zoe"))
+  step(fact big("zoe"), fact total("zoe", 6))
+  step(fact total("zoe", 6), fact order("zoe", 1))
+  step(fact total("zoe", 6), fact order("zoe", 2))
+  step(fact total("zoe", 6), fact order("zoe", 3))
+@7
+@7 +1
+  end(fact block("zoe", _), "absent", "world")
+  end(fact known("zoe"), "lost", "unseen")
+  end(fact order("zoe", 1), "given", "world")
+  end(fact order("zoe", 2), "given", "world")
+  end(fact order("zoe", 3), "given", "world")
+  end(fact quiet("zoe"), "absent", "world")
+  step(fact big("zoe"), fact block("zoe", _))
+  step(fact big("zoe"), fact known("zoe"))
+  step(fact big("zoe"), fact quiet("zoe"))
+  step(fact big("zoe"), fact total("zoe", 6))
+  step(fact order("zoe", 1), nil)
+  step(fact order("zoe", 2), nil)
+  step(fact order("zoe", 3), nil)
+  step(fact total("zoe", 6), fact order("zoe", 1))
+  step(fact total("zoe", 6), fact order("zoe", 2))
+  step(fact total("zoe", 6), fact order("zoe", 3))
+note: trace_late.steps:28:1: no rule reads 'some', and it is no output
+note: trace_late.steps:29:1: no rule reads 'some', and it is no output
+@7
+@7 +1
+  end(fact order("ann", 9), "given", "world")
+  step(fact order("ann", 9), nil)
+  step(fact some(1), fact order("ann", 9))
+note: trace_late.steps:32:1: no rule reads 'some', and it is no output
+@7
+@7 +1
+  end(fact gone(fact block("zoe", 7)), "lost", "unseen")
+  step(fact some(2), fact gone(fact block("zoe", 7)))
+@7
+kept
+  kept(fact block("zoe", 7))
+  kept(fact block("zoe", _))
+@7
+@7 +1
+  end(fact kept(fact block("zoe", 7)), "lost", "unseen")
+  step(fact some(3), fact kept(fact block("zoe", 7)))
+@8
+@8 +1
+  end(fact known("bob"), "moved", "self")
+  end(fact seen("bob"), "given", "world")
+  step(fact known("bob"), fact seen("bob"))
+@9
+@9 +1
+  end(fact big("bob"), "absent", "unseen")
+  end(fact told("ann"), "lost", "unseen")
+  end(fact told("bob"), "absent", "unseen")
+@10
+@10
+@11
+@11 +1
+  end(fact fresh("dan"), "lost", "self")
+back at @9
+@11
+@12
+@12 +1
+  end(fact fresh("dan"), "given", "world")

@@ -235,6 +235,22 @@ private:
         return std::nullopt;
     }
 
+    // The type of records that a variable is of where it stands in an atom, or "".
+    std::string record_of(int var)
+    {
+        std::string type;
+        const auto look = [&](const Atom& a, LitKind) {
+            for (size_t i = 0; i < a.args.size(); i++) {
+                if (a.args[i]->op == ExprOp::var && a.args[i]->var == var && type.empty()) {
+                    type = p_.rels[size_t(a.rel_id)].attrs[i].record;
+                }
+            }
+        };
+        look(r_.head, LitKind::atom);
+        for_each_atom(r_.body, look);
+        return type;
+    }
+
     // The expression's kind, given what is expected of it; nullopt while unknown.
     // In the strict pass, what stays unknown is an error.
     std::optional<Kind> type(const ExprPtr& e, std::optional<Kind> expected)
@@ -255,7 +271,8 @@ private:
                     changed_ = true;
                 }
                 if (vk && expected && *vk != *expected) {
-                    error_ = err(e->loc, std::format("variable {} is a {}, not a {}", e->name, to_string(*vk),
+                    const std::string of = *vk == Kind::number ? record_of(e->var) : std::string();
+                    error_ = err(e->loc, std::format("variable {} is {}, not a {}", e->name, of.empty() ? "a " + std::string(to_string(*vk)) : std::format("of the type '{}'", of),
                                                      to_string(*expected)));
                     return std::nullopt;
                 }
@@ -1147,6 +1164,25 @@ struct Edge {
     int rule;
 };
 
+}
+
+std::vector<RelDecl> relations_with(std::string_view name)
+{
+    static const std::vector<RelDecl> TRACES = [] {
+        const Attr of{"of", Kind::number, "fact", std::string(Program::FACT)}, fact{"fact", Kind::number, "fact", std::string(Program::FACT)},
+            on{"rests_on", Kind::number, "fact", std::string(Program::FACT)};
+        const auto event = [](const char* is, std::vector<Attr> attrs) {
+            RelDecl d;
+            d.name = is;
+            d.attrs = std::move(attrs);
+            d.is = RelKind::event;
+            return d;
+        };
+        return std::vector<RelDecl>{event("sys_trace", {of, {"work", Kind::number, "number", ""}}),
+                                    event("sys_step", {of, fact, {"rule", Kind::number, "number", ""}, on}),
+                                    event("sys_end", {of, fact, {"kind", Kind::symbol, "symbol", ""}, {"place", Kind::symbol, "symbol", ""}})};
+    }();
+    return std::ranges::contains(TRACES, name, &RelDecl::name) ? TRACES : std::vector<RelDecl>{};
 }
 
 std::vector<std::string> near_names(const Program& program, std::string_view name)

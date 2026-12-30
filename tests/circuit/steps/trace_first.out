@@ -1,0 +1,62 @@
+note: trace_first.dl:83:1: no rule reads 'nothing', and it is no output
+note: trace_first.dl:85:1: no rule reads 'early', and it is no output
+@1
+@1 +1
+  end(fact ask(1), "given", "world")
+  end(fact early(1), "absent", "world")
+  step(fact nothing(0), nil)
+  step(fact p(1), fact ask(1))
+  step(fact q(1), fact p(1))
+@2
+@2 +1
+  end(fact ask(2), "given", "world")
+  end(fact edge(2, 2), "given", "world")
+  step(fact alike(2, 2), fact edge(2, 2))
+  step(fact both(2, 2), fact ask(2))
+  step(fact both(2, 2), fact near(2, 2))
+  step(fact by(2), fact edge(2, 2))
+  step(fact edge(2, 2), nil)
+  step(fact from(2, 2), fact ask(2))
+  step(fact from(2, 2), fact like(2, 2))
+  step(fact into(2, 2), fact alike(2, 2))
+  step(fact into(2, 2), fact ask(2))
+  step(fact like(2, 2), fact edge(2, 2))
+  step(fact near(2, 2), fact edge(2, 2))
+  step(fact out(2, 2), fact alike(2, 2))
+  step(fact out(2, 2), fact into(2, 2))
+  step(fact p(2), fact ask(2))
+  step(fact q(2), fact p(2))
+  step(fact then(2), fact ask(2))
+  step(fact then(2), fact by(2))
+  step(fact to(2, 2), fact from(2, 2))
+  step(fact to(2, 2), fact like(2, 2))
+@3
+@3 +1
+  end(fact ask(3), "given", "world")
+  end(fact item(3), "given", "world")
+  end(fact sure(3), "given", "world")
+  step(fact d(3), fact sure(3))
+  step(fact g(3), fact d(3))
+  step(fact g(3), fact unsure(3))
+  step(fact item(3), nil)
+  step(fact p(3), fact ask(3))
+  step(fact q(3), fact p(3))
+  step(fact unsure(3), fact item(3))
+hop
+@4
+@4 +1
+  end(fact ask(-4), "given", "world")
+  end(fact item(-4), "given", "world")
+  step(fact d(-4), fact unsure(-4))
+  step(fact g(-4), fact d(-4))
+  step(fact g(-4), fact unsure(-4))
+  step(fact h(-4), fact ask(-4))
+  step(fact h(-4), fact d(-4))
+  step(fact hop(-4), fact unsure(-4))
+  step(fact item(-4), nil)
+  step(fact p(-4), fact ask(-4))
+  step(fact q(-4), fact p(-4))
+  step(fact unsure(-4), fact item(-4))
+hop
+  hop(-4)
+  hop(-5)

@@ -173,6 +173,7 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     on(spare_, b.spare_);
     on(form_of_, b.form_of_);
     looks_ = b.looks_;
+    trace_ = b.trace_;
     demands_ = b.demands_;
     last_ = b.last_;
     touched_ = b.touched_;
@@ -274,7 +275,15 @@ Expected<void> Machine::declare(const ee::Program& more)
         over.input = false;
         rels.push_back(std::move(over));
     }
+    std::optional<size_t> traces;           // among these
     for (const auto& r: more.rels) {
+        if (auto all = own ? std::vector<ee::RelDecl>() : ee::relations_with(r.name); !all.empty()) {
+            if (!trace_ && !traces) {
+                traces = rels.size();
+                std::ranges::move(all, std::back_inserter(rels));
+            }
+            continue;
+        }
         if (!own && (r.name == "now" || r.name.starts_with("sys_"))) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", more.file_of(r.loc), r.loc.line, r.loc.column,
                               r.name == "now" ? "'now' is the step's time, which every program has"
@@ -429,6 +438,12 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.open && !opens_) {
             opens_ = true;
         }
+        if (traces && size_t(&r - rels.data()) == *traces) {
+            trace_ = known_.size();
+        }
+        else if (traces && size_t(&r - rels.data()) - *traces - 1 < 2) {
+            k.sys = Sys::told;
+        }
         user_.add_rel(r);
         known_.push_back(std::move(k));
         has_.emplace_back();
@@ -447,6 +462,15 @@ Expected<void> Machine::declare(const ee::Program& more)
     for (const auto& r: more.rels) {
         if (!r.key.empty()) {
             LOGOS_TRY_VOID(make_key(size_t(user_.find_rel(r.name))));
+        }
+    }
+    for (size_t r = 0; traces && r < known_.size(); r++) {
+        // Whose the rows are that there are already nobody can say.
+        if (kind(r) != RelKind::plain && kind(r) != RelKind::action && known_[r].sys == Sys::none &&
+            (!has_[r].pending.empty() || program_.circuit().size(known_[r].base) > 0)) {
+            Known& k = known_.change(r);
+            k.outside = true;
+            k.written = time_.has_value();
         }
     }
     for (const auto& b: more.budgets) {
@@ -1434,7 +1458,7 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
         const size_t r = size_t(user_.find_rel(l.atom.rel));
         size_t is = known_[r].base;
         const bool changes = l.atom.change && l.atom.change != '^';
-        if (known_[r].sys > Sys::now && known_[r].sys != Sys::rules) {
+        if (known_[r].sys > Sys::now && known_[r].sys != Sys::rules && known_[r].sys != Sys::told) {
             LOGOS_TRY(is, sight(r, phase));
         }
         else if (open(r) && !changes) {
@@ -2283,6 +2307,9 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
         if (known_[r].sys == Sys::unanswered && k.phase == 0) {
             wrong.emplace(a.loc, std::format("'{}' speaks of the phases before this one, and this is the first", name(r)));
         }
+        else if (trace_ && r == *trace_) {
+            wrong.emplace(a.loc, "'sys_trace' asks the machine, which answers by 'sys_step' and 'sys_end': no rule reads it");
+        }
         else if (kind(r) == RelKind::action) {
             wrong.emplace(a.loc, std::format("'{}' is an action: it is handed out, and no rule reads it", name(r)));
         }
@@ -3070,6 +3097,15 @@ Expected<void> Machine::change_row(size_t relation, std::span<const Word> given,
     const Known& k = known_[relation];
     const Row row(given.begin(), given.end());
     const bool on = weight > 0;
+    if (trace_ && on && !k.outside && kind(relation) != RelKind::plain) {
+        known_.change(relation).outside = true;
+        if (journal_) {
+            given_.push_back([relation](Machine& m) -> Expected<void> {
+                m.known_.change(relation).outside = false;
+                return {};
+            });
+        }
+    }
     fed_ = true;
     if (kind(relation) != RelKind::plain) {
         remember_pending(relation, row);
@@ -3263,6 +3299,14 @@ void Machine::collect()
             continue;
         }
         Holds& h = has_.change(r);
+        const auto wrote = [&] {
+            if (trace_ && r != *trace_ && !known_[r].written) {
+                known_.change(r).written = true;
+                if (before_) {
+                    before_->written.push_back(r);
+                }
+            }
+        };
         if (kind(r) == RelKind::state) {
             std::set<Row> changed = std::exchange(h.taken_back, {});
             const auto look = [&](size_t inner) { c.changes(inner, [&](auto row, int64_t) { changed.emplace(row.begin(), row.end()); }); };
@@ -3275,14 +3319,20 @@ void Machine::collect()
             for (const Row& row: changed) {
                 if (const bool on = there_after(k, row); on != c.contains(k.base, row)) {
                     h.pending[row] = on;
+                    if (on) {
+                        wrote();
+                    }
                 }
             }
             continue;
         }
         for (const auto& [phase, wish]: k.wishes) {
             if (kind(r) == RelKind::event) {
-                if (phase + 1 == phases_.size()) {
-                    c.rows(wish.in, [&](auto row) { h.pending[Row(row.begin(), row.end())] = true; });
+                if (phase + 1 == phases_.size() && r != trace_) {
+                    c.rows(wish.in, [&](auto row) {
+                        h.pending[Row(row.begin(), row.end())] = true;
+                        wrote();
+                    });
                 }
                 continue;
             }
@@ -3297,6 +3347,9 @@ void Machine::collect()
                         }
                     }
                     h.pending[row] = on;
+                    if (on) {
+                        wrote();
+                    }
                 });
             };
             set(*wish.out, false);
@@ -3331,6 +3384,12 @@ Expected<void> Machine::step(int64_t time)
     }
     const auto was = std::exchange(time_, time);
     collect();
+    if (trace_) {
+        if (auto st = trace(); !st) {
+            ok_ = false;
+            return st;
+        }
+    }
     if (history_ || !marks_.empty() || log_) {
         to_history(was);
     }
@@ -3946,6 +4005,9 @@ void Machine::recall()
     for (auto& [r, at, rows]: b.shown | std::views::reverse) {
         held(r).shown[at] = std::move(rows);
     }
+    for (const size_t r: b.written) {
+        known_.change(r).written = false;
+    }
 }
 
 Expected<void> Machine::take_back()
@@ -4059,7 +4121,7 @@ void Machine::rows(size_t relation, const std::function<void(std::span<const Wor
 {
     const Circuit& c = program_.circuit();
     const Known& k = known_[relation];
-    if (k.sys == Sys::unanswered || (k.sys > Sys::now && k.sys != Sys::rules)) {
+    if (k.sys == Sys::unanswered || (k.sys > Sys::now && k.sys != Sys::rules && k.sys != Sys::told)) {
         for (const auto& of: has_[relation].latest) {
             std::ranges::for_each(of, fn);
         }
@@ -4433,11 +4495,26 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
         }));
         return out;
     }
+    const Rooted at = root_of(relation, row);
+    if (!at.inner) {
+        if (!at.there) {
+            return make_error(ErrorCode::NOT_FOUND, "no such row in '{}'", name(relation));
+        }
+        Explanation one;
+        one.nodes.push_back({.kind = Reason::given, .relation = at.relation, .cells = {row.begin(), row.end()}, .equal = {}, .what = {}, .kinds = {}});
+        return one;
+    }
+    return of_circuit(*at.inner);
+}
+
+// A row of `rows`, `gap` or `actions`, of a relation that is not on demand, as the last step left them.
+Machine::Rooted Machine::root_of(size_t relation, std::span<const Word> row) const
+{
     const Known& k = known_[relation];
     const Circuit& c = program_.circuit();
     const Row key(row.begin(), row.end());
     bool there = false;
-    std::optional<size_t> inner;                    // where the circuit has it
+    std::optional<size_t> inner;
     if (kind(relation) == RelKind::plain && k.sys == Sys::none) {
         inner = k.may && !c.contains(k.base, row) && c.contains(*k.may, row) ? *k.may : k.base;
     }
@@ -4462,7 +4539,7 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
         // It may be so, by what its rules say of that.
         gap(relation, [&](auto r) { there |= std::ranges::equal(r, row); });
         if (there) {
-            return why(relation + 2, row, limits);
+            return root_of(relation + 2, row);
         }
     }
     // A wish of this step says more than that the row was there.
@@ -4471,15 +4548,10 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
             inner = it->second.in;
         }
     }
-    if (!inner) {
-        if (!there || kind(relation) == RelKind::action) {
-            return make_error(ErrorCode::NOT_FOUND, "no such row in '{}'", name(relation));
-        }
-        Explanation one;
-        one.nodes.push_back({.kind = Reason::given, .relation = relation, .cells = {row.begin(), row.end()}, .equal = {}, .what = {}, .kinds = {}});
-        return one;
+    if (inner || kind(relation) == RelKind::action) {
+        there = inner && c.contains(*inner, row);
     }
-    return of_circuit(*inner);
+    return {there, relation, inner};
 }
 
 Expected<std::pair<size_t, std::vector<std::optional<Word>>>> Machine::cells_of(const ee::Rule& fact, const std::string& file)
@@ -4800,7 +4872,7 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
 
 // The circuit's tree without what the machine put between: versions of a relation, what is kept to see
 // a change by.
-Explanation Machine::in_terms(const Explanation& of) const
+Explanation Machine::in_terms(const Explanation& of, std::vector<size_t>* from) const
 {
     const auto& nodes = of.nodes;
     std::vector<std::vector<size_t>> kids(nodes.size());
@@ -4850,6 +4922,9 @@ Explanation Machine::in_terms(const Explanation& of) const
         if (is_cut(r)) {
             now[i] = out.nodes.size();
             out.nodes.push_back(std::move(r));
+            if (from) {
+                from->push_back(i);
+            }
             continue;
         }
         if (now[i]) {
@@ -4888,8 +4963,403 @@ Explanation Machine::in_terms(const Explanation& of) const
         }
         out.whole &= r.kind != Reason::deeper;
         out.nodes.push_back(std::move(r));
+        if (from) {
+            from->push_back(i);
+        }
     }
     return out;
+}
+
+// ---- Traces
+
+// Of two values of a type: by what they say, since numbers of symbols and records are not the same in every machine.
+std::strong_ordering Machine::compare(const std::string& type, ee::Kind kind, Word a, Word b) const
+{
+    const auto& symbols = program_.circuit().symbols();
+    const auto& records = program_.circuit().records();
+    struct Two {
+        const std::string* type;
+        ee::Kind kind;
+        Word a, b;
+    };
+    static const std::string NONE;
+    std::vector<Two> todo{{&type, kind, a, b}};
+    while (!todo.empty()) {
+        const Two t = todo.back();
+        todo.pop_back();
+        if (t.a == t.b) {
+            continue;
+        }
+        const auto* const adt = user_.adts.get(*t.type);
+        const auto* fields = adt ? nullptr : user_.records.get(*t.type);
+        if ((adt && !user_.is_enum(*t.type)) || fields || *t.type == ee::Program::FACT) {
+            const auto x = records.field(t.a, 0), y = records.field(t.b, 0);
+            if (!x || !y) {
+                return x ? std::strong_ordering::greater : y ? std::strong_ordering::less : t.a <=> t.b;
+            }
+            if (!fields) {
+                const auto o = adt ? flow::int_of_word(x->word) <=> flow::int_of_word(y->word) : symbols.text(x->word) <=> symbols.text(y->word);
+                if (o != 0) {
+                    return o;
+                }
+                fields = adt ? user_.records.get("$" + (*adt)[size_t(flow::int_of_word(x->word))]) : user_.records.get(ee::Program::fact_type(symbols.text(x->word)));
+            }
+            for (size_t i = fields ? fields->size() : 0; i-- > 0;) {
+                const auto f = records.field(t.a, i), g = records.field(t.b, i);
+                if (f && g && f->kind == g->kind) {
+                    todo.push_back({&(*fields)[i].record, f->kind, f->word, g->word});
+                }
+                else {
+                    todo.push_back({&NONE, ee::Kind::boolean, Word(f ? f->kind : ee::Kind::number), Word(g ? g->kind : ee::Kind::number)});     // an open cell
+                }
+            }
+            continue;
+        }
+        if (t.kind == ee::Kind::symbol) {
+            return symbols.text(t.a) <=> symbols.text(t.b);
+        }
+        if (t.kind == ee::Kind::float_) {
+            const auto o = flow::real_of_word(t.a) <=> flow::real_of_word(t.b);
+            return o < 0 ? std::strong_ordering::less : o > 0 ? std::strong_ordering::greater : t.a <=> t.b;
+        }
+        return t.kind == ee::Kind::number ? flow::int_of_word(t.a) <=> flow::int_of_word(t.b) : t.a <=> t.b;
+    }
+    return std::strong_ordering::equal;
+}
+
+// `fact r(..)`; a cell without a value is left open. Its type is there from now on.
+Expected<Word> Machine::fact_of(size_t relation, std::span<const std::optional<Word>> cells)
+{
+    const auto s = state_of(relation);
+    const size_t of = s.value_or(relation);
+    const std::string is = (s && relation == *s + 1 ? "!" : "") + name(of);
+    if (std::string type = ee::Program::fact_type(is); !user_.records.contains(type)) {
+        ee::Program more;
+        more.records.emplace(std::move(type), ee::Program::fact_fields(user_.rels[of]));
+        LOGOS_TRY_VOID(declare(more));
+    }
+    std::vector<Records::Field> fields{{ee::Kind::symbol, symbols().intern(is)}};
+    for (size_t i = 0; i < cells.size(); i++) {
+        fields.push_back(cells[i] ? Records::Field{user_.rels[of].attrs[i].kind, *cells[i]} : Records::Field{ee::Kind::boolean, 0});
+    }
+    return records().intern(fields);
+}
+
+namespace {
+
+constexpr const char* SEATS[] = {"self", "world", "unseen"};
+
+}
+
+// Where the rows of a relation come from, the least certain of all: of a derived one by what its rules read.
+int Machine::seat(size_t relation, std::map<size_t, int>& known) const
+{
+    if (const auto it = known.find(relation); it != known.end()) {
+        return it->second;
+    }
+    int at = 0;
+    std::set<size_t> seen{relation};
+    std::vector<size_t> todo{relation};
+    while (!todo.empty()) {
+        const size_t r = todo.back();
+        todo.pop_back();
+        const Known& k = known_[r];
+        if (k.sys != Sys::none) {
+            at = std::max(at, int(k.sys == Sys::now));
+            continue;
+        }
+        if (kind(r) != RelKind::plain && kind(r) != RelKind::action) {
+            at = std::max(at, k.outside && k.written ? 2 : k.outside || (!k.written && k.filled_by.empty()) ? 1 : 0);
+            continue;
+        }
+        at = std::max(at, int(k.given));
+        for (const size_t by: {r, keyed(r) || name(r) == OVER ? r + 1 : r}) {
+            for (const uint64_t id: known_[by].filled_by) {
+                for (const Kept::Read& read: kept_.at(id).reads) {
+                    if (seen.insert(read.relation).second) {
+                        todo.push_back(read.relation);
+                    }
+                }
+            }
+        }
+    }
+    known.emplace(relation, at);
+    return at;
+}
+
+struct Machine::Tracing {
+    WhyLimits limits;
+    std::map<size_t, int> seats;
+    std::map<size_t, uint64_t> depths;              // Circuit::standing's
+    std::map<size_t, bool> mixed;                   // whether what is so of a relation rests on what may be of it
+    std::set<Row> steps, ends;
+};
+
+// Where a row was first in the last step: there before it, then wished by a phase, then what may be. What a rule reads was there
+// before what it makes, so a fact that is told of where it was first never rests on itself. One on demand is in as many tables as there are
+// ways to ask for it.
+std::optional<size_t> Machine::first_of(size_t relation, std::span<const Word> row, std::optional<size_t> found, Tracing& t) const
+{
+    const Known& k = known_[relation];
+    const Circuit& c = program_.circuit();
+    if (!found || k.sys != Sys::none) {
+        return found;
+    }
+    if (on_demand(relation)) {
+        std::vector<size_t> in;
+        for (auto it = forms_.lower_bound(Form{relation, 0, 0}); it != forms_.end() && it->first.relation == relation; ++it) {
+            if (c.contains(it->second.rows, row)) {
+                in.push_back(it->second.rows);
+            }
+        }
+        return in.size() < 2 ? found : *std::ranges::min_element(in, {}, [&](size_t inner) { return c.standing(inner, row, t.depths); });
+    }
+    if (kind(relation) == RelKind::plain) {
+        if (!k.may || !c.contains(k.base, row)) {
+            return found;
+        }
+        // What is so is told by what is so. But where that rests on what may be of the same relation, `d(x) :- may d(y), ..`, the two
+        // sides of a fact would be reasons of one another: there by the side below.
+        const auto [it, fresh] = t.mixed.try_emplace(relation);
+        if (fresh) {
+            it->second = c.rests_on(k.base, *k.may);
+        }
+        return it->second && c.contains(*k.may, row) ? *k.may : k.base;
+    }
+    if (kind(relation) != RelKind::action && c.contains(k.base, row)) {
+        return {};
+    }
+    for (const auto& [phase, wish]: k.wishes) {
+        if (c.contains(wish.in, row)) {
+            return wish.in;
+        }
+    }
+    return found;
+}
+
+// Whether a rule put it there in the last step, though some rule found it absent: that was before, or after another took it away.
+bool Machine::moved(size_t relation, std::span<const std::optional<Word>> cells) const
+{
+    if (known_[relation].wishes.empty() || !std::ranges::all_of(cells, [](const auto& w) { return w.has_value(); })) {
+        return false;
+    }
+    Row row;
+    for (const auto& w: cells) {
+        row.push_back(*w);
+    }
+    return std::ranges::any_of(known_[relation].wishes, [&](const auto& w) { return program_.circuit().contains(w.second.in, row); });
+}
+
+Expected<void> Machine::trace()
+{
+    const Circuit& c = program_.circuit();
+    const size_t asks = *trace_;
+    std::map<Word, int64_t> asked;
+    const auto add = [&](std::span<const Word> row) {
+        int64_t& work = asked[row[0]];
+        work = std::max(work, flow::int_of_word(row[1]));
+    };
+    c.rows(known_[asks].base, add);
+    for (const auto& [phase, wish]: known_[asks].wishes) {
+        c.rows(wish.in, add);
+    }
+    if (asked.empty()) {
+        return {};
+    }
+    Tracing t;
+    t.limits.rows = 100'000;                        // for each fact
+    t.limits.order = [this](size_t relation, size_t column, Word a, Word b) {
+        const auto& attrs = program_.declared().rels[relation].attrs;
+        return column < attrs.size() ? compare(attrs[column].record, attrs[column].kind, a, b) : a <=> b;
+    };
+    t.limits.ends = [this](uint64_t rule) { return rule_of(rule) != nullptr; };
+    t.limits.tells = [this](size_t relation) { return named_.contains(relation); };
+    t.limits.indexes = Circuit::shared_indexes();
+    for (const auto& [fact, work]: asked) {
+        LOGOS_TRY_VOID(trace(t, fact, work));
+    }
+    for (Row row: t.steps) {
+        held(asks + 1).pending.emplace(std::move(row), true);
+    }
+    for (Row row: t.ends) {
+        held(asks + 2).pending.emplace(std::move(row), true);
+    }
+    return {};
+}
+
+// The reasons of one fact: fact by fact, each explained by one rule and the rows that this met.
+Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
+{
+    Circuit& c = program_.circuit();
+    const auto tag = records().field(fact, 0);
+    if (!tag) {
+        return {};                                  // nil
+    }
+    std::string is(symbols().text(tag->word));
+    const bool denied = is.starts_with('!');
+    const size_t of = size_t(user_.find_rel(denied ? is.substr(1) : is)) + denied;
+    Row row;
+    bool open_cell = false;
+    for (size_t i = 0; i < user_.rels[of].attrs.size(); i++) {
+        const auto f = records().field(fact, i + 1);
+        open_cell |= f->kind == ee::Kind::boolean;
+        row.push_back(f->word);
+    }
+    const auto end = [&](Word g, const char* kind, int seat) { t.ends.insert(Row{fact, g, symbols().intern(kind), symbols().intern(SEATS[seat])}); };
+    Rooted root{.relation = of};
+    if (!open_cell && on_demand(of)) {
+        for (auto it = forms_.lower_bound(Form{of, 0, 0}); it != forms_.end() && it->first.relation == of && !root.there; ++it) {
+            if (c.contains(it->second.rows, row)) {
+                root = {true, of, it->second.rows};
+            }
+        }
+    }
+    else if (!open_cell) {
+        root = root_of(of, row);
+    }
+    root.inner = first_of(root.relation, row, root.inner, t);
+    if (!root.there) {
+        end(fact, "absent", seat(of, t.seats));
+        return {};
+    }
+    // The end of a row that no rule of this step made.
+    const auto given = [&](Word g, size_t relation) {
+        const Known& k = known_[relation];
+        if (user_.rels[relation].said) {
+            end(g, "said", 1);
+        }
+        else if (k.written) {
+            end(g, "lost", k.outside ? 2 : 0);
+        }
+        else {
+            end(g, "given", k.sys == Sys::none || k.sys == Sys::now ? 1 : 0);
+        }
+    };
+    struct Todo {
+        Word fact;
+        size_t relation;
+        std::optional<size_t> inner;
+        Row row;
+    };
+    std::deque<Todo> todo{{fact, root.relation, root.inner, row}};
+    std::set<Word> seen{fact};
+    while (!todo.empty()) {
+        const Todo at = std::move(todo.front());
+        todo.pop_front();
+        if (work <= 0) {
+            end(at.fact, "cost", seat(at.relation, t.seats));
+            continue;
+        }
+        work--;
+        if (!at.inner) {
+            given(at.fact, at.relation);
+            continue;
+        }
+        t.limits.members = size_t(work);
+        LOGOS_TRY(const Explanation found, c.why(*at.inner, at.row, t.limits));
+        std::vector<size_t> from;
+        const Explanation told = in_terms(found, &from);
+        const Reason& self = told.nodes[0];
+        if (self.kind == Reason::given) {
+            given(at.fact, at.relation);
+            continue;
+        }
+        if (self.kind != Reason::derived) {
+            // Not found among so many rows; or what gave it went, and the recursion was cut before it came to the row.
+            end(at.fact, self.kind == Reason::left ? "lost" : "cost", self.kind == Reason::left ? 0 : seat(at.relation, t.seats));
+            continue;
+        }
+        bool rests = false;
+        const auto rests_on = [&](Word h) {
+            rests = true;
+            t.steps.insert(Row{fact, at.fact, flow::word_of_int(int64_t(self.rule)), h});
+        };
+        const auto go = [&](size_t relation, size_t inner, std::span<const std::optional<Word>> cells, std::span<const std::optional<Word>> within) -> Expected<void> {
+            LOGOS_TRY(const Word h, fact_of(relation, cells));
+            rests_on(h);
+            if (seen.insert(h).second) {
+                Row told, inside;
+                for (const auto& w: cells) {
+                    told.push_back(*w);
+                }
+                for (const auto& w: within) {
+                    inside.push_back(*w);
+                }
+                const auto first = first_of(relation, told, inner, t);
+                Todo next{h, relation, first, first == inner ? std::move(inside) : std::move(told)};
+                todo.push_back(std::move(next));
+            }
+            return {};
+        };
+        std::vector<const Reason*> without;
+        for (size_t i = 1; i < told.nodes.size(); i++) {
+            const Reason& r = told.nodes[i];
+            if (r.kind == Reason::member) {
+                work--;
+            }
+            else if (r.kind == Reason::cut || (r.kind == Reason::aggregate && r.more)) {
+                end(at.fact, "cost", r.kind == Reason::cut ? 0 : seat(at.relation, t.seats));
+            }
+            else if (r.kind == Reason::absent || r.change == '-') {
+                without.push_back(&r);
+            }
+            else if (r.relation) {
+                const Reason& in = found.nodes[from[i]];
+                LOGOS_TRY_VOID(go(*r.relation, *in.relation, r.cells, in.cells));
+            }
+        }
+        // What is there by one side of an open state is not said to be absent for want of the other. A row that came in the same step, at another time
+        // than the rule found it absent, would be read as a reason: that there was such a row is said of what the rule made.
+        for (const Reason* const r: without) {
+            LOGOS_TRY(const Word h, fact_of(*r->relation, r->cells));
+            if (moved(*r->relation, r->cells)) {
+                end(at.fact, "moved", 0);               // by a rule: what is given comes before the first phase
+                continue;
+            }
+            rests_on(h);
+            if (!seen.contains(h)) {
+                end(h, "absent", seat(*r->relation, t.seats));
+            }
+        }
+        if (keyed(at.relation)) {
+            LOGOS_TRY_VOID(trace_labels(t, at.relation, self, go));
+        }
+        if (!rests) {
+            rests_on(Records::NIL);                 // the rule asks for no row, or an aggregate has none
+            if (kept_.at(self.rule).reads.size() == 0) {
+                end(at.fact, "given", 1);           // a fact of a text
+            }
+        }
+    }
+    return {};
+}
+
+// What the row's label won by: the rows of sys_over that put it over those of others with the same key.
+Expected<void> Machine::trace_labels(Tracing& t, size_t relation, const Reason& of, const Go& go)
+{
+    Circuit& c = program_.circuit();
+    const Known& by = known_[relation + 1];
+    std::vector<std::optional<Word>> same(of.cells.size() + 1);
+    for (const int k: user_.rels[relation].key) {
+        same[size_t(k) + 1] = of.cells[size_t(k)];
+    }
+    const Word label = symbols().intern(of.what);
+    const size_t every = inner(EVERY_OVER), above = inner(ABOVE), over = size_t(user_.find_rel(OVER));
+    std::set<Word> under;
+    c.rows(by.may.value_or(by.base), same, [&](std::span<const Word> row) {
+        if (c.contains(above, Row{label, row[0]})) {
+            under.insert(row[0]);
+        }
+    });
+    for (const Word other: under) {
+        LOGOS_TRY(const Explanation way, c.why(every, Row{label, other}, t.limits));
+        for (const Reason& r: way.nodes) {
+            if (r.relation == known_[over].base) {
+                LOGOS_TRY_VOID(go(over, *r.relation, r.cells, r.cells));
+            }
+        }
+    }
+    return {};
 }
 
 std::optional<int64_t> Machine::wake() const noexcept

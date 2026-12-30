@@ -19,7 +19,10 @@
 #include <memoria/ee/values.hpp>
 #include <memoria/flow/batch.hpp>
 
+#include <compare>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -107,6 +110,8 @@ struct Diagnosis {
     Explanation way;                                // of a recursion: why a row of its last level is there; may be empty
 };
 
+struct Indexes;
+
 struct WhyLimits {
     size_t nodes{1000};                             // no row is looked at further when there are so many
     size_t members{3};                              // of an aggregate; of rows that are near
@@ -114,6 +119,13 @@ struct WhyLimits {
     uint64_t rows{1'000'000};                       // looked at in all
     uint64_t few{16};                               // for so many no index is made for the question's time
     std::optional<size_t> unless{};                 // a relation of the circuit: rules that ask for a row of it that is not there are not told of
+    // For an answer that the rows alone decide, whichever way they came (docs/deem-traces-design.md, 5): the order of two values of a
+    // relation's column. Which derivation is told, and which members of an aggregate, goes by it.
+    std::function<std::strong_ordering(size_t relation, size_t column, flow::Word a, flow::Word b)> order{};
+    // Below a row by such a rule the rows of such relations are told and not looked at further: they are `deeper`.
+    std::function<bool(uint64_t rule)> ends{};
+    std::function<bool(size_t relation)> tells{};
+    std::shared_ptr<Indexes> indexes{};             // that several questions share, with no step between them
 };
 
 }

@@ -124,7 +124,9 @@ std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& ty
         }
         const size_t i = o.next++;
         if (i > o.first) s += ", ";
-        if (const auto f = c.records().field(o.record, i)) put((*o.fields)[i].record, f->kind, f->word, true);     // `o` is not used after it
+        const auto f = c.records().field(o.record, i);
+        if (f && f->kind == ee::Kind::boolean) s += "_";                        // a cell of a fact that is left open
+        else if (f) put((*o.fields)[i].record, f->kind, f->word, true);     // `o` is not used after it
         else s += "?";
     }
     return s;

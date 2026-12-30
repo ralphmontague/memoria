@@ -1,0 +1,156 @@
+@1
+@1 +1
+  ends(fact decided("ice", "walk"), fact decided("ice", "walk"), "absent", "unseen")
+  ends(fact go("ice", "stay"), fact ask("ice", 50), "given", "world")
+  ends(fact go("ice", "stay"), fact go("ice", "stay"), "moved", "self")
+  ends(fact go("ice", "stay"), fact rule_of_thumb("walk"), "given", "world")
+  ends(fact go("ice", "stay"), fact sys_over("late", "usual"), "given", "world")
+why
+  why(fact go("ice", "stay"), fact go("ice", "stay"), fact ask("ice", 50))
+  why(fact go("ice", "stay"), fact go("ice", "stay"), fact sys_over("late", "usual"))
+  why(fact go("ice", "stay"), fact go("ice", "stay"), fact sys_over("storm", "late"))
+  why(fact go("ice", "stay"), fact sys_over("late", "usual"), nil)
+  why(fact go("ice", "stay"), fact sys_over("storm", "late"), fact rule_of_thumb("walk"))
+@2
+@2 +1
+  ends(fact decided("ice", "walk"), fact mood("ice"), "lost", "unseen")
+  ends(fact decided("ice", "walk"), fact rule_of_thumb("walk"), "given", "world")
+  ends(fact decided("ice", "walk"), fact veto("ice"), "absent", "world")
+  ends(fact decided("ice", "walk"), fact weight("ice", "walk", 4), "given", "world")
+  ends(fact decided("ice", "walk"), fact weight("ice", "walk", 6), "given", "world")
+  ends(fact go("ice", "right"), fact ask("ice", 50), "given", "world")
+  ends(fact go("ice", "right"), fact mood("ice"), "lost", "unseen")
+  ends(fact go("ice", "right"), fact sys_over("late", "usual"), "given", "world")
+why
+  why(fact decided("ice", "walk"), fact decided("ice", "walk"), fact fits("ice", "walk"))
+  why(fact decided("ice", "walk"), fact decided("ice", "walk"), fact mood("ice"))
+  why(fact decided("ice", "walk"), fact decided("ice", "walk"), fact veto("ice"))
+  why(fact decided("ice", "walk"), fact fits("ice", "walk"), fact rule_of_thumb("walk"))
+  why(fact decided("ice", "walk"), fact fits("ice", "walk"), fact weight("ice", "walk", 4))
+  why(fact decided("ice", "walk"), fact fits("ice", "walk"), fact weight("ice", "walk", 6))
+  why(fact decided("ice", "walk"), fact weight("ice", "walk", 4), nil)
+  why(fact decided("ice", "walk"), fact weight("ice", "walk", 6), nil)
+  why(fact go("ice", "right"), fact go("ice", "right"), fact ask("ice", 50))
+  why(fact go("ice", "right"), fact go("ice", "right"), fact mood("ice"))
+  why(fact go("ice", "right"), fact go("ice", "right"), fact sys_over("late", "usual"))
+  why(fact go("ice", "right"), fact sys_over("late", "usual"), nil)
+@3
+@3 +1
+  ends(fact go("fire", "right"), fact ask("fire", 3), "given", "world")
+  ends(fact go("fire", "right"), fact mood("fire"), "lost", "unseen")
+  ends(fact go("fire", "right"), fact sys_over("late", "usual"), "given", "world")
+@4
+@4 +1
+  ends(fact decided("road", "drive"), fact decided("road", "drive"), "absent", "unseen")
+  ends(fact go("road", "stay"), fact ask("road", 100), "given", "world")
+  ends(fact go("road", "stay"), fact go("road", "stay"), "moved", "self")
+  ends(fact go("road", "stay"), fact rule_of_thumb("walk"), "given", "world")
+  ends(fact go("road", "stay"), fact sys_over("late", "usual"), "given", "world")
+why
+  why(fact go("road", "stay"), fact go("road", "stay"), fact ask("road", 100))
+  why(fact go("road", "stay"), fact go("road", "stay"), fact sys_over("late", "usual"))
+  why(fact go("road", "stay"), fact go("road", "stay"), fact sys_over("storm", "late"))
+  why(fact go("road", "stay"), fact sys_over("late", "usual"), nil)
+  why(fact go("road", "stay"), fact sys_over("storm", "late"), fact rule_of_thumb("walk"))
+@5
+@5 +1
+  ends(fact decided("road", "drive"), fact banned("drive"), "absent", "world")
+  ends(fact decided("road", "drive"), fact heard("road", "drive"), "lost", "self")
+  ends(fact decided("road", "drive"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "drive"), fact veto("road"), "absent", "world")
+  ends(fact decided("road", "swim"), fact banned("swim"), "absent", "world")
+  ends(fact decided("road", "swim"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "swim"), fact verdict("road", "swim"), "said", "world")
+  ends(fact decided("road", "swim"), fact veto("road"), "absent", "world")
+  ends(fact go("road", "right"), fact ask("road", 100), "given", "world")
+  ends(fact go("road", "right"), fact mood("road"), "lost", "unseen")
+  ends(fact go("road", "right"), fact sys_over("late", "usual"), "given", "world")
+why
+unfounded
+  unfounded("road")
+@5
+@5 +1
+  ends(fact decided("road", "drive"), fact banned("drive"), "absent", "world")
+  ends(fact decided("road", "drive"), fact heard("road", "drive"), "cost", "self")
+  ends(fact decided("road", "drive"), fact mood("road"), "cost", "unseen")
+  ends(fact decided("road", "drive"), fact veto("road"), "absent", "world")
+  ends(fact decided("road", "swim"), fact banned("swim"), "absent", "world")
+  ends(fact decided("road", "swim"), fact heard("road", "swim"), "cost", "self")
+  ends(fact decided("road", "swim"), fact mood("road"), "cost", "unseen")
+  ends(fact decided("road", "swim"), fact veto("road"), "absent", "world")
+  ends(fact go("road", "right"), fact ask("road", 2), "given", "world")
+  ends(fact go("road", "right"), fact mood("road"), "lost", "unseen")
+  ends(fact go("road", "right"), fact sys_over("late", "usual"), "given", "world")
+@5 +2
+  ends(fact decided("road", "drive"), fact banned("drive"), "absent", "world")
+  ends(fact decided("road", "drive"), fact heard("road", "drive"), "lost", "self")
+  ends(fact decided("road", "drive"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "drive"), fact veto("road"), "absent", "world")
+  ends(fact decided("road", "swim"), fact banned("swim"), "absent", "world")
+  ends(fact decided("road", "swim"), fact heard("road", "swim"), "lost", "self")
+  ends(fact decided("road", "swim"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "swim"), fact veto("road"), "absent", "world")
+@6
+@6 +1
+  ends(fact decided("road", "drive"), fact banned("drive"), "absent", "world")
+  ends(fact decided("road", "drive"), fact heard("road", "drive"), "lost", "self")
+  ends(fact decided("road", "drive"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "drive"), fact veto("road"), "absent", "world")
+  ends(fact decided("road", "swim"), fact banned("swim"), "absent", "world")
+  ends(fact decided("road", "swim"), fact heard("road", "swim"), "lost", "self")
+  ends(fact decided("road", "swim"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "swim"), fact veto("road"), "absent", "world")
+  ends(fact go("road", "right"), fact ask("road", 100), "given", "world")
+  ends(fact go("road", "right"), fact mood("road"), "lost", "unseen")
+  ends(fact go("road", "right"), fact sys_over("late", "usual"), "given", "world")
+why
+  why(fact decided("road", "drive"), fact decided("road", "drive"), fact fits("road", "drive"))
+  why(fact decided("road", "drive"), fact decided("road", "drive"), fact mood("road"))
+  why(fact decided("road", "drive"), fact decided("road", "drive"), fact veto("road"))
+  why(fact decided("road", "drive"), fact fits("road", "drive"), fact banned("drive"))
+  why(fact decided("road", "drive"), fact fits("road", "drive"), fact heard("road", "drive"))
+  why(fact decided("road", "swim"), fact decided("road", "swim"), fact fits("road", "swim"))
+  why(fact decided("road", "swim"), fact decided("road", "swim"), fact mood("road"))
+  why(fact decided("road", "swim"), fact decided("road", "swim"), fact veto("road"))
+  why(fact decided("road", "swim"), fact fits("road", "swim"), fact banned("swim"))
+  why(fact decided("road", "swim"), fact fits("road", "swim"), fact heard("road", "swim"))
+  why(fact go("road", "right"), fact go("road", "right"), fact ask("road", 100))
+  why(fact go("road", "right"), fact go("road", "right"), fact mood("road"))
+  why(fact go("road", "right"), fact go("road", "right"), fact sys_over("late", "usual"))
+  why(fact go("road", "right"), fact sys_over("late", "usual"), nil)
+@7
+@7 +1
+  ends(fact decided("road", "drive"), fact banned("drive"), "absent", "world")
+  ends(fact decided("road", "drive"), fact heard("road", "drive"), "lost", "self")
+  ends(fact decided("road", "drive"), fact mood("road"), "lost", "unseen")
+  ends(fact decided("road", "drive"), fact veto("road"), "absent", "world")
+  ends(fact decided("road", "fly"), fact decided("road", "fly"), "absent", "unseen")
+  ends(fact go("ice", "fly"), fact go("ice", "fly"), "absent", "unseen")
+  ends(fact weight("ice", "swim", 1), fact weight("ice", "swim", 1), "given", "world")
+@8
+@8 +1
+  ends(fact !banned("drive"), fact !banned("drive"), "given", "world")
+  ends(fact banned("drive"), fact banned("drive"), "absent", "world")
+  ends(fact rule_of_thumb("walk"), fact rule_of_thumb("walk"), "cost", "world")
+@8 +2
+  ends(fact rule_of_thumb("walk"), fact rule_of_thumb("walk"), "given", "world")
+@9
+@9 +1
+  ends(fact now(9), fact now(9), "given", "world")
+  ends(fact sys_over("late", "usual"), fact sys_over("late", "usual"), "given", "world")
+  ends(fact sys_over("storm", "late"), fact rule_of_thumb("walk"), "given", "world")
+  ends(fact sys_rule(1, "", "", "", ""), fact sys_rule(1, "", "", "", ""), "absent", "self")
+why
+  why(fact sys_over("late", "usual"), fact sys_over("late", "usual"), nil)
+  why(fact sys_over("storm", "late"), fact sys_over("storm", "late"), fact rule_of_thumb("walk"))
+@10
+@10 +1
+  ends(fact mood("ice"), fact mood("ice"), "lost", "unseen")
+  ends(fact mood("road"), fact mood("road"), "lost", "unseen")
+  ends(fact veto("road"), fact veto("road"), "given", "world")
+refused: trace.steps:23:11: variable f is of the type 'fact', not a symbol
+refused: trace.steps:25:14: 'sys_trace' asks the machine, which answers by 'sys_step' and 'sys_end': no rule reads it
+refused: trace.steps:26:1: 'sys_step' is what the machine says of itself: no rule makes it
+refused: trace.steps:27:1: 'sys_end' is what the machine says of itself: no rule makes it
+refused: trace.steps:28:1: 'sys_trace' is an event, and nothing in the rule says when: it would come at every step. Match an event, now(t), or what came or went, `+r(...)` or `-r(...)`
+refused: trace.steps:29:7: relation 'said_so' is said: only an event can be, `event said`

@@ -456,8 +456,198 @@ Expected<bool> Search::other_head(Row& row)
     return false;
 }
 
+bool Search::take(const PlanStep& s, const Row& row, std::vector<size_t>& trail)
+{
+    bool good = true;
+    for (size_t c = 0; good && c < row.size(); c++) {
+        const Column& column = s.pattern.columns[c];
+        good = column.kind == Column::any || (column.kind == Column::constant && s.consts[column.at] == row[c]) ||
+               (column.kind == Column::same && row[column.at] == row[c]) ||
+               ((column.kind == Column::key || column.kind == Column::fresh) && set(column.at, row[c], trail));
+    }
+    return good;
+}
+
+std::vector<Row> Search::gather(size_t part, size_t most)
+{
+    const PlanStep& s = steps_[parts_[part].step];
+    std::vector<uint32_t> columns;
+    Row key;
+    for (uint32_t c = 0; c < s.pattern.columns.size(); c++) {
+        if (const auto w = known(s, c)) {
+            columns.push_back(c);
+            key.push_back(*w);
+        }
+    }
+    // By the order that begins with the most of what is known.
+    const Table::Order* by = nullptr;
+    size_t begins = 0;
+    for (const auto& t: parts_[part].table.orders) {
+        size_t n = 0;
+        while (n < t.columns.size() && std::ranges::binary_search(columns, t.columns[n])) {
+            n++;
+        }
+        if (!by || n > begins) {
+            by = &t;
+            begins = n;
+        }
+    }
+    std::vector<Row> out;
+    if (most == 0) {
+        return out;
+    }
+    Row prefix;
+    for (size_t i = 0; i < begins; i++) {
+        prefix.push_back(*known(s, by->columns[i]));
+    }
+    const auto each = [&](std::span<const Word> begin, const std::function<bool(Row&)>& fn) {
+        rows_with(*by->rows, begin, [&](std::span<const Word> in, int64_t) {
+            Row row(in.size());
+            for (size_t i = 0; i < in.size(); i++) {
+                row[by->columns[i]] = in[i];
+            }
+            return fn(row);
+        });
+    };
+    if (begins < columns.size()) {
+        if (const uint64_t n = count_with(*by->rows, prefix); n > indexes_.few) {
+            // Looked through once and again, an index is less.
+            auto& index = indexes_.of[{s.pattern.relation, columns}];
+            index.wanted += n;
+            if (!index.made && index.wanted >= by->rows->rows()) {
+                index.made = true;
+                each({}, [&](Row& row) {
+                    Row k;
+                    for (const uint32_t c: columns) {
+                        k.push_back(row[c]);
+                    }
+                    index.rows[std::move(k)].push_back(std::move(row));
+                    return true;
+                });
+            }
+            if (index.made) {
+                if (const auto it = index.rows.find(key); it != index.rows.end()) {
+                    out.assign(it->second.begin(), it->second.begin() + ptrdiff_t(std::min(most, it->second.size())));
+                }
+                return out;
+            }
+        }
+    }
+    each(prefix, [&](Row& row) {
+        if (std::ranges::all_of(columns, [&](uint32_t c) { return row[c] == *known(s, c); })) {
+            out.push_back(std::move(row));
+        }
+        return out.size() < most;
+    });
+    return out;
+}
+
+// The condition with the fewest rows next, if some has few of them; otherwise the one of which the most is known. Its rows by what they say.
+Expected<void> Search::next_in_order()
+{
+    constexpr size_t FEW = 16;
+    size_t best = parts_.size(), knows = 0;
+    std::vector<Row> rows;
+    bool left = false, matches = false;
+    for (size_t i = 0; i < parts_.size(); i++) {
+        if (done_[i]) {
+            continue;
+        }
+        left = true;
+        if (ready(parts_[i])) {
+            best = i;
+            matches = false;
+            break;
+        }
+        const PlanStep& s = steps_[parts_[i].step];
+        if (parts_[i].computes || s.pattern.kind != Pattern::match || (matches && rows.empty())) {
+            continue;
+        }
+        size_t n = 0;
+        for (size_t c = 0; c < s.pattern.columns.size(); c++) {
+            n += known(s, c).has_value();
+        }
+        auto some = gather(i, FEW + 1);
+        if (!matches || some.size() < rows.size() || (some.size() > FEW && rows.size() > FEW && n > knows)) {
+            best = i;
+            knows = n;
+            rows = std::move(some);
+            matches = true;
+        }
+    }
+    if (!left) {
+        Row row;
+        LOGOS_TRY(const bool other, other_head(row));
+        if (!other) {
+            over_ = !found_(met_, row);
+        }
+        return {};
+    }
+    if (best == parts_.size()) {
+        return make_error(ErrorCode::INTERNAL, "a rule's conditions wait for each other");
+    }
+    const Part& part = parts_[best];
+    const PlanStep& s = steps_[part.step];
+    done_[best] = 1;
+    Expected<void> st{};
+    if (part.computes) {
+        st = compute(best);
+    }
+    else if (!matches) {
+        Row row;
+        for (size_t c = 0; c < s.pattern.columns.size(); c++) {
+            row.push_back(*known(s, c));
+        }
+        looked_++;
+        if (weight_of(*part.table.orders[0].rows, row) == 0) {
+            met_[part.step] = std::move(row);
+            st = next();
+            met_[part.step].clear();
+        }
+    }
+    else {
+        const uint64_t may = limit_ - std::min(looked_, limit_);
+        if (rows.size() > FEW) {
+            rows = gather(best, may + 1);
+        }
+        if (rows.size() > may) {
+            cut_ = over_ = true;                    // which of them are the first is not known without all of them
+            rows.clear();
+        }
+        looked_ += rows.size();
+        const auto after = [&](const Row& a, const Row& b) {
+            for (size_t c = 0; c < a.size(); c++) {
+                if (const auto o = order_(s.pattern.relation, c, a[c], b[c]); o != 0) {
+                    return o > 0;
+                }
+            }
+            return false;
+        };
+        std::ranges::make_heap(rows, after);
+        while (st && !over_ && !rows.empty()) {
+            std::ranges::pop_heap(rows, after);
+            const Row row = std::move(rows.back());
+            rows.pop_back();
+            std::vector<size_t> trail;
+            if (take(s, row, trail) && takes_(part.step, row)) {
+                met_[part.step] = row;
+                st = next();
+                met_[part.step].clear();
+            }
+            for (const size_t v: trail) {
+                values_[v].reset();
+            }
+        }
+    }
+    done_[best] = 0;
+    return st;
+}
+
 Expected<void> Search::next()
 {
+    if (order_) {
+        return next_in_order();
+    }
     size_t best = parts_.size();
     std::optional<Way> how;
     bool left = false;
@@ -591,14 +781,7 @@ Expected<void> Search::match(const Way& way)
         }
         looked_++;
         std::vector<size_t> trail;
-        bool good = true;
-        for (size_t c = 0; good && c < row.size(); c++) {
-            const Column& column = s.pattern.columns[c];
-            good = column.kind == Column::any || (column.kind == Column::constant && s.consts[column.at] == row[c]) ||
-                   (column.kind == Column::same && row[column.at] == row[c]) ||
-                   ((column.kind == Column::key || column.kind == Column::fresh) && set(column.at, row[c], trail));
-        }
-        if (good && takes_(step, row)) {
+        if (this->take(s, row, trail) && takes_(step, row)) {
             any = true;
             met_[step] = row;
             st = next();

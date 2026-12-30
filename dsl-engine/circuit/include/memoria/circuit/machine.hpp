@@ -23,6 +23,7 @@
 #include <memoria/ee/packed.hpp>
 
 #include <algorithm>
+#include <compare>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -203,7 +204,7 @@ private:
     friend class MachineType;
 
     // The machine's own relations.
-    enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered };
+    enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered, told };
 
     // What a phase's rules wish of a relation, in relations of `program_`; an event has no `out`. For an
     // action: what they hand out.
@@ -232,6 +233,7 @@ private:
         std::map<size_t, uint64_t> readers;     // how many rules, by phase
         uint64_t lasting{};                     // of `filled_by`, those that are not momentary
         bool given{};                           // it has rows from outside
+        bool outside{}, written{};              // of a state, an event or a timer, once traces are asked for: rows came from outside, by rules in earlier steps
         std::optional<size_t> phase;            // a derived one's
         Sys sys{};
         size_t of{};                            // the event that sys_unanswered is of
@@ -251,7 +253,7 @@ private:
         {
             return {.base = b.base, .waits = b.waits, .wishes = b.wishes, .versions = b.versions, .filled_by = Rules::on(b.filled_by),
                     .rested_on_by = Rules::on(b.rested_on_by), .read_later = Rules::on(b.read_later), .readers = b.readers, .lasting = b.lasting,
-                    .given = b.given, .phase = b.phase, .sys = b.sys, .of = b.of, .sights = b.sights, .answered = b.answered,
+                    .given = b.given, .outside = b.outside, .written = b.written, .phase = b.phase, .sys = b.sys, .of = b.of, .sights = b.sights, .answered = b.answered,
                     .matched_by = Rules::on(b.matched_by), .read_by = Rules::on(b.read_by), .rests = b.rests, .denies = b.denies,
                     .may = b.may, .sides = b.sides};
         }
@@ -349,6 +351,7 @@ private:
     static constexpr const char* CUT = "what is cut";
     bool opens_{};                                      // there is an open state, or a relation with a key
     bool looks_{};                                      // some rule asks for what the phases did
+    std::optional<size_t> trace_;                       // sys_trace, and after it sys_step and sys_end: if some text has named one of them
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
     std::optional<int64_t> time_;
@@ -401,6 +404,7 @@ private:
         std::vector<std::pair<bool, std::pair<int64_t, std::pair<size_t, Row>>>> wished;     // that rules set, or unset
         std::vector<std::tuple<size_t, size_t, std::vector<Row>>> latest;
         std::vector<std::tuple<size_t, std::pair<size_t, size_t>, std::vector<Row>>> shown;
+        std::vector<size_t> written;                    // relations that became this
     };
     std::optional<Before> before_;
     // A step of the history: what it began with, what was given for it.
@@ -636,12 +640,31 @@ private:
     void words(const std::function<void(std::span<const Word>)>& mark) const;
     Diagnosis in_terms(const Diagnosis& of) const;
     void collect();
+    // What sys_trace asks for of the step (docs/deem-traces-design.md, 2).
+    static constexpr const char* TRACE = "sys_trace";
+    struct Tracing;
+    Expected<void> trace();
+    Expected<void> trace(Tracing& t, Word fact, int64_t work);
+    using Go = std::function<Expected<void>(size_t relation, size_t inner, std::span<const std::optional<Word>> cells, std::span<const std::optional<Word>> within)>;
+    Expected<void> trace_labels(Tracing& t, size_t relation, const Reason& of, const Go& go);
+    struct Rooted {
+        bool there{};
+        size_t relation{};                              // of an open state maybe what may be so of it
+        std::optional<size_t> inner{};                  // where the circuit has the row, if a rule may have made it in this step
+    };
+    Rooted root_of(size_t relation, std::span<const Word> row) const;
+    bool moved(size_t relation, std::span<const std::optional<Word>> cells) const;
+    std::optional<size_t> first_of(size_t relation, std::span<const Word> row, std::optional<size_t> found, Tracing& t) const;
+    Expected<Word> fact_of(size_t relation, std::span<const std::optional<Word>> cells);
+    std::strong_ordering compare(const std::string& type, ee::Kind kind, Word a, Word b) const;
+    int seat(size_t relation, std::map<size_t, int>& known) const;
     // What a phase did, once it is done, for those after it now, and for the others with the next step.
     Expected<void> reflect(size_t phase);
     Expected<void> show(size_t relation, size_t to, size_t of);
     size_t last_seen(size_t relation) const;
     bool there_after(const Known& k, const Row& row) const;
-    Explanation in_terms(const Explanation& of) const;
+    // `from`: for each node of what is returned the one of `of` that it is.
+    Explanation in_terms(const Explanation& of, std::vector<size_t>* from = nullptr) const;
 };
 
 // The declarations, phases, budgets and rules of many machines, once: a machine that does not change any more. Its machines may be

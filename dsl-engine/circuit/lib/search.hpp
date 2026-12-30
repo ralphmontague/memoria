@@ -21,6 +21,7 @@
 #include "pattern.hpp"
 #include "rows.hpp"
 
+#include <compare>
 #include <functional>
 #include <map>
 #include <optional>
@@ -75,6 +76,11 @@ public:
     Expected<void> run(std::span<const std::optional<Word>> head, std::function<bool(size_t step, std::span<const Word> row)> takes,
                        std::function<bool(const Met& met, const Row& head)> found);
 
+    // From here on run() goes by the rows alone, and not by how the tables have them: which condition is next, which match is the first
+    // (docs/deem-traces-design.md, 5). `order`: of two values of a relation's column.
+    using Order = std::function<std::strong_ordering(size_t relation, size_t column, Word a, Word b)>;
+    void set_order(Order order) { order_ = std::move(order); }
+
     // Why there is no match (docs/datalog-why-design.md, 4): what is met, and the condition that is not.
     struct Miss {
         Met met{};
@@ -119,6 +125,7 @@ private:
     std::optional<size_t> without_;                 // a part that is not asked
     bool in_order_{};                               // the first match next, not the smallest
     std::optional<Miss> miss_;
+    Order order_;
 
     bool begin(std::span<const std::optional<Word>> head);
     void missed(size_t part, bool only);
@@ -142,6 +149,11 @@ private:
     std::optional<Way> way(size_t part);
     void want(uint64_t rows);
     Expected<void> match(const Way& way);
+    // With an order: at most `most` of the rows that the condition may be met by.
+    std::vector<Row> gather(size_t part, size_t most);
+    Expected<void> next_in_order();
+    // The part is not met by it: one with other values, or none.
+    bool take(const PlanStep& s, const Row& row, std::vector<size_t>& trail);
     Row registers(const PlanStep& s) const;
     Expected<Rows> evaluate(const PlanStep& s);
     // The value at the place is this one; false if it is another. A new one is put down in `trail`.

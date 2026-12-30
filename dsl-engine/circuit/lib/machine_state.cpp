@@ -391,7 +391,7 @@ struct MachineState::Saving {
                 wish(w, x);
             }
             by_phase(w, k.versions);
-            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2));
+            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2 | k.outside << 3 | k.written << 4));
             put_maybe(w, k.phase);
             w.byte(uint8_t(k.sys));
             w.number(k.of);
@@ -606,6 +606,8 @@ struct MachineState::Saving {
             k.given = flags & 1;
             k.rests = flags & 2;
             k.denies = flags & 4;
+            k.outside = flags & 8;
+            k.written = flags & 16;
             k.phase = maybe_of(r);
             k.sys = Machine::Sys(r.byte());
             k.of = of(r.number());
@@ -758,6 +760,9 @@ struct MachineState::Saving {
             for (const auto& [n, of]: m.wish_of_) {
                 m.program_.circuit().set_decided(n);
             }
+        }
+        if (const int trace = m.user_.find_rel(Machine::TRACE); trace >= 0) {
+            m.trace_ = size_t(trace);
         }
         if (!m.type_) {
             m.special_ = {};

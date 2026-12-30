@@ -1,0 +1,9 @@
+@1 ask(1).
+edge(2, 2).
+@2 ask(2).
+sure(3). item(3).
+@3 ask(3).
+item(-4). next(-4, -5). next(-5, -4).
+? hop
+@4 ask(-4).
+? hop

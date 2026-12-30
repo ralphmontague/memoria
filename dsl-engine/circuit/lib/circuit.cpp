@@ -2722,8 +2722,20 @@ struct Circuit::Impl {
         WhyLimits limits;
         std::map<std::pair<size_t, Row>, size_t> node_of;       // rows that have a node
         std::vector<size_t> relations;                          // of the nodes, the circuit's
-        Indexes indexes;
+        Indexes own;
+        Indexes& indexes{limits.indexes ? *limits.indexes : own};
+
+        explicit Why(const WhyLimits& l): limits(l), own{.few = l.few} {}
     };
+    // The matches of a rule, for the question.
+    Search search_of(Why& w, std::span<const PlanStep> steps)
+    {
+        Search s(steps, [this](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
+        if (w.limits.order) {
+            s.set_order([this, &w](size_t r, size_t column, Word a, Word b) { return rels[r].id ? w.limits.order(*rels[r].id, column, a, b) : a <=> b; });
+        }
+        return s;
+    }
 
     size_t add_reason(Why& w, Reason::Kind kind, size_t parent, size_t relation, Cells cells) const
     {
@@ -2819,7 +2831,7 @@ struct Circuit::Impl {
         if (some) {
             return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
         }
-        Why w{{}, limits, {}, {}, {.few = limits.few}};
+        Why w(limits);
         if (const auto is = rows_like(w, relation, cells, 1); !is.empty()) {
             return why(relation, is[0], limits);
         }
@@ -3054,10 +3066,18 @@ struct Circuit::Impl {
 
     Expected<Explanation> explain(size_t relation, std::span<const Word> row, const WhyLimits& limits)
     {
-        Why w{{}, limits, {}, {}, {.few = limits.few}};
+        Why w(limits);
         w.node_of.emplace(std::pair{relation, Row(row.begin(), row.end())}, 0);
         add_reason(w, Reason::deeper, 0, relation, Cells(row.begin(), row.end()));
+        std::vector<uint8_t> below;                 // a row by a rule that ends it
         for (size_t n = 0; n < w.out.nodes.size() && n < limits.nodes; n++) {
+            if (limits.ends) {
+                const size_t p = w.out.nodes[n].parent;
+                below.push_back(n && (below[p] || (w.out.nodes[p].kind == Reason::derived && limits.ends(w.out.nodes[p].rule))));
+                if (below[n] && w.out.nodes[n].kind == Reason::deeper && w.out.nodes[n].relation && limits.tells(*w.out.nodes[n].relation)) {
+                    continue;
+                }
+            }
             if (w.out.nodes[n].kind == Reason::deeper) {
                 LOGOS_TRY_VOID(why_row(w, n));
             }
@@ -3099,7 +3119,7 @@ struct Circuit::Impl {
             for (const auto& s: steps) {
                 lower.push_back(s.pattern.kind == Pattern::match ? level_in(relation, s.pattern.relation) : std::nullopt);
             }
-            Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
+            Search search = search_of(w, steps);
             bool found = false;
             LOGOS_TRY_VOID(search.run(cells,
                 [&](size_t s, std::span<const Word> of) { return !lower[s] || flow::int_of_word(*level_of(*lower[s], of)) < flow::int_of_word(*level); },
@@ -3140,7 +3160,7 @@ struct Circuit::Impl {
         // Each match counts, also those that give the same values.
         const size_t most = is.adds() ? w.limits.members : 1;
         size_t shown = 0;
-        Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
+        Search search = search_of(w, steps);
         LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
             if (shown++ == most) {
                 w.out.nodes[node].more = true;
@@ -3167,7 +3187,7 @@ struct Circuit::Impl {
         size_t shown = 0;
         for (const uint64_t rule: rels[of.found].rules) {
             const auto steps = steps_of(rule);
-            Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
+            Search search = search_of(w, steps);
             LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
                 if (shown++ >= w.limits.members) {
                     w.out.nodes[node].more = true;
@@ -5638,6 +5658,65 @@ Expected<Explanation> Circuit::why(size_t relation, std::span<const Word> row, c
     const Impl::Lease lease(*impl_);
     return impl_->why(impl_->outside[relation], row, limits);
 }
+bool Circuit::rests_on(size_t relation, size_t other) const
+{
+    const auto node = [&](size_t r) {
+        const auto& is = impl_->rels[impl_->outside[r]];
+        return is.recursive ? impl_->rels[*is.leveled].node : is.node;
+    };
+    const size_t wanted = node(other);
+    std::unordered_set<size_t> seen{node(relation)};
+    std::vector<size_t> todo(seen.begin(), seen.end());
+    while (!todo.empty()) {
+        const size_t at = todo.back();
+        todo.pop_back();
+        if (at == wanted) {
+            return true;
+        }
+        for (const auto& [read, times]: impl_->ranks.reads(at)) {
+            if (seen.insert(read).second) {
+                todo.push_back(read);
+            }
+        }
+    }
+    return false;
+}
+std::pair<uint64_t, uint64_t> Circuit::standing(size_t relation, std::span<const Word> row, std::map<size_t, uint64_t>& depths) const
+{
+    const auto& is = impl_->rels[impl_->outside[relation]];
+    const size_t node = is.recursive ? impl_->rels[*is.leveled].node : is.node;
+    // How deep the rules below it are: the longest way down.
+    std::vector<size_t> way{node};
+    while (!way.empty()) {
+        const size_t at = way.back();
+        if (depths.contains(at)) {
+            way.pop_back();
+            continue;
+        }
+        uint64_t deep = 0;
+        bool all = true;
+        for (const auto& [read, times]: impl_->ranks.reads(at)) {
+            if (read == at) {
+                continue;
+            }
+            if (const auto it = depths.find(read); it != depths.end()) {
+                deep = std::max(deep, it->second + 1);
+            }
+            else {
+                all = false;
+                way.push_back(read);
+            }
+        }
+        if (all) {
+            depths.emplace(at, deep);
+            way.pop_back();
+        }
+    }
+    const auto level = is.recursive ? impl_->level_of(*is.leveled, row) : std::nullopt;
+    return {depths.at(node), uint64_t(level ? flow::int_of_word(*level) : 0)};
+}
+std::shared_ptr<Indexes> Circuit::shared_indexes() { return std::make_shared<Indexes>(Indexes{.few = WhyLimits{}.few}); }
+
 Expected<Explanation> Circuit::why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits)
 {
     const Impl::Lease lease(*impl_);

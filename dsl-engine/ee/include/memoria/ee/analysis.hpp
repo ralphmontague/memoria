@@ -48,6 +48,9 @@ Expected<void> check_rule(const Program& program, Rule& rule, const std::string&
 // The declared relations whose names are nearest to this one, or none that is near.
 std::vector<std::string> near_names(const Program& program, std::string_view name);
 
+// Relations of a machine's that a program has when it names one of them: that one and those that go with it, in their order. None for another name.
+std::vector<RelDecl> relations_with(std::string_view name);
+
 // The functors the analysis knows, by name.
 bool is_functor(std::string_view name) noexcept;
 
