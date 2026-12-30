@@ -77,11 +77,11 @@ A `do` runs on the leader only, and its result comes back as an event. If the le
 
 An entry is one transaction that committed: the database, and its changes in their order. A change is a **delta** or a **command** **(user, 2026-12-28)**. A delta is a row: the table, the RID and the new row, or that it is gone. A command says what to do with the data that are there. It is far below SQL, and it gives the same on each server. The statement's text would not do: `random()`, `now()` and the order of rows without ORDER BY differ from server to server, and triggers and checks would run again.
 
-- **The source exists**: the storage tells a `ChangeListener` of each change, with the table, the old row, the RID and the new one. Incremental views are kept by it.
+- **The source** is a recorder in the storage, under every operation that writes to the store. `ChangeListener`, by which incremental views are kept, is told of rows only, and not of those that DDL writes anew.
 - **Indexes are not sent.** Each server derives them from the rows.
 - **Sequences** are sent as their new values.
 - **Temporary tables** stay with their session.
-- **DDL** is documents of the catalog and commands, below.
+- **DDL** is documents of the catalog and commands, below. What each statement writes is in [replication-ddl-design.md](replication-ddl-design.md).
 - **Messages to actors** need nothing of their own. They are in an outbox of the main database, written by the same commit (RA4), so they are copied with it.
 
 A transaction that changes a million rows is written in pieces as it runs, and they become valid with the last one (section 4).
@@ -336,7 +336,7 @@ RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simul
 - **Q1. Where is the log's first entry named?** In the newest block (user, 2026-12-28).
 - **Q2. A flush before "I have it"?** *Recommended: yes.* Without it a loss of power in the whole group loses confirmed data. A shard could later be made without it by its owner's choice.
 - **Q3. One group for msqld's whole directory**, or one for each database? One, with the rules of section 6 (user, 2026-12-29). A transaction that writes a database and the system database is then one entry, and a client finds all databases at one leader. The price is one log and one leader for all.
-- **Q4. How does DDL travel?** As deltas and commands, mixed (user, 2026-12-28; section 3). Before RP6 each DDL statement is looked at: what it writes, and which commands it is.
+- **Q4. How does DDL travel?** As deltas and commands, mixed (user, 2026-12-28; section 3). What each statement writes, and which commands it is: [replication-ddl-design.md](replication-ddl-design.md) (draft).
 - **Q5. Floating numbers on different CPUs?** *Recommended: build what a step runs with `-ffp-contract=off`*, measure what that costs, and require the same version of Memoria in a group. Whether the functions of the mathematical library differ is to be checked.
 - **Q6. How does a group take a new version of Memoria?** Servers are replaced one by one, so two versions run side by side for a time, and a step must give the same in both. Not thought through.
 - **Q7. How long may the log become** for a follower that is behind? *Recommended: a setting.* Past it the follower gets a state. An open transaction is no reason to stop: the log grows.
@@ -349,7 +349,7 @@ RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simul
 3. **RP3. Shards on a group of one** (begun: [shard-log-design.md](shard-log-design.md)): the log before the store, rare points. RL10. This step pays by itself if answers get faster.
 4. **RP4. Shards on several servers** (built, without QUIC: [shard-copies-design.md](shard-copies-design.md)), over HRPC: batches, states for others, the table of clients. RL3, RL6, RL9.
 5. **RP5. The stores** (built: [confirmed-points-design.md](confirmed-points-design.md)): publishing apart, going back. RL7, RL8.
-6. **RP6. msqld**: deltas from `ChangeListener`, the documents of the catalog, the leader ahead of the confirmation, followers that apply databases side by side; then the commands, one kind after another. RL11, RL12.
+6. **RP6. msqld** (begun: [replication-ddl-design.md](replication-ddl-design.md), a draft with steps RD-a to RD-f): deltas from the storage's recorder, the documents of the catalog, the leader ahead of the confirmation, followers that apply databases side by side; then the commands, one kind after another. RL11, RL12.
 7. **RP7. Reading** by leases and from followers.
 
 **To measure.** In RP3: answers a second and their p99 from 1 and 24 shards with 64 and 512 clients, against today's (`benchmarks/actors_bench`), with points being written beside the log. In RP4: the same with 3 servers; the time without a leader after one is lost. In RP6: a COMMIT of one row and of 10,000 with 3 servers; the bytes of an entry against the bytes of the rows; a COMMIT in one database while another writes a transaction of a million rows, for the size of a piece.
