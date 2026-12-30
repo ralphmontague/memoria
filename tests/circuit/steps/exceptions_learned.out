@@ -1,0 +1,40 @@
+@1
+  act(1, 1)
+  act(4, 0)
+refused: exceptions_learned.steps:3:4: 'sys_over' is derived in the later phase 'think' (exceptions_learned.dl:11:1): carry it over by a state
+@2
+  act(1, 1)
+  act(2, 5)
+  act(3, 1)
+  act(4, 0)
+why
+  act(3, 1)  by exceptions_learned.dl:16:1
+    q(3)  given
+    d(3, 1)  by 'a', exceptions_learned.dl:12:4
+      s(3, 1, "a")  given
+      wins over d(3, 7)  by exceptions_learned.dl:14:4: 'a' is over 'c'
+why
+  sys_over("a", "b")  by exceptions_learned.dl:9:1
+why
+  sys_over("b", "c")  by exceptions_learned.dl:11:1
+    trust("b", "c")  given
+why not
+  no sys_over("a", "c")
+    by exceptions_learned.dl:11:1  lacks one condition:
+      MISSING  trust("a", "c")
+        there is trust("b", "c")
+@3
+  act(1, 1)
+what if
+@4
+  act(1, 1)
+  act(3, 7)
+differs
+  + d(2, 6)
+  + d(3, 7)
+  + sys_over("c", "a")
+sys_over
+  sys_over("a", "b")
+@5
+sys_over
+@6

@@ -355,7 +355,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
     }
     INFO(reads << " texts read, " << opens << " opens, " << crashes << " crashes, " << images << " images, " << derived << " derived again, " << full << " times full, " << steps << " steps, "
                << again << " made again, " << backs << " back, " << supposed << " supposed, " << whys << " whys, " << later << " declared later, " << unsettled << " opens of what was not settled");
-    CHECK((seeds(600).size() < 600 || typed == 300));
+    CHECK((seeds(600).size() < 600 || typed * 2 == seeds(600).size()));
     CHECK(unsettled * 100 < opens);
     CHECK(opens > 1000);
     CHECK(reads > 10'000);
@@ -797,6 +797,40 @@ TEST_CASE("a machine of a type is kept without the type's rules, and with the ty
     const auto none = MachineState::type_of(alone.shelf);
     REQUIRE(none);
     CHECK_FALSE(*none);
+}
+
+// The type's rules for `r` are certain; one of the machine's own rests on an open state, so what fills `r` reads another relation here than there
+// (docs/deem-exceptions-design.md, 4).
+TEST_CASE("a machine of a type is kept with a second side for a relation with a key that the type has", "[machine][state][typed][key]")
+{
+    const std::string decls = ".decl s(x: number) state\n.decl u(x: number) state open\n.decl r(x: number, y: number) key x\n.decl v(x: number, y: number) key x\n";
+    const std::string rules = decls + "may u(x) :- s(x).\none: r(x, 1) :- s(x).\none: v(x, 1) :- s(x).\n";
+    Kept k;
+    k.type = type_of(read(rules));
+    k.settings.least = 0;
+    k.settings.part = 0;
+    k.open();
+    Machine alone;
+    REQUIRE(alone.declare(read(rules)));
+    for (const auto& r: read(rules).rules) REQUIRE(alone.add(r, "t.dl"));
+    const auto both = [&](const std::string& text, int64_t time) {
+        for (Machine* const m: {&alone, k.m.get()}) {
+            for (const auto& r: read(decls + text).rules) REQUIRE(m->add(r, "t.dl"));
+            REQUIRE(m->step(time));
+        }
+        same_now(alone, *k.m, false, false);
+        REQUIRE(k.commit());
+        REQUIRE(k.open());
+        same_now(alone, *k.m, false, false);
+    };
+    both("s(1). s(2).", 1);
+    both("two: r(x, 2) :- s(x), u(x).", 2);
+    CHECK(k.m->has_sides(size_t(k.m->declared().find_rel("r"))));
+    both("s(3). s(4). u(3).", 3);
+    both("!u(4). u(1).", 4);
+    both("s(5).", 5);
+    CHECK(rows_of(*k.m, "r") == Set{Row{4, 1}});
+    CHECK(rows_of(*k.m, "v").size() == 5);
 }
 
 TEST_CASE("what a machine of a type has on the shelf is by its rows, whatever rules there are (T3)", "[machine][state][typed]")

@@ -342,7 +342,7 @@ struct MachineState::Saving {
         }
         for (size_t i = known; i < user.rels.size(); i++) {
             m.demands_ = m.demands_ || user.rels[i].demand;
-            m.opens_ = m.opens_ || user.rels[i].open;
+            m.opens_ = m.opens_ || user.rels[i].open || !user.rels[i].key.empty();
             m.user_.add_rel(user.rels[i]);
         }
         m.phases_ = std::move(phases);
@@ -869,6 +869,12 @@ struct MachineState::Saving {
             LOGOS_TRY_VOID(m.own_rule(version, {{of->second.in, true}}, weight));
             LOGOS_TRY_VOID(of->second.out ? m.own_rule(version, {{from, true}, {*of->second.out, false}}, weight) : m.own_rule(version, {{from, true}}, weight));
         }
+        if (m.keyed(i)) {
+            LOGOS_TRY_VOID(m.key_rules(i, weight));
+        }
+        if (m.name(i) == Machine::OVER) {
+            LOGOS_TRY_VOID(m.over_rules(weight));
+        }
         if (m.open(i)) {
             for (const auto& [phase, wish]: k.wishes) {
                 LOGOS_TRY_VOID(m.wish_rules(i, phase, weight));
@@ -904,6 +910,9 @@ struct MachineState::Saving {
                 of.insert(i + 1);
             }
             if (const auto s = m.pair_of(i)) {
+                of.insert(*s);
+            }
+            if (const auto s = m.beside(i)) {
                 of.insert(*s);
             }
         }
@@ -1284,8 +1293,10 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
         for (const auto& [name, table]: *named) {
             LOGOS_TRY(auto a, rows(table));
             const auto at = places(has.tables.tables[table].name);
-            derive = derive || (!at ? !cancels_out(a) : a.columns() != at->second);
-            if (!derive && at) {
+            // Nor has an empty one of another width, as of a relation of ours that got a column.
+            const bool fits = at && a.columns() == at->second;
+            derive = derive || (!fits && !cancels_out(a));
+            if (!derive && fits) {
                 tables.emplace_back(at->first, std::move(a));
             }
         }

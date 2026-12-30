@@ -1,0 +1,18 @@
+@1 s(1, 1, "a"). s(1, 2, "b"). s(2, 5, "b"). s(2, 6, "c"). s(3, 1, "a"). s(3, 7, "c"). q(1). q(2). q(3). q(4).
+// Too early to know who wins.
+a: early(x, y) :- s(x, y, _).
+// Who wins is learned, and forgotten.
+@2 trust("b", "c"). q(1). q(2). q(3). q(4).
+? why act(3, 1)
+? why sys_over("a", "b")
+? why sys_over("b", "c")
+? why not sys_over("a", "c")
+- trust("b", "c").
+@3 q(1). q(2). q(3).
+? what if @4 sys_over("c", "a"). q(1). q(3).
+? sys_over
+- sys_over("a", "b").
+@5 q(1). q(3).
+? sys_over
+// Two that disagree.
+@6 trust("a", "b"). trust("b", "a"). q(1).

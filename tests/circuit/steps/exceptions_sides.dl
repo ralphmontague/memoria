@@ -1,0 +1,14 @@
+// A relation with a key whose rules are certain, until one comes that rests on an open state, and goes (docs/deem-exceptions-design.md, 4).
+.decl s(x: number) state
+.decl u(x: number) state open
+.decl r(x: number, y: number) key x
+.decl nobody(x: number)
+.decl q(x: number) event
+.decl act(what: symbol, x: number, y: number) action
+.over two one
+may u(x) :- s(x).
+one: r(x, 1) :- s(x).
+nobody(x) :- s(x), !r(x, _).
+act("is", x, y) :- q(x), r(x, y).
+act("may be", x, y) :- q(x), gap r(x, y).
+act("nobody", x, 0) :- q(x), nobody(x).

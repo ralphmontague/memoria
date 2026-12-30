@@ -595,11 +595,11 @@ TEST_CASE("a machine: what is refused, and why", "[machine]")
     CHECK_THAT(why("sys_fired(\"\", 1, x, 1) :- e(x)."), ContainsSubstring("'sys_fired' is what the machine says of itself: no rule makes it"));
     CHECK_THAT(why("p(x) :- sys_unanswered_e(x)."), ContainsSubstring("'sys_unanswered_e' speaks of the phases before this one, and this is the first"));
     CHECK(why("a(c) :- sys_changed(_, \"p\", c, _).") == "taken");
-    CHECK_THAT(why("a(r) :- sys_rule(r, _, _, _)."), ContainsSubstring("'a' is an action, and nothing in the rule says when"));
-    CHECK(why("a(r) :- +sys_rule(r, _, _, _).") == "taken");
+    CHECK_THAT(why("a(r) :- sys_rule(r, _, _, _, _)."), ContainsSubstring("'a' is an action, and nothing in the rule says when"));
+    CHECK(why("a(r) :- +sys_rule(r, _, _, _, _).") == "taken");
     CHECK_THAT(Body::refused(".decl sys_x(x: number)\n"), ContainsSubstring("t.dl:1:7: 'sys_x': names that begin with 'sys_' are the machine's own"));
-    const Word four[] = {0, 0, 0, 0};
-    CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("sys_rule")), four, 1).error().message()),
+    const Word five[] = {0, 0, 0, 0, 0};
+    CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("sys_rule")), five, 1).error().message()),
                ContainsSubstring("'sys_rule' has no rows from outside"));
 
     // Phases.
@@ -1976,12 +1976,16 @@ TEST_CASE("what is supposed and dropped never was, and what differs is told (O1,
             const auto now = told(m, false);
             std::set<std::string> want, is;
             for (const auto& r: m.declared().rels) {
-                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || r.name.starts_with("sys_") || r.name == "now") continue;
+                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || (r.name.starts_with("sys_") && r.name != "sys_over") || r.name.starts_with("by ") || r.name == "now") continue;
                 for (const auto& row: now.at(r.name)) if (!std::ranges::contains(before.at(r.name), row)) want.insert("+" + r.name + " " + row);
                 for (const auto& row: before.at(r.name)) if (!std::ranges::contains(now.at(r.name), row)) want.insert("-" + r.name + " " + row);
             }
             REQUIRE(m.differs({}, [&](size_t r, auto row, bool there) {
-                is.insert(std::format("{}{} {} {} ", there ? "+" : "-", m.declared().rels[r].name, flow::int_of_word(row[0]), flow::int_of_word(row[1])));
+                std::string s = (there ? "+" : "-") + m.declared().rels[r].name + " ";
+                for (size_t i = 0; i < row.size(); i++) {
+                    s += (m.declared().rels[r].attrs[i].kind == ee::Kind::symbol ? std::string(m.symbols().text(row[i])) : std::to_string(flow::int_of_word(row[i]))) + " ";
+                }
+                is.insert(std::move(s));
             }));
             REQUIRE(is == want);
             differed += is.size();
@@ -2443,8 +2447,15 @@ TEST_CASE("machines of a type are as those that stand alone (T1)", "[machine][ty
             REQUIRE(texts(m) == texts(alone));
         }
         while (marks-- > 0) say([](Machine& to) { return to.drop(); });
-        REQUIRE(say([at = m.time().value_or(0)](Machine& to) { return to.step(at); }));
         INFO(log);
+        std::string refusal;
+        const bool stepped = say([at = m.time().value_or(0), &refusal](Machine& to) {
+            auto st = to.step(at);
+            if (!st) refusal = std::string(st.error().message());
+            return st;
+        });
+        INFO(refusal);
+        REQUIRE(stepped);
         same_now(alone, m, !story.demand && !refused, refused);
         for (const std::string rel: {"d0", "d", "g", "h", "s", "a"}) {
             const int id = m.declared().find_rel(rel);
@@ -3133,4 +3144,361 @@ TEST_CASE("a machine: what is certain ahead of what may be", "[machine][sides][o
     for (int i = 21; b.m.waiting(); i++) b.step(i);
     b.step(40, "q(9). q(51). q(60).");
     CHECK(b.actions() == Lines{"maybe: 51", "maybe: 9", "open: 51", "yes: 9"});
+}
+
+
+// docs/deem-exceptions-design.md, 3 and 7: B6, B1, B10. The rows of a relation with a key, and those in its gap, are what an evaluation of the
+// definition gives, over sets, from the candidates: the same rules without a key, each label's into a relation of its own.
+TEST_CASE("a machine: a key, labels and what is over what (B6, B1, B10)", "[machine][sides][key]")
+{
+    using Tuple = std::array<int, 3>;
+    using Tuples = std::set<Tuple>;
+    const std::vector<std::string> LABELS{"", "one", "two", "three", "four"};
+    size_t conflicts = 0, won = 0, circles = 0, ways = 0, cuts = 0, explained = 0;
+    for (const uint64_t seed: seeds(150)) {
+        INFO("seed " << seed);
+        std::mt19937_64 rng(seed);
+        const bool two_values = rng() % 2, open = rng() % 2, phased = rng() % 2;
+        const std::string think = phased ? ".phase think\n" : "";
+        const auto decls = [&](bool is_open, const std::string& more) {
+            return (phased ? ".phase hear\n.phase think\n.phase act\n.phase think\n" : "") + std::string(".decl s(o: number, a: number, b: number) state\n.decl t(o: number) state\n.decl u(o: number) state") + (is_open ? " open" : "")
+                   + "\n.decl bound(o: number) state\n.decl next(x: number, y: number) state\n.decl reach(x: number)\n.decl prec(a: symbol, b: symbol) state\n.decl q(o: number) event\n"
+                     ".decl r(o: number, a: number, b: number) key " + (two_values ? "o" : "o, b") + "\n.decl above1(o: number)\n.decl none(o: number)\n"
+                     ".decl act(what: symbol, o: number, a: number, b: number) action\n"
+                   + [&] {
+                         std::string c;
+                         for (size_t l = 0; l < LABELS.size(); l++) c += std::format(".decl c{}(o: number, a: number, b: number)\n", l);
+                         return c;
+                     }()
+                   + more + (is_open ? "may u(o) :- bound(o).\n" : "")
+                   + "reach(x) :- t(x).\nreach(y) :- reach(x), next(x, y).\nsys_over(a, b) :- prec(a, b).\nabove1(o) :- r(o, a, _), a > 1.\nnone(o) :- t(o), !r(o, _, _).\n" + (phased ? ".phase act\n" : "")
+                   + "act(\"r\", o, a, b) :- q(o), r(o, a, b).\nact(\"may r\", o, a, b) :- q(o), may r(o, a, b).\nact(\"gap r\", o, a, b) :- q(o), gap r(o, a, b).\n"
+                     "act(\"none\", o, 0, 0) :- q(o), none(o).\n";
+        };
+        // A rule for a label: its body.
+        struct Of {
+            size_t label;
+            std::string args, body;
+        };
+        const auto rule_of = [&] {
+            Of x{rng() % LABELS.size(), "o, a, b", "s(o, a, b)"};
+            if (rng() % 3 == 0) x = {x.label, std::format("o, {}, {}", rng() % 3, rng() % 2), "t(o)"};
+            switch (rng() % 6) {
+                case 0: x.body += ", u(o)"; break;
+                case 1: x.body += ", !u(o)"; break;
+                case 2: x.body += ", reach(o)"; break;
+                case 3: x.body += x.args == "o, a, b" ? ", a > 0" : ", !reach(o)"; break;
+                default: break;
+            }
+            return x;
+        };
+        const auto text_of = [&](const Of& x) {
+            const std::string l = LABELS[x.label];
+            return think + (l.empty() ? "" : l + ": ") + std::format("r({0}) :- {1}.\nc{2}({0}) :- {1}.\n", x.args, x.body, x.label);
+        };
+        std::vector<Of> rules{rule_of(), rule_of(), rule_of()};
+        const auto all_rules = [&] {
+            std::string s;
+            for (const auto& x: rules) s += text_of(x);
+            return s;
+        };
+        Body b(decls(open, "") + all_rules());
+        Body cut(decls(open, ".budget reach 1\n") + all_rules());
+        const auto rows_of = [&](Body& m, const std::string& rel, bool gap) {
+            Tuples out;
+            const auto r = size_t(m.m.declared().find_rel(rel));
+            const auto put = [&](std::span<const Word> row) { out.insert({int(flow::int_of_word(row[0])), int(flow::int_of_word(row[1])), int(flow::int_of_word(row[2]))}); };
+            if (gap) m.m.gap(r, put);
+            else m.m.rows(r, put);
+            return out;
+        };
+        std::set<std::string> there;
+        std::map<int, bool> known;
+        for (int step = 0; step < 10; step++) {
+            if (step && rng() % 2) {
+                if (rules.size() > 1 && rng() % 2) {
+                    const auto at = rules.begin() + long(rng() % rules.size());
+                    for (Body* m: {&b, &cut}) CHECK(m->rule(text_of(*at), -1) == "");
+                    rules.erase(at);
+                }
+                else {
+                    rules.push_back(rule_of());
+                    for (Body* m: {&b, &cut}) CHECK(m->rule(text_of(rules.back())) == "");
+                }
+            }
+            std::string more, gone;
+            for (int k = step ? int(rng() % 5) : 14; k > 0; k--) {
+                std::string g;
+                switch (rng() % 6) {
+                    case 0: g = std::format("t({}). ", rng() % 3); break;
+                    case 1: g = std::format("bound({}). ", rng() % 3); break;
+                    case 2: g = std::format("next({}, {}). ", rng() % 3, rng() % 3); break;
+                    case 3: g = std::format("prec(\"{}\", \"{}\"). ", LABELS[1 + rng() % 4], LABELS[1 + rng() % 4]); break;
+                    default: g = std::format("s({}, {}, {}). ", rng() % 3, rng() % 3, rng() % 2);
+                }
+                if (there.contains(g) && step && !gone.contains(g) && !more.contains(g)) gone += g, there.erase(g);
+                else if (!there.contains(g) && !gone.contains(g)) more += g, there.insert(g);
+            }
+            if (const int o = int(rng() % 3); rng() % 2) {
+                if (known.contains(o) && rng() % 2) gone += std::format("u({}). ", o), known.erase(o);
+                else if (open || rng() % 2) known[o] = !open || rng() % 2, more += std::format("{}u({}). ", known[o] ? "" : "!", o);
+            }
+            const std::string ask = "q(0). q(1). q(2). ";
+            INFO(all_rules() << (two_values ? "key o" : "key o, b") << (open ? " open" : "") << " step " << step << ": + " << more << " - " << gone);
+            b.step(step, more + ask, gone);
+
+            // By the definition.
+            std::set<std::pair<std::string, std::string>> over;
+            for (const auto& x: LABELS) {
+                for (const auto& y: LABELS) {
+                    if (there.contains(std::format("prec(\"{}\", \"{}\"). ", x, y))) over.emplace(x, y);
+                }
+            }
+            for (const auto& via: LABELS) {
+                for (const auto& x: LABELS) {
+                    for (const auto& y: LABELS) {
+                        if (over.contains({x, via}) && over.contains({via, y})) over.emplace(x, y);
+                    }
+                }
+            }
+            const auto above = [&](size_t x, size_t y) { return over.contains({LABELS[x], LABELS[y]}) && !over.contains({LABELS[y], LABELS[x]}); };
+            for (const auto& [x, y]: over) circles += x != y && over.contains({y, x});
+            std::vector<std::pair<size_t, Tuple>> certain, possible;
+            for (size_t l = 0; l < LABELS.size(); l++) {
+                for (const auto& t: rows_of(b, std::format("c{}", l), false)) certain.emplace_back(l, t), possible.emplace_back(l, t);
+                for (const auto& t: rows_of(b, std::format("c{}", l), true)) possible.emplace_back(l, t);
+            }
+            const auto rivals = [&](const Tuple& x, const Tuple& y) { return x != y && x[0] == y[0] && (two_values || x[2] == y[2]); };
+            Tuples must, may, gap;
+            for (const auto& [l, t]: certain) {
+                if (std::ranges::all_of(possible, [&](const auto& u) { return !rivals(t, u.second) || above(l, u.first); })) must.insert(t);
+            }
+            for (const auto& [l, t]: possible) {
+                if (std::ranges::none_of(certain, [&](const auto& u) { return rivals(t, u.second) && above(u.first, l); })) may.insert(t);
+            }
+            std::ranges::set_difference(may, must, std::inserter(gap, gap.end()));
+            CHECK(std::ranges::includes(may, must));
+            CHECK(rows_of(b, "r", false) == must);
+            CHECK(rows_of(b, "r", true) == gap);
+            for (const auto& x: must) {
+                won += std::ranges::any_of(possible, [&](const auto& u) { return rivals(x, u.second); });
+                for (const auto& y: must) CHECK(!rivals(x, y));
+            }
+            conflicts += gap.size();
+            // And what rests on it: `none` is of the rows that cannot be, `above1` of those that are.
+            std::set<int> none_must, none_may, above_must, above_may, is_none, may_none, is_above, may_above;
+            for (int o = 0; o < 3; o++) {
+                const auto some = [&](const Tuples& of) { return std::ranges::any_of(of, [&](const Tuple& t) { return t[0] == o; }); };
+                const auto high = [&](const Tuples& of) { return std::ranges::any_of(of, [&](const Tuple& t) { return t[0] == o && t[1] > 1; }); };
+                const bool on = there.contains(std::format("t({}). ", o));
+                if (on && !some(may)) none_must.insert(o);
+                if (on && !some(must) && some(may)) none_may.insert(o);
+                if (high(must)) above_must.insert(o);
+                if (high(may) && !high(must)) above_may.insert(o);
+            }
+            const auto ones = [&](const char* rel, std::set<int>& is, std::set<int>& could) {
+                const auto id = size_t(b.m.declared().find_rel(rel));
+                b.m.rows(id, [&](std::span<const Word> row) { is.insert(int(flow::int_of_word(row[0]))); });
+                b.m.gap(id, [&](std::span<const Word> row) { could.insert(int(flow::int_of_word(row[0]))); });
+            };
+            ones("none", is_none, may_none);
+            ones("above1", is_above, may_above);
+            CHECK(is_none == none_must);
+            CHECK(may_none == none_may);
+            CHECK(is_above == above_must);
+            CHECK(may_above == above_may);
+
+            // What `why` and `why not` say of it: a row that is there has nothing in its way, and every other candidate has, if it is certain.
+            using Kind = circuit::Reason;
+            const auto words = [&](const Tuple& t) { return std::vector<Word>{flow::word_of_int(t[0]), flow::word_of_int(t[1]), flow::word_of_int(t[2])}; };
+            const auto tuple = [&](const circuit::Reason& n) {
+                return Tuple{int(flow::int_of_word(*n.cells[0])), int(flow::int_of_word(*n.cells[1])), int(flow::int_of_word(*n.cells[2]))};
+            };
+            const auto r = size_t(b.m.declared().find_rel("r"));
+            const auto label = [&](const std::string& name) { return size_t(std::ranges::find(LABELS, name) - LABELS.begin()); };
+            for (const auto& t: seed % 3 ? Tuples{} : may) {
+                const auto told = b.m.why(r, words(t));
+                REQUIRE(told);
+                const auto& e = *told;
+                REQUIRE(e.nodes[0].kind == Kind::derived);
+                CHECK(e.nodes[0].change == (must.contains(t) ? char{} : 'm'));
+                const size_t by = label(e.nodes[0].what);
+                CHECK(std::ranges::contains(possible, std::pair{by, t}));
+                std::multiset<Tuple> said, are;
+                for (const auto& n: e.nodes) {
+                    if (n.kind != Kind::rival || n.parent) continue;
+                    said.insert(tuple(n));
+                    CHECK(rivals(t, tuple(n)));
+                    CHECK_FALSE((n.more && must.contains(t)));
+                }
+                std::set<std::pair<size_t, Tuple>> once(possible.begin(), possible.end());
+                for (const auto& [l, u]: once) {
+                    if (rivals(t, u)) are.insert(u);
+                }
+                CHECK((said == are || are.size() > 8));
+                explained++;
+            }
+            for (const auto& [l, t]: seed % 3 ? decltype(certain){} : certain) {
+                if (must.contains(t)) continue;
+                const std::vector<Word> w = words(t);
+                const auto told = b.m.why_not(r, std::vector<std::optional<Word>>(w.begin(), w.end()));
+                REQUIRE(told);
+                const auto& e = *told;
+                CHECK(e.nodes[0].kind == Kind::missing);
+                size_t found = 0;
+                for (size_t i = 1; i < e.nodes.size(); i++) {
+                    const auto& n = e.nodes[i];
+                    if (n.kind == Kind::candidate && n.what == LABELS[l]) found = i;
+                    if (n.kind == Kind::rival) CHECK((n.more && rivals(t, tuple(n))));
+                }
+                CHECK(found);
+                CHECK(std::ranges::any_of(e.nodes, [&](const auto& n) { return n.kind == Kind::rival && n.parent == found; }));
+            }
+
+            // The same from the start; and what a budget leaves out.
+            std::string facts;
+            for (const auto& f: there) facts += f;
+            const auto finished = [&](Body& m) {
+                std::string is;
+                for (const auto& [o, on]: known) is += std::format("{}u({}). ", on ? "" : "!", o);
+                m.step(step, facts + is + ask);
+            };
+            Body fresh(decls(open, "") + all_rules());
+            finished(fresh);
+            CHECK(fresh.actions() == b.actions());
+            CHECK(fresh.rows("none") == b.rows("none"));
+            cut.step(step, more + ask, gone);
+            const Lines all = b.actions(), some = cut.actions();
+            for (const auto& l: some) {
+                if (l.starts_with("act: r ") || l.starts_with("act: none ")) CHECK(std::ranges::binary_search(all, l));
+            }
+            if (cut.m.waiting()) cuts++;
+            else CHECK(some == all);
+
+            // Every way that what is not known can turn out.
+            std::vector<int> unknown;
+            for (int o = 0; open && o < 3; o++) {
+                if (!known.contains(o) && there.contains(std::format("bound({}). ", o))) unknown.push_back(o);
+            }
+            for (size_t way = 0; open && way < size_t(1) << unknown.size(); way++) {
+                std::string is;
+                for (const auto& [o, on]: known) is += on ? std::format("u({}). ", o) : "";
+                for (size_t k = 0; k < unknown.size(); k++) is += way >> k & 1 ? std::format("u({}). ", unknown[k]) : "";
+                Body plain(decls(false, "") + all_rules());
+                plain.step(step, facts + is + ask);
+                ways++;
+                INFO("if " << is);
+                const Tuples sure = rows_of(plain, "r", false);
+                Tuples maybe = rows_of(plain, "r", true);
+                maybe.insert(sure.begin(), sure.end());
+                CHECK(std::ranges::includes(sure, must));
+                CHECK(std::ranges::includes(may, maybe));
+            }
+        }
+    }
+    INFO(conflicts << " rows in the gap, " << won << " that won, " << circles << " pairs in a circle, " << ways << " ways, " << cuts << " steps cut, " << explained << " explained");
+    CHECK((seeds(150).size() < 150 || (conflicts > 500 && won > 60 && circles > 100 && ways > 500 && cuts > 30 && explained > 300)));
+}
+
+TEST_CASE("a machine: rules alone fill a relation with a key", "[machine][sides][key]")
+{
+    Body b(".decl s(o: number) state\n.decl r(o: number, a: number) key o\none: r(o, 1) :- s(o).\n");
+    const Word row[] = {flow::word_of_int(1), flow::word_of_int(1), flow::word_of_int(1)};
+    const auto refused = [&](const char* relation, size_t columns) {
+        return std::string(b.m.change(size_t(b.m.declared().find_rel(relation)), std::span(row, columns), 1).error().message());
+    };
+    CHECK(refused("r", 2) == "'r' has the rows that rules derive, and none from outside");
+    CHECK(refused("by r", 3) == "'r' has the rows that rules derive, and none from outside");
+    CHECK(refused("by sys_over", 2) == "'sys_over' has the rows that rules derive, and none from outside");
+
+    // And what stands beside it has no name outside.
+    const auto r = size_t(b.m.declared().find_rel("r"));
+    const std::string DECLS = ".decl s(o: number) state\n.decl r(o: number, a: number) key o\n.decl p(o: number)\n";
+    Machine m;
+    REQUIRE(m.declare(read(DECLS)));
+    std::vector<std::string> said;
+    for (const auto& rule: read(DECLS + "p(o) :- r(o, _).\none: r(o, 1) :- s(o).\n.over one two\n").rules) {
+        const auto notes = m.add(rule, "t.dl");
+        REQUIRE(notes);
+        for (const auto& n: *notes) said.push_back(n.text);
+    }
+    CHECK(said == Lines{"t.dl:4:1: nothing fills 'r': no rule, no fact, and it is no input", "t.dl:4:1: no rule reads 'p', and it is no output"});
+    CHECK(m.rules_of(size_t(m.declared().find_rel("r"))) == std::set<uint64_t>{1, 2});
+    for (const auto& [number, head, text]: {std::tuple{2, "r", "one: r(o, 1) :- s(o)."}, {3, "sys_over", "sys_over(\"one\", \"two\")."}}) {
+        const auto told = m.rule(uint64_t(number));
+        REQUIRE(told);
+        CHECK(m.declared().rels[told->head].name == head);
+        CHECK(told->text == text);
+    }
+    CHECK(b.m.declared().rels[r].key == std::vector<int>{0});
+}
+
+TEST_CASE("a machine: a rule taken away by a text with another phase comes back to its own", "[machine]")
+{
+    Machine m;
+    REQUIRE(m.declare(read(".decl s(x: number) state\n.decl p(x: number)\n.phase one\n.phase two\n")));
+    m.set_history(10);
+    for (int i = 0; i < 2; i++) REQUIRE(m.add(read(".phase two\np(x) :- s(x).").rules[0], "t.dl"));
+    REQUIRE(m.step(1));
+    REQUIRE(m.remove(read(".phase one\np(x) :- s(x).").rules[0], "t.dl"));
+    CHECK(m.rule(1)->times == 1);
+    REQUIRE(m.take_back());
+    CHECK(m.rule(1)->times == 2);
+    CHECK(m.rule(1)->phase == 1);
+}
+
+TEST_CASE("a machine: which circle is told does not rest on the numbers of rules", "[machine]")
+{
+    const std::string decls = ".decl s(x: number) state\n.decl p(x: number)\n.decl q(x: number)\n";
+    const std::string negated = "q(x) :- s(x), !p(x).", counted = "q(n) :- s(_), n = count : { p(_) }.";
+    std::set<std::string> said;
+    for (const auto& rules: {std::array{negated, counted}, std::array{counted, negated}}) {
+        Machine m;
+        REQUIRE(m.declare(read(decls)));
+        for (const auto& r: rules) REQUIRE(m.add(read(r).rules[0], "t.dl"));
+        said.insert(std::string(m.add(read("p(x) :- q(x).").rules[0], "t.dl").error().message()));
+    }
+    CHECK(said.size() == 1);
+}
+
+TEST_CASE("a machine: a supposition that moved a relation with a key to another phase leaves nothing", "[machine][sides][key]")
+{
+    Machine m;
+    REQUIRE(m.declare(read(".decl s(x: number) state\n.decl r(x: number, y: number) key x\n.decl a(p: symbol, n: symbol) action\n.phase one\n.phase two\n.phase three\n")));
+    m.set_history(10);
+    const auto rule = [](const std::string& text) { return read(text).rules[0]; };
+    REQUIRE(m.add(rule(".phase three\na(p, n) :- sys_changed(p, n, _, _), now(_)."), "t.dl"));
+    REQUIRE(m.add(rule(".phase one\nr(x, 1) :- s(x)."), "t.dl"));
+    const Word zero[] = {flow::word_of_int(0)};
+    REQUIRE(m.change(size_t(m.declared().find_rel("s")), zero, 1));
+    REQUIRE(m.step(1));
+    REQUIRE(m.remove(rule(".phase one\nr(x, 1) :- s(x)."), "t.dl"));
+    REQUIRE(m.suppose());
+    REQUIRE(m.add(rule(".phase two\nr(x, 1) :- s(x)."), "t.dl"));
+    const Word one[] = {flow::word_of_int(1)}, two[] = {flow::word_of_int(2)};
+    const auto phases = [&] {
+        Lines out;
+        m.actions([&](size_t, std::span<const Word> row) { out.push_back(std::string(m.symbols().text(row[0])) + " " + std::string(m.symbols().text(row[1]))); });
+        std::ranges::sort(out);
+        return out;
+    };
+    REQUIRE(m.change(size_t(m.declared().find_rel("s")), one, 1));
+    REQUIRE(m.step(2));
+    CHECK(std::ranges::contains(phases(), std::string("two r")));
+    REQUIRE(m.drop());
+    // The row that goes was made in the first phase.
+    REQUIRE(m.change(size_t(m.declared().find_rel("s")), two, 1));
+    REQUIRE(m.step(2));
+    CHECK(std::ranges::contains(phases(), std::string("one r")));
+    CHECK_FALSE(std::ranges::contains(phases(), std::string("two r")));
+}
+
+TEST_CASE("a machine: what is over what is told in any phase", "[machine][sides][key]")
+{
+    Body b(".decl s(x: number) state\n.decl r(x: number, y: number) key x\n.phase one\n.phase two\n.phase one\n"
+           "a: r(x, 1) :- s(x).\nb: r(x, 2) :- s(x).\nc: r(x, 3) :- s(x).\n.phase two\nsys_over(\"a\", \"b\").\n.phase one\nsys_over(\"b\", \"c\").\n");
+    b.step(1, "s(1).");
+    CHECK(b.rows("r") == Lines{"1 1"});
+    b.step(2, "", ".phase one\nsys_over(\"a\", \"b\").");
+    CHECK(b.rows("r").empty());
 }

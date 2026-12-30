@@ -50,6 +50,9 @@ struct Reason {
         near,
         // A machine's:
         cut,            // `relation` is not finished, and a rule that acts waits for it, or `may` or `gap` is met by it; `more`: the rule waits
+        // Of a relation with a key (docs/deem-exceptions-design.md, 6), whose rows that are `derived` have in `what` the label of the rule:
+        candidate,      // a row that `rule` gives, by the label `what`, and that is not there, or not for certain; its children:
+        rival,          // a row with the same key, by `rule`; `what`: how their labels stand. `more`: it is in the way of the other one
     };
     Kind kind{};
     size_t parent{};

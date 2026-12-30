@@ -1224,8 +1224,14 @@ std::optional<std::string> needs_steps(const Program& program)
             return at(r.loc, std::format("'{}' is {}", r.name, r.is == RelKind::event ? "an event" : r.is == RelKind::state ? "a state"
                                                                : r.is == RelKind::timer ? "a timer" : "an action"));
         }
+        if (!r.key.empty()) {
+            return at(r.loc, std::format("'{}' has a key", r.name));
+        }
     }
     for (const auto& r: program.rules) {
+        if (!r.label.empty()) {
+            return at(r.loc, std::format("the label '{}'", r.label));
+        }
         if (r.head.change) {
             const bool says = r.head.change == 'm' || r.head.change == 'n';
             return at(r.loc, std::format("the rule {} `{}{}(...)`", says ? "says" : "wishes", sign_text(r.head.change), r.head.rel));

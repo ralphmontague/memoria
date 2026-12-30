@@ -344,7 +344,7 @@ private:
     // (docs/deem-sides-design.md, 2). There is one from the first budget on, or the first `may` or `gap`.
     std::optional<size_t> cuts_;
     static constexpr const char* CUT = "what is cut";
-    bool opens_{};                                      // there is an open state
+    bool opens_{};                                      // there is an open state, or a relation with a key
     bool looks_{};                                      // some rule asks for what the phases did
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
@@ -497,6 +497,29 @@ private:
     }
     bool two_sides(size_t relation) const noexcept { return open(relation) || known_[relation].may; }
     Expected<ee::Rule> plainly(ee::Rule rule, const std::string& file) const;
+    // A relation with a key (docs/deem-exceptions-design.md) is declared with one after it, "by r": its rows with the labels of the rules that
+    // give them, which are the heads of these rules. The relation itself is filled by rules of ours. The relation that one is this of:
+    bool keyed(size_t relation) const noexcept { return !user_.rels[relation].key.empty(); }
+    std::optional<size_t> keyed_by(size_t relation) const noexcept { return relation >= 1 && keyed(relation - 1) ? std::optional(relation - 1) : std::nullopt; }
+    // And the relation that one we declared stands beside: that, or sys_over, whose facts are apart, so that rules for it can be of any phase.
+    std::optional<size_t> beside(size_t relation) const noexcept
+    {
+        return relation >= 1 && (keyed(relation - 1) || name(relation - 1) == OVER) ? std::optional(relation - 1) : std::nullopt;
+    }
+    // The rules that say what is in it.
+    const Known::Rules& fillers(size_t relation) const { return known_[keyed(relation) ? relation + 1 : relation].filled_by; }
+    // The name that the user knows.
+    const std::string& told(size_t relation) const noexcept { return name(beside(relation).value_or(relation)); }
+    size_t inner(const std::string& name) const { return size_t(program_.declared().find_rel(name)); }
+    static constexpr const char* OVER = "sys_over";
+    static constexpr const char* EVERY_OVER = "over by any way";
+    static constexpr const char* ABOVE = "above";
+    Expected<void> may_have_key(const ee::RelDecl& r, const std::string& file) const;
+    Expected<void> make_key(size_t relation);
+    Expected<void> key_rules(size_t relation, int weight);
+    Expected<void> over_rules(int weight);
+    void set_stage(size_t relation, size_t stage);
+    void set_phase(size_t relation, std::optional<size_t> phase);
     Expected<std::pair<size_t, size_t>> sides(size_t state, size_t phase);
     Expected<void> side_rules(size_t state, size_t phase, int weight);
     Expected<void> later_sides(std::optional<size_t> state, size_t phase, int weight);
@@ -533,6 +556,11 @@ private:
     void unmake();
     Expected<void> may_ask();
     Expected<void> supposing(size_t relation, std::span<const std::optional<Word>> cells, const std::function<Expected<void>(size_t inner)>& fn);
+    Expected<std::string> label_of(uint64_t rule) const;
+    std::string standing(Word of, Word other) const;
+    Expected<void> rivals(Explanation& to, size_t node, Word label, bool only_in_the_way);
+    Expected<Explanation> with_rivals(Explanation of, const WhyLimits& limits);
+    Expected<void> candidates(Explanation& to, size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits, bool& certain);
     Expected<Explanation> not_there(size_t relation, const std::vector<size_t>& inner, std::span<const std::optional<Word>> cells, const WhyLimits& limits);
 
     // A rule that is kept, all its times, in or out of the circuit.

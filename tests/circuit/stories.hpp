@@ -289,6 +289,7 @@ inline size_t explained(Machine& m, size_t relation, std::span<const Word> row)
         const Reason& n = e->nodes[i];
         REQUIRE(n.parent < i);
         REQUIRE(n.relation);
+        if (n.kind == Reason::rival) continue;          // of a relation with a key, and no condition of the rule
         // A state's row that a wish of an earlier phase brought is shown as the wish.
         const bool wished = n.change == '+' && n.kind != Reason::absent && n.kind != Reason::given;
         (n.kind == Reason::absent ? absent : there)[n.parent].insert((n.change && !wished ? std::string(1, n.change) : "") + m.declared().rels[*n.relation].name);
@@ -309,8 +310,9 @@ inline size_t explained(Machine& m, size_t relation, std::span<const Word> row)
         const auto told = m.rule(n.rule);
         REQUIRE(told);
         const auto rule = read(told->text).rules.at(0);
-        REQUIRE(rule.head.rel == m.declared().rels[*n.relation].name);
-        REQUIRE((rule.head.change == 0 || rule.head.change == n.change));
+        const bool bound = rule.head.change == 'm';     // `may o(..) :- ..` fills a relation of its own
+        REQUIRE((bound ? "may " : "") + rule.head.rel == m.declared().rels[*n.relation].name);
+        REQUIRE((bound || rule.head.change == 0 || rule.head.change == n.change));
         Asked positive, negative;
         for (const auto& l: rule.body) {
             if (l.kind == ee::LitKind::constraint) continue;
@@ -322,6 +324,21 @@ inline size_t explained(Machine& m, size_t relation, std::span<const Word> row)
             for (const auto& s: a) out.insert(s.starts_with('+') ? s.substr(1) : s);
             return out;
         };
+        if (std::ranges::any_of(m.declared().rels, [](const auto& r) { return r.open || !r.key.empty(); })) {
+            // Relations with two sides: what is not so, or may be, is a row of a relation of its own, and `gap` is two conditions.
+            const auto names = [](std::initializer_list<const Asked*> of) {
+                std::set<std::string> out;
+                for (const auto* a: of) {
+                    for (std::string s: *a) {
+                        if (std::string_view("+-mgn").contains(s[0]) && s.size() > 1 && !s.starts_with("may ") && !s.starts_with("not ") && !s.starts_with("now")) s.erase(0, 1);
+                        out.insert(s.starts_with("may ") || s.starts_with("not ") ? s.substr(4) : s);
+                    }
+                }
+                return out;
+            };
+            REQUIRE(names({&there[i], &absent[i]}) == names({&positive, &negative}));
+            continue;
+        }
         REQUIRE(plain(there[i]) == plain(positive));
         REQUIRE(absent[i] == negative);
     }
@@ -432,11 +449,11 @@ inline size_t give(Machine& m, const Given& g)
 struct Story {
     Dice dice;
     size_t phases;
-    bool demand, open;
+    bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
     std::string decls{};
     std::vector<std::string> texts{};
 
-    explicit Story(uint64_t seed): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), demand(seed % 2), open(demand && seed % 3 == 0)
+    explicit Story(uint64_t seed): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24))
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
@@ -447,7 +464,7 @@ struct Story {
         declare({"i"}, "input");
         declare({"a"}, "action");
         if (demand) {
-            for (int d = 0; d < 5; d++) declare({"d" + std::to_string(d)}, dice(open ? 6 : 3) == 0 ? "demand" : "");
+            for (int d = 0; d < 5; d++) declare({"d" + std::to_string(d)}, keyed && d > 2 ? "key x" : dice(open ? 6 : 3) == 0 ? "demand" : "");
         }
         else {
             declare(TIMERS, "timer");
@@ -497,6 +514,18 @@ struct Story {
     }
     std::string rule()
     {
+        if (keyed && dice(6) == 0) {
+            static const std::vector<std::string> LABELS{"\"a\"", "\"b\"", "\"c\""};
+            const std::string over = ".phase " + PHASES[dice(phases)] + "\nsys_over(" + dice.of(LABELS) + ", " + dice.of(LABELS) + ")";
+            return over + (dice(2) ? "." : " :- s(" + std::to_string(dice(4)) + ", _).");
+        }
+        if (keyed) {
+            std::string is = some_rule(dice, phases, open);
+            const size_t head = is.find('\n') + 1;
+            static const std::vector<std::string> LABELS{"", "a: ", "b: ", "c: "};
+            if (is.substr(head, 3) == "d3(" || is.substr(head, 3) == "d4(") is.insert(head, dice.of(LABELS));
+            return is;
+        }
         if (demand) return some_rule(dice, phases, open);
         const RandomRule r = random_rule(dice, phases);
         return ".phase " + PHASES[r.phase] + "\n" + r.text(false);

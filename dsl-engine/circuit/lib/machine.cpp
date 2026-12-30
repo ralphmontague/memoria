@@ -99,7 +99,11 @@ void Machine::answer()
             return (forms_.contains(*f) && forms_.at(*f).asked == inner ? "?" : "") + name(f->relation);
         }
         const Named* const n = named_.get(inner);
-        return !n ? "" : std::string(ee::sign_text(n->change)) + name(n->relation);
+        if (n) {
+            return std::string(ee::sign_text(n->change)) + told(n->relation);
+        }
+        const std::string& is = inner_name(inner);      // what stands beside a relation with a key is that relation's
+        return is.starts_with("held ") ? is.substr(5) : is.starts_with("beaten ") ? "may " + is.substr(7) : "";
     });
 }
 
@@ -132,7 +136,7 @@ Machine::Machine(const Options& options): program_(options)
     own("sys_rounds", {{"phase", symbol}, {"relation", symbol}, {"rounds", number}}, RelKind::event);
     own("sys_tail", {{"phase", symbol}, {"relation", symbol}, {"level", number}, {"rows", number}}, RelKind::event);
     own("sys_unfinished", {{"phase", symbol}, {"relation", symbol}, {"how", symbol}}, RelKind::event);
-    own("sys_rule", {{"rule", number}, {"phase", symbol}, {"place", symbol}, {"text", symbol}}, RelKind::plain);
+    own("sys_rule", {{"rule", number}, {"phase", symbol}, {"place", symbol}, {"text", symbol}, {"label", symbol}}, RelKind::plain);
     if (const auto r = declare(p); !r) {
         panic("a machine's own relation: {}", r.error().message());
     }
@@ -259,6 +263,17 @@ Expected<void> Machine::declare(const ee::Program& more)
     inner.rules.clear();
     std::vector<ee::RelDecl> rels;          // with those that come with an event
     const bool own = known_.empty();
+    const bool orders = user_.find_rel(OVER) < 0 && std::ranges::any_of(more.rels, [](const auto& r) { return !r.key.empty(); });
+    if (orders) {
+        ee::RelDecl over;
+        over.name = OVER;
+        over.attrs = {{"above", ee::Kind::symbol, "symbol", ""}, {"below", ee::Kind::symbol, "symbol", ""}};
+        over.input = over.output = true;
+        rels.push_back(over);
+        over.name = std::string("by ") + OVER;
+        over.input = false;
+        rels.push_back(std::move(over));
+    }
     for (const auto& r: more.rels) {
         if (!own && (r.name == "now" || r.name.starts_with("sys_"))) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", more.file, r.loc.line, r.loc.column,
@@ -266,6 +281,15 @@ Expected<void> Machine::declare(const ee::Program& more)
                                               : std::format("'{}': names that begin with 'sys_' are the machine's own", r.name));
         }
         rels.push_back(r);
+        if (!r.key.empty()) {
+            LOGOS_TRY_VOID(may_have_key(r, more.file));
+            ee::RelDecl by = r;
+            by.name = "by " + r.name;
+            by.attrs.insert(by.attrs.begin(), {"rule", ee::Kind::symbol, "symbol", ""});
+            by.key.clear();
+            by.output = true;
+            rels.push_back(std::move(by));
+        }
         if (!own && (r.is == RelKind::event || r.is == RelKind::timer)) {
             rels.push_back(r);
             rels.back().name = "sys_unanswered_" + r.name;
@@ -338,6 +362,7 @@ Expected<void> Machine::declare(const ee::Program& more)
         r.output = r.output || r.is == RelKind::action;
         r.is = RelKind::plain;
         r.open = false;
+        r.key.clear();
         inner.rels.push_back(std::move(r));
     }
     for (const auto& b: more.budgets) {
@@ -376,7 +401,7 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.is == RelKind::plain) {
             user_of_.emplace(k.base, known_.size());
         }
-        if (!own && r.name.starts_with("sys_")) {
+        if (!own && r.name.starts_with("sys_unanswered_")) {
             k.sys = Sys::unanswered;
             k.of = known_.size() - 1;
         }
@@ -391,6 +416,19 @@ Expected<void> Machine::declare(const ee::Program& more)
         has_.emplace_back();
         if (r.is == RelKind::timer) {
             LOGOS_TRY(known_.change_last().waits, hidden(r.name + " waiting", r.attrs));
+        }
+    }
+    if (orders) {
+        const auto attrs = user_.rels[size_t(user_.find_rel(OVER))].attrs;
+        for (const char* const n: {EVERY_OVER, ABOVE}) {
+            LOGOS_TRY(const size_t made, hidden(n, attrs));
+            (void)made;
+        }
+        LOGOS_TRY_VOID(over_rules(1));
+    }
+    for (const auto& r: more.rels) {
+        if (!r.key.empty()) {
+            LOGOS_TRY_VOID(make_key(size_t(user_.find_rel(r.name))));
         }
     }
     for (const auto& b: more.budgets) {
@@ -1208,8 +1246,9 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
 Expected<Machine::Row> Machine::described(uint64_t id, const Kept& rule)
 {
     LOGOS_TRY(auto is, read(id, rule));
+    const Word label = symbols().intern(keyed_by(rule.head) ? is.head.args[0]->text : "");
     return Row{flow::word_of_int(int64_t(id)), symbols().intern(phases_[rule.phase]), symbols().intern(place(rule)),
-               symbols().intern(text(std::move(is)))};
+               symbols().intern(text(std::move(is))), label};
 }
 
 Expected<void> Machine::show(size_t relation, size_t to, size_t of)
@@ -1281,7 +1320,7 @@ Expected<void> Machine::reflect(size_t phase)
     // What a relation of the circuit is to the user, if this phase makes it.
     const auto called = [&](size_t inner) -> std::string {
         if (const size_t* const u = user_of_.get(inner)) {
-            return known_[*u].phase == phase ? name(*u) : "";
+            return known_[*u].phase == phase && !beside(*u) ? name(*u) : "";
         }
         if (const Form* const f = form_of_.get(inner)) {
             return f->stage == phase && forms_.contains(*f) && forms_.at(*f).rows == inner ? name(f->relation) : "";
@@ -1684,6 +1723,39 @@ Expected<ee::Rule> Machine::plainly(ee::Rule rule, const std::string& file) cons
     if (const char c = rule.head.change; c && c != '+' && c != '-') {
         LOGOS_TRY_VOID(of(rule.head));
     }
+    const int head = user_.find_rel(rule.head.rel);
+    const std::string where = std::format("{}:{}:{}", file, rule.loc.line, rule.loc.column);
+    if (head < 0 && rule.head.rel == OVER) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}: what is over what decides between rules for a relation with a key, and none has one: `.decl r(..) key a`", where);
+    }
+    if (rule.head.rel == OVER && rule.body.empty() && !rule.head.change) {
+        ee::Rule checked = copy_of(rule);
+        LOGOS_TRY_VOID(ee::check_rule(user_, checked, file));
+        rule = copy_of(rule);
+        rule.head.rel = name(size_t(head) + 1);
+        rule.phase.clear();
+        return rule;
+    }
+    if (!rule.label.empty() && head >= 0 && !keyed(size_t(head))) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}: the label '{}' says which rule wins, and '{}' has no key by which its rows could exclude each other: "
+                          "`.decl {}(..) key a`", where, rule.label, rule.head.rel, rule.head.rel);
+    }
+    if (head >= 0 && keyed(size_t(head)) && !rule.head.change) {
+        if (rule.body.empty()) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}: '{}' has a key, and rules derive it: a rule can carry a fact over from an input", where, rule.head.rel);
+        }
+        // In the user's terms first.
+        ee::Rule checked = copy_of(rule);
+        LOGOS_TRY_VOID(ee::check_rule(user_, checked, file));
+        rule = copy_of(rule);
+        auto label = std::make_shared<Expr>();
+        label->op = ExprOp::constant;
+        label->text = std::exchange(rule.label, {});
+        label->literal_string = true;
+        label->loc = rule.head.loc;
+        rule.head.args.insert(rule.head.args.begin(), std::move(label));
+        rule.head.rel = "by " + rule.head.rel;
+    }
     bool has = false;
     atoms(rule.body, true, [&](const ee::Atom& a, bool) { has |= a.change == '!'; });
     if (!has) {
@@ -1710,6 +1782,145 @@ Expected<ee::Rule> Machine::plainly(ee::Rule rule, const std::string& file) cons
     body(rule.body);
     LOGOS_TRY_VOID(std::move(st));
     return rule;
+}
+
+// ---- Relations with a key
+
+Expected<void> Machine::may_have_key(const ee::RelDecl& r, const std::string& file) const
+{
+    const char* const why = r.is != RelKind::plain ? "derive a relation with a key, and act by it" : r.demand ? "what is on demand cannot have one yet"
+                            : r.input ? "an input's rows are given, and no rule wins over them" : nullptr;
+    return !why ? Expected<void>{} : make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' has a key and is {}: {}", file, r.loc.line, r.loc.column, r.name,
+                                                r.is != RelKind::plain ? word_for(r.is) : r.demand ? "on demand" : "an input", why);
+}
+
+// The relations of ours that stand beside it: its candidates that are held back, and those that are beaten.
+Expected<void> Machine::make_key(size_t relation)
+{
+    opens_ = true;
+    LOGOS_TRY(const size_t may, hidden("may " + name(relation), user_.rels[relation].attrs));
+    known_.change(relation).may = may;
+    named_.emplace(may, Named{relation, 'm'});
+    for (const char* const word: {"held ", "beaten "}) {
+        LOGOS_TRY(const size_t made, hidden(word + name(relation), user_.rels[relation + 1].attrs));
+        (void)made;
+    }
+    return key_rules(relation, 1);
+}
+
+namespace {
+
+ExprPtr variable(std::string name)
+{
+    auto e = std::make_shared<Expr>();
+    e->op = ExprOp::var;
+    e->name = std::move(name);
+    return e;
+}
+
+ee::Atom atom_of(std::string relation, const std::vector<std::string>& variables)
+{
+    ee::Atom a;
+    a.rel = std::move(relation);
+    for (const auto& v: variables) {
+        a.args.push_back(variable(v));
+    }
+    return a;
+}
+
+}
+
+// docs/deem-exceptions-design.md, 4. `by` and `possibly`: the candidates that are certain, and those that may be.
+Expected<void> Machine::key_rules(size_t relation, int weight)
+{
+    const auto& d = user_.rels[relation];
+    const Known& by = known_[relation + 1];
+    const std::string certain = inner_name(by.base), possible = inner_name(by.may.value_or(by.base));
+    std::vector<std::string> row, one{"m"}, other{"n"};
+    for (size_t c = 0; c < d.attrs.size(); c++) {
+        const bool in_key = std::ranges::find(d.key, int(c)) != d.key.end();
+        row.push_back(std::format("x{}", c));
+        one.push_back(row.back());
+        other.push_back(in_key ? row.back() : std::format("y{}", c));
+    }
+    const auto change = [&](ee::Atom head, std::vector<Literal> body) -> Expected<void> {
+        ee::Rule r;
+        r.head = std::move(head);
+        r.body = std::move(body);
+        if (weight < 0) {
+            return into().remove(std::move(r), "");
+        }
+        LOGOS_TRY(const auto notes, into().add(std::move(r), ""));
+        (void)notes;
+        return {};
+    };
+    const std::string held = "held " + d.name, beaten = "beaten " + d.name;
+    for (size_t c = 0; c < d.attrs.size(); c++) {
+        if (other[c + 1] == one[c + 1]) {
+            continue;
+        }
+        const auto differs = [&] {
+            Literal l;
+            l.kind = LitKind::constraint;
+            l.cond = std::make_shared<Expr>();
+            l.cond->op = ExprOp::functor;
+            l.cond->name = "!=";
+            l.cond->args = {variable(one[c + 1]), variable(other[c + 1])};
+            return l;
+        };
+        LOGOS_TRY_VOID(change(atom_of(held, one), {{LitKind::atom, atom_of(certain, one), {}}, {LitKind::atom, atom_of(possible, other), {}}, differs(),
+                                                   {LitKind::negation, atom_of(ABOVE, {"m", "n"}), {}}}));
+        LOGOS_TRY_VOID(change(atom_of(beaten, one), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::atom, atom_of(certain, other), {}}, differs(),
+                                                     {LitKind::atom, atom_of(ABOVE, {"n", "m"}), {}}}));
+    }
+    LOGOS_TRY_VOID(change(atom_of(inner_name(known_[relation].base), row), {{LitKind::atom, atom_of(certain, one), {}}, {LitKind::negation, atom_of(held, one), {}}}));
+    return change(atom_of(inner_name(*known_[relation].may), row), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::negation, atom_of(beaten, one), {}}});
+}
+
+// What is over what, by any way; and what is above what: labels in a circle are not above each other.
+Expected<void> Machine::over_rules(int weight)
+{
+    const auto over = size_t(user_.find_rel(OVER));
+    const size_t given = known_[over].base, every = inner(EVERY_OVER), above = inner(ABOVE);
+    LOGOS_TRY_VOID(own_rule(given, {{known_[over + 1].base, true}}, weight));
+    LOGOS_TRY_VOID(own_rule(every, {{given, true}}, weight));
+    const auto change = [&](size_t head, std::vector<Literal> body) -> Expected<void> {
+        ee::Rule r;
+        r.head = atom_of(inner_name(head), {"a", "b"});
+        r.body = std::move(body);
+        if (weight < 0) {
+            return into().remove(std::move(r), "");
+        }
+        LOGOS_TRY(const auto notes, into().add(std::move(r), ""));
+        (void)notes;
+        return {};
+    };
+    LOGOS_TRY_VOID(change(every, {{LitKind::atom, atom_of(inner_name(every), {"a", "c"}), {}}, {LitKind::atom, atom_of(inner_name(given), {"c", "b"}), {}}}));
+    return change(above, {{LitKind::atom, atom_of(inner_name(every), {"a", "b"}), {}}, {LitKind::negation, atom_of(inner_name(every), {"b", "a"}), {}}});
+}
+
+void Machine::set_phase(size_t relation, std::optional<size_t> phase)
+{
+    known_.change(relation).phase = phase;
+    if (const auto of = keyed_by(relation)) {
+        known_.change(*of).phase = phase;
+    }
+}
+
+// The phase in which a derived relation comes to be, and what we made beside it.
+void Machine::set_stage(size_t relation, size_t stage)
+{
+    Circuit& c = program_.circuit();
+    c.set_stage(known_[relation].base, stage);
+    if (const auto of = keyed_by(relation)) {
+        for (const size_t r: {known_[*of].base, *known_[*of].may, inner("held " + name(*of)), inner("beaten " + name(*of))}) {
+            c.set_stage(r, stage);
+        }
+    }
+    if (name(relation) == OVER) {
+        c.set_stage(inner(EVERY_OVER), stage);
+        c.set_stage(inner(ABOVE), stage);
+    }
 }
 
 // An open state as a phase reads it: what is certain, and what may be.
@@ -1817,6 +2028,15 @@ Expected<void> Machine::have_sides(const std::vector<size_t>& relations, bool tw
     for (const uint64_t id: again) {
         LOGOS_TRY_VOID(put(id, -1));
     }
+    const auto keys = [&](int weight) -> Expected<void> {
+        for (const size_t r: relations) {
+            if (const auto of = keyed_by(r)) {
+                LOGOS_TRY_VOID(key_rules(*of, weight));
+            }
+        }
+        return {};
+    };
+    LOGOS_TRY_VOID(keys(-1));
     Circuit& c = program_.circuit();
     for (const size_t r: relations) {
         Known& k = known_.change(r);
@@ -1832,6 +2052,7 @@ Expected<void> Machine::have_sides(const std::vector<size_t>& relations, bool tw
             unused_.emplace(inner_name(may), may);
         }
     }
+    LOGOS_TRY_VOID(keys(1));
     for (const uint64_t id: again) {
         LOGOS_TRY_VOID(put(id, 1));
     }
@@ -1863,7 +2084,8 @@ Expected<void> Machine::may_have_sides(const ee::Rule& rule, const std::string& 
                 if (!wrong.empty() || r < 0 || !two(size_t(r)) || is_side(l.atom) || (open(size_t(r)) && l.atom.change)) {
                     continue;
                 }
-                const std::string is = std::format("'{}' {}", l.atom.rel, open(size_t(r)) ? "is an open state" : "rests on an open state");
+                const std::string is = std::format("'{}' {}", l.atom.rel, open(size_t(r)) ? "is an open state" : keyed(size_t(r)) ? "has a key, and rules for it can conflict"
+                                                   : user_.find_rel(OVER) < 0 ? "rests on an open state" : "rests on an open state or on a relation with a key");
                 if (demands) {
                     wrong = std::format("{}, and a rule with a relation on demand cannot read it yet", is);
                 }
@@ -1884,6 +2106,10 @@ Expected<void> Machine::may_have_sides(const ee::Rule& rule, const std::string& 
     };
     LOGOS_TRY_VOID(look(rule, where));
     for (const size_t r: more) {
+        if (name(r) == OVER) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}: with this rule what is over what rests on an open state or on a relation with a key: precedence has to be "
+                              "certain", where);
+        }
         if (const auto s = state_of(r)) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}: with this rule what '{}' may be rests on an open state itself: its bounds have to be certain", where, name(*s));
         }
@@ -1998,7 +2224,7 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
     }
 
     // The head: what the rule may say of its relation.
-    const std::string& head = name(k.head);
+    const std::string& head = told(k.head);
     const RelKind is = kind(k.head);
     if (k.head == NOW) {
         return refused(rule.head.loc, "'now' is the step's time: no rule makes it");
@@ -2024,10 +2250,10 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
     std::optional<std::pair<ee::Loc, std::string>> wrong;
     size_t sides = 0;
     const auto earlier = [&](size_t r, ee::Loc at) {
-        if (kind(r) != RelKind::plain || known_[r].filled_by.empty() || wrong) {
+        if (kind(r) != RelKind::plain || fillers(r).empty() || wrong) {
             return;
         }
-        if (const Kept& by = kept_.at(*known_[r].filled_by.begin()); by.phase > k.phase) {
+        if (const Kept& by = kept_.at(*fillers(r).begin()); by.phase > k.phase) {
             wrong.emplace(at, std::format("'{}' is derived in the later phase '{}' ({}): carry it over by a state", name(r), phases_[by.phase], place(by)));
         }
     };
@@ -2093,6 +2319,26 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
     if (wrong) {
         return refused(wrong->first, wrong->second);
     }
+    if (keyed_by(k.head)) {
+        // Which rule wins is asked of what is over what.
+        const auto over = size_t(user_.find_rel(OVER));
+        earlier(over, rule.loc);
+        if (wrong) {
+            return refused(wrong->first, wrong->second);
+        }
+        Kept::Read& read = reads.emplace(over, Kept::Read{}).first->second;
+        read.relation = uint32_t(over);
+        read.aside = 1;
+    }
+    // Whoever reads a relation with a key rests on the rules for it, which are of the one after it.
+    for (auto& [r, read]: reads) {
+        if (keyed(r)) {
+            Kept::Read& by = reads.emplace(r + 1, Kept::Read{}).first->second;
+            by = read;
+            by.relation = uint32_t(r + 1);
+            read.rests = 0;
+        }
+    }
     k.reads = ee::Few<Kept::Read, 2>(reads | std::views::values);
     out.place = place_at(file, rule.loc);
     const Known& h = known_[k.head];
@@ -2153,7 +2399,7 @@ Expected<void> Machine::may_last(size_t relation, const std::string& why) const
             }
             else if (kind(k.head) != RelKind::state) {
                 return make_error(ErrorCode::INVALID_ARGUMENT, "{} '{}' has rows that stay from step to step, and '{}', {}, rests on them ({})", why,
-                                  name(relation), name(k.head), word_for(kind(k.head)), place(k));
+                                  told(relation), name(k.head), word_for(kind(k.head)), place(k));
             }
         }
     }
@@ -2313,8 +2559,8 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     const bool begins = kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty();
     const auto phase = known_[k.head].phase;
     if (begins) {
-        known_.change(k.head).phase = k.phase;
-        program_.circuit().set_stage(known_[k.head].base, k.phase);
+        set_phase(k.head, k.phase);
+        set_stage(k.head, k.phase);
     }
     std::vector<Entered> in;
     Marks marks;
@@ -2332,8 +2578,8 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
         unmake();
         LOGOS_TRY_VOID(unwished(std::exchange(wished_, {})));
         if (begins) {
-            known_.change(k.head).phase = phase;
-            program_.circuit().set_stage(known_[k.head].base, 0);
+            set_phase(k.head, phase);
+            set_stage(k.head, 0);
         }
         unread_ = false;
         return std::unexpected(std::move(e));
@@ -2378,12 +2624,12 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
             notes.push_back({Note::product, std::format("{}: {}", looked.place, looked.product)});
         }
         for (const auto& r: k.reads) {
-            if (r.relation != k.head && known_[r.relation].filled_by.empty()) {
+            if (r.relation != k.head && fillers(r.relation).empty() && !beside(r.relation)) {
                 note(r.relation, false, looked.place, notes);
             }
         }
         if (known_[k.head].read_by.empty() && !k.has(k.head)) {
-            note(k.head, true, looked.place, notes);
+            note(beside(k.head).value_or(k.head), true, looked.place, notes);
         }
     }
     touched_since_ = true;
@@ -2394,7 +2640,7 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
                 m.program_.circuit().never(number);
             }
             LOGOS_TRY_VOID(m.unwished(wishes));
-            m.known_.change(head).phase = phase;    // of a relation without rules too: its rows went in that one
+            m.set_phase(head, phase);               // of a relation without rules too: its rows went in that one
             if (first) {
                 m.last_ = last;
             }
@@ -2546,7 +2792,9 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
         stir(id);
         kept_.change(id).times = change.times;
         if (journal_) {
-            given_.push_back([bytes = ee::pack(rule), file](Machine& m) -> Expected<void> {
+            ee::Rule again = std::move(rule);
+            again.phase = phases_[kept_.at(id).phase];      // the text may have named another
+            given_.push_back([bytes = ee::pack(again), file](Machine& m) -> Expected<void> {
                 LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
                 (void)notes;
                 return {};
@@ -2596,7 +2844,7 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
     delist(id, k);
     if (kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty()) {
         // Whoever asks for its absence need not wait for its phase.
-        program_.circuit().set_stage(known_[k.head].base, 0);
+        set_stage(k.head, 0);
     }
     if (!k.momentary && kind(k.head) == RelKind::plain) {
         known_.change(k.head).lasting--;
@@ -2754,6 +3002,9 @@ Expected<void> Machine::change_row(size_t relation, std::span<const Word> given,
     }
     if (on_demand(relation)) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "'{}' is on demand: it has the rows that rules derive, and none from outside", name(relation));
+    }
+    if (keyed(relation) || beside(relation)) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "'{}' has the rows that rules derive, and none from outside", told(relation));
     }
     const Known& k = known_[relation];
     const Row row(given.begin(), given.end());
@@ -3422,7 +3673,7 @@ Expected<void> Machine::keep()
 bool Machine::compared(size_t relation) const
 {
     const auto k = kind(relation);
-    return known_[relation].sys == Sys::none && !on_demand(relation) && (k == RelKind::plain || k == RelKind::state || k == RelKind::timer);
+    return known_[relation].sys == Sys::none && !on_demand(relation) && !beside(relation) && (k == RelKind::plain || k == RelKind::state || k == RelKind::timer);
 }
 
 Expected<void> Machine::differs(std::optional<size_t> relation, const std::function<void(size_t, std::span<const Word>, bool)>& fn) const
@@ -3958,7 +4209,7 @@ Expected<Machine::Told> Machine::rule(uint64_t number) const
         return make_error(ErrorCode::NOT_FOUND, "there is no rule {}", number);
     }
     LOGOS_TRY(auto is, read(number, *k));
-    Told t{place(*k), text(std::move(is)), k->phase, k->head, {}, k->times};
+    Told t{place(*k), text(std::move(is)), k->phase, beside(k->head).value_or(k->head), {}, k->times};
     for (const auto& r: k->reads) {
         t.reads.insert(r.relation);
     }
@@ -4019,6 +4270,7 @@ std::string Machine::text(ee::Rule rule) const
 {
     if (rule.text.empty()) {
         (void)ee::check_rule(user_, rule, "");      // it was taken: this is for the kinds of its constants
+        rule.head.rel = told(size_t(rule.head.rel_id));
         return text_of(rule.head) + ".";
     }
     return rule.text;
@@ -4040,6 +4292,10 @@ std::set<uint64_t> Machine::rules_of(size_t relation) const
 {
     const Known& k = known_[relation];
     std::set<uint64_t> out(k.filled_by.begin(), k.filled_by.end());
+    if (relation + 1 < known_.size() && beside(relation + 1)) {
+        const auto& by = known_[relation + 1].filled_by;
+        out.insert(by.begin(), by.end());
+    }
     out.insert(k.read_by.begin(), k.read_by.end());
     return out;
 }
@@ -4048,8 +4304,9 @@ std::set<uint64_t> Machine::rules_of(size_t relation) const
 
 void Machine::suspect(size_t relation)
 {
+    relation = beside(relation).value_or(relation);
     const Known& k = known_[relation];
-    if (kind(relation) == RelKind::plain && k.sys == Sys::none && k.filled_by.empty() != k.read_by.empty()) {
+    if (kind(relation) == RelKind::plain && k.sys == Sys::none && fillers(relation).empty() != k.read_by.empty()) {
         suspects_.insert(relation);
     }
     else {
@@ -4075,7 +4332,7 @@ void Machine::note(size_t relation, bool filled, const std::string& place, std::
     std::string near;
     for (const auto& n: user_.rels.size() <= Program::MANY ? ee::near_names(user_, d.name) : std::vector<std::string>()) {
         const auto r = size_t(user_.find_rel(n));
-        if (user_.rels[r].input || kind(r) != RelKind::plain || !known_[r].filled_by.empty()) {
+        if (user_.rels[r].input || kind(r) != RelKind::plain || !fillers(r).empty()) {
             near += std::format("{}'{}'", near.empty() ? "; did you mean " : " or ", n);
         }
     }
@@ -4087,8 +4344,8 @@ std::vector<Note> Machine::notes() const
 {
     std::vector<Note> out;
     for (const size_t r: suspects_) {
-        const bool filled = !known_[r].filled_by.empty();
-        note(r, filled, place(kept_.at(*(filled ? known_[r].filled_by : known_[r].read_by).begin())), out);
+        const bool filled = !fillers(r).empty();
+        note(r, filled, place(kept_.at(*(filled ? fillers(r) : known_[r].read_by).begin())), out);
     }
     for (const auto& [id, product]: products_) {
         out.push_back({Note::product, std::format("{}: {}", place(kept_.at(id)), product)});
@@ -4105,7 +4362,7 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
             return error_code(found.error()) == ErrorCode::NOT_FOUND ? make_error(ErrorCode::NOT_FOUND, "no such row in '{}'", name(relation))
                                                                      : std::move(found);
         }
-        return in_terms(*found);
+        return with_rivals(in_terms(*found), limits);
     };
     if (on_demand(relation)) {
         Explanation out;
@@ -4170,7 +4427,10 @@ Expected<std::pair<size_t, std::vector<std::optional<Word>>>> Machine::cells_of(
         return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: ask for '{}' itself: what may be is told with what is", file, fact.loc.line, fact.loc.column,
                           fact.head.rel);
     }
-    LOGOS_TRY(ee::Rule r, plainly(copy_of(fact), file));
+    ee::Rule r = copy_of(fact);
+    if (r.head.change) {
+        LOGOS_TRY(r, plainly(std::move(r), file));
+    }
     const int relation = user_.find_rel(r.head.rel);
     std::vector<bool> open;
     for (size_t i = 0; i < r.head.args.size(); i++) {
@@ -4207,7 +4467,7 @@ Expected<Explanation> Machine::why_not(size_t relation, std::span<const std::opt
         LOGOS_TRY_VOID(supposing(relation, cells, [&](size_t inner) -> Expected<void> {
             LOGOS_TRY(const auto e, program_.circuit().why_not(inner, cells, limits));
             if (e.nodes[0].kind != Reason::missing) {
-                out = in_terms(e);                      // there is one
+                LOGOS_TRY(out, with_rivals(in_terms(e), limits));       // there is one
                 return {};
             }
             LOGOS_TRY(out, not_there(relation, {inner}, cells, limits));
@@ -4238,6 +4498,136 @@ Expected<Explanation> Machine::why_not(size_t relation, std::span<const std::opt
     return not_there(relation, inner, cells, limits);
 }
 
+// The label of a rule for a relation with a key.
+Expected<std::string> Machine::label_of(uint64_t rule) const
+{
+    const Kept& k = kept_.at(rule);
+    if (!keyed_by(k.head)) {
+        return std::string();
+    }
+    LOGOS_TRY(const auto is, read(rule, k));
+    return is.head.args[0]->text;
+}
+
+// How two labels stand, the one that is over the other first.
+std::string Machine::standing(Word of, Word other) const
+{
+    const Circuit& c = program_.circuit();
+    const auto is = [&](const char* relation, Word a, Word b) { return c.contains(inner(relation), Row{a, b}); };
+    const auto text = [&](Word label) { return std::format("'{}'", c.symbols().text(label)); };
+    if (is(ABOVE, of, other) || is(ABOVE, other, of)) {
+        return is(ABOVE, of, other) ? std::format("{} is over {}", text(of), text(other)) : std::format("{} is over {}", text(other), text(of));
+    }
+    if (c.symbols().text(of).empty() || c.symbols().text(other).empty()) {
+        return of == other ? "neither rule has a label" : std::format("{} is not over a rule without a label", text(c.symbols().text(of).empty() ? other : of));
+    }
+    return of == other ? std::format("both rules are {}", text(of))
+           : is(EVERY_OVER, of, other) ? std::format("{} and {} are over each other", text(of), text(other))
+                                       : std::format("neither of {} and {} is over the other", text(of), text(other));
+}
+
+// Below a node with a row of a relation with a key, by a rule with this label: the rows that exclude it.
+Expected<void> Machine::rivals(Explanation& to, size_t node, Word label, bool only_in_the_way)
+{
+    constexpr size_t MOST = 8;
+    Circuit& c = program_.circuit();
+    const size_t relation = *to.nodes[node].relation;
+    const auto& d = user_.rels[relation];
+    const Known& by = known_[relation + 1];
+    const auto cells = to.nodes[node].cells;
+    std::vector<std::optional<Word>> same(cells.size() + 1);
+    for (const int k: d.key) {
+        same[size_t(k) + 1] = cells[size_t(k)];
+    }
+    const size_t above = inner(ABOVE);
+    struct Rival {
+        bool under;
+        std::string label;
+        Row row;
+    };
+    std::vector<Rival> all;
+    c.rows(by.may.value_or(by.base), same, [&](std::span<const Word> row) {
+        to.looked++;
+        const bool under = c.contains(above, Row{label, row[0]});
+        if (!std::ranges::equal(row.subspan(1), cells, [](Word a, const auto& b) { return a == *b; }) && !(only_in_the_way && under)) {
+            all.push_back({under, std::string(symbols().text(row[0])), Row(row.begin(), row.end())});
+        }
+    });
+    // By what they say: numbers of symbols are not the same in every machine.
+    const auto before = [&](const Rival& a, const Rival& b) {
+        if (a.under != b.under || a.label != b.label) {
+            return a.under != b.under ? b.under : a.label < b.label;
+        }
+        for (size_t i = 1; i < a.row.size(); i++) {
+            if (a.row[i] != b.row[i]) {
+                return d.attrs[i - 1].kind == ee::Kind::symbol ? symbols().text(a.row[i]) < symbols().text(b.row[i]) : a.row[i] < b.row[i];
+            }
+        }
+        return false;
+    };
+    std::ranges::sort(all, before);
+    to.nodes[node].more = all.size() > MOST;
+    for (const Rival& u: all | std::views::take(MOST)) {
+        const bool certain = c.contains(by.base, u.row);
+        LOGOS_TRY(const auto of, c.why(certain ? by.base : *by.may, u.row, {.nodes = 2}));
+        to.looked += of.looked;
+        const uint64_t* const rule = rule_of(of.nodes[0].rule);
+        to.nodes.push_back({.kind = Reason::rival, .parent = node, .relation = relation, .cells = {u.row.begin() + 1, u.row.end()}, .equal = {}, .rule = rule ? *rule : 0,
+                            .what = standing(label, u.row[0]), .kinds = {}, .change = certain ? char{} : 'm', .more = !u.under});
+    }
+    return {};
+}
+
+// Of every row of a relation with a key in it: what it wins over, and what is in its way.
+Expected<Explanation> Machine::with_rivals(Explanation of, const WhyLimits& limits)
+{
+    for (size_t i = 0, n = of.nodes.size(); i < n && of.nodes.size() < limits.nodes; i++) {
+        const Reason& r = of.nodes[i];
+        if (r.kind == Reason::derived && r.relation && keyed(*r.relation)) {
+            LOGOS_TRY_VOID(rivals(of, i, symbols().intern(r.what), false));
+        }
+    }
+    return of;
+}
+
+// Below the root: rows with these cells that rules give and that others exclude. `certain`: one of them is certain.
+Expected<void> Machine::candidates(Explanation& to, size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits, bool& certain)
+{
+    Circuit& c = program_.circuit();
+    const Known& by = known_[relation + 1];
+    std::vector<std::optional<Word>> like(cells.begin(), cells.end());
+    like.insert(like.begin(), std::nullopt);
+    std::map<std::string, Row> all;                 // in the order of what they say
+    c.rows(by.may.value_or(by.base), like, [&](std::span<const Word> row) {
+        to.looked++;
+        const bool is = c.contains(by.base, row);
+        certain |= is;
+        std::string key(is ? "0" : "1");
+        for (size_t i = 0; i < row.size(); i++) {
+            const bool text = i == 0 || user_.rels[relation].attrs[i - 1].kind == ee::Kind::symbol;
+            key += (text ? std::string(symbols().text(row[i])) : std::format("{:020}", row[i])) + '\0';
+        }
+        all.emplace(std::move(key), Row(row.begin(), row.end()));
+        if (all.size() > limits.rules) {
+            all.erase(std::prev(all.end()));
+            to.nodes[0].more = true;
+        }
+    });
+    for (const Row& row: all | std::views::values) {
+        const bool is = c.contains(by.base, row);
+        LOGOS_TRY(const auto of, c.why(is ? by.base : *by.may, row, {.nodes = 2}));
+        const uint64_t* const rule = rule_of(of.nodes[0].rule);
+        const size_t node = to.nodes.size();
+        to.nodes.push_back({.kind = Reason::candidate, .parent = 0, .relation = relation, .cells = {row.begin() + 1, row.end()}, .equal = {}, .rule = rule ? *rule : 0,
+                            .what = std::string(symbols().text(row[0])), .kinds = {}, .change = is ? char{} : 'm'});
+        LOGOS_TRY_VOID(rivals(to, node, row[0], true));
+        if (to.nodes.size() == node + 1) {
+            to.nodes.pop_back();                    // only possible, and nothing excludes it: what it lacks says why
+        }
+    }
+    return {};
+}
+
 // By the relations of the circuit in which such a row would be.
 Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size_t>& inner, std::span<const std::optional<Word>> cells,
                                          const WhyLimits& limits)
@@ -4246,7 +4636,7 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
     Explanation out;
     out.nodes.push_back({.kind = Reason::missing, .relation = relation, .cells = {cells.begin(), cells.end()}, .equal = {}, .what = {}, .kinds = {}});
     // What a tree says below its root, with the relations and the rules as the user knows them.
-    const auto add = [&](const Explanation& e) {
+    const auto add = [&](const Explanation& e) -> Expected<void> {
         std::vector<std::optional<size_t>> now(e.nodes.size());
         now[0] = 0;
         for (size_t i = 1; i < e.nodes.size(); i++) {
@@ -4261,8 +4651,8 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
                 continue;
             }
             const Named* const n = r.relation ? named_.get(*r.relation) : nullptr;
-            if (r.relation && !n) {
-                continue;                       // what a question asks
+            if ((r.relation && !n) || (r.kind == Reason::nearly && !rule_of(r.rule))) {
+                continue;                       // what a question asks; a rule of ours
             }
             r.parent = *now[r.parent];
             now[i] = out.nodes.size();
@@ -4272,6 +4662,7 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
             }
             if (r.kind == Reason::nearly) {
                 r.rule = ours_.at(r.rule);
+                LOGOS_TRY(r.what, label_of(r.rule));
             }
             out.nodes.push_back(std::move(r));
         }
@@ -4282,11 +4673,12 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
         out.unfit += e.unfit;
         out.looked += e.looked;
         out.whole &= e.whole;
+        return {};
     };
     // Why a wish was made, below the root.
-    const auto tree = [&](const Explanation& e) {
+    const auto tree = [&](const Explanation& e) -> Expected<void> {
         const size_t at = out.nodes.size();
-        Explanation of = in_terms(e);
+        LOGOS_TRY(Explanation of, with_rivals(in_terms(e), limits));
         for (size_t i = 0; i < of.nodes.size(); i++) {
             of.nodes[i].parent = i ? of.nodes[i].parent + at : 0;
             of.nodes[i].same += of.nodes[i].kind == Reason::again ? at : 0;
@@ -4294,7 +4686,21 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
         }
         out.looked += of.looked;
         out.whole &= of.whole;
+        return {};
     };
+    if (keyed(relation)) {
+        // Rows that rules give and that do not win; and if none is certain, why no rule gives one.
+        bool certain = false;
+        LOGOS_TRY_VOID(candidates(out, relation, cells, limits, certain));
+        if (!certain) {
+            std::vector<std::optional<Word>> by(cells.begin(), cells.end());
+            by.insert(by.begin(), std::nullopt);
+            LOGOS_TRY(const auto e, program_.circuit().why_not(known_[relation + 1].base, by, limits));
+            LOGOS_TRY_VOID(add(e));
+            out.nodes[0].what = e.nodes[0].what;
+        }
+        return out;
+    }
     for (const auto& [phase, wish]: k.wishes) {
         if (!wish.out) {
             continue;
@@ -4308,7 +4714,7 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
         });
         if (gone) {
             LOGOS_TRY(const auto e, program_.circuit().why(*wish.out, *gone, limits));
-            tree(e);
+            LOGOS_TRY_VOID(tree(e));
         }
     }
     bool rules = false;
@@ -4316,12 +4722,12 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
         LOGOS_TRY(const auto e, program_.circuit().why_not(r, cells, limits));
         if (e.nodes[0].kind == Reason::missing) {
             rules |= e.nodes[0].what != "no rules";
-            add(e);
+            LOGOS_TRY_VOID(add(e));
         }
         else {
             // Wished, and not there: an event for the next step, or a later phase took it away.
             rules = true;
-            tree(e);
+            LOGOS_TRY_VOID(tree(e));
         }
     }
     if (!rules) {
@@ -4353,6 +4759,7 @@ Explanation Machine::in_terms(const Explanation& of) const
         }
         std::vector<size_t> passed;
         char change = 0;
+        const Named* keyed_row = nullptr;           // a relation with a key, passed on the way to the rule that gives the row
         // Down through our own rules, to the row that each passes on. A row that is told elsewhere is told here if it is not
         // yet: where it was may be below a row that is not gone into.
         while (true) {
@@ -4365,6 +4772,7 @@ Explanation Machine::in_terms(const Explanation& of) const
             if (n && n->change && n->change != 'm') {
                 change = n->change;
             }
+            keyed_row = n && keyed(n->relation) ? n : keyed_row;
             if ((change == '-' && !wish_of_.contains(*nodes[i].relation)) || (n && known_[n->relation].sys != Sys::none)) {
                 break;                              // it was there, and is not; or what a phase did, which is not gone into
             }
@@ -4401,6 +4809,12 @@ Explanation Machine::in_terms(const Explanation& of) const
             }
             r.relation = n->relation;
             r.change = change ? change : n->change;
+            r.relation = beside(n->relation).value_or(n->relation);
+            if (const auto of = keyed_by(n->relation)) {
+                r.change = keyed_row ? keyed_row->change : n->change;
+                r.what = r.kind == Reason::derived ? std::string(program_.circuit().symbols().text(*r.cells[0])) : std::string();
+                r.cells.erase(r.cells.begin());
+            }
         }
         for (const size_t p: passed) {
             now[p] = r.kind == Reason::again ? r.same : out.nodes.size();

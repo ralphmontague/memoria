@@ -1,0 +1,156 @@
+note: exceptions.dl:25:1: `may` or `gap` has a variable that no other condition binds: while its relation is not finished, what is not found yet is not among the rule's matches
+@1
+  act("either", 4, "tomorrow")
+  act("either", 4, "week")
+  act("either", 5, "today")
+  act("either", 5, "tomorrow")
+  act("ship", 1, "today")
+  act("ship", 2, "tomorrow")
+  act("ship", 3, "week")
+ship
+  ship(1, "today")
+  ship(2, "tomorrow")
+  ship(3, "week")
+  ? ship(4, "tomorrow")
+  ? ship(4, "week")
+  ? ship(5, "today")
+  ? ship(5, "tomorrow")
+ship(4, _)
+  ? ship(4, "tomorrow")
+  ? ship(4, "week")
+why
+  ship(2, "tomorrow")  by 'heavy', exceptions.dl:20:9
+    paid(2)  given
+    heavy(2)  given
+    wins over ship(2, "today")  by exceptions.dl:19:9: 'heavy' is over 'std'
+why
+  may ship(4, "week")  by 'abroad', exceptions.dl:21:9
+    paid(4)  given
+    abroad(4)  given
+    IN THE WAY  ship(4, "tomorrow")  by exceptions.dl:20:9: neither of 'abroad' and 'heavy' is over the other
+    wins over ship(4, "today")  by exceptions.dl:19:9: 'abroad' is over 'std'
+why
+  may ship(5, "today")  by 'std', exceptions.dl:19:9
+    paid(5)  given
+    IN THE WAY  may ship(5, "tomorrow")  by exceptions.dl:20:9: 'heavy' is over 'std'
+why not
+  no ship(2, "today")
+    ship(2, "today")  by 'std', exceptions.dl:19:9, does not win:
+      IN THE WAY  ship(2, "tomorrow")  by exceptions.dl:20:9: 'heavy' is over 'std'
+why not
+  no ship(4, "week")
+    ship(4, "week")  by 'abroad', exceptions.dl:21:9, does not win:
+      IN THE WAY  ship(4, "tomorrow")  by exceptions.dl:20:9: neither of 'abroad' and 'heavy' is over the other
+why not
+  no ship(5, "tomorrow")  rules with other heads: 2
+    by 'heavy', exceptions.dl:20:9  lacks one condition:
+      paid(5)
+      MISSING  heavy(5)
+why not
+  no ship(1, "week")  rules with other heads: 2
+    by 'abroad', exceptions.dl:21:9  lacks one condition:
+      paid(1)
+      MISSING  abroad(1)
+why not
+  no ship(9, _)
+    by 'std', exceptions.dl:19:9  lacks one condition:
+      MISSING  paid(9)
+    by 'heavy', exceptions.dl:20:9  lacks more than one condition, the first:
+      MISSING  paid(9)
+    by 'abroad', exceptions.dl:21:9  lacks more than one condition, the first:
+      MISSING  paid(9)
+@2
+@3
+  act("ship", 5, "today")
+@4
+  act("ship", 4, "week")
+ship
+  ship(1, "today")
+  ship(2, "tomorrow")
+  ship(3, "week")
+  ship(4, "week")
+  ship(5, "today")
+@5
+  act("either", 3, "today")
+  act("either", 3, "week")
+  act("either", 4, "today")
+  act("either", 4, "tomorrow")
+  act("either", 4, "week")
+sys_over
+  sys_over("abroad", "heavy")
+  sys_over("abroad", "std")
+  sys_over("heavy", "std")
+  sys_over("std", "abroad")
+why
+  may ship(4, "week")  by 'abroad', exceptions.dl:21:9
+    paid(4)  given
+    abroad(4)  given
+    IN THE WAY  ship(4, "tomorrow")  by exceptions.dl:20:9: 'abroad' and 'heavy' are over each other
+    IN THE WAY  ship(4, "today")  by exceptions.dl:19:9: 'abroad' and 'std' are over each other
+@6
+  act("either", 1, "never")
+  act("either", 1, "today")
+why
+  act("either", 1, "never")  by exceptions.dl:25:1
+    order(1)  given
+    may ship(1, "never")  by 'odd', exceptions.steps:29:19
+      paid(1)  given
+      IN THE WAY  ship(1, "today")  by exceptions.dl:19:9: neither of 'odd' and 'std' is over the other
+    no ship(1, "never")
+@7
+  act("ship", 1, "today")
+why
+  act("ship", 1, "today")  by exceptions.dl:24:1
+    order(1)  given
+    ship(1, "today")  by 'std', exceptions.dl:19:9
+      paid(1)  given
+      wins over ship(1, "never")  by exceptions.steps:29:19: 'std' is over 'odd'
+@8
+  act("ship", 1, "today")
+ship
+  ship(1, "today")
+  ship(2, "tomorrow")
+  ship(3, "week")
+  ship(4, "week")
+  ship(5, "today")
+@9
+  act("either", 1, "at noon")
+  act("either", 1, "today")
+  act("either", 2, "some day")
+  act("either", 2, "tomorrow")
+why
+  may ship(1, "today")  by 'std', exceptions.dl:19:9
+    paid(1)  given
+    IN THE WAY  ship(1, "at noon")  by exceptions.steps:39:19: both rules are 'std'
+why
+  may ship(2, "tomorrow")  by 'heavy', exceptions.dl:20:9
+    paid(2)  given
+    heavy(2)  given
+    IN THE WAY  ship(2, "some day")  by exceptions.steps:40:14: 'heavy' is not over a rule without a label
+    wins over ship(2, "today")  by exceptions.dl:19:9: 'heavy' is over 'std'
+why not
+  no ship(2, _)
+    ship(2, "some day")  by exceptions.steps:40:14, does not win:
+      IN THE WAY  ship(2, "tomorrow")  by exceptions.dl:20:9: 'heavy' is not over a rule without a label
+      IN THE WAY  ship(2, "today")  by exceptions.dl:19:9: 'std' is not over a rule without a label
+    ship(2, "tomorrow")  by 'heavy', exceptions.dl:20:9, does not win:
+      IN THE WAY  ship(2, "some day")  by exceptions.steps:40:14: 'heavy' is not over a rule without a label
+    ship(2, "today")  by 'std', exceptions.dl:19:9, does not win:
+      IN THE WAY  ship(2, "some day")  by exceptions.steps:40:14: 'std' is not over a rule without a label
+      IN THE WAY  ship(2, "tomorrow")  by exceptions.dl:20:9: 'heavy' is over 'std'
+@10
+  act("rule by abroad", 0, "abroad: ship(o, \"week\")     :- paid(o), abroad(o).")
+  act("rule by heavy", 0, "heavy:  ship(o, \"tomorrow\") :- paid(o), heavy(o).")
+  act("rule by std", 0, "std:    ship(o, \"today\")    :- paid(o).")
+  act("rule by std", 0, "std: ship(o, \"at noon\") :- paid(o), o = 1.")
+@11
+  act("changed act", 4, "")
+  act("changed may heavy", 1, "")
+  act("changed ship", 1, "")
+what if
+@12
+differs
+  - not heavy(6)
+  - ship(6, "today")
+  + heavy(6)
+  + ship(6, "tomorrow")

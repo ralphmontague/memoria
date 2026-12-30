@@ -1,0 +1,31 @@
+note: exceptions_sides.dl:13:1: `may` or `gap` has a variable that no other condition binds: while its relation is not finished, what is not found yet is not among the rule's matches
+@1
+  act("is", 1, 1)
+  act("is", 2, 1)
+  act("is", 3, 1)
+@2
+  act("is", 2, 2)
+  act("is", 3, 1)
+  act("may be", 1, 1)
+  act("may be", 1, 2)
+@3
+  act("is", 2, 2)
+  act("is", 3, 1)
+  act("may be", 1, 1)
+  act("may be", 1, 2)
+r
+  r(2, 2)
+  r(3, 1)
+  ? r(1, 1)
+  ? r(1, 2)
+@4
+  act("is", 2, 2)
+  act("may be", 1, 2)
+  act("nobody", 3, 0)
+nobody
+  nobody(3)
+  ? nobody(1)
+@5
+  act("is", 1, 1)
+  act("is", 2, 1)
+  act("is", 3, 1)

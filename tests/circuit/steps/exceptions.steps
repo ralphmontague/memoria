@@ -1,0 +1,48 @@
+paid(1). paid(2). paid(3). paid(4). paid(5).
+abroad(3). abroad(4).
+!heavy(1). heavy(2). !heavy(3). heavy(4).
+@1 order(1). order(2). order(3). order(4). order(5).
+? ship
+? ship(4, _)
+? why ship(2, "tomorrow")
+? why ship(4, "week")
+? why ship(5, "today")
+? why not ship(2, "today")
+? why not ship(4, "week")
+? why not ship(5, "tomorrow")
+? why not ship(1, "week")
+? why not ship(9, _)
+// An answer, and it is decided.
+@2 said(5, "light").
+@3 order(5).
+// Precedence is data: now abroad wins over heavy.
+.over abroad heavy
+@4 order(4).
+? ship
+// And who is over whom goes round: nobody is.
+sys_over("std", "abroad").
+@5 order(3). order(4).
+? sys_over
+? why ship(4, "week")
+- sys_over("std", "abroad").
+// A rule more, by a label that is over nothing.
+.phase think odd: ship(o, "never") :- paid(o), o = 1.
+@6 order(1).
+? why act("either", 1, "never")
+.over std odd
+@7 order(1).
+? why act("ship", 1, "today")
+- .phase think odd: ship(o, "never") :- paid(o), o = 1.
+@8 order(1).
+? ship
+// Rules with one label, and one without.
+.phase think std: ship(o, "at noon") :- paid(o), o = 1.
+.phase think ship(o, "some day") :- paid(o), o = 2.
+@9 order(1). order(2).
+? why ship(1, "today")
+? why ship(2, "tomorrow")
+? why not ship(2, _)
+@10 order(9).
+// What stands beside a relation with a key is not told of.
+@11 order(10). paid(6). !heavy(6).
+? what if @12 heavy(6).

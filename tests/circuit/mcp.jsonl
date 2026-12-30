@@ -42,7 +42,7 @@
 {"jsonrpc": "2.0", "id": 41, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 20, "facts": "order(1, \"ann\"). note(1, 1). note(1, 2). note(1, 3)."}}}
 {"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 25, "limit": 1}}}
 {"jsonrpc": "2.0", "id": 43, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "send(1, \"late\")", "depth": 1}}}
-{"jsonrpc": "2.0", "id": 44, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "sys_rule(2, _, _, _)"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}}
+{"jsonrpc": "2.0", "id": 44, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "sys_rule(2, _, _, _, _)"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}}
 {"jsonrpc": "2.0", "id": 45, "method": "tools/call", "params": {"name": "history", "arguments": {"limit": 2}}}
 {"jsonrpc": "2.0", "id": 46, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "order(2, \"bob\"). .phase act send(i, \"hi\") :- +open(i, _)."}}}
 {"jsonrpc": "2.0", "id": 47, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "order(2, \"bob\").", "limit": 1}}}
@@ -77,6 +77,15 @@
 {"jsonrpc": "2.0", "id": 76, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "much"}}}
 {"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "much(0.5)"}}}
 {"jsonrpc": "2.0", "id": 78, "method": "tools/call", "params": {"name": "program", "arguments": {"relation": "much"}}}
+{"jsonrpc": "2.0", "id": 84, "method": "tools/call", "params": {"name": "add", "arguments": {"text": ".decl due(id: number) input\n.decl heavy(id: number) state open\n.decl go(id: number, day: symbol) key id\nmay heavy(i) :- due(i).\nstd: go(i, \"today\") :- due(i).\nslow: go(i, \"later\") :- due(i), heavy(i).\n.over slow std\n"}}}
+{"jsonrpc": "2.0", "id": 85, "method": "tools/call", "params": {"name": "step", "arguments": {"facts": "due(1). due(2). due(3). heavy(1). !heavy(2)."}}}
+{"jsonrpc": "2.0", "id": 86, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "go"}}}
+{"jsonrpc": "2.0", "id": 87, "method": "tools/call", "params": {"name": "program", "arguments": {"relation": "go"}}}
+{"jsonrpc": "2.0", "id": 88, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "go(1, \"later\")", "as": "rows"}}}
+{"jsonrpc": "2.0", "id": 89, "method": "tools/call", "params": {"name": "why_not", "arguments": {"row": "go(1, \"today\")", "as": "rows"}}}
+{"jsonrpc": "2.0", "id": 90, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "go(3, \"today\")"}}}
+{"jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "heavy(3)."}}}
+{"jsonrpc": "2.0", "id": 92, "method": "tools/call", "params": {"name": "program", "arguments": {"relation": "sys_over"}}}
 {"jsonrpc": "2.0", "id": 79, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}
 {"jsonrpc": "2.0", "id": 80, "method": "tools/call", "params": {"name": "step", "arguments": {}}}
 {"jsonrpc": "2.0", "id": 81, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}

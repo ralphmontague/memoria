@@ -152,8 +152,34 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
     d.loc = at;
     static const std::set<std::string_view> ignored{"btree", "brie", "btree_delete", "magic", "no_magic",
                                                     "inline", "no_inline", "overridable"};
-    for (const auto& [q, q_loc, keys]: qualifiers) {
-        if (q == "choice-domain") {
+    // `key a, b`: the word, a column, and those after commas.
+    enum { none, first, next } in_key{};
+    for (const auto& [q, q_loc, keys, comma]: qualifiers) {
+        if (in_key == first ? !comma : comma) {
+            const auto it = std::ranges::find(d.attrs, q, &Attr::name);
+            if (in_key == none) {
+                add_error(q_loc, std::format("syntax error near ', {}': what follows a declaration is separated by spaces", q));
+            }
+            else if (it == d.attrs.end()) {
+                add_error(q_loc, std::format("key: relation '{}' has no attribute {}", name, q));
+            }
+            else if (std::ranges::find(d.key, int(it - d.attrs.begin())) != d.key.end()) {
+                add_error(q_loc, std::format("key: attribute {} is in it twice", q));
+            }
+            else {
+                d.key.push_back(int(it - d.attrs.begin()));
+            }
+            in_key = in_key == first ? next : in_key;
+            continue;
+        }
+        in_key = none;
+        if (q == "key") {
+            if (!d.key.empty()) {
+                add_error(q_loc, std::format("relation '{}' has a key already", name));
+            }
+            in_key = first;
+        }
+        else if (q == "choice-domain") {
             for (const auto& k: keys) {
                 auto& key = d.choice.emplace_back();
                 for (const auto& a: k) {
@@ -197,6 +223,12 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (!ignored.contains(q)) {
             add_error(q_loc, std::format("relation qualifier '{}' is not supported", q));
         }
+    }
+    if (in_key == first) {
+        add_error(d.loc, std::format("relation '{}': a key names columns, `key a, b`", name));
+    }
+    if (!d.key.empty() && d.key.size() == d.attrs.size()) {
+        add_error(d.loc, std::format("relation '{}': a key of every column leaves nothing in which two rows could exclude each other", name));
     }
     if (d.open && d.is != RelKind::state) {
         add_error(d.loc, std::format("relation '{}' is open: only a state can be, `state open`", name));
@@ -1357,20 +1389,39 @@ private:
                 }
                 st_.program.budgets.push_back({qname(x.name()), n, at(x)});
             },
+            [&](const dl::Over& x) {
+                // Facts of the machine's own relation: precedence is data.
+                std::vector<std::string> labels;
+                each(x.items(), [&](const dl::NameRef& n) { labels.emplace_back(n.value()); });
+                for (size_t i = 0; i + 1 < labels.size(); i++) {
+                    Rule r;
+                    r.loc = r.head.loc = at(x);
+                    r.head.rel = "sys_over";
+                    for (const auto& l: {labels[i], labels[i + 1]}) {
+                        auto e = std::make_shared<Expr>();
+                        e->op = ExprOp::constant;
+                        e->text = l;
+                        e->literal_string = true;
+                        e->loc = at(x);
+                        r.head.args.push_back(std::move(e));
+                    }
+                    st_.program.rules.push_back(std::move(r));
+                }
+            },
             [&](const dl::Decl& x) {
                 const auto as = attrs(x.args());
                 std::vector<DatalogState::Qualifier> quals;
                 each(x.quals(), [&](const dl::Qual& q) {
                     q.visit(overloaded{
                         [&](const dl::Choice& c) {
-                            DatalogState::Qualifier r{"choice-domain", at(c), {}};
+                            DatalogState::Qualifier r{"choice-domain", at(c), {}, false};
                             each(c.items(), [&](const dl::List& k) {
                                 auto& key = r.keys.emplace_back();
                                 for (const auto& a: elements<dl::NameRef>(k)) key.emplace_back(a.value());
                             });
                             quals.push_back(std::move(r));
                         },
-                        [&](const dl::Qualifier& v) { quals.push_back({v.value(), at(v), {}}); },
+                        [&](const dl::Qualifier& v) { quals.push_back({v.value(), at(v), {}, v.op().has_value()}); },
                     });
                 });
                 for (const auto& r: elements<dl::NameRef>(x.name())) st_.add_decl(prefix + std::string(r.value()), at(r), as, quals);
@@ -1421,6 +1472,7 @@ private:
                 std::vector<Atom> heads;
                 std::vector<std::string> of_heads;
                 const auto body = x.body();
+                const std::string label(x.name() ? std::string(x.name()->value()) : std::string());
                 tell_ = body && many(x);
                 for (const auto& h: elements<dl::Head>(x.heads())) {
                     const auto* c = h.get_if<dl::Change>();
@@ -1437,8 +1489,9 @@ private:
                 for (size_t i = 0; i < made; i++) {
                     Rule& r = st_.program.rules[from + i];
                     r.phase = phase_;
+                    r.label = label;
                     // One of many rules that the clause stands for has a text of its own, that it can be given again by.
-                    if (body) r.text = made == 1 ? text(x) : of_heads[i % of_heads.size()] + " :- " + all[i / of_heads.size()].text + ".";
+                    if (body) r.text = made == 1 ? text(x) : (label.empty() ? "" : label + ": ") + of_heads[i % of_heads.size()] + " :- " + all[i / of_heads.size()].text + ".";
                 }
             },
         });

@@ -69,6 +69,7 @@ struct RelDecl {
     bool demand{};             // its rows are derived when they are asked for (docs/datalog-why-design.md, 6); a run derives all
     bool single{};             // one row at a time: to join it with nothing multiplies nothing
     bool open{};               // a state of which not all is known: a row is there, or known not to be, or neither (docs/deem-sides-design.md, 3)
+    std::vector<int> key;      // two rows that are equal in these columns exclude each other (docs/deem-exceptions-design.md)
 };
 
 struct Literal;
@@ -153,6 +154,7 @@ struct Rule {
     Loc loc;
     std::string phase;         // empty: the first
     std::string text;          // as written, where the reader knows it; not of a fact
+    std::string label;         // by which `.over` says what wins, if its head has a key
     // After analysis.
     int vars{};
     std::vector<std::string> var_names;

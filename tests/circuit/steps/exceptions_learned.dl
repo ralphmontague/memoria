@@ -1,0 +1,17 @@
+// What is over what comes of a fact, and of a rule in a later phase (docs/deem-exceptions-design.md, 2).
+.phase hear
+.decl s(x: number, y: number, by: symbol) state
+.decl trust(a: symbol, b: symbol) state
+.decl d(x: number, y: number) key x
+.decl early(x: number, y: number) key x
+.decl q(x: number) event
+.decl act(x: number, y: number) action
+.over a b
+.phase think
+sys_over(x, y) :- trust(x, y).
+a: d(x, y) :- s(x, y, "a").
+b: d(x, y) :- s(x, y, "b").
+c: d(x, y) :- s(x, y, "c").
+.phase do
+act(x, y) :- q(x), d(x, y).
+act(x, 0) :- q(x), !d(x, _).

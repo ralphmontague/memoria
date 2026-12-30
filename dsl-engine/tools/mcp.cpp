@@ -51,10 +51,15 @@ constexpr std::string_view instructions =
     ".decl late(id: number)                         derived by rules and kept\n"
     ".decl reach(a: symbol, b: symbol) demand       derived only for what is asked of it\n"
     ".decl weight(a: symbol, n: number) input       facts that you add and remove\n"
+    ".decl paid(id: number) state open              may be unknown: paid(1). it is so, !paid(1). it is not so; rules wish +paid(1) and +!paid(1)\n"
+    ".decl ship(id: number, day: symbol) key id     its rules may contradict each other: one row for an id, and labels say whose\n"
     ".phase act                                     the rules after it are of that phase; phases run in the order they were first named\n"
     "+open(i, w) :- order(i, w).                    a wish: the row is there from the next phase on; -open(..) takes it away\n"
     "send(i, \"hello\") :- +open(i, _).               +r(..) and -r(..) in a body: a row that came or went\n"
     "late(i) :- open(i, _), !paid(i), n = count : { note(i, _) }, n > 2.\n"
+    "may paid(i) :- order(i, _).                    where an open state can be so at all\n"
+    "fast: ship(i, \"today\") :- paid(i).            a rule with a label; .over fast slow says that it wins over rules labeled slow\n"
+    "ask(i) :- order(i, _), gap ship(i, _).         r(..) is what is certain, may r(..) what may be so, gap r(..) what may be and is not certain\n"
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"
     "A rule that is refused changes nothing, and the message says why. When something is not as you expect, ask why and why_not before "
@@ -100,8 +105,9 @@ constexpr mcp::Tool tool_list[] = {
      R"("required":["pattern"],"additionalProperties":false})",
      true},
     {"why", "Why a row is there",
-     "The rule and the rows that a row of the last step is there by, and theirs, down to what was given: a tree, a line a node. As rows, "
-     "more says that an aggregate has more members than are told.",
+     "The rule and the rows that a row of the last step is there by, and theirs, down to what was given: a tree, a line a node. Of a relation "
+     "with a key also the rows that exclude it, which it wins over or which are in its way, and how the labels of their rules stand. As rows, "
+     "more says that an aggregate has more members than are told, or, of a rival, that it is in the way.",
      R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", \"b\")"},)json"
      R"("depth":{"type":"integer","minimum":0,"maximum":1000,"default":100,"description":"How far down; what is deeper is told of a row of it"},)"
      R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
@@ -117,7 +123,7 @@ constexpr mcp::Tool tool_list[] = {
      R"("required":["row"],"additionalProperties":false})",
      true},
     {"program", "The program as it is",
-     "Returns {phases, relations: [{name, kind, columns, rules}], rules: [{number, phase, place, text}], more}. With relation: that one, and "
+     "Returns {phases, relations: [{name, kind, columns, key, rules}], rules: [{number, phase, place, text}], more}. With relation: that one, and "
      "the rules that fill it or read it. rules in a relation counts these. more: there are rules after the last one here; go on with after.",
      R"({"type":"object","properties":{"relation":{"type":"string","description":"Only this one"},)"
      R"("after":{"type":"integer","default":0,"description":"Rules with greater numbers only, and no relations"},)"
@@ -245,6 +251,8 @@ const char* word_for(Reason::Kind k)
         case Reason::fails: return "fails";
         case Reason::near: return "near";
         case Reason::cut: return "cut";
+        case Reason::candidate: return "candidate";
+        case Reason::rival: return "rival";
     }
     return "?";
 }
@@ -675,7 +683,7 @@ private:
             else w.null();
             if (of_row.cells.empty()) w.null();
             else w.value("(" + teller_.cells(of_row, 0, of_row.cells.size()) + ")");
-            if (r.kind == Reason::derived || r.kind == Reason::nearly) w.value(r.rule);
+            if (r.kind == Reason::derived || r.kind == Reason::nearly || r.kind == Reason::candidate || r.kind == Reason::rival) w.value(r.rule);
             else w.null();
             if (r.change) w.value(r.change == 'm' ? "may" : ee::sign_text(r.change));
             else w.null();
@@ -721,12 +729,19 @@ private:
             size_t told = 0;
             for (size_t r = only.value_or(0); r < (only ? *only + 1 : rels.size()) && told < *limit; r++) {
                 const bool own = rels[r].name == "now" || rels[r].name.starts_with("sys_");
+                if (rels[r].name.starts_with("by ")) continue;      // what stands beside a relation with a key
                 if (own && !only) continue;             // the machine's: by their names
                 told++;
                 w.begin_object().key("name").value(rels[r].name).key("kind").value(own ? "the machine's" : word_for(rels[r]));
                 w.key("columns").begin_array();
                 for (const auto& a: rels[r].attrs) w.value(a.name + ": " + type(a));
-                w.end_array().key("rules").value(uint64_t(m_.rules_of(r).size())).end_object();
+                w.end_array();
+                if (!rels[r].key.empty()) {
+                    w.key("key").begin_array();
+                    for (const int c: rels[r].key) w.value(rels[r].attrs[size_t(c)].name);
+                    w.end_array();
+                }
+                w.key("rules").value(uint64_t(m_.rules_of(r).size())).end_object();
             }
             w.end_array();
         }

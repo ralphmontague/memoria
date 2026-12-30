@@ -1,0 +1,16 @@
+.phase first
+.phase late
+.phase first
+.decl e(x: number) event
+.decl s(x: number, y: number) state
+.decl o(x: number) state open
+.decl d(x: number, y: number) key x
+.decl n(x: number)
+.decl p(x: number)
+.decl a(x: number) action
+may o(x) :- s(x, _).
+one: d(x, y) :- s(x, y).
+.decl w(x: number, y: number) key x
+.decl aw(x: number) action
+.decl l(x: number, y: number) key x
+.decl k(x: number, y: number) key x

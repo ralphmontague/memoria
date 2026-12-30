@@ -89,9 +89,10 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
             const size_t group = r.cells.size() - 1 - r.witnesses;
             s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
         }
+        const std::string label = r.what.empty() ? "" : "'" + r.what + "', ";       // of a rule for a relation with a key
         switch (r.kind) {
             case Reason::given: s += change == '-' ? "" : "  given"; break;
-            case Reason::derived: s += above ? "  as above" : "  by " + place(r.rule); break;
+            case Reason::derived: s += above ? "  as above" : "  by " + label + place(r.rule) + (r.more ? ", more rows exclude it than these" : ""); break;
             case Reason::again: break;
             case Reason::absent: s = "no " + s; break;
             case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
@@ -106,7 +107,7 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
                 if (r.more) s += "  more rules than these";
                 break;
             }
-            case Reason::nearly: s = "by " + place(r.rule) + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
+            case Reason::nearly: s = "by " + label + place(r.rule) + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
             case Reason::holds: break;
             case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
             case Reason::against: s = "IN THE WAY  " + s; break;
@@ -118,6 +119,8 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
                 break;
             }
             case Reason::near: s = "there is " + s; break;
+            case Reason::candidate: s += "  by " + label + place(r.rule) + ", does not win:"; break;
+            case Reason::rival: s = (r.more ? "IN THE WAY  " : "wins over ") + s + "  by " + place(r.rule) + ": " + r.what; break;
             case Reason::cut: s = std::string(r.more ? "IN THE WAY  " : "") + "'" + machine_.declared().rels[*r.relation].name + "' is not finished"; break;
         }
         out << std::string(2 * depth, ' ') << s << "\n";

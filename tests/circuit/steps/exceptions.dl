@@ -1,0 +1,28 @@
+// General rules and exceptions (docs/deem-exceptions-design.md).
+.decl paid(o: number) state
+.decl heavy(o: number) state open
+.decl abroad(o: number) state
+.decl said(o: number, word: symbol) event
+.decl order(o: number) event
+.decl ship(o: number, d: symbol) key o
+.decl act(what: symbol, o: number, d: symbol) action
+
+.over heavy std
+.over abroad std
+
+.phase hear
+may heavy(o) :- paid(o).
++heavy(o) :- said(o, "heavy").
++!heavy(o) :- said(o, "light").
+
+.phase think
+std:    ship(o, "today")    :- paid(o).
+heavy:  ship(o, "tomorrow") :- paid(o), heavy(o).
+abroad: ship(o, "week")     :- paid(o), abroad(o).
+
+.phase do
+act("ship", o, d) :- order(o), ship(o, d).
+act("either", o, d) :- order(o), gap ship(o, d).
+act("ask", o, "") :- order(o), gap ship(o, _), !ship(o, _), gap heavy(o).
+act(cat("rule by ", l), 0, t) :- order(9), sys_rule(_, "think", _, t, l), l != "".
+act(cat("changed ", r), c, "") :- order(10), sys_changed(_, r, c, _).

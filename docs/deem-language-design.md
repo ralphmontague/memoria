@@ -1,6 +1,6 @@
 # Deem: the logic and the language
 
-**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Built are what section 2 lists and the two sides (DL1, [deem-sides-design.md](deem-sides-design.md)). What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
+**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Built are what section 2 lists the two sides (DL1, [deem-sides-design.md](deem-sides-design.md)) and exceptions (DL2, [deem-exceptions-design.md](deem-exceptions-design.md)). What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
 
 Deem is Memoria's dialect of Datalog with what is around it: events, states, actions, phases, actors **(user)**. Logos has a facility of the same name. The dialect moves to Logos later and gets a somewhat different specialization there **(user)**; section 11.
 
@@ -266,7 +266,7 @@ In both a row comes with the probability w / S, and the result is a function of 
 
 - **Rules in and out by rules.** `+sys_rule(name, text)` and `-sys_rule(name)`, from the next step on: a step's program does not change under it. The checks are those for any rule. A refusal comes as the event `sys_refused(name, why)`.
 - **Mostly a fact is enough.** A general rule that reads a relation of cases learns by a row: cheaper, and easier to examine than a rule. A new rule is for a new form.
-- **What a rule comes from**: `sys_rule(rule, phase, text)` gets the columns `author` and `step`. A trace names them.
+- **What a rule comes from**: `sys_rule(rule, phase, place, text, label)` gets the columns `author` and `step`. A trace names them.
 - **Components with relations as parameters.** Today a component is filled from outside, `g.e(a, b) :- road(a, b)`, which copies the relation. `.init g = Closure<symbol>(road)` would read it in place.
 - **Codes are data** too: a code has a name, a version and parameters, and a comparison of lengths says by which code ([deem-library-design.md](deem-library-design.md), `code`).
 
@@ -356,8 +356,8 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 **Steps**, each with its laws and its costs:
 
 0. **DL0.** Built: `mdatalog` renamed to `deem`, with its sources and the tests' options. No change of behaviour.
-1. **DL1.** Two sides from `open` and `cut` ([deem-sides-design.md](deem-sides-design.md)). What acts reads `must`. B1, B2, B4, B5.
-2. **DL2.** Labels, `key`, `over` ([deem-exceptions-design.md](deem-exceptions-design.md)). B6. With DL1 this carries the first agent of the library.
+1. **DL1.** Built. Two sides from `open` and `cut` ([deem-sides-design.md](deem-sides-design.md)). What acts reads `must`. B1, B2, B4, B5.
+2. **DL2.** Built. Labels, `key`, `over` ([deem-exceptions-design.md](deem-exceptions-design.md)). B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `sys_trace`, kinds and places, `dated`, `sys_suppose`. B7.
 4. **DL4.** `path`, `fact`, `bits`, `draw` and `pick`. B9.
 5. **DL5.** Rules in and out by rules, budgets by rules and in time.

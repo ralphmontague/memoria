@@ -95,6 +95,7 @@ public:
         std::string_view name;
         ee::Loc loc;
         std::vector<std::vector<std::string>> keys;   // choice-domain's
+        bool comma{};                                 // it stands after one
     };
     bool add_decl(std::string_view name, ee::Loc loc, std::vector<ee::Attr> attrs, const std::vector<Qualifier>& qualifiers);
     bool add_type(std::string_view name, ee::Loc loc, const std::vector<std::string>& parts);

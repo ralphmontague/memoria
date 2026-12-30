@@ -6,7 +6,7 @@
 //
 //   program    := item*
 //   item       := .phase | .budget | .decl | .type | .input/.output/.printsize | .pragma | .table | clause
-//   clause     := atom (',' atom)* (':-' body)? '.'
+//   clause     := (label ':')? atom (',' atom)* (':-' body)? '.'
 //   body       := conj (';' conj)*              -- split into rules (DNF) by the reader
 //   conj       := term (',' term)*
 //   term       := literal | '(' body ')'
@@ -60,14 +60,14 @@
     NAME_REF    = 3     // VALUE: IDENT
     DECL        = 4     // NAME: LIST of NAME_REF, ARGS: LIST of ATTR, QUALS: QUALIFIER array
     ATTR        = 5     // NAME, TYPE: IDENT tokens
-    QUALIFIER   = 6     // VALUE
+    QUALIFIER   = 6     // VALUE; OP: the comma before it, or null
     TYPE_DEF    = 7     // NAME: NAME_REF, ITEMS: one NAME_REF (<:) or a LIST of them (=)
     IO          = 8     // OP: .input | .output | .printsize, ITEMS: IO_TARGET
     IO_TARGET   = 9     // NAME, PARAMS: IO_PARAMS or null
     IO_PARAMS   = 10    // ITEMS: LIST of IO_PARAM, or null
     IO_PARAM    = 11    // NAME, VALUE: STRING, IDENT or NUMBER text
     PRAGMA_ITEM = 12
-    CLAUSE      = 13    // HEADS: LIST of ATOM, BODY: DISJ or null
+    CLAUSE      = 13    // NAME: NAME_REF, its label, or null, HEADS: LIST of ATOM, BODY: DISJ or null
     DISJ        = 14    // ITEMS: CONJ
     CONJ        = 15    // ITEMS: literals and DISJ (a parenthesised body)
     NEG_LIT     = 16    // VALUE: an ATOM or a constraint
@@ -102,6 +102,7 @@
     PHASE       = 45    // NAME
     BUDGET      = 46    // NAME: QNAME, VALUE: NUMBER
     TABLE       = 47    // NAME: LIST of names (VAR, or STR_CONST: a quoted one), VALUE: LIST (the word `as`, a name) or null, ITEMS: LIST of TCOLUMN
+    OVER        = 49    // ITEMS: LIST of NAME_REF, labels, each over the next (docs/deem-exceptions-design.md)
     TCOLUMN     = 48    // NAME: a name, ITEMS: the words, names and constants after it, for the reader to tell
 }
 
@@ -117,6 +118,7 @@
     OVERRIDE   = ".override"
     PHASE      = ".phase"
     BUDGET     = ".budget"
+    OVER       = ".over"
     TABLE      = ".table"
     // A dot inside or before a name whose letters begin as a directive does (crm.company,
     // `p(1).types(2).`): the text's scan before the parse writes this byte in its place
@@ -188,7 +190,7 @@
 %rules {
     program <- item* => { CODE: PROGRAM, ITEMS: $1 }
 
-    item <- decl / type_decl / io_decl / pragma / phase / budget / table / comp / init / override / clause
+    item <- decl / type_decl / io_decl / pragma / phase / budget / over / table / comp / init / override / clause
 
     // ── Components (docs/sql-engine-design.md, 5.2.1, V7.1) ───────────────
 
@@ -225,6 +227,9 @@
     phase <- PHASE IDENT => { CODE: PHASE, NAME: $2 }
     // The levels a recursion with the relation may take in a step.
     budget <- BUDGET qname NUMBER => { CODE: BUDGET, NAME: $2, VALUE: $3 }
+    // Rules of the first label win over those of the next.
+    over <- OVER over_name over_name+ => { CODE: OVER, ITEMS: $... }
+    over_name <- IDENT !LPAREN !dot !COLON => { CODE: NAME_REF, VALUE: $1 }
 
     // ── Declarations ──────────────────────────────────────────────────────
 
@@ -238,10 +243,11 @@
     attr <- name COLON IDENT => { CODE: ATTR, NAME: $1, TYPE: $3 }
     // `btree`, `output`, ...: an IDENT not opening an atom (the next clause's head).
     qualifier <- KW_CHOICE choice_key (COMMA choice_key)* => { CODE: CHOICE, ITEMS: $... }
-               / IDENT !LPAREN !dot => { CODE: QUALIFIER, VALUE: $1 }
+               / IDENT !LPAREN !dot !COLON => { CODE: QUALIFIER, VALUE: $1 }
+               / COMMA IDENT !LPAREN !dot !COLON => { CODE: QUALIFIER, OP: $1, VALUE: $2 }
     // An attribute, or a tuple of them: a key of the relation's choice (V7.5).
     choice_key <- LPAREN rel_name (COMMA rel_name)* RPAREN => { CODE: LIST, ITEMS: $... }
-                / rel_name !LPAREN !dot => { CODE: LIST, ITEMS: $... }
+                / rel_name !LPAREN !dot !COLON => { CODE: LIST, ITEMS: $... }
 
     type_decl <- TYPE rel_name EQ record_type => { CODE: TYPE_DEF, NAME: $2, VALUE: $4 }
                / TYPE rel_name EQ adt_type => { CODE: TYPE_DEF, NAME: $2, VALUE: $4 }
@@ -262,7 +268,8 @@
 
     // ── Clauses ───────────────────────────────────────────────────────────
 
-    clause <- heads body_part? dot => { CODE: CLAUSE, HEADS: $1, BODY: $2 }
+    clause <- label? heads body_part? dot => { CODE: CLAUSE, NAME: $1, HEADS: $2, BODY: $3 }
+    label <- IDENT COLON => { CODE: NAME_REF, VALUE: $1 }
     heads <- head (COMMA head)* => { CODE: LIST, ITEMS: $... }
     // `!r(..)`: known not to be so; `may r(..)`: possible.
     head <- change

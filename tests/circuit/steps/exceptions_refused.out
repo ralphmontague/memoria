@@ -1,0 +1,45 @@
+note: exceptions_refused.dl:12:6: no rule reads 'd', and it is no output
+refused: exceptions_refused.steps:1:7: relation 'k': a key of every column leaves nothing in which two rows could exclude each other
+refused: exceptions_refused.steps:2:35: key: relation 'k' has no attribute z
+refused: exceptions_refused.steps:3:7: relation 'k': a key names columns, `key a, b`
+refused: exceptions_refused.steps:4:36: key: attribute x is in it twice
+refused: exceptions_refused.steps:5:7: 'k' has a key and is a state: derive a relation with a key, and act by it
+refused: exceptions_refused.steps:6:7: 'k' has a key and is on demand: what is on demand cannot have one yet
+refused: exceptions_refused.steps:7:7: 'k' has a key and is an input: an input's rows are given, and no rule wins over them
+refused: exceptions_refused.steps:8:37: relation 'k' has a key already
+refused: exceptions_refused.steps:9:37: syntax error near ', input': what follows a declaration is separated by spaces
+refused: exceptions_refused.steps:10:1: 'd' has a key, and rules derive it: a rule can carry a fact over from an input
+refused: exceptions_refused.steps:11:6: 'd' has a key, and rules derive it: a rule can carry a fact over from an input
+refused: exceptions_refused.steps:12:6: relation 'd' has 2 attributes, not 1
+refused: exceptions_refused.steps:13:11: variable z in the head is not grounded
+refused: exceptions_refused.steps:14:6: the label 'one' says which rule wins, and 'p' has no key by which its rows could exclude each other: `.decl p(..) key a`
+refused: exceptions_refused.steps:15:6: the label 'one' says which rule wins, and 'a' has no key by which its rows could exclude each other: `.decl a(..) key a`
+refused: exceptions_refused.steps:16:6: the rule closes a circle through a negation:
+  d reads d (exceptions_refused.steps:16:6)
+  'd' has a key: whether a row of it stays rests on every other one with that key
+note: exceptions_refused.steps:17:1: no rule reads 'p', and it is no output
+refused: exceptions_refused.steps:18:6: the rule closes a circle through a negation:
+  d reads p (exceptions_refused.steps:18:6)
+  p reads d (exceptions_refused.steps:17:1)
+  'd' has a key: whether a row of it stays rests on every other one with that key
+refused: exceptions_refused.steps:19:1: 'd' has a key, and rules for it can conflict, so there may be more of it, and an aggregate of that is not known. Aggregate where something is done, or decide first: wish for a state by it, and aggregate that
+refused: exceptions_refused.steps:20:1: with this rule what is over what rests on an open state or on a relation with a key: precedence has to be certain
+refused: exceptions_refused.steps:21:1: with this rule what is over what rests on an open state or on a relation with a key: precedence has to be certain
+refused: exceptions_refused.steps:22:17: 1 is a number, not a symbol
+refused: exceptions_refused.steps:23:1: 'sys_rule' is what the machine says of itself: no rule makes it
+note: exceptions_refused.steps:27:6: no rule reads 'w', and it is no output
+refused: exceptions_refused.steps:29:6: with this rule 'w' has rows that stay from step to step, and 'aw', an action, rests on them (exceptions_refused.steps:28:1)
+note: exceptions_refused.steps:32:6: no rule reads 'w', and it is no output
+refused: exceptions_refused.steps:33:1: 'aw' is an action, and nothing in the rule says when: it would come at every step. Match an event, now(t), or what came or went, `+r(...)` or `-r(...)`
+note: exceptions_refused.steps:34:6: no rule reads 'w', and it is no output
+note: exceptions_refused.steps:36:18: no rule reads 'l', and it is no output
+refused: exceptions_refused.steps:37:9: 'l' is derived in the later phase 'late' (exceptions_refused.steps:36:18): carry it over by a state
+note: exceptions_refused.steps:38:1: nothing fills 'k': no rule, no fact, and it is no input
+note: exceptions_refused.steps:38:1: no rule reads 'p', and it is no output
+refused: exceptions_refused.steps:39:18: 'k' is read in the earlier phase 'first': carry it over by a state
+refused: exceptions_refused.steps:40:13: 'sys_over' is read in the earlier phase 'first': carry it over by a state
+@1
+d
+  d(1, 2)
+  ? d(2, 2)
+  ? d(2, 3)

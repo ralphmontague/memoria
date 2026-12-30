@@ -1,0 +1,43 @@
+.decl k(x: number) key x
+.decl k(x: number, y: number) key z
+.decl k(x: number, y: number) key
+.decl k(x: number, y: number) key x, x
+.decl k(x: number, y: number) state key x
+.decl k(x: number, y: number) key x demand
+.decl k(x: number, y: number) input key x
+.decl k(x: number, y: number) key x key y
+.decl k(x: number, y: number) output, input
+d(1, 2).
+one: d(1, 2).
+one: d(x) :- s(x, _).
+one: d(x, z) :- s(x, y).
+one: p(x) :- s(x, _).
+one: a(x) :- e(x).
+two: d(x, y) :- d(x, z), y = z + 1.
+p(x) :- d(x, _).
+two: d(x, 1) :- s(x, _), p(x).
+n(y) :- s(_, _), y = count : d(_, _).
+sys_over("one", "two") :- o(1).
+sys_over("one", "two") :- d(1, _).
+sys_over("one", 1).
+sys_rule(1, "", "", "", "").
+two: d(x, 5) :- e(x).
+a(x) :- e(x), d(x, 5).
+// What rests on it lasts if its rows do.
+one: w(x, 1) :- e(x).
+aw(x) :- w(x, _).
+two: w(x, y) :- s(x, y).
+- one: w(x, 1) :- e(x).
+- aw(x) :- w(x, _).
+two: w(x, y) :- s(x, y).
+aw(x) :- w(x, _).
+one: w(x, 1) :- e(x).
+// Who wins is known before it is asked.
+.phase late one: l(x, y) :- s(x, y).
+p(x) :- l(x, _).
+p(x) :- k(x, _).
+.phase late one: k(x, y) :- s(x, y).
+.phase late sys_over("one", "two") :- s(1, _).
+sys_over("one", "two") :- s(1, _).
+@1 s(1, 2). s(2, 2). s(2, 3). e(1). e(2).
+? d

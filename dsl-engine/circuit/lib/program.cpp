@@ -149,23 +149,34 @@ std::string Program::circle(const Known& rule) const
     std::map<std::pair<size_t, bool>, From> from;
     std::vector<std::pair<size_t, bool>> todo;
     const std::pair<size_t, bool> start{rule.head, false}, end{rule.head, true};
-    const auto read_by = [&](const Known& k, std::pair<size_t, bool> at) {
-        for (const auto& [read, how]: k.reads) {
-            const std::pair<size_t, bool> to{read, at.second || how != How::plain};
-            if (to != start && from.emplace(to, From{at, &k, how}).second) {
-                todo.push_back(to);
+    // Which of the ways that are as short is told rests on what the rules say, and not on their numbers, which another machine with these rules may
+    // have given otherwise.
+    const auto read_by = [&](std::vector<const Known*> rules, std::pair<size_t, bool> at) {
+        std::vector<From> all;
+        for (const Known* const k: rules) {
+            for (const auto& [read, how]: k->reads) {
+                all.push_back({{read, at.second || how != How::plain}, k, how});
+            }
+        }
+        const auto said = [&](const From& x) { return std::tuple(x.before, x.how, std::string_view(files_[x.by->file]), x.by->loc.line, x.by->loc.column); };
+        std::ranges::sort(all, {}, said);
+        for (const From& x: all) {
+            if (x.before != start && from.emplace(x.before, From{at, x.by, x.how}).second) {
+                todo.push_back(x.before);
             }
         }
     };
-    read_by(rule, start);
+    read_by({&rule}, start);
     for (size_t i = 0; i < todo.size() && !from.contains(end); i++) {
         const auto at = todo[i];
+        std::vector<const Known*> by;
         for (const uint64_t id: relations_[at.first].filled_by) {
-            read_by(rules_.at(id), at);
+            by.push_back(&rules_.at(id));
         }
         if (at.first == rule.head) {
-            read_by(rule, at);
+            by.push_back(&rule);
         }
+        read_by(std::move(by), at);
     }
     const auto name = [&](size_t relation) {
         const std::string is = names_ ? names_(relation) : "";
@@ -177,6 +188,12 @@ std::string Program::circle(const Known& rule) const
         for (auto at = end; at != start; at = from.at(at).before) {
             const From& f = from.at(at);
             negated = negated || f.how == How::negated;
+            if (f.by->loc.line == 0 && name(at.first) == name(f.before.first)) {
+                // Rules of the machine's own, between relations of ours that stand for one of the user's.
+                const std::string key = std::format("\n  '{}' has a key: whether a row of it stays rests on every other one with that key", name(at.first));
+                edges = edges.starts_with(key) ? edges : key + edges;
+                continue;
+            }
             edges = std::format("\n  {} reads {}{} ({})", name(f.before.first), name(at.first),
                                 f.how == How::negated ? ", negated" : f.how == How::aggregated ? " in an aggregate" : "",
                                 place(f.by->file, f.by->loc)) + edges;
