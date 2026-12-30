@@ -531,6 +531,8 @@ TEST_CASE("views by the time: random queries, changes and times", "[sql][views-t
                     with_rows += rows(*db, std::format("SELECT count(*) FROM {}", name)) != "0";
                 }
                 if (due && until) REQUIRE(*due == *until);
+                // A time is that of views: with the last one that has now() it goes, and the next one begins with the clock's.
+                if (std::ranges::none_of(there, [](const auto& v) { return v.second.contains("now()"); })) last.reset();
                 const bool known = rows(*db, "SELECT count(time) FROM memoria_view_circuit") == "1";
                 if (last && known && !block && text != "ROLLBACK" && !text.starts_with("REFRESH")) REQUIRE(time >= *last);      // T2
                 if (known && !block) last = time;

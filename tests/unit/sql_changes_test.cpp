@@ -410,3 +410,203 @@ TEST_CASE("sql changes_of: rights, and one that is ended by its session", "[sql]
         CHECK(rows(db, "SELECT count(*) FROM t") == Lines{"4"});
     }
 }
+
+// Whatever writes a row tells of it, once, and nothing that was taken back is told.
+TEST_CASE("sql changes_of: every statement that writes", "[sql][changes]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        Store store(kind);
+        Database& db = *store.db;
+        exec(db, "CREATE TABLE t(k int PRIMARY KEY, g int, s text);"
+                 "CREATE TABLE child(id serial PRIMARY KEY, k int REFERENCES t ON DELETE CASCADE ON UPDATE CASCADE, note text DEFAULT 'd');"
+                 "CREATE TABLE orphan(id int, k int REFERENCES t ON DELETE SET NULL ON UPDATE CASCADE);"
+                 "CREATE TABLE audit(what text, k int);"
+                 "CREATE FUNCTION told() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                 "  INSERT INTO audit VALUES (TG_OP, coalesce(NEW.k, OLD.k)); RETURN NULL; END $$;"
+                 "CREATE TRIGGER tr AFTER INSERT OR UPDATE OR DELETE ON t FOR EACH ROW EXECUTE FUNCTION told();"
+                 "INSERT INTO t SELECT x, x % 3, 's' || x FROM generate_series(1, 9) x;"
+                 "INSERT INTO child(k) SELECT k FROM t; INSERT INTO orphan SELECT k, k FROM t;"
+                 "CREATE VIEW vw AS SELECT k, g, s FROM t WHERE g < 2;"
+                 "CREATE MATERIALIZED VIEW plain AS SELECT g, count(*) AS c FROM t GROUP BY g;"
+                 "CREATE MATERIALIZED VIEW inc WITH (incremental = true) AS SELECT t.g, count(child.id) AS c FROM t LEFT JOIN child USING (k) GROUP BY t.g;"
+                 "CREATE PROCEDURE steps() LANGUAGE plpgsql AS $$ BEGIN "
+                 "  INSERT INTO t VALUES (500, 1, 'one'); COMMIT; INSERT INTO t VALUES (501, 1, 'two'); ROLLBACK;"
+                 "  INSERT INTO t VALUES (502, 1, 'three'); END $$;"
+                 "CREATE FUNCTION caught(n int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN "
+                 "  INSERT INTO t VALUES (n, 0, 'kept');"
+                 "  BEGIN INSERT INTO t VALUES (n + 1, 0, 'lost'); UPDATE t SET s = 'lost' WHERE k = n; INSERT INTO t VALUES (n, 0, 'twice');"
+                 "  EXCEPTION WHEN unique_violation THEN UPDATE t SET g = 2 WHERE k = n; END; RETURN n; END $$");
+        const std::vector<std::string> relations = {"t", "child", "orphan", "audit", "plain", "inc"};
+        std::vector<Lines> had;
+        std::vector<std::unique_ptr<Listener>> all;
+        for (const auto& r: relations) {
+            had.push_back(rows(db, "SELECT * FROM " + r));
+            all.push_back(std::make_unique<Listener>(db, "SELECT * FROM changes_of('" + r + "')"));
+            CHECK(all.back()->begin(had.back().size()) == had.back());
+        }
+        const auto look = [&] {
+            for (size_t i = 0; i < relations.size(); i++) {
+                INFO(relations[i]);
+                auto now = rows(db, "SELECT * FROM " + relations[i]);
+                all[i]->follows(had[i], now);
+                had[i] = std::move(now);
+            }
+        };
+        for (const std::string text: {
+            "INSERT INTO t VALUES (10, 1, 'a') ON CONFLICT (k) DO UPDATE SET s = 'b'",
+            "INSERT INTO t VALUES (10, 1, 'a'), (11, 1, 'n') ON CONFLICT (k) DO UPDATE SET s = excluded.s || '!'",
+            "INSERT INTO t VALUES (10, 1, 'a') ON CONFLICT DO NOTHING",
+            "UPDATE t SET k = 90 WHERE k = 1",
+            "DELETE FROM t WHERE k IN (2, 3)",
+            "UPDATE t SET k = k + 1000 WHERE k < 8",
+            "MERGE INTO t USING (VALUES (90, 'm'), (91, 'n'), (1004, 'd')) x(k, s) ON t.k = x.k "
+                "WHEN MATCHED AND x.s = 'd' THEN DELETE WHEN MATCHED THEN UPDATE SET s = x.s WHEN NOT MATCHED THEN INSERT VALUES (x.k, 0, x.s)",
+            "WITH gone AS (DELETE FROM t WHERE k = 91 RETURNING *), come AS (INSERT INTO t SELECT k + 1, g, s FROM gone RETURNING k) SELECT * FROM come",
+            "BEGIN; INSERT INTO vw VALUES (300, 1, 'by the view'); UPDATE vw SET s = 'again' WHERE k = 300; COMMIT",
+            "REFRESH MATERIALIZED VIEW plain",
+            "REFRESH MATERIALIZED VIEW inc",
+            "SELECT caught(400)",
+            "BEGIN; SELECT caught(410); SAVEPOINT a; SELECT caught(420); SAVEPOINT b; DELETE FROM t; ROLLBACK TO a; SELECT caught(430); COMMIT",
+            "BEGIN; SAVEPOINT a; INSERT INTO t VALUES (600, 1, 'x'); RELEASE a; SAVEPOINT a; DELETE FROM t WHERE k = 600; ROLLBACK TO a; ROLLBACK TO a; COMMIT",
+            "DO $$ BEGIN FOR i IN 700..705 LOOP BEGIN INSERT INTO t VALUES (i, 1, 'l'); IF i % 2 = 0 THEN RAISE EXCEPTION 'no'; END IF; "
+                "EXCEPTION WHEN raise_exception THEN NULL; END; END LOOP; END $$",
+            "BEGIN; TRUNCATE child; INSERT INTO child(k) VALUES (90); COMMIT",
+            "BEGIN; TRUNCATE audit; ROLLBACK",
+            "BEGIN; SAVEPOINT a; TRUNCATE audit; ROLLBACK TO a; INSERT INTO audit VALUES ('mine', 1); COMMIT",
+            "TRUNCATE t CASCADE",
+            "BEGIN; INSERT INTO t VALUES (1, 1, 'x'); CREATE INDEX ti ON t(g); UPDATE t SET g = 2; DROP INDEX ti; COMMIT",
+            "BEGIN; CREATE TABLE beside AS SELECT * FROM t; INSERT INTO t SELECT k + 1, g, s FROM beside; DROP TABLE beside; COMMIT",
+            "BEGIN; ALTER TABLE t DISABLE TRIGGER tr; INSERT INTO t VALUES (800, 1, 'quiet'); ALTER TABLE t ENABLE TRIGGER tr; COMMIT",
+            "BEGIN; ALTER TABLE t ADD CONSTRAINT small CHECK (g < 100); INSERT INTO t VALUES (801, 99, 'c'); COMMIT",
+            "COMMENT ON TABLE t IS 'listened to'; GRANT SELECT ON t TO PUBLIC",
+        }) {
+            INFO(text);
+            if (auto r = db.exec(text); !r) {
+                if (sqlstate(r.error()) != "0A000") FAIL(to_string(r.error()));
+                WARN(name_of(kind) << ": " << text << ": " << to_string(r.error()));
+                exec(db, "ROLLBACK");
+            }
+            look();
+        }
+        // Commits of its own within a procedure: each is one.
+        exec(db, "CALL steps()");
+        for (const std::string want: {"500,1,one", "502,1,three"}) {
+            const auto x = all[0]->next();
+            INFO(all[0]->error);
+            REQUIRE(x);
+            CHECK(x->change == 1);
+            CHECK(x->commit > all[0]->commit);
+            all[0]->commit = x->commit;
+            CHECK(x->row == want);
+        }
+        // Errors in the middle of a statement and of a block.
+        for (const std::string text: {"INSERT INTO t VALUES (900, 1, 'x'), (900, 1, 'y')", "UPDATE t SET k = 5", "BEGIN; INSERT INTO t VALUES (901, 1, 'x'); SELECT 1 / 0",
+                                      "INSERT INTO t SELECT x, 10 / (905 - x), 'z' FROM generate_series(902, 910) x"}) {
+            INFO(text);
+            CHECK_FALSE(db.exec(text));
+            (void)db.exec("ROLLBACK");
+        }
+        exec(db, "INSERT INTO t VALUES (999, 1, 'last')");
+        const auto x = all[0]->next();
+        INFO(all[0]->error);
+        REQUIRE(x);
+        CHECK(x->row == "999,1,last");
+    }
+}
+
+// DDL within a transaction, among rows and savepoints.
+TEST_CASE("sql changes_of: another relation in the middle of a transaction", "[sql][changes]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        Store store(kind);
+        Database& db = *store.db;
+        const auto after = [&](const std::string& text, const std::string& want) {
+            INFO(text);
+            exec(db, "DROP TABLE IF EXISTS t; CREATE TABLE t(k int, s text, n numeric); INSERT INTO t VALUES (1, 'a', 1.5)");
+            Listener l(db, "SELECT * FROM changes_of('t')");
+            CHECK(l.begin(1) == Lines{"1,a,1.5"});
+            if (auto r = db.exec(text); !r) {
+                // OLTP and SWMR do not take DDL back to a savepoint.
+                if (sqlstate(r.error()) != "0A000" || kind == StoreKind::memory) FAIL(to_string(r.error()));
+                exec(db, "ROLLBACK");
+                return;
+            }
+            exec(db, "INSERT INTO t(k) VALUES (77)");
+            std::string got;
+            while (const auto x = l.next()) {
+                if (x->row.starts_with("77")) break;
+                got += std::format("{}{};", x->change > 0 ? "+" : "-", x->row);
+            }
+            CHECK(got + l.error == want);
+        };
+        const std::string other = "55000 the columns or the values of \"t\" are others now", gone = "42P01 \"t\" was dropped";
+        after("BEGIN; ALTER TABLE t ALTER COLUMN s TYPE int USING 7; INSERT INTO t VALUES (2, 5, 2); UPDATE t SET s = 9; COMMIT", other);
+        after("BEGIN; INSERT INTO t VALUES (2, 'b', 2); ALTER TABLE t ALTER COLUMN k TYPE text; INSERT INTO t VALUES (repeat('long', 5000), 'b', 2); COMMIT", other);
+        after("BEGIN; ALTER TABLE t DROP COLUMN s, ADD COLUMN s2 text; INSERT INTO t VALUES (3, 4, 'x'); COMMIT", other);
+        after("BEGIN; ALTER TABLE t ALTER COLUMN k TYPE bigint; ALTER TABLE t ALTER COLUMN k TYPE int; COMMIT", other);
+        after("BEGIN; ALTER TABLE t ADD COLUMN z int; ALTER TABLE t DROP COLUMN z; INSERT INTO t VALUES (4, 'd', 4); COMMIT", "+4,d,4;");
+        after("BEGIN; ALTER TABLE t ADD COLUMN z int; INSERT INTO t VALUES (5, 'e', 5, 5); ALTER TABLE t DROP COLUMN z; COMMIT", other);
+        after("BEGIN; ALTER TABLE t ADD COLUMN z int; DELETE FROM t; ALTER TABLE t DROP COLUMN z; INSERT INTO t VALUES (6, 'f', 6); COMMIT", other);
+        after("BEGIN; SAVEPOINT p; ALTER TABLE t ADD COLUMN z int; INSERT INTO t VALUES (5, 'e', 5, 5); ROLLBACK TO p; INSERT INTO t VALUES (4, 'd', 4); COMMIT", "+4,d,4;");
+        after("BEGIN; INSERT INTO t VALUES (3, 'c', 3); SAVEPOINT p; ALTER TABLE t ALTER COLUMN n TYPE int; SAVEPOINT q; INSERT INTO t VALUES (5, 'e', 5); "
+              "ROLLBACK TO q; COMMIT", other);
+        after("BEGIN; ALTER TABLE t RENAME k TO q; INSERT INTO t VALUES (4, 'd', 4); ALTER TABLE t RENAME q TO k; COMMIT", "+4,d,4;");
+        after("BEGIN; ALTER TABLE t RENAME TO t2; INSERT INTO t2 VALUES (4, 'd', 4); ALTER TABLE t2 RENAME TO t; COMMIT", "+4,d,4;");
+        after("BEGIN; DROP TABLE t; CREATE TABLE t(k int, s text, n numeric); INSERT INTO t VALUES (4, 'd', 4); COMMIT", gone);
+        after("BEGIN; DROP TABLE t; ROLLBACK; INSERT INTO t VALUES (4, 'd', 4)", "+4,d,4;");
+        after("BEGIN; ALTER TABLE t ADD COLUMN z int; ROLLBACK; INSERT INTO t VALUES (4, 'd', 4)", "+4,d,4;");
+        after("BEGIN; SAVEPOINT p; ALTER TABLE t ADD COLUMN z int DEFAULT 3; UPDATE t SET z = 4; ROLLBACK TO p; INSERT INTO t VALUES (4, 'd', 4); COMMIT", "+4,d,4;");
+        after("BEGIN; SAVEPOINT p; ALTER TABLE t ALTER COLUMN n TYPE int; ROLLBACK TO p; INSERT INTO t VALUES (4, 'd', 4); COMMIT", "+4,d,4;");
+        after("BEGIN; SAVEPOINT p; DROP TABLE t; ROLLBACK TO p; INSERT INTO t VALUES (4, 'd', 4); COMMIT", "+4,d,4;");
+        after("ALTER TABLE t ADD PRIMARY KEY (k); INSERT INTO t VALUES (4, 'd', 4)", "+4,d,4;");
+        after("BEGIN; INSERT INTO t VALUES (4, 'd', 4); ALTER TABLE t ADD PRIMARY KEY (k); UPDATE t SET k = 6 WHERE k = 4; COMMIT", "+6,d,4;");
+    }
+}
+
+// Each wait lets go of what the statement has: what it wrote would be lost, and nobody told.
+TEST_CASE("sql changes_of: nothing beside it writes", "[sql][changes]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        Store store(kind);
+        Database& db = *store.db;
+        exec(db, "CREATE TABLE t(k int); INSERT INTO t VALUES (1); CREATE TABLE side(x int); CREATE SEQUENCE sq; CREATE TEMP TABLE own(x int);"
+                 "CREATE FUNCTION writes(a int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO side VALUES (a); RETURN a; END $$;"
+                 "CREATE FUNCTION makes(a int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE made(x int); RETURN a; END $$;"
+                 "CREATE FUNCTION takes(a int) RETURNS bigint LANGUAGE sql AS $$ SELECT nextval('sq') $$;"
+                 "CREATE FUNCTION tries(a int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO side VALUES (a); RETURN a; EXCEPTION WHEN OTHERS THEN RETURN -1; END $$;"
+                 "CREATE FUNCTION reads(a int) RETURNS bigint LANGUAGE plpgsql AS $$ BEGIN RETURN (SELECT count(*) FROM t); END $$");
+        const std::string by = "25006 a function called beside changes_of executes ", not_ = ", and a statement that listens does not write";
+        const std::string number = "() cannot stand beside changes_of: a statement that listens does not write";
+        for (const auto& [what, want]: std::vector<std::pair<std::string, std::string>>{
+            {"writes(k)", by + "INSERT" + not_}, {"makes(k)", by + "CREATE TABLE" + not_}, {"nextval('sq')", "25006 nextval" + number},
+            {"setval('sq', 5)", "25006 setval" + number}, {"takes(k)", "25006 nextval" + number}}) {
+            INFO(what);
+            // Of the rows of the beginning, and of one that comes.
+            Listener first(db, "SELECT 1, 1, " + what + " FROM changes_of('t')");
+            CHECK_FALSE(first.next());
+            CHECK(first.error == want);
+            exec(first.db, "SELECT 1; INSERT INTO side VALUES (100)");          // the session goes on, and writes
+            Listener later(db, "SELECT change, commit, k FROM changes_of('t') WHERE k = 1 OR " + what + " > 0");
+            CHECK(later.begin(1) == Lines{"1"});
+            exec(db, "INSERT INTO t VALUES (2)");
+            CHECK_FALSE(later.next());
+            CHECK(later.error == want);
+            exec(later.db, "INSERT INTO side VALUES (nextval('sq'))");
+            exec(db, "DELETE FROM t WHERE k = 2");
+        }
+        CHECK(rows(db, "SELECT x FROM side") == Lines{"1", "100", "100", "100", "100", "100", "2", "3", "4", "5"});
+        CHECK(rows(db, "SELECT to_regclass('made')") == Lines{"NULL"});
+        // One that catches the error, and one that reads.
+        Listener l(db, "SELECT change, commit, tries(k), reads(k) FROM changes_of('t')");
+        CHECK(l.begin(1) == Lines{"-1,1"});
+        exec(db, "INSERT INTO t VALUES (3)");
+        const auto x = l.next();
+        INFO(l.error);
+        REQUIRE(x);
+        CHECK(x->row == "-1,2");
+        CHECK(rows(db, "SELECT count(*) FROM side") == Lines{"10"});
+    }
+}

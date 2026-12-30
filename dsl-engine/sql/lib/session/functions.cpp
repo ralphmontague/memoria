@@ -235,6 +235,10 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
             return sql_error_detail_hint("25006", std::format("a function called by a query executes {}, and a relation does not write", write_word(s)), {},
                                          "Nobody can say how often a relation is run. Call the function by itself, or write by a statement: sql insert into t select ..");
         }
+        if (e.hears_changes) [[unlikely]] {
+            return sql_error_detail_hint("25006", std::format("a function called beside changes_of executes {}, and a statement that listens does not write", write_word(s)), {},
+                                         "It has no commit of its own to write with. Write by another statement, or in another session, for the rows that come.");
+        }
         LOGOS_TRY_VOID(st.writing());
         e.nested_wrote = true;
         p.described = true;

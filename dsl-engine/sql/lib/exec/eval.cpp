@@ -3277,6 +3277,10 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (changes && ctx.session && !ctx.read_only) {
                 auto ro = ctx.session->show("transaction_read_only");
                 ctx.read_only = ro && *ro == "on";
+                if (ctx.session->hears_changes()) {
+                    ctx.read_only.reset();
+                    return sql_error("25006", std::format("{}() cannot stand beside changes_of: a statement that listens does not write", e.fn == Fn::nextval ? "nextval" : "setval"));
+                }
             }
             if (changes && ctx.read_only.value_or(false) && !SessionCatalog::is_temp_schema(st.catalog().schema_name(q->schema))) {
                 {

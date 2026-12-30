@@ -96,10 +96,24 @@ HeardLog::HeardLog(std::map<uint64_t, HeardShape> tables, size_t most): most_(mo
     }
 }
 
-void HeardLog::add(uint64_t table, const Of& of, const Row& row, bool there)
+// An entry among the rows, so that ROLLBACK TO takes it back as it does them.
+void HeardLog::other(uint64_t table, Of& of)
 {
-    // An ALTER of this transaction gave the relation other columns: its end is all that is told.
-    if (row.size() != of.shape.cols.size()) return;
+    if (is_other(table, of)) return;
+    if (count_ > entries_.size()) passed_[table]++;
+    else {
+        of.other = entries_.size();
+        entries_.push_back({table, bytes_.size(), false, true});
+    }
+    count_++;
+}
+
+void HeardLog::add(uint64_t table, Of& of, const Row& row, bool there)
+{
+    // Its end is all that is told.
+    if (is_other(table, of)) return;
+    // An ALTER of this transaction gave the relation other columns. It may take them back, and this row stays.
+    if (row.size() != of.shape.cols.size()) return other(table, of);
     if (count_ > entries_.size() || bytes_.size() >= most_) {
         passed_[table]++;
         count_++;
@@ -121,7 +135,7 @@ void HeardLog::changed(uint64_t table, const Row* old, const Row* row)
 
 void HeardLog::rewritten(uint64_t table)
 {
-    if (const auto it = tables_.find(table); it != tables_.end()) it->second.rewritten = true;
+    if (const auto it = tables_.find(table); it != tables_.end()) other(table, it->second);
 }
 
 void HeardLog::back(size_t mark) noexcept
@@ -182,10 +196,11 @@ void Changes::committed(uint64_t number, const HeardLog& log, const SessionCatal
         return std::string_view(log.bytes_).substr(log.entries_[i].at + 4, size);
     };
     for (const auto& [oid, of]: log.tables_) {
-        if (now) {
-            const auto t = now->table_of_rid(oid);
-            const auto end = !t ? ChangesEar::End::dropped
-                           : of.rewritten || HeardShape(*t) != of.shape ? ChangesEar::End::altered : ChangesEar::End::none;
+        const bool other = log.is_other(oid, of);
+        if (now || other) {
+            const auto t = now ? now->table_of_rid(oid) : nullptr;
+            const auto end = now && !t ? ChangesEar::End::dropped
+                           : other || HeardShape(*t) != of.shape ? ChangesEar::End::altered : ChangesEar::End::none;
             if (end != ChangesEar::End::none) {
                 told.push_back({number, oid, nullptr, 0, end});
                 continue;

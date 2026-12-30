@@ -118,14 +118,20 @@ private:
     struct Of {
         HeardShape shape;
         RowCodec codec;
-        bool rewritten{};
+        size_t other{SIZE_MAX};       // the entry that says so, if it is there still
     };
     struct Entry {
         uint64_t table{};
         size_t at{};
         bool there{};
+        bool other{};                 // no row: the relation has other values or columns from here on
     };
-    void add(uint64_t table, const Of& of, const Row& row, bool there);
+    void add(uint64_t table, Of& of, const Row& row, bool there);
+    void other(uint64_t table, Of& of);
+    bool is_other(uint64_t table, const Of& of) const noexcept
+    {
+        return of.other < entries_.size() && entries_[of.other].other && entries_[of.other].table == table;
+    }
     std::map<uint64_t, Of> tables_;
     const size_t most_;
     std::string bytes_;

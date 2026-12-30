@@ -322,6 +322,8 @@ public:
     // A relation of Reeve is read (docs/reeve-design.md, 6): a statement that writes is an
     // error while it is; as it was before.
     virtual bool set_relation_reads(bool v) { return v && false; }
+    // The statement is one of changes_of: it may not write.
+    virtual bool hears_changes() const { return false; }
     // PL/pgSQL's compiled functions of the session, by their code.
     virtual std::unordered_map<const void*, std::shared_ptr<void>>* pl_caches() { return nullptr; }
     // PL/pgSQL's calls running in the session, the innermost last (GET

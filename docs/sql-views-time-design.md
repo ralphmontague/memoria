@@ -39,7 +39,7 @@ Beside this, `E + interval '10 minutes'` of a `timestamptz` is allowed in every 
 
 **All incremental views of a branch have one time**, that of their circuit's last step. A view is its query with this time in place of `now()` (W6).
 
-- It never goes back. If the machine's clock does, the time stands until the clock has passed it, also when the state in the store cannot be taken and the circuit is filled anew. The memory store without its state knows no time of before, and begins with the clock's. REFRESH takes the clock's time whatever it was, for a clock that had been far ahead.
+- It never goes back. If the machine's clock does, the time stands until the clock has passed it, also when the state in the store cannot be taken and the circuit is filled anew. The memory store without its state knows no time of before, and begins with the clock's. REFRESH takes the clock's time whatever it was, for a clock that had been far ahead. The time is that of the views that have `now()`: when the last of them is dropped it may go too, and the next one begins with the clock's.
 - A step takes the time when it begins, and brings in and out all that is due by then, for all views. A step is made with each statement that writes to a table that some view reads, as before, and by the clock.
 - ROLLBACK and ROLLBACK TO bring back the time with the rows.
 - `memoria_view_circuit` has it: `time`, and `next_due`, when the next row comes or goes.

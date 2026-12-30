@@ -26,6 +26,8 @@ The rows that a table or a materialized view has, and then each change of them, 
 
 A statement that does not end can only pass rows on. So `changes_of` is the one thing in FROM of a SELECT that is sent as it is, or in `COPY (SELECT ..) TO STDOUT`, with WHERE, computed columns, OFFSET and LIMIT. Joins, ORDER BY, GROUP BY, DISTINCT, window functions, UNION, subqueries beside it, views, functions, INSERT and cursors are refused when the statement is planned (0A000), and the message says to put it into an incremental view.
 
+**Nothing in it writes** (25006): a function beside it that does, or `nextval`. While the statement waits it holds nothing of the database, so it has no transaction to write in. Until 2026-12-29 such rows were lost without a word, and the numbers of a sequence were given twice.
+
 PREPARE and EXECUTE work, where the client takes the rows as they come. An Execute of the protocol that asks for some rows at a time (a driver's fetch size) is refused (0A000): between two of them the statement would hold what it has not given.
 
 **Not in a transaction block** (25001). Its transaction would have one snapshot, or a writer, for as long as somebody listens. A driver that opens one by itself has to be told not to (`autocommit`).
@@ -67,7 +69,7 @@ So a transaction larger than the bound ends its listeners. For a bulk load that 
 |---|---|
 | TRUNCATE, REFRESH | -1 for each row that is gone, +1 for each that came, net |
 | DROP | error 42P01 |
-| ALTER that changes the columns or the values | error 55000: begin again |
+| ALTER that changes the columns or the values | error 55000: begin again. Also if the transaction takes it back by another ALTER and wrote rows between the two |
 | other ALTER, CREATE INDEX | nothing |
 | a commit whose half in the session's own store failed | error 55000: that commit has no number to be told with |
 | REVOKE, or row security that is turned on | error 42501, before any row of a later commit |

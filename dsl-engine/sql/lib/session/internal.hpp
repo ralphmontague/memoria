@@ -223,6 +223,7 @@ public:
     // writer when that writes. A task waits for actors and services, and nobody is to wait for the writer meanwhile.
     bool stmt_task{};
     bool relation_reads{};   // a relation of Reeve is read: no statement of it writes (docs/reeve-design.md, 6)
+    bool hears_changes{};    // changes_of runs: nothing of its statement writes, since each wait lets go of all that is not committed
     bool nested_wrote{};
     std::map<std::string, std::shared_ptr<const ServiceDescription>, std::less<>> asked;   // SV2: what services said before the statement that keeps it began
     int nested_stmts{};   // a function's statements running (K-R2: SET CONSTRAINTS in one)
@@ -1051,6 +1052,7 @@ public:
     Expected<void> pl_begin(bool write, std::string_view text) override;
     bool set_nonatomic(bool v) override { return std::exchange(e_.pl_nonatomic, v); }
     bool set_relation_reads(bool v) override { return std::exchange(e_.relation_reads, v); }
+    bool hears_changes() const override { return e_.hears_changes; }
     std::string cursor_unnamed() override
     {
         // PostgreSQL's SPI_cursor_open: "<unnamed portal N>", a name not in use.

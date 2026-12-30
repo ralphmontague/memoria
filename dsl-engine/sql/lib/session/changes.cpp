@@ -75,6 +75,13 @@ Expected<bool> EngineSession::changes_of(uint64_t table, bool rows, Ctx& ctx, co
                                      "The transaction would be open for as long as it listens. Drivers that begin one by themselves have a setting for it, "
                                      "`autocommit`.");
     }
+    // A function's writes would be gone with the first wait, and a sequence's numbers be given again.
+    struct Listens {
+        Engine& e;
+        explicit Listens(Engine& of): e(of) { e.hears_changes = true; }
+        ~Listens() { e.hears_changes = false; }
+    } listens(e_);
+    ctx.read_only.reset();
     const auto may = [&]() -> Expected<void> {
         LOGOS_TRY_VOID(check_perms(e_, p->perms));
         LOGOS_TRY(const bool hides, rls_applies_for(e_, table, std::nullopt, true));
