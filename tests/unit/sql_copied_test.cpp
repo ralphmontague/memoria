@@ -382,12 +382,13 @@ TEST_CASE("copied: a follower reads", "[sql][copied]")
     b->follow();
     Database reader = b->db->session();
     for (const char* text: {"insert into t values (5, 'x')", "create table x (a int)", "select nextval('q')", "create temp table y (a int)",
-                            "begin; select * from t for update"}) {
+                            "begin; select * from t for update", "select * from t for update", "listen x", "notify x", "select * from changes_of('t')"}) {
         INFO(text);
         auto r = reader.exec(text);
         REQUIRE_FALSE(r);
         CHECK(state(r.error()) == "25006");
-        CHECK(to_string(r.error()).find("cannot write: this server follows another one") != std::string::npos);
+        INFO(to_string(r.error()));
+        CHECK(to_string(r.error()).find(": this server follows another one") != std::string::npos);
         CHECK(to_string(r.error()).find("The server that leads is server 1 (10.0.0.1:5432)") != std::string::npos);
         exec(reader, "rollback");
     }
@@ -743,22 +744,60 @@ TEST_CASE("copied: an open in doubt", "[sql][copied]")
     CHECK(last.ends());
 }
 
+TEST_CASE("copied: a server that led has the tables that its other sessions made", "[sql][copied]")
+{
+    const File f = made("");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    {
+        Database other = a->db->session();
+        exec(other, "create table u (a int)");
+    }
+    b->apply(a->sent.back());
+    b->lead(2);
+    exec(*b->db, "insert into u values (7)");
+    // Nothing is left to be written: the store's last commit is on the disk.
+    must(a->st().checkpoint());
+    a->st().stop_leading();
+    a->go_back();
+    a->follow();
+    a->apply(b->sent.back());
+    CHECK(difference(*b, *a) == "");        // and what was applied is shown
+    CHECK(ask(*a->db, "select a from u") == "7");
+}
+
 TEST_CASE("copied: changes_of tells what is confirmed", "[sql][copied]")
 {
     const File f = made("");
     auto a = server(f);
     a->lead(1);
-    Database hears = a->db->session();
-    auto st = must(hears.prepare("select id from changes_of('t')"));
-    std::vector<std::string> told;
-    bool stop = false;
-    fibers::fiber listener([&] {
-        while (!stop) {
-            auto r = st.step();
-            if (!r || !*r) break;
-            told.push_back(format(st.column(0)).value_or("null"));
+    struct Listener {
+        Database db;
+        std::vector<std::string> told;
+        std::string end;
+        fibers::fiber f;
+        explicit Listener(Server& s): db(s.db->session())
+        {
+            f = fibers::fiber([this] {
+                auto st = must(db.prepare("select id from changes_of('t')"));
+                for (;;) {
+                    auto r = st.step();
+                    if (!r) end = state(r.error());
+                    if (!r || !*r) break;
+                    told.push_back(format(st.column(0)).value_or("null"));
+                }
+            });
         }
-    });
+        ~Listener()
+        {
+            if (end.empty()) db.interrupt()->request();
+            (void)f.join();
+        }
+    };
+    // It ends with the lead: another server's sessions write from now on.
+    std::optional<Listener> ear(std::in_place, *a);
+    auto& told = ear->told;
     pass();
     a->at_once = false;
     Running one(*a->db, "insert into t values (1, 'one')");
@@ -773,7 +812,12 @@ TEST_CASE("copied: changes_of tells what is confirmed", "[sql][copied]")
     a->st().stop_leading();
     a->go_back();
     CHECK(two.ends());
+    pass();
+    CHECK(ear->end == "25006");
+    CHECK(told == std::vector<std::string>{"1"});
     a->lead(2);
+    ear.emplace(*a);
+    pass();
     // Two commits in one point, and only the first of them is confirmed: shown when the server goes back.
     Running three(*a->db, "insert into t values (3, 'three')"), four(*a->db, "insert into t values (4, 'four')");
     pass();
@@ -782,14 +826,18 @@ TEST_CASE("copied: changes_of tells what is confirmed", "[sql][copied]")
     a->go_back();
     CHECK((three.ends() && four.ends()));
     CHECK((three.result + four.result) == "ok40003");
+    pass();
+    CHECK(ear->end == "25006");
+    // It begins with the rows that are there, and does not wait for the end of a point that has more.
+    CHECK((ear->told == std::vector<std::string>{"1"} || ear->told == std::vector<std::string>{"1", "3"}));
     a->lead(3);
     a->at_once = true;
+    ear.emplace(*a);
+    pass();
     exec(*a->db, "insert into t values (5, 'five')");
     pass();
-    CHECK(told == std::vector<std::string>{"1", "3", "5"});
-    stop = true;
-    hears.interrupt()->request();
-    listener.join();
+    CHECK(ear->told == std::vector<std::string>{"1", "3", "5"});
+    ear.reset();
 }
 
 TEST_CASE("copied: what cannot have copies", "[sql][copied]")

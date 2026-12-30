@@ -381,7 +381,7 @@ struct Alone {
         if (settled && storage(*db).doubt()) must(storage(*db).settle_doubt(true));
         channel->most = 100000;
         channel->bell = std::make_shared<copies_impl::Bell>();
-        copy = CopyAccess::make(*db, channel, {[this] { ended++; }, [this](const std::string& why) { stopped = why; }}, 500, point_every);
+        copy = CopyAccess::make(*db, channel, {.end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every);
         runs = fibers::fiber([this] { copy->run(); });
     }
     ~Alone() { stop(); }

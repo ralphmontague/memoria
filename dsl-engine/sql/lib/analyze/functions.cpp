@@ -1893,10 +1893,9 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if (name == "pg_export_snapshot" && arity(0, 0)) {
         return call(Fn::export_snapshot, SqlType{TypeId::text}, std::move(args));
     }
-    // A server is never a standby (no WAL replay): not in recovery; the
-    // replay's positions NULL, PostgreSQL's on a primary.
+    // There is no WAL: the replay's positions are NULL, PostgreSQL's on a primary.
     if (name == "pg_is_in_recovery" && arity(0, 0)) {
-        return constant(Value::of_bool(false), SqlType{TypeId::boolean});
+        return call(Fn::in_recovery, SqlType{TypeId::boolean}, std::move(args));
     }
     if ((name == "pg_last_wal_receive_lsn" || name == "pg_last_wal_replay_lsn") && arity(0, 0)) {
         return constant(Value::null_of(TypeId::text), SqlType{TypeId::text});

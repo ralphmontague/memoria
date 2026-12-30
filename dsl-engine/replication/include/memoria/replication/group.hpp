@@ -118,6 +118,8 @@ public:
     // This server leads, and knows all entries that the group had before.
     bool leads() const noexcept;
     ServerID leader() const noexcept { return wants_ && core_->leader() == core_->id() ? 0 : core_->leader(); }      // 0: nobody that it knows of
+    // Else it lost entries that it may have confirmed, and has no vote until it has them again.
+    bool whole() const noexcept { return core_->whole(); }
     uint64_t term() const noexcept { return core_->term(); }
 
     // A new entry, when this server leads and the state has all others. It is on this disk when this returns, and was sent to the others before.

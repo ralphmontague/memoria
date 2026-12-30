@@ -2070,6 +2070,44 @@ Expected<std::vector<uint64_t>> Storage::depending(uint64_t oid) const
     return std::vector<uint64_t>(refs.begin(), refs.end());
 }
 
+Expected<void> Storage::make_member()
+{
+    auto& m = *impl_;
+    if (!m.sh->oltp || m.copied()) return make_error(ErrorCode::INVALID_ARGUMENT, "{}: only an OLTP store has copies on other servers", m.sh->path);
+    LOGOS_TRY_VOID(begin());
+    auto r = [&]() -> Expected<void> {
+        LOGOS_TRY_VOID(writing());
+        LOGOS_TRY_VOID(catch_as_error([&]{
+            m.names.reset();
+            m.depends.reset();
+            m.owriter->drop_ctr(ctr_id(NamesCtr));
+            m.owriter->drop_ctr(ctr_id(DependsCtr));
+            memoria::create(m.wsnp_of(NamesCtr), Names(WritKey::of<Varchar>(), WritDoc()), ctr_id(NamesCtr));
+            memoria::create(m.wsnp_of(DependsCtr), Depends(), ctr_id(DependsCtr));
+            m.find_catalog();
+        }));
+        std::vector<std::pair<uint64_t, ObjDoc>> all;
+        Expected<void> bad = {};
+        LOGOS_TRY_VOID(catch_as_error([&]{
+            m.objects->scan(1, [&](uint64_t rid, std::span<const uint8_t> row) {
+                auto o = Impl::decode(row);
+                if (!o) bad = std::unexpected(std::move(o.error()));
+                else all.emplace_back(rid, std::move(*o));
+                return bool(bad);
+            });
+        }));
+        LOGOS_TRY_VOID(std::move(bad));
+        for (const auto& [rid, o]: all) { LOGOS_TRY_VOID(m.put_derived(rid, nullptr, &o)); }
+        return m.owriter->set_place({});
+    }();
+    if (!r) {
+        (void)rollback();
+        return r;
+    }
+    mark_written();
+    return commit();
+}
+
 Expected<std::string> Storage::Impl::derived_diff(bool tmp)
 {
     LOGOS_TRY(auto c, objs(tmp ? TempBase : 0));

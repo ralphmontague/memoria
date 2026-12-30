@@ -56,6 +56,7 @@ struct Copy::Impl {
     std::chrono::steady_clock::time_point point_at{};   // the last point
 
     std::string stopped;
+    std::atomic<bool> usable{};
     bool ends{};
     std::optional<SWMRPlace> told;      // what the group knows to be on the disk
     fibers::mutex mutex;
@@ -77,6 +78,9 @@ struct Copy::Impl {
     void on_disk();
     void show();
     void stop(std::string why);
+
+    static constexpr size_t Stack = size_t(8) << 20;                    // of a fiber that writes to the store
+    static constexpr std::chrono::milliseconds LooksEvery{500};         // whether the store takes writers
 };
 
 // The group's part makes them, and a test that is the group itself.

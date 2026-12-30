@@ -915,6 +915,10 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
     // How many commits wait for confirm().
     virtual uint64_t unconfirmed() const = 0;
 
+    // Why it takes no writers until it is opened again: a write to the device failed, and what is
+    // on the disk is not known. Empty: it takes them.
+    virtual std::string writers_refused() const = 0;
+
     // modify(fn) is gone: write(fn) is the writer as a function
     // (docs/write-transactions.md).
 

@@ -1301,6 +1301,7 @@ public:
         auto r = e_.st->catalog().role(user);
         return r ? e_.st->catalog().role_oid(r->oid) : 10;
     }
+    bool in_recovery() const override { return e_.st->stands_by(); }
     Expected<bool> reload_conf() override
     {
         // PostgreSQL's: EXECUTE revoked from PUBLIC.
@@ -1330,6 +1331,16 @@ public:
     {
         if (!e_.domains || !e_.domains->caches) return {};
         return e_.domains->caches();
+    }
+    std::vector<GroupRow> group() const override
+    {
+        if (!e_.domains || !e_.domains->group) return {};
+        return e_.domains->group();
+    }
+    std::vector<CopyRow> copies() const override
+    {
+        if (!e_.domains || !e_.domains->copies) return {};
+        return e_.domains->copies();
     }
     std::vector<Database::WorkerRow> workers() const override
     {

@@ -482,7 +482,7 @@ struct ServedModules::Impl {
         decltype(names_) all;
         for (const auto& h: server_.hosts()) {
             const int32_t pid = server_.next_pid_++;
-            if (!server_.join(pid, *h)) continue;
+            if ((h->copy && !h->copy->usable()) || !server_.join(pid, *h)) continue;
             const auto names = reactor::engine().run_at(h->home, [&] { return sql::module_interfaces(h->db->session()); });
             server_.detach(pid, *h);
             for (const auto& n: names) all.emplace(hrpc::endpoint_id_of_name(n), std::pair(std::weak_ptr(h), n));
@@ -541,7 +541,7 @@ struct ServedModules::Impl {
         using End = Ask::End;
         Hosted& h = *a.at;
         const int32_t mine = server_.next_pid_++;
-        if (!server_.join(mine, h)) return a.ends(End::nobody, "the database is not there any more");
+        if ((h.copy && !h.copy->usable()) || !server_.join(mine, h)) return a.ends(End::nobody, "the database is not there any more");
         // For whoever cancels it, by this number or by a DROP DATABASE.
         struct Joined {
             Impl& i;

@@ -29,6 +29,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,13 +40,15 @@ struct CopyAccess;
 class Copy {
 public:
     struct Hooks {
+        // The lead is lost: called once, before the next. Those who listen (listeners()) hear nothing here from now on.
+        std::function<void ()> lost;
         // The lead is lost. The sessions with a transaction that writes are to end it; called again and again until none has one.
         std::function<void ()> end_writers;
         // The database can't go on, and why. Its sessions are to end.
         std::function<void (const std::string&)> stopped;
     };
     struct Status {
-        bool leads{};
+        bool leads{}, follows{};
         std::string stopped;            // why it applies nothing any more; empty: it does not
         bool doubt{};                   // nobody knows yet whether its last commit is confirmed; nobody is to read it
         uint64_t term{}, number{};      // the last commit's place
@@ -58,6 +61,11 @@ public:
     // From any thread. Its sessions have ended.
     void stop();
     Status status() const;              // on the database's thread
+    // On any thread: it is known what is confirmed, and it has not stopped. Before that nobody is to read the database.
+    bool usable() const noexcept;
+    // Likewise. The session that writes, by Database::set_session()'s number; those with a LISTEN.
+    std::optional<int32_t> writer() const;
+    std::vector<int32_t> listeners() const;
 
 private:
     friend struct CopyAccess;
@@ -76,6 +84,7 @@ public:
         std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
         std::chrono::milliseconds state_every{5000};    // how often the state's file is written, if something changed
         std::chrono::milliseconds point_every{10};  // what a follower's sessions see is no older than this, if it has the time
+        std::chrono::milliseconds leave{2000};
         uint64_t cache_mb{16};
         size_t entry_bytes{size_t(1) << 20};        // about: an entry of what waits
         size_t piece_bytes{size_t(256) << 10};
@@ -92,11 +101,14 @@ public:
         uint64_t term{};
         uint64_t confirmed{}, last{};   // entries
         uint64_t kept{};                // the first entry in the log
-        std::string trouble;            // why the group is to be opened again; empty: it is well
+        std::string trouble;            // why the group is to be opened again, or this server has no vote; empty: it is well
     };
 
     // One of its databases: a file of an OLTP store. All servers begin with the same files.
     static Expected<Database> open_database(std::string_view path);
+
+    // A database, opened as ever, is to be one of a new group's: before its file is copied to the other servers.
+    static Expected<void> make_member(const Database& db);
 
     // Reads the state's file. A directory without one and without a log begins a new group.
     static Expected<std::unique_ptr<Copies>> open(Settings settings);
@@ -106,7 +118,8 @@ public:
     // `session`: one of the database's for nobody else; on the database's thread, before start().
     Expected<std::shared_ptr<Copy>> attach(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
     Expected<void> start();
-    // After Copy::run() of all has returned. An error: the state could not be written, and the next start takes longer.
+    // After Copy::run() of all has returned. If it leads, another server gets the lead first, for which it waits `leave` at most.
+    // An error: the state could not be written, and the next start takes longer.
     Expected<void> stop();
     // The group's thread ends without a word.
     void halt();

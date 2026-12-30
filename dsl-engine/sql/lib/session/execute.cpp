@@ -1188,6 +1188,9 @@ Expected<void> control_begin(Prepared& p)
         notice(p, "25001", "there is already a transaction in progress", {}, "WARNING");
         return {};
     }
+    if (st.stands_by() && std::ranges::contains(s.values(), std::string_view("transaction_read_only=off"))) {
+        return sql_error("0A000", "cannot set transaction read-write mode during recovery");
+    }
     end_transaction_modes(*p.engine);
     LOGOS_TRY_VOID(st.begin());
     p.engine->txn_settings = p.engine->settings;
@@ -1341,6 +1344,8 @@ Expected<void> control_notify(Prepared& p)
         if (!st.in_transaction()) notify_at_end(*p.engine, true);
         return {};
     }
+    // A session here would hear of nothing.
+    if (p.stmt->kind == SK::listen && st.stands_by()) return st.standby_error("execute LISTEN");
     session_of(*p.engine);
     p.engine->listens.emplace_back(p.stmt->kind == SK::listen ? 'l' : 'u', s.name());
     if (!st.in_transaction()) notify_at_end(*p.engine, true);
@@ -1526,6 +1531,7 @@ Expected<void> execute_statement(Prepared& p)
     // CC4: a locking SELECT in a transaction block is its first write: the
     // branch's writer taken, the head read from here on. No row is locked.
     const bool locks = p.locks_rows && st.in_transaction() && !transaction_read_only(*p.engine);
+    if (p.locks_rows && st.stands_by()) return st.standby_error("lock rows");
     const bool task = p.engine->stmt_task = runs_task(p);
     const bool reads = s.kind == SK::do_block && p.engine->inner && p.engine->inner_as == Engine::InnerAs::reads;
     const bool writes = (may_write(s.kind) && !task && !reads) || p.writes_sequences || p.cte_writes || db_attrs || locks;

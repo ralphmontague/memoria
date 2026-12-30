@@ -187,6 +187,7 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
                 LOGOS_TRY_VOID(bind(p));
             }
             LOGOS_TRY_VOID(check_perms(e, p.perms));   // G7b2: as the current user (a definer's: its owner)
+            if (p.locks_rows && st.stands_by()) return st.standby_error("lock rows");
             if (p.locks_rows && st.in_transaction() && !transaction_read_only(e)) {
                 // CC4: a function's locking SELECT is its transaction's first write too.
                 LOGOS_TRY_VOID(st.writing());

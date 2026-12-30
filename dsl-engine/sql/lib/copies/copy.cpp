@@ -66,7 +66,13 @@ void Copy::Impl::show()
     while (!ends) {
         if (!stopped.empty() || st().all_shown()) {
             if (stopped.empty()) on_disk();
-            shows.wait(lk);
+            shows.wait_for(lk, LooksEvery);
+            // A COMMIT that failed may be the last thing that the store did.
+            if (auto why = stopped.empty() && st().copy_role() == CopyRole::leads ? st().writers_refused() : std::string(); !why.empty()) {
+                lk.unlock();
+                stop(std::format("the database can't be written: {}", why));
+                lk.lock();
+            }
             continue;
         }
         lk.unlock();
@@ -100,6 +106,7 @@ Expected<void> Copy::Impl::leads(uint64_t term)
 Expected<void> Copy::Impl::go_back()
 {
     st().stop_leading();
+    if (hooks.lost) hooks.lost();
     while (!st().can_go_back()) {
         if (hooks.end_writers) hooks.end_writers();
         fibers::this_fiber::sleep_for(1ms);
@@ -117,6 +124,7 @@ Expected<void> Copy::Impl::follows()
     st().follow();
     on_disk();
     follower.emplace(st());
+    usable = true;
     return {};
 }
 
@@ -215,6 +223,7 @@ void Copy::Impl::stop(std::string why)
 {
     if (!stopped.empty()) return;
     stopped = std::move(why);
+    usable = false;
     if (begun) follower->drop();
     begun.reset();
     st().abandon();
@@ -225,7 +234,7 @@ void Copy::Impl::stop(std::string why)
 
 void Copy::Impl::run()
 {
-    fibers::fiber shower([this] { show(); });
+    fibers::fiber shower(fibers::attributes{"copies: show", Stack}, [this] { show(); });
     if (stopped.empty() && !st().doubt()) {
         if (auto r = follows(); !r) stop(to_string(r.error()));
     }
@@ -265,13 +274,33 @@ void Copy::Impl::run()
 Copy::Copy() = default;
 Copy::~Copy() = default;
 void Copy::run() { impl_->run(); }
+bool Copy::usable() const noexcept { return impl_->usable; }
 void Copy::stop() { (void)impl_->to->give({.kind = Event::Kind::STOP}); }
 
 Copy::Status Copy::status() const
 {
     const auto& m = *impl_;
     const SWMRPlace last = m.st().last_place();
-    return {m.st().copy_role() == CopyRole::leads, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number};
+    const auto role = m.st().copy_role();
+    return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number};
+}
+
+std::optional<int32_t> Copy::writer() const
+{
+    const void* const holder = impl_->st().writer_holder();
+    if (!holder) return std::nullopt;
+    for (const auto& s: DatabaseAccess::registry(impl_->session).live()) if (s.get() == holder) return s->pid.load();
+    return std::nullopt;
+}
+
+std::vector<int32_t> Copy::listeners() const
+{
+    std::vector<int32_t> r;
+    for (const auto& s: DatabaseAccess::registry(impl_->session).live()) {
+        const std::lock_guard lk(s->mutex);
+        if (!s->channels.empty()) r.push_back(s->pid);
+    }
+    return r;
 }
 
 }   // namespace memoria::sql

@@ -67,7 +67,7 @@ struct HeardCommit {
 // One that listens to one relation. It is of the session that made it.
 class ChangesEar {
 public:
-    enum class End : uint8_t { none, lost, dropped, altered };
+    enum class End : uint8_t { none, lost, dropped, altered, led_elsewhere };
     ~ChangesEar();
     ChangesEar(const ChangesEar&) = delete;
     ChangesEar& operator=(const ChangesEar&) = delete;
@@ -153,8 +153,8 @@ public:
     void durable(uint64_t number);
     // The commits after this one are taken back.
     void taken_back(uint64_t number);
-    // The branch's relations are others.
-    void end_all();
+    // The branch's relations are others, or another server writes them from now on.
+    void end_all(ChangesEar::End why = ChangesEar::End::altered);
 
 private:
     friend class ChangesEar;

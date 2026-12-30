@@ -291,6 +291,42 @@ int serve()
         std::cerr << "msqld: --history-retention is seconds, 0 or more\n";
         return 2;
     }
+    // Its databases have copies on other servers (docs/msqld-copies-design.md, 13).
+    so.makes_group = opts.count("make-group") > 0;
+    if (opts.count("copies") || opts.count("copy")) {
+        const char* no = !opts.count("copies") || !opts.count("copy") ? "--copies and --copy go together"
+                       : so.data.empty()        ? "--copies needs --data"
+                       : so.makes_group         ? "--make-group comes first, and --copies when the directory was copied to the other servers"
+                       : opts.count("no-sync")  ? "--copies and --no-sync do not go together: a commit that others count on is durable"
+                                                : nullptr;
+        if (no) {
+            std::cerr << "msqld: " << no << "\n";
+            return 2;
+        }
+        auto g = msqld::GroupSettings::of(opts["copies"].as<std::string>(), opts["copy"].as<uint64_t>(), opts.count("copies-plain") > 0);
+        if (!g) {
+            std::cerr << "msqld: " << g.error().message() << "\n";
+            return 2;
+        }
+        so.group = std::move(*g);
+    }
+    if (so.makes_group) {
+        if (so.data.empty() || opts.count("no-sync")) {
+            std::cerr << "msqld: --make-group needs --data, and does not go with --no-sync\n";
+            return 2;
+        }
+        const std::string data = so.data;
+        msqld::Server server(std::move(so));
+        auto r = server.open();
+        if (r) r = server.make_group();
+        server.close_all();
+        if (!r) {
+            std::cerr << "msqld: " << to_string(r.error()) << "\n";
+            return 1;
+        }
+        std::printf("msqld: %s is ready for a group: copy it to each server of the group, and start them with --copies and --copy\n", data.c_str());
+        return 0;
+    }
     auto ip = parse_ipv4(U8StringView(host));
     if (!ip) {
         std::cerr << "msqld: not an IPv4 address: " << host << "\n";
@@ -513,6 +549,7 @@ int serve()
     }
     workers_stop = true;
     while (workers.load() > 0) fibers::this_fiber::sleep_for(std::chrono::milliseconds(10));
+    server.leave_group();
     server.checkpoint_now();
     server.close_all();
     return 0;
@@ -588,6 +625,13 @@ int main(int argc, char** argv)
         ("hrpc-login", boost::program_options::value<int>()->default_value(60),
          "seconds after which a connection over HRPC is closed if nobody has logged in over it")
         ("no-sync", "no fdatasync and FUA writes: a commit is not durable (PostgreSQL's fsync = off); for measurements")
+        ("make-group", "the databases of --data are to have copies on other servers: writes what all of them begin with, and ends. The directory is then to be "
+         "copied to each of them (docs/msqld-copies-design.md)")
+        ("copies", boost::program_options::value<std::string>(),
+         "ID=HOST:PORT,... (IPv4): the servers with the same databases as --data, this one too, and where each listens to the others. One of them leads, and its "
+         "sessions write; a COMMIT returns when a majority has it. The sessions of the others read")
+        ("copy", boost::program_options::value<uint64_t>(), "ID: which of --copies this server is")
+        ("copies-plain", "the servers of --copies talk over TCP, and whoever can reach their ports is believed: that has to be so")
         ("commit-flushes", boost::program_options::value<int>()->default_value(1),
          "flushes of the disk for each commit of an OLTP store. 1: if the last commit before a crash is damaged, the server goes back to the one "
          "before and says so in its log; 2: such damage is always an error, and commits take longer")

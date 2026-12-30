@@ -229,6 +229,10 @@ public:
         return store_->unconfirmed();
     }
 
+    std::string writers_refused() const override {
+        return store_->writers_refused();
+    }
+
     uint64_t set_cp_snapshot_threshold(uint64_t commits) override {
         return store_->set_cp_snapshot_threshold(commits);
     }

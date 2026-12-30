@@ -254,6 +254,7 @@ Storage::WaitHooks cluster_hooks(const Storage::WaitHooks& h)
 Expected<Storage*> Storage::cluster_writing()
 {
     auto& m = *impl_;
+    if (m.copied()) return sql_error("0A000", "roles and what belongs to the whole server can't be changed yet on a server that is one of a group");
     Storage& c = *m.cl;
     if (!c.explicit_) {
         // The cluster's transaction follows this one's: begun now, ended by

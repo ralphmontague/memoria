@@ -93,6 +93,7 @@ Expected<bool> EngineSession::changes_of(uint64_t table, bool rows, Ctx& ctx, co
     const auto t = st.catalog().table_of_rid(table);
     if (!t) return sql_error("42P01", "the relation of changes_of does not exist");
     const std::string name = t->name;
+    if (st.stands_by()) return st.standby_error("begin changes_of");
     set_writer_timeouts(e_);
     LOGOS_TRY(const auto ear, st.listen_changes(*t, size_t(changes_work_mem(e_))));
     LOGOS_TRY_VOID(may());
@@ -137,6 +138,7 @@ Expected<bool> EngineSession::changes_of(uint64_t table, bool rows, Ctx& ctx, co
             case ChangesEar::End::dropped: return sql_error("42P01", std::format("\"{}\" was dropped", name));
             case ChangesEar::End::altered:
                 return sql_error_detail_hint("55000", std::format("the columns or the values of \"{}\" are others now", name), "", "Begin changes_of again.");
+            case ChangesEar::End::led_elsewhere: return st.standby_error("go on with changes_of");
             case ChangesEar::End::lost:
                 return sql_error_detail_hint("53400", std::format("{} changes of \"{}\" did not wait for this statement", missed, name),
                                              std::format("More than changes_work_mem, {} kB, would have waited.", changes_work_mem(e_) / 1024),

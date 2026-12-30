@@ -127,6 +127,24 @@ struct CacheRow {
     uint64_t device_reads{};   // its store's and contexts', at the last division
     uint64_t resident{};       // its caches' bytes, at the last division
 };
+// The servers whose databases are copies of each other (msql_group; docs/msqld-copies-design.md, 13).
+struct GroupRow {
+    int64_t server{};
+    std::string address;
+    bool here{};                                // this one: the rest is what it knows
+    bool leads{};
+    bool connected{};
+    std::optional<int64_t> term, confirmed, last, kept;     // of this one: entries of its log, the first that is there
+    std::string trouble;
+};
+// A database of this server that has copies (msql_copies).
+struct CopyRow {
+    std::string name;
+    std::string state;                          // leads, follows, waits, starts, stopped
+    int64_t term{}, number{};                   // its last transaction's
+    int64_t shown{};                            // the last one that sessions see
+    std::string stopped;                        // why
+};
 // CL6 (docs/msqld-cluster-design.md, C5): a line of pg_hba.conf as
 // pg_hba_file_rules shows it (an error line: its file, line and error).
 struct HbaRuleRow {

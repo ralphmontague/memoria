@@ -535,11 +535,12 @@ inline std::function<void ()> point_shown_hook;
 
 struct Storage::StoreHost {
     // A database that has copies on other servers (docs/msqld-copies-design.md, 4 to 7). All of it is
-    // the home thread's. A commit of the server that leads waits until its group has confirmed it: then
+    // the home thread's, but for the role and the leader's name. A commit of the server that leads waits until its group has confirmed it: then
     // `agreed` says so, the store is told, and the sessions see it.
     struct Copied {
-        CopyRole role{CopyRole::waits};
+        std::atomic<CopyRole> role{CopyRole::waits};
         uint64_t term{};             // that this server leads in, or did last
+        mutable std::mutex leader_mutex;
         std::string leader;          // who does otherwise, for errors
         SWMRPlace place;             // of the last commit
         SWMRPlace agreed;            // confirmed by the group, with all before
@@ -1173,13 +1174,18 @@ struct Storage::Impl {
     StoreHost::Copied* copied() const noexcept { return sh->host->copied.get(); }
     // Another server's to write.
     bool not_ours() const noexcept { return copied() && !copied()->leads() && !applying; }
-    [[gnu::cold]] Unexpected not_ours_error() const
+    // `what` can't be done here: "write", "execute LISTEN". On any thread.
+    [[gnu::cold]] Unexpected not_ours_error(std::string_view what = "write") const
     {
         const auto& c = *copied();
-        return sql_error_fields("25006", c.role == CopyRole::follows ? "cannot write: this server follows another one"
-                                                                     : "cannot write: no server is known to lead now",
-                                c.leader.empty() ? "" : std::format("The server that leads is {}.", c.leader),
-                                c.leader.empty() ? "Try again later." : "Write there.", "");
+        std::string leader;
+        {
+            const std::lock_guard lk(c.leader_mutex);
+            leader = c.leader;
+        }
+        return sql_error_fields("25006", std::format("cannot {}: {}", what, leader.empty() ? "no server is known to lead now" : "this server follows another one"),
+                                leader.empty() ? "" : std::format("The server that leads is {}.", leader),
+                                leader.empty() ? "Try again later." : "Do it there.", "");
     }
 
     Expected<void> acquire_writer_once()

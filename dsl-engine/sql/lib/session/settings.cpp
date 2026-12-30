@@ -62,6 +62,7 @@ Expected<std::string> show_setting(const Engine& e, std::string_view name)
         return sql_error("42704", std::format("unrecognized configuration parameter \"{}\"", name));
     }
     const auto key = lower_ascii(def->name);
+    if (e.st && e.st->stands_by() && (key == "transaction_read_only" || key == "in_hot_standby")) [[unlikely]] return "on";
     auto it = e.settings.find(key);
     if (it != e.settings.end()) return it->second;
     // A transaction's mode not set: its default_ parameter's (Q-R27).
@@ -82,6 +83,7 @@ Expected<void> check_transaction_mode(Engine& e, std::string_view key, std::stri
     };
     const bool sub = !e.sp_settings.empty();
     if (key == "transaction_read_only") {
+        if (value == "off" && e.st->stands_by()) return sql_error("0A000", "cannot set transaction read-write mode during recovery");
         if (current(key, "off") == "on" && value == "off") {
             if (sub) return sql_error("25001", "cannot set transaction read-write mode inside a read-only transaction");
             if (e.txn_queried) return sql_error("25001", "transaction read-write mode must be set before any query");
@@ -588,6 +590,7 @@ Expected<void> queue_notify(Engine& e, std::string_view channel, std::string_vie
     if (channel.empty()) return sql_error("22023", "channel name cannot be empty");
     if (channel.size() >= 64) return sql_error("22023", "channel name too long");
     if (payload.size() >= 8000) return sql_error("22023", "payload string too long");
+    if (e.st->stands_by()) return e.st->standby_error("execute NOTIFY");
     session_of(e);
     std::pair<std::string, std::string> n{std::string(channel), std::string(payload)};
     if (!e.note_set.insert(n).second) return {};

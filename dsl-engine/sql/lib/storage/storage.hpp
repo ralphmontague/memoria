@@ -373,6 +373,9 @@ public:
     // thread, by whoever speaks for the group. What a session of it does is above: a COMMIT waits
     // for agreed(), and a write is refused (25006) while the server does not lead.
     CopyRole copy_role() const noexcept;
+    // Likewise on any thread: it has copies, and is not led here. standby_error(): `what` ("write", "execute LISTEN") can't be done then.
+    bool stands_by() const noexcept;
+    Unexpected standby_error(std::string_view what) const;
     SWMRPlace last_place() const noexcept;
     // Of the transaction whose commands are being told.
     SWMRPlace next_place() const noexcept;
@@ -405,6 +408,11 @@ public:
     void follow() noexcept;
     // A consistency point of what a Follower has applied.
     Expected<void> checkpoint();
+    // Why its store takes no writers any more (IOLTPStore::writers_refused()); empty: it does.
+    std::string writers_refused() const;
+    // A database that is to be one of a new group's: what follows from the documents is written anew from them, and no place is left of a
+    // group that it was in. An OLTP store's, opened as ever, outside of a transaction.
+    Expected<void> make_member();
     // Tests': between the head of a commit that the group has confirmed and its catalog.
     static void set_point_shown_hook(std::function<void ()> fn);
 

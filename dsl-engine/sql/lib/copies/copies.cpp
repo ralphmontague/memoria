@@ -49,7 +49,7 @@ struct Copies::Impl final: Confirmed {
     std::string log_path, state_path;
     bool fresh{};
     Kept kept;                          // as the file has it
-    std::map<uint32_t, std::shared_ptr<Copy>> attached;
+    std::map<uint32_t, std::shared_ptr<Channel>> attached;      // a Copy goes on its database's thread, with who has it
 
     std::shared_ptr<Bell> bell = std::make_shared<Bell>();
     std::mutex heard_lock;
@@ -88,6 +88,7 @@ struct Copies::Impl final: Confirmed {
     Expected<void> keep(bool now);
     void broken(const Error& why);
     void show_status();
+    void leave();
 };
 
 // ---- The group's thread
@@ -159,7 +160,7 @@ Expected<std::optional<Confirmed::Entry>> Copies::Impl::entry(uint64_t index)
 // One entry of what waits, as long as something does.
 Expected<void> Copies::Impl::propose()
 {
-    while (led() && open_bytes < set.open_bytes) {
+    while (led() && open_bytes < set.open_bytes && !group->hands_to()) {
         const uint64_t term = group->term();
         auto pieces = waiting(databases, next_database, term, set.entry_bytes);
         if (pieces.empty()) return {};
@@ -274,8 +275,31 @@ Expected<void> Copies::Impl::step(bool tick)
 void Copies::Impl::show_status()
 {
     const std::lock_guard guard(status_lock);
-    status = group ? Status{group->leader(), group->term(), group->confirmed(), group->end() - 1, group->begin(), {}}
+    status = group ? Status{group->leader(), group->term(), group->confirmed(), group->end() - 1, group->begin(),
+                            group->whole() ? "" : "entries of the log were lost here: this server has no vote until it has them again"}
                    : Status{0, status.term, status.confirmed, status.last, status.kept, trouble};
+}
+
+// Another server is to lead, and this one goes when it does: the others need not find out that it is gone.
+void Copies::Impl::leave()
+{
+    const auto till = Clock::now() + set.leave;
+    auto next = Clock::now() + set.tick;
+    while (group && group->leads() && !group->only_voter() && Clock::now() < till) {
+        if (!group->hands_to()) {
+            uint64_t to = 0, least = ~uint64_t{0};
+            for (const auto& [id, name]: set.servers) {
+                const auto lacks = id == set.self ? std::nullopt : group->lacks(id, false);
+                if (lacks && *lacks < least) to = id, least = *lacks;
+            }
+            if (!to) return;                                // nobody hears it
+            (void)group->hand_over(to);
+        }
+        bell->wait_until(std::min(next, till));
+        const bool tick = Clock::now() >= next;
+        if (tick) next = Clock::now() + set.tick;
+        if (auto r = step(tick); !r) broken(r.error());
+    }
 }
 
 void Copies::Impl::run()
@@ -300,6 +324,8 @@ void Copies::Impl::run()
         bell->wait_until(group ? next : try_at);
     }
     if (aborts || !group) return;
+    leave();
+    if (!group) return;
     for (auto& [oid, d]: databases) d.look();
     end = keep(true);
 }
@@ -310,6 +336,12 @@ Copies::Copies(): impl_(std::make_unique<Impl>()) {}
 Copies::~Copies() { halt(); }
 
 Expected<Database> Copies::open_database(std::string_view path) { return DatabaseAccess::open_copied(path); }
+
+Expected<void> Copies::make_member(const Database& db)
+{
+    StackAnchor anchor;
+    return DatabaseAccess::engine(db).st->make_member();
+}
 
 Expected<std::unique_ptr<Copies>> Copies::open(Settings settings)
 {
@@ -376,7 +408,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach(uint32_t oid, const memoria::sql:
             }
         }
     }
-    m.attached.emplace(oid, c);
+    m.attached.emplace(oid, i.to);
     return c;
 }
 
@@ -387,7 +419,7 @@ Expected<void> Copies::start()
     for (const auto& [oid, d]: m.kept.databases) {
         if (!m.attached.contains(oid)) return make_error(ErrorCode::INVALID_ARGUMENT, "database {} of the group's state is not there", oid);
     }
-    for (const auto& [oid, c]: m.attached) m.databases[oid].to = CopyAccess::of(*c).to;
+    for (const auto& [oid, c]: m.attached) m.databases[oid].to = c;
     // The group is of the thread that opened it.
     std::promise<Expected<void>> began;
     m.thread = std::thread([&m, &began] {

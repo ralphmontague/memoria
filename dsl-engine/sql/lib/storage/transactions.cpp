@@ -41,7 +41,7 @@ void Storage::set_point_shown_hook(std::function<void ()> fn)
     point_shown_hook = std::move(fn);
 }
 
-CopyRole Storage::copy_role() const noexcept { return impl_->copied() ? impl_->copied()->role : CopyRole::alone; }
+CopyRole Storage::copy_role() const noexcept { return impl_->copied() ? impl_->copied()->role.load() : CopyRole::alone; }
 SWMRPlace Storage::last_place() const noexcept { return impl_->copied() ? impl_->copied()->place : SWMRPlace{}; }
 
 SWMRPlace Storage::next_place() const noexcept
@@ -96,8 +96,8 @@ Expected<void> Storage::lead(uint64_t term)
     }
     LOGOS_TRY_VOID(m.make_durable());
     c.term = term;
+    set_leader("");
     c.role = CopyRole::leads;
-    c.leader.clear();
     return {};
 }
 
@@ -122,6 +122,7 @@ void Storage::stop_leading()
     auto& c = copied(*impl_);
     if (c.leads()) c.sure = c.agreed_seq(impl_->sh->durable);
     c.role = CopyRole::waits;
+    impl_->sh->changes->end_all(ChangesEar::End::led_elsewhere);
 }
 
 void Storage::abandon()
@@ -129,6 +130,7 @@ void Storage::abandon()
     auto& c = copied(*impl_);
     c.role = CopyRole::waits;
     c.sure = impl_->sh->durable;
+    impl_->sh->changes->end_all(ChangesEar::End::led_elsewhere);
     std::lock_guard lk(impl_->sh->fiber_mutex);
     impl_->sh->fiber_cv.notify_all();
 }
@@ -156,7 +158,20 @@ Expected<void> Storage::still_writes()
     return {};
 }
 
-void Storage::set_leader(std::string who) { copied(*impl_).leader = std::move(who); }
+void Storage::set_leader(std::string who)
+{
+    auto& c = copied(*impl_);
+    const std::lock_guard lk(c.leader_mutex);
+    c.leader = std::move(who);
+}
+
+bool Storage::stands_by() const noexcept
+{
+    const auto r = copy_role();
+    return r != CopyRole::alone && r != CopyRole::leads;
+}
+
+Unexpected Storage::standby_error(std::string_view what) const { return impl_->not_ours_error(what); }
 
 bool Storage::can_go_back() const { return !impl_->sh->flushing && !writers_busy(); }
 
@@ -189,6 +204,8 @@ Expected<void> Storage::go_back()
     m.sh->keeper.reset();   // the views' circuit has what was taken back
     return {};
 }
+
+std::string Storage::writers_refused() const { return impl_->sh->oltp ? impl_->sh->oltp->writers_refused() : std::string(); }
 
 void Storage::follow() noexcept
 {

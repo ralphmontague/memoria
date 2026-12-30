@@ -77,7 +77,7 @@ function(memoria_msqld_target)
     file(GLOB MSQLD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/msqld/*.cpp)
     add_executable(msqld ${MSQLD_SOURCES})
     # Its calls of services go over HRPC (msqld/services.cpp).
-    target_link_libraries(msqld PRIVATE MemoriaSql MemoriaSqlFunctions MemoriaPgWire HttpLib HRPCHttpLib)
+    target_link_libraries(msqld PRIVATE MemoriaSql MemoriaSqlFunctions MemoriaPgWire HttpLib HRPCHttpLib MemoriaActorsLinks)
     if (TARGET HRPCQuicLib)
       target_link_libraries(msqld PRIVATE HRPCQuicLib)
       target_compile_definitions(msqld PRIVATE MSQLD_HRPC_QUIC)

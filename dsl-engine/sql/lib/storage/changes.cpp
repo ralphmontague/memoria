@@ -282,12 +282,12 @@ void Changes::taken_back(uint64_t number)
     std::erase_if(pending_, [&](const Told& t) { return t.number > number; });
 }
 
-void Changes::end_all()
+void Changes::end_all(ChangesEar::End why)
 {
     const std::lock_guard lk(mutex_);
     pending_.clear();
     for (auto& [oid, e]: ears_) {
-        if (e->end_ == ChangesEar::End::none) e->end_ = ChangesEar::End::altered;
+        if (e->end_ == ChangesEar::End::none) e->end_ = why;
         if (e->fiber_) e->fiber_cv_.notify_all();
         else e->cv_.notify_all();
     }

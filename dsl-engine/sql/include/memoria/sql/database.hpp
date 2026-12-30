@@ -316,6 +316,9 @@ public:
         std::function<std::vector<WorkerRow>()> workers;
         // The databases' parts of the cache budget (docs/msqld-cache-budget-design.md).
         std::function<std::vector<CacheRow>()> caches;
+        // The group of servers that this one is of, and its databases there (docs/msqld-copies-design.md).
+        std::function<std::vector<GroupRow>()> group;
+        std::function<std::vector<CopyRow>()> copies;
         // The thread the calling statement runs on (msql_backend_thread()).
         std::function<int()> thread;
         // The domains given ("numa", "l3" or "CORES@NODE; ..."): the ones in

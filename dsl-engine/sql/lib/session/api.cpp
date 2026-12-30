@@ -118,6 +118,7 @@ Expected<Database> DatabaseAccess::open(std::string_view path, StoreKind kind, b
     e->st->set_wait_hooks(wait_hook(*e));
     e->st->keys_hidden = keys_hook(*e);
     Database db(std::move(e));
+    if (copied) return db;      // it is not known yet who writes it
     // The temporary schemas a process left (it ended before its sessions did).
     for (const auto& [name, oid]: db.e_->st->catalog().contents().schemas) {
         if (SessionCatalog::is_temp_schema(name)) {
@@ -772,9 +773,13 @@ const std::vector<std::pair<const ParamDef*, std::string>>& reported_params()
 }
 
 template <typename Fn>
-void each_reported_of(const std::map<std::string, std::string>& values, const std::vector<std::string>& path, Fn&& fn)
+void each_reported_of(const std::map<std::string, std::string>& values, const std::vector<std::string>& path, Fn&& fn, bool stands_by = false)
 {
     for (const auto& [p, key]: reported_params()) {
+        if (stands_by && key == "in_hot_standby") {
+            fn(p->name, std::string_view("on"));
+            continue;
+        }
         auto it = values.find(key);
         fn(p->name, it != values.end() ? std::string_view(it->second) : p->value);
     }
@@ -787,7 +792,7 @@ void each_reported_of(const std::map<std::string, std::string>& values, const st
 std::vector<std::pair<std::string, std::string>> Database::reported() const
 {
     std::vector<std::pair<std::string, std::string>> r;
-    each_reported_of(e_->settings, e_->st->catalog().search_path(), [&](std::string_view k, std::string_view v) { r.emplace_back(k, v); });
+    each_reported_of(e_->settings, e_->st->catalog().search_path(), [&](std::string_view k, std::string_view v) { r.emplace_back(k, v); }, e_->st->stands_by());
     return r;
 }
 
@@ -805,7 +810,7 @@ void Database::each_reported(const Settings& s, const std::function<void(std::st
 
 void Database::each_reported(const std::function<void(std::string_view, std::string_view)>& fn) const
 {
-    each_reported_of(e_->settings, e_->st->catalog().search_path(), fn);
+    each_reported_of(e_->settings, e_->st->catalog().search_path(), fn, e_->st->stands_by());
 }
 
 Expected<void> Database::attach(std::string name, std::shared_ptr<const tables::Relation> rel)

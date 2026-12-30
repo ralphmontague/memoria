@@ -3451,6 +3451,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             LOGOS_TRY(auto id, ctx.session->export_snapshot());
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(id)));
         }
+        case Fn::in_recovery: return Value::of_bool(ctx.session && ctx.session->in_recovery());
         case Fn::reload_conf: {
             if (!ctx.session) return Value::of_bool(true);
             LOGOS_TRY(bool ok, ctx.session->reload_conf());

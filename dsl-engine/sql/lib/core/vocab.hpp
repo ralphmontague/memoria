@@ -176,6 +176,8 @@ enum class Fn: uint16_t {
     // arguments; range_ctor (lower, upper[, flags]) and multirange_ctor (ranges...)
     // of the result's type (its mod), not strict.
     range_fn, range_ctor, multirange_ctor,
+    in_recovery,         // pg_is_in_recovery(): the database is led by another server (docs/msqld-copies-design.md)
+    // A new one goes here, at the end: their numbers are in stored trees.
 };
 
 // G14: Fn::range_fn's operations; range_pred + RangePred a predicate's.

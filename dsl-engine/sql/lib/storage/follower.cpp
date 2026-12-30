@@ -49,6 +49,12 @@ Expected<void> Follower::begin()
     stale_ = false;
     trace_.clear();
     // No statement is bound here: the catalog may be another one than this session has, changed while the server led.
+    LOGOS_TRY_VOID(m_.acquire_writer());
+    auto newer = s_.refresh();
+    if (!newer) {
+        m_.release_writer();
+        return std::unexpected(std::move(newer.error()));
+    }
     LOGOS_TRY_VOID(m_.writer(&s_.catalog_->version));
     active_ = true;
     return {};

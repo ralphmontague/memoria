@@ -515,6 +515,7 @@ public:
     // CL6: pg_reload_conf() (a superuser's; no server: no files, true) and
     // pg_hba_file_rules' rows (a superuser's; no server: none).
     virtual Expected<bool> reload_conf() { return true; }
+    virtual bool in_recovery() const { return false; }
     virtual Expected<std::vector<HbaRuleRow>> hba_file_rules() const { return std::vector<HbaRuleRow>{}; }
     // G13: advisory locks. advisory_take: taken (true); else, `wait`, the
     // request queued (once). advisory_unwait: a queued request given up.
@@ -544,6 +545,8 @@ public:
     virtual std::vector<DomainRow> domains() const { return {}; }
     virtual std::vector<WorkerRow> workers() const { return {}; }
     virtual std::vector<CacheRow> caches() const { return {}; }
+    virtual std::vector<GroupRow> group() const { return {}; }
+    virtual std::vector<CopyRow> copies() const { return {}; }
     virtual int32_t thread() const { return -1; }
     virtual Expected<std::string> set_domains(std::string_view) { return sql_error("0A000", "no session here"); }
     // memoria_branch_delete, memoria_branch_reset: a server closes its database of the branch, or says that it has

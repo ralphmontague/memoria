@@ -26,6 +26,7 @@
 // until it is idle at a Sync (or the end of a simple query); a transaction
 // keeps it to its end. Others wait, or fail with 55P03 after lock_timeout.
 
+#include "group.hpp"
 #include "served.hpp"
 #include "services.hpp"
 
@@ -102,6 +103,9 @@ struct ServerOptions {
     bool actor_durable{true};
     // Of the disk, for each commit of an OLTP store: 1 or 2 (docs/oltp-single-flush-design.md, 4).
     int commit_flushes{1};
+    GroupSettings group;                    // --copies and its kin
+    // Its databases are to be a new group's: the start is to leave a data directory that Server::make_group() can take.
+    bool makes_group{};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a
     // --data directory's DIR/pg_hba.conf when there is one. No file: the
     // implicit rules (role passwords and --passwords, else trust).
@@ -154,6 +158,9 @@ struct Hosted {
     std::optional<sql::Database> clock;
     fibers::mutex clock_runs;
     bool clock_ended{};
+    // It has copies on other servers (docs/msqld-copies-design.md): its part of the group, which runs on the home thread.
+    std::shared_ptr<sql::Copy> copy;
+    fibers::fiber copying;
     std::chrono::steady_clock::time_point clock_next{};
     std::chrono::seconds clock_wait{1};
     std::string clock_said;                            // the error in the log
@@ -166,6 +173,10 @@ public:
     // The databases opened: the data directory's (`postgres` made in an
     // empty one), or the one. An error names the file.
     Expected<void> open();
+    // After open(), instead of serving: the data directory becomes the beginning of a new group, to be copied to the other servers.
+    Expected<void> make_group();
+    // At the end, after the sessions: the group goes on without this server.
+    void leave_group();
     // At the end, after the sessions: each database closed on its thread.
     void close_all();
 
@@ -284,7 +295,8 @@ private:
     void cancel(int32_t pid, int32_t key);
     void cancel_here(int cpu, int32_t pid, int32_t key);
     // pg_cancel_backend, pg_terminate_backend (P-R10): false: no session `pid`.
-    bool signal(int32_t pid, bool terminate);
+    // `why`: of a terminated one, for its client; empty: PostgreSQL's words.
+    bool signal(int32_t pid, bool terminate, const std::string& why = {});
     // On h's home thread.
     void checkpoint_if_due(Hosted& h, bool force);
     // On its home thread: its incremental views' clock looks at the time; no more, as it is closed.
@@ -309,6 +321,12 @@ private:
     Expected<void> open_cluster();
     // The other databases' references to a role (DROP ROLE's DETAIL).
     std::vector<std::pair<std::string, size_t>> role_references(const Hosted& from, uint64_t rid) const;
+    // The group: each database's part of it, then the group itself.
+    std::unique_ptr<GroupPart> group_;
+    std::optional<GroupID> group_id_;
+    Expected<void> open_group();
+    sql::Copy::Hooks copy_hooks(const std::shared_ptr<Hosted>& h);
+    std::vector<sql::CopyRow> copy_rows() const;
 public:
     // The bootstrap superuser's name: the cluster's, else --superuser.
     std::string superuser() const;

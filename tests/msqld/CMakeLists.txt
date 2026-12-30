@@ -156,6 +156,10 @@ if (MSQLD_PYTHON)
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/modules_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msqld_test_service> $<TARGET_FILE:msqld_test_client> ${CMAKE_CURRENT_BINARY_DIR}/modules)
     set_tests_properties(msqld.modules PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
   endif()
+  # Three servers with the same databases (docs/msqld-copies-design.md, 13).
+  add_test(NAME msqld.copies
+    COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies)
+  set_tests_properties(msqld.copies PROPERTIES LABELS msqld TIMEOUT 300)
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/fuzz 80)
