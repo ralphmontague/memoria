@@ -220,7 +220,7 @@ Expected<void> Storage::drop_sequence(std::string_view key)
     // wrote it to the dropped heap: XX000).
     m.seq_cache.erase(it->second->oid);
     m.heaps.erase(c);
-    LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(c)->drop_ctr(ctr_id(c)); }));
+    LOGOS_TRY_VOID(m.drop_ctr(c));
     LOGOS_TRY_VOID(m.remove_object(it->second->oid));
     m.wcat().sequences.erase(it);
     catalog_->version++;
@@ -786,10 +786,10 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
     }
     t->ctr = m.new_ctr(tmp);
     if (t->cluster >= 0) {
-        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(t->ctr), Clustered(), ctr_id(t->ctr)); }));
+        LOGOS_TRY_VOID(m.make_ctr<Clustered>(t->ctr));
     }
     else {
-        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(t->ctr), Heap(), ctr_id(t->ctr)); }));
+        LOGOS_TRY_VOID(m.make_ctr<Heap>(t->ctr));
     }
     ObjDoc o{.kind = "table", .name = t->name, .schema = t->schema, .tablespace = DefaultTablespaceOid,
              .refs = {t->schema, DefaultTablespaceOid}, .containers = {t->ctr}};
@@ -816,7 +816,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         }
         else if (indexable(*t, t->uniques[k].cols)) {
             t->uniques[k].ctr = m.new_ctr(tmp);
-            LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(t->uniques[k].ctr), IndexCtr(), ctr_id(t->uniques[k].ctr)); }));
+            LOGOS_TRY_VOID(m.make_ctr<IndexCtr>(t->uniques[k].ctr));
         }
         o.containers.push_back(t->uniques[k].ctr);
     }
@@ -858,7 +858,7 @@ Expected<void> Storage::drop_table(std::string_view name)
             if (ix->second.ctr) {
                 m.index_ctrs.erase(ix->second.ctr);
                 const uint64_t ic = ix->second.ctr;
-                LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(ic)->drop_ctr(ctr_id(ic)); }));
+                LOGOS_TRY_VOID(m.drop_ctr(ic));
             }
             LOGOS_TRY_VOID(m.remove_object(ix->second.oid));
             ix = m.wcat().indexes.erase(ix);
@@ -886,7 +886,7 @@ Expected<void> Storage::drop_table(std::string_view name)
         m.heaps.erase(c);
         m.clustereds.erase(c);
         m.index_ctrs.erase(c);
-        LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(c)->drop_ctr(ctr_id(c)); }));
+        LOGOS_TRY_VOID(m.drop_ctr(c));
     }
     LOGOS_TRY_VOID(m.remove_object(it->second->oid));
     m.wcat().tables.erase(it);
@@ -1282,13 +1282,13 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
             if (x.index || !x.ctr || x.ctr == old.ctr) continue;
             if (std::ranges::any_of(nt->uniques, [&](const UniqueKey& u) { return u.ctr == x.ctr; })) continue;
             m.index_ctrs.erase(x.ctr);
-            LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(x.ctr)->drop_ctr(ctr_id(x.ctr)); }));
+            LOGOS_TRY_VOID(m.drop_ctr(x.ctr));
         }
         std::optional<std::pair<Rows, std::vector<int64_t>>> rows;
         for (auto& u: nt->uniques) {
             if (u.index || u.ctr || !indexable(*nt, u.cols)) continue;
             u.ctr = m.new_ctr(tmp);
-            LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(u.ctr), IndexCtr(), ctr_id(u.ctr)); }));
+            LOGOS_TRY_VOID(m.make_ctr<IndexCtr>(u.ctr));
             if (!rows) { LOGOS_TRY(rows, read(old)); }
             Index ix;
             ix.cols = u.cols;
@@ -1497,7 +1497,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         if (i->second.ctr) {
             const uint64_t ic = i->second.ctr;
             m.index_ctrs.erase(ic);
-            LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(ic)->drop_ctr(ctr_id(ic)); }));
+            LOGOS_TRY_VOID(m.drop_ctr(ic));
         }
         m.wcat().indexes.erase(i);
     }
@@ -1514,7 +1514,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         m.heaps.erase(c);
         m.clustereds.erase(c);
         m.index_ctrs.erase(c);
-        LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(c)->drop_ctr(ctr_id(c)); }));
+        LOGOS_TRY_VOID(m.drop_ctr(c));
     }
 
     // The new definition's containers, as CREATE TABLE's (its own keys only).
@@ -1524,10 +1524,10 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     nt->large = 0;
     nt->cluster = cluster_column(*nt);
     if (nt->cluster >= 0) {
-        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(nt->ctr), Clustered(), ctr_id(nt->ctr)); }));
+        LOGOS_TRY_VOID(m.make_ctr<Clustered>(nt->ctr));
     }
     else {
-        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(nt->ctr), Heap(), ctr_id(nt->ctr)); }));
+        LOGOS_TRY_VOID(m.make_ctr<Heap>(nt->ctr));
     }
     o.containers = {nt->ctr};
     for (size_t u = 0; u < nt->uniques.size(); u++) {
@@ -1537,7 +1537,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         }
         else if (indexable(*nt, nt->uniques[u].cols)) {
             nt->uniques[u].ctr = m.new_ctr(tmp);
-            LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(nt->uniques[u].ctr), IndexCtr(), ctr_id(nt->uniques[u].ctr)); }));
+            LOGOS_TRY_VOID(m.make_ctr<IndexCtr>(nt->uniques[u].ctr));
         }
         o.containers.push_back(nt->uniques[u].ctr);
     }
@@ -1578,6 +1578,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         if (old_next > new_next) {
             LOGOS_TRY_VOID(catch_as_error([&]{ h->advance_next_rid(uint64_t(old_next)); }));
             m.rids_given(nt->ctr, old_next);
+            if (m.telling(*nt)) { LOGOS_TRY_VOID(m.rec->skip_rids(nt->ctr, old_next)); }
         }
         nt->size_hint = std::max(new_next, old_next);
     }
@@ -1589,7 +1590,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         ix.ctr = 0;
         if (indexable(*nt, ix.cols)) {
             ix.ctr = m.new_ctr(tmp);
-            LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(ix.ctr), IndexCtr(), ctr_id(ix.ctr)); }));
+            LOGOS_TRY_VOID(m.make_ctr<IndexCtr>(ix.ctr));
             LOGOS_TRY(auto rows, read(*nt));
             LOGOS_TRY_VOID(m.index_fill(ix, *nt, rows));
         }
@@ -1654,6 +1655,10 @@ Expected<void> Storage::truncate(Table& t)
             memoria::create(m.wsnp_of(c), IndexCtr(), ctr_id(c));
         }));
     }
+    if (m.telling(t)) {
+        LOGOS_TRY_VOID(m.tell_needed());
+        LOGOS_TRY_VOID(m.rec->empty_table(t.oid));
+    }
     catalog_->version++;
     return {};
 }
@@ -1671,7 +1676,7 @@ Expected<void> Storage::create_index(Index ix)
     if (!t->part_spec && indexable(*t, ix.cols)) {   // (P1e: a partitioned table's: its leaves')
         // The container, filled from the rows there.
         ix.ctr = m.new_ctr(tmp);
-        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(ix.ctr), IndexCtr(), ctr_id(ix.ctr)); }));
+        LOGOS_TRY_VOID(m.make_ctr<IndexCtr>(ix.ctr));
         // The rows read first: the scan does not run under writes. Their keys
         // sorted, one batch (C7).
         LOGOS_TRY(auto rows, read(*t));
@@ -1742,7 +1747,7 @@ Expected<void> Storage::drop_index(std::string_view name)
     if (it->second.ctr) {
         const uint64_t ic = it->second.ctr;
         m.index_ctrs.erase(ic);
-        LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(ic)->drop_ctr(ctr_id(ic)); }));
+        LOGOS_TRY_VOID(m.drop_ctr(ic));
     }
     LOGOS_TRY_VOID(m.remove_object(it->second.oid));
     m.wcat().indexes.erase(it);

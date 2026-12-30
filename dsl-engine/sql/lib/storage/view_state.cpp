@@ -91,14 +91,16 @@ Expected<void> Storage::put_outbox(uint64_t number, std::span<const uint8_t> val
 {
     impl_->db_writes++;
     LOGOS_TRY(auto* const c, impl_->kept(OutboxCtr, true));
-    return catch_as_error([&]{ Impl::clustered_put(*c, int64_t(number), value); });
+    LOGOS_TRY_VOID(catch_as_error([&]{ Impl::clustered_put(*c, int64_t(number), value); }));
+    return impl_->rec ? impl_->rec->put_value(number, value) : Expected<void>{};
 }
 
 Expected<void> Storage::forget_outbox(uint64_t up_to)
 {
     LOGOS_TRY(auto* const c, impl_->kept(OutboxCtr, false));
     if (!c) return {};
-    return catch_as_error([&]{ (void)c->remove_all(0, int64_t(up_to) + 1); });
+    LOGOS_TRY_VOID(catch_as_error([&]{ (void)c->remove_all(0, int64_t(up_to) + 1); }));
+    return impl_->rec ? impl_->rec->drop_values(up_to) : Expected<void>{};
 }
 
 Expected<std::optional<Hash128>> Storage::rows_mark(uint64_t table)

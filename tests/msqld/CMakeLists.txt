@@ -117,6 +117,10 @@ if (MSQLD_PYTHON)
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/changes_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/changes_${store} ${store})
     set_tests_properties(msqld.changes_${store} PROPERTIES LABELS "msqld;changes" TIMEOUT 300)
   endforeach()
+  # The same with a follower, whose commit comes between the writers' (docs/replication-ddl-design.md, 9).
+  add_test(NAME msqld.changes_mirror
+    COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/changes_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/changes_mirror oltp)
+  set_tests_properties(msqld.changes_mirror PROPERTIES LABELS "msqld;changes;mirror" TIMEOUT 300 ENVIRONMENT "MEMORIA_SQL_MIRROR=1")
   # The clock of the incremental views: rows that go and come with nobody writing (docs/sql-views-time-design.md).
   foreach (store oltp swmr memory)
     add_test(NAME msqld.clock_${store}

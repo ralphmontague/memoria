@@ -171,7 +171,7 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
     CHECK(r1);
     CHECK(r2);
     CHECK(r3);
-    CHECK(seen == 3);
+    CHECK(seen >= 3);   // a statement may be bound again, when the catalog is newer
     for (const auto& f: failed) UNSCOPED_INFO(f);
     CHECK(failed.empty());
 }

@@ -1,6 +1,6 @@
 # DDL on several servers
 
-Status: 2026-12-29, approved; the questions of section 11 are decided. The first part of RP6 of [replication-design.md](replication-design.md); it answers Q4 there: what each DDL statement of msqld writes, and which commands carry it to the other servers.
+Status: 2026-12-30, approved; the questions of section 11 are decided; RD-a and RD-b are built. The first part of RP6 of [replication-design.md](replication-design.md); it answers Q4 there: what each DDL statement of msqld writes, and which commands carry it to the other servers.
 
 Decided before **(user)**: an entry of msqld's log has the changes of one transaction, rows as deltas and commands far below SQL, mixed; what is not deterministic is computed once, on the leader; all databases of a msqld are one group.
 
@@ -19,7 +19,7 @@ Decided before **(user)**: an entry of msqld's log has the changes of one transa
 | `Names`, `Depends`: an object by its name, who refers to it | the same, and a few statements themselves | nothing: they follow from the documents (section 4) |
 | the rows of a table: a heap, or a tree by the primary key | `put_row`, `append`, `remove`, `truncate`, `rebuild` | rows, or a command |
 | a table's large values | the same, when a row is encoded | nothing: they are in the rows |
-| indexes, GIN too | the same, and `index_fill` | nothing, or "fill this index" |
+| indexes, GIN too | the same, and `index_fill` | nothing, or "fill this index"; the keys of one whose keys are computed |
 | a sequence's state, a heap of one row | `seq_flush` | the state |
 | the outbox of messages to actors | `put_outbox`, `forget_outbox` | the values |
 | the state of the incremental views' circuit | `put_view_state` | nothing (section 7) |
@@ -34,17 +34,18 @@ Outside of the store there are the files of the databases, the directories of th
 
 | Command | What it has |
 |---|---|
-| **put object** | the RID, the document |
-| **drop object** | the RID |
+| **objects** | for each: the RID, and the document or that it is gone |
 | **make container** | its number, its kind: heap, tree by key, index |
 | **drop container** | its number |
 | **put row**, **drop row** | the table's RID, the row's RID, the row |
 | **append rows** | the table's RID, the first RID, the rows |
 | **empty table** | the table's RID |
 | **fill index** | the table's RID, the index's container |
+| **index keys** | the index's container, the keys that come and go; of an index whose keys are computed (section 4) |
+| **skip RIDs** | a heap's container, its next RID |
 | **write table anew** | the table's RID, the old and the new container, where each column comes from, the values, the next RID |
-| **set sequence** | the sequence's RID, the last value, whether it was given |
-| **put value**, **drop values** | the outbox's container, a number or a range, the bytes |
+| **set sequence** | the sequence's container, the last value, whether it was given |
+| **put value**, **drop values** | of the outbox: a number and the bytes, or up to which number |
 | **make**, **drop**, **rename database** | section 6 |
 
 "Change or remove many rows" is a command for UPDATE and DELETE. It is not needed for DDL and is left to a later step.
@@ -63,12 +64,14 @@ An expression as a fourth source would save the values of an ALTER COLUMN TYPE. 
 
 **The order** is that of the leader, with two rules:
 
-- A document that was changed is sent before the next command that needs it, and at the latest at the commit. A statement often writes one document several times, and only the last form is sent.
+- A document that was changed is sent before the next command that needs it, and at the latest at the commit. A statement often writes one document several times, and only the last form is sent. All documents that wait are one command: the names that go are dropped first, since one object may take the name that another had.
 - "Fill index" comes after the document that names the index. The leader does it the other way round, which makes no difference, since no row changes in between.
 
 **ROLLBACK TO SAVEPOINT is sent as what it does.** An OLTP store undoes rows by writing them back, and a row that was deleted comes back with another RID. Cutting the end off what was recorded would miss that. Documents are never undone within a transaction: DDL after a savepoint can't be rolled back to it (0A000).
 
 **Pieces.** A transaction is sent in pieces of a bounded size as it runs. A message of HRPC has at most 256 MiB, and an entry larger than that is never confirmed ([replication-review.md](replication-review.md)). The bound is in bytes: a row may be larger than a piece and then goes on in the next one.
+
+*Built (RD-b).* `lib/storage/commands.hpp` has the commands' bytes, the recorder and `CommandSink`, who is given the pieces. A transaction is a run of commands, each with its length before it, and is cut into pieces at any byte. The recorder is made with the writer if the database has a sink (`Storage::tell`), and `Storage::Impl` calls it where it makes or drops a container and where it writes a document, a row, an index's computed keys, a sequence's state or the outbox. An error of the sink fails the transaction, also when a savepoint has caught it in between.
 
 ## 4. Applying them
 
@@ -88,7 +91,9 @@ A store written before RD-a may still have such keys. A change of the document d
 
 **Nothing is checked again.** Unique keys, CHECKs, foreign keys, triggers, rights: the leader did that. Incremental views' keeper is not told; the rows of such views come as rows.
 
-**Indexes are computed on each server**, with that server's functions. An index on an expression may call a function of a user, in SQL or PL/pgSQL, so a follower may run one. If it gives another value there, the index is still right on that server, because the key of a row that goes is computed there too. A query's answer may then differ from the leader's, as it does today on one server when a function's IMMUTABLE is not true.
+**An index on columns is computed on each server.** An index whose keys are computed gets them from the leader, by "index keys": one on an expression or with a WHERE, one with NULLS NOT DISTINCT, a GIN on an expression *(changed in RD-b)*. Before that it was to be computed as well, with each server's functions. But a function of a user has its session around it: its settings, its search path, temporary objects that it may use. A follower has none of them, and the function could give something else there or fail. So a follower runs no function of a user at all. The price is the bytes of these keys. It is highest for a full text search on `to_tsvector(..)`: all the row's words. A generated column of `tsvector` with an index on it costs less, since the column is in the row and the index is computed.
+
+*Built (RD-b).* `lib/storage/follower.hpp`. The follower writes by the leader's functions, `put_row`, `append`, `remove`, `truncate`, `index_fill`, with a mark in the session that nothing is to be checked or told. It compares the RIDs that it gives with those that came. If a command is damaged, or does not fit the contents, the transaction is dropped and the follower takes no other one: the copy has to be made anew.
 
 **The catalog.** Rows need the definition of their table, so a changed document has to be read before the next row of its table, and sessions on the follower need the new catalog after the commit. `load()` reads all of it:
 
@@ -205,6 +210,8 @@ Catalog documents and rows are the same bytes for the same build of msqld. Two l
 
 *Recommended:* servers of a group tell each other the version of Memoria, the format of the catalog and the version of ICU, and one that differs is not taken into the group. How a group takes a new version is Q6 of replication-design.md.
 
+- **The clock of the views** is a server's own. "Time does not go back" (T2 in [sql-views-time-design.md](sql-views-time-design.md)) holds on one server. After a change of the leader the views' time may go back by the difference of two clocks. The views are right for the time that they say.
+
 ## 9. Laws
 
 - **RD1. All of it.** After each transaction the contents of the follower's containers are equal to the leader's: documents (without the mark of two phases), names, dependencies, rows with their RIDs, large values, indexes, sequences, the outbox, the heaps' counters. This is RL3 for msqld. The circuit's state is not compared.
@@ -214,12 +221,18 @@ Catalog documents and rows are the same bytes for the same build of msqld. Two l
 - **RD5. A new leader goes on.** After a change of the leader each statement of the SQL tests gives what it gives on one server: OIDs, RIDs and containers' numbers do not come twice.
 - **RD6. A statement on a database is done or not**, with a crash of any server between any two changes of a name.
 
-RD1, RD2 and RD4 are checked by running all of msqld's SQL tests with a recorder and a second store in the same process, comparing after each transaction. No network is needed for that. RD5 is the same tests with the two stores changing places in between.
+RD4 needs no check of its own: what goes past the recorder is a difference that RD1 finds.
+
+RD1, RD2 and RD5 are checked by running all of msqld's SQL tests with a recorder and a second store in the same process, comparing after each transaction. No network is needed for that. RD5 is the same tests with the two stores changing places in between.
+
+*Built (RD-b).* `lib/storage/mirror.cpp`, in builds with assertions. With `MEMORIA_SQL_MIRROR=1` each OLTP database gets a second store in the same process, which follows it by pieces of 1,009 bytes and is compared with it before the commits; a large one not before each. The process ends where the two differ and says at which container and entry. With `swap` the two also change places after every third commit. `ctest -L mirror` runs so: the SQL unit tests, all inputs of `tests/pgdiff`, and `changes_of` in msqld with several writers. The tests of incremental views do not run with `swap`: they look at the circuit's state and at the clock, which are a server's own. `tests/unit/sql_follower_test.cpp` has the rest: damage at each byte, transactions that end otherwise, a refused piece.
+
+What the mirror found: five old errors in the catalog, three of which left a database that could not be opened again; and one in the order of a commit. A commit got its number only after the session's temporary store had committed too. If another session ran in between, its consistency point showed the commit under the number before, and `changes_of` told of the same rows once more. The number is given at once now.
 
 ## 10. Steps
 
 1. **RD-a.** *Built.* `Names` and `Depends` are written in one place, and RD2 is checked (`tests/unit/sql_catalog_keys_test.cpp`). The check also found that DROP SCHEMA left the collations of the schema in the catalog; they go with it now.
-2. **RD-b.** The recorder, all commands but "write table anew" and those of databases, their bytes; applying them to a second store in the same process. RD1, RD4, RD5. `load()` for the catalog.
+2. **RD-b.** *Built.* The recorder, all commands but "write table anew" and those of databases, their bytes; applying them to a second store in the same process. RD1, RD4, RD5. `load()` for the catalog.
 3. **RD-c.** `Names` and `Depends` written anew when a database enters a group. The log and the group in msqld with one follower: the leader ahead of the confirmation (RP5), pieces, the index of the last entry, databases side by side (RL12), a follower's sessions read only.
 4. **RD-d.** Statements on databases, the system database, a state for another server. RD6.
 5. **RD-e.** "Write table anew". RD3. Then the command for UPDATE and DELETE of many rows.

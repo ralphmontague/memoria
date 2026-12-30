@@ -42,6 +42,7 @@
 #include "../types/temporal_cells.hpp"
 #include "../types/settings.hpp"
 #include "changes.hpp"
+#include "commands.hpp"
 #include "keeper.hpp"
 #include <memoria/sql/parser.hpp>
 #include <array>
@@ -712,6 +713,15 @@ struct Storage::Shared {
     std::string name;      // current_database()'s, as its opener gave it (a server's); empty: the file's
     // V-b: the branch's incremental views; whose writer it is calls it.
     std::unique_ptr<ViewKeeper> keeper;
+    // Who is given its transactions as commands (docs/replication-ddl-design.md); none: nobody. Set before
+    // the first write, or between two transactions. An OLTP store's only.
+    std::unique_ptr<CommandSink> sink;
+#ifndef NDEBUG
+    // The mirror's (mirror.cpp): the database is a copy; its sessions.
+    bool is_mirror{};
+    std::mutex impls_mutex;
+    std::vector<Impl*> impls;
+#endif
     // Who listens to its relations (`changes_of`).
     const std::shared_ptr<Changes> changes = std::make_shared<Changes>();
     bool dirty{};
@@ -943,6 +953,17 @@ inline std::mutex exports_mutex;
 inline std::map<std::string, std::shared_ptr<SnapshotExport>, std::less<>> exports_by_id;
 }   // namespace storage_impl
 
+#ifndef NDEBUG
+namespace storage_impl {
+// RD1, RD4, RD5 (docs/replication-ddl-design.md): with MEMORIA_SQL_MIRROR set, an OLTP
+// store has a second one that follows it by its commands, and the two are compared before
+// the commits (mirror.cpp). With "swap" they change places every few commits, too.
+void mirror_begins(Storage::Impl& m);    // the writer is taken, and has not begun
+void mirror_ends(Storage::Impl& m);      // the session ends
+void mirror_swaps(Storage::Impl& m);     // a statement begins outside a transaction
+}
+#endif
+
 struct Storage::Impl {
     Storage* self{};   // its storage (G10: a derived index's keys are computed over it)
     // CL3 (docs/msqld-cluster-design.md): the session of the cluster's system
@@ -969,11 +990,22 @@ struct Storage::Impl {
     {
         sh->sessions++;
         sh->branch_sessions++;
+#ifndef NDEBUG
+        std::lock_guard lk(sh->impls_mutex);
+        sh->impls.push_back(this);
+#endif
         sc.externals = &sh->externals;
         sc.key_oid_fallback = [this](uint64_t rel, char kind, std::string_view name) { return key_oid_fallback(rel, kind, name); };
     }
     ~Impl()
     {
+#ifndef NDEBUG
+        mirror_ends(*this);
+        {
+            std::lock_guard lk(sh->impls_mutex);
+            std::erase(sh->impls, this);
+        }
+#endif
         drop_exports();
         check_head_thread();
         sh->sessions--;
@@ -1699,6 +1731,7 @@ struct Storage::Impl {
                 return h->update(SeqRid, Span<const uint8_t>(row.data(), row.size()));
             }));
             if (!there) return make_error(ErrorCode::CORRUPT_DATA, "sequence {}: no state row", rid);
+            if (rec && !temp_id(c.ctr)) { LOGOS_TRY_VOID(rec->set_sequence(c.ctr, c.last, c.called)); }
             c.changed = false;
         }
         return {};
@@ -2138,11 +2171,60 @@ struct Storage::Impl {
     Expected<void> obj_update(uint64_t rid, Span<const uint8_t> bytes)
     {
         LOGOS_TRY(auto c, wobjs(rid));
+        if (rec && !temp_id(rid)) rec->document(rid);
         return catch_as_error([&]{ c.objects->update(c.rid, bytes); });
+    }
+
+    // ---- its transactions as commands (docs/replication-ddl-design.md)
+
+    // The transaction's, while it writes a database that has a sink.
+    std::unique_ptr<Recorder> rec;
+    // The session writes what another server's transaction wrote (Follower): nothing is
+    // checked or computed again but the indexes' keys, and nobody is told of it.
+    bool applying{};
+    bool telling(const Table& t) const noexcept { return rec && !temp_id(t.oid); }
+
+    // The documents that wait, as they are now; the mark of two phases is this server's.
+    Expected<void> tell_waiting();
+    Expected<void> tell_needed() { return rec->waiting() ? tell_waiting() : Expected<void>{}; }
+    // A row written: its bytes in row_bytes, unless its large values were moved out of them.
+    Expected<void> tell_row(const Table& t, std::optional<int64_t> old, int64_t rid, const Row& row);
+    // All of the transaction, before its commit.
+    Expected<void> tell_end();
+    void told(bool committed) noexcept
+    {
+        if (!rec) return;
+        committed ? rec->committed() : rec->dropped();
+        rec.reset();
+    }
+
+    // A container of the database's or of the session's store.
+    template <typename Ctr>
+    Expected<void> make_ctr(uint64_t n)
+    {
+        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(wsnp_of(n), Ctr(), ctr_id(n)); }));
+        constexpr auto kind = std::is_same_v<Ctr, Heap> ? ContainerKind::heap : std::is_same_v<Ctr, IndexCtr> ? ContainerKind::index : ContainerKind::clustered;
+        return rec && !temp_id(n) ? rec->make_container(n, kind) : Expected<void>{};
+    }
+    Expected<void> drop_ctr(uint64_t n)
+    {
+        LOGOS_TRY_VOID(catch_as_error([&]{ wsnp_of(n)->drop_ctr(ctr_id(n)); }));
+        return rec && !temp_id(n) ? rec->drop_container(n) : Expected<void>{};
     }
 
     // The table has another name: the functions that take or give its rows name it in their SQL.
     Expected<void> rename_rowtype(const Table& t);
+
+    // An index whose keys are computed: a follower is told of them and computes none.
+    // They may run a user's function, which has its session, its settings, its temporary
+    // objects on the leader only.
+    Recorder* telling_keys(const Index* ix, uint64_t ctr) const noexcept { return ix && rec && !temp_id(ctr) ? rec.get() : nullptr; }
+    Expected<void> tell_run(const Index* ix, uint64_t ctr, const auto& run)
+    {
+        auto* const r = telling_keys(ix, ctr);
+        for (size_t i = 0; r && i < run.size(); i++) { LOGOS_TRY_VOID(r->index_key(ctr, true, bytes_of(run.key(i)))); }
+        return {};
+    }
 
     // ---- the catalog's temporary part (SS-2): the session's relations, in
     // its catalog only, never published.
@@ -2347,6 +2429,9 @@ struct Storage::Impl {
             index_ctrs.clear();
         };
         if (is_oltp()) {
+#ifndef NDEBUG
+            mirror_begins(*this);
+#endif
             auto r = catch_as_error([&]{
                 owriter = sh->begin_writer();
                 writer_seen = sh->commits;
@@ -2362,6 +2447,7 @@ struct Storage::Impl {
                 drop_branch(!self->explicit_);
                 release_writer();
             }
+            else if (sh->sink && !applying) rec = std::make_unique<Recorder>(*sh->sink, *self);
             return r;
         }
         return catch_as_error([&]{
@@ -2423,6 +2509,7 @@ struct Storage::Impl {
         reset_catalog();
         tdrop(txn_end);
         if (is_oltp()) {
+            if (txn_end) told(false);   // a commit has said so before
             if (owriter) {
                 // Not committed: rolled back (an ended writer's handle only dropped).
                 auto r = catch_as_error([&]{
@@ -2555,6 +2642,7 @@ struct Storage::Impl {
     // Who is to know of a write to the table; null: nobody.
     ViewKeeper* keeper_for(const Table& t, uint64_t version)
     {
+        if (applying) [[unlikely]] return nullptr;
         if (views_version != version) [[unlikely]] find_views(version);
         return told_on && !rebuilding && !temp_id(t.oid) ? listener || heard ? &tap : sh->keeper.get() : nullptr;
     }
@@ -2620,11 +2708,11 @@ struct Storage::Impl {
         for (const auto& e: index_cols(t)) {
             if (u.op == 'i' || u.op == 'u') {
                 LOGOS_TRY(bool in, key_vals(t, e, u.nrow, vals, pool));
-                if (in) { LOGOS_TRY_VOID(index_remove(e.first, vals, u.rid)); }
+                if (in) { LOGOS_TRY_VOID(index_remove(e, vals, u.rid)); }
             }
             if (u.op == 'u' || u.op == 'd') {
                 LOGOS_TRY(bool in, key_vals(t, e, u.row, vals, pool));
-                if (in) { LOGOS_TRY_VOID(index_add(e.first, vals, u.op == 'u' ? u.rid2 : u.rid)); }
+                if (in) { LOGOS_TRY_VOID(index_add(e, vals, u.op == 'u' ? u.rid2 : u.rid)); }
             }
         }
         for (const auto& g: gin_cols(t)) {
@@ -2751,10 +2839,12 @@ struct Storage::Impl {
         scratch_row.assign(row.begin(), row.end());
         scratch_row[size_t(t.cluster)] = Value::null_of(t.cols[size_t(t.cluster)].type.id);
         row_bytes.clear();
+        row_moved = false;
         const auto put = put_large(t);
         dense::encode(types, scratch_row, row_bytes, &put);
     }
     Row scratch_row;
+    bool row_moved{};   // row_bytes lacks values that went to the large-value table
 
     // ---- large values (T6, T-g)
 
@@ -2764,7 +2854,7 @@ struct Storage::Impl {
     {
         if (const uint64_t l = large_of(t)) return heap(l);
         const uint64_t c = new_ctr(temp_id(t.schema));
-        LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(wsnp_of(c), Heap(), ctr_id(c)); }));
+        LOGOS_TRY_VOID(make_ctr<Heap>(c));
         LOGOS_TRY(auto o, object(t.oid));
         o.containers.push_back(c);
         LOGOS_TRY(auto bytes, encode(o));
@@ -2789,6 +2879,7 @@ struct Storage::Impl {
     {
         return [this, &t](std::span<const uint8_t> bytes) -> uint64_t {
             auto* h = value_or_throw(large_heap(t));
+            row_moved = true;
             return h->append(Span<const uint8_t>(bytes.data(), bytes.size()));
         };
     }
@@ -3163,11 +3254,14 @@ struct Storage::Impl {
         return r;
     }
 
-    Expected<void> index_add(uint64_t ctr, std::span<const Value> vals, int64_t rowid)
+    using IxCols = SessionCatalog::IxCols;
+    Expected<void> index_add(const IxCols& e, std::span<const Value> vals, int64_t rowid)
     {
-        LOGOS_TRY(auto* ix, index_ctr(ctr));
+        LOGOS_TRY(auto* ix, index_ctr(e.first));
         LOGOS_TRY(auto k, tuple_key(vals, rowid));
-        return index_key_error(catch_as_error([&]{ ix->upsert(k); }));
+        LOGOS_TRY_VOID(index_key_error(catch_as_error([&]{ ix->upsert(k); })));
+        auto* const r = telling_keys(e.ix, e.first);
+        return r ? r->index_key(e.first, true, bytes_of(k)) : Expected<void>{};
     }
 
     // Keys of many rows: their images one after another.
@@ -3199,15 +3293,23 @@ struct Storage::Impl {
         }));
     }
 
-    Expected<void> index_remove(uint64_t ctr, std::span<const Value> vals, int64_t rowid)
+    Expected<void> index_remove(const IxCols& e, std::span<const Value> vals, int64_t rowid)
     {
-        LOGOS_TRY(auto* ix, index_ctr(ctr));
+        LOGOS_TRY(auto* ix, index_ctr(e.first));
         LOGOS_TRY(auto k, tuple_key(vals, rowid));
-        return catch_as_error([&]{ ix->remove(k); });
+        LOGOS_TRY_VOID(catch_as_error([&]{ ix->remove(k); }));
+        auto* const r = telling_keys(e.ix, e.first);
+        return r ? r->index_key(e.first, false, bytes_of(k)) : Expected<void>{};
     }
 
-    using IxCols = SessionCatalog::IxCols;
-    std::vector<IxCols> index_cols(const Table& t) const { return sc.index_cols(t); }
+    // The indexes that a write of a row changes. One with computed keys has them from the
+    // server that is followed (telling_keys).
+    std::vector<IxCols> index_cols(const Table& t) const
+    {
+        auto r = sc.index_cols(t);
+        if (applying) [[unlikely]] std::erase_if(r, [](const IxCols& e) { return e.ix != nullptr; });
+        return r;
+    }
 
     // A row's key in an index: its columns' values, a derived index's
     // computed; false: no entry (a partial index's predicate not true).
@@ -3247,6 +3349,7 @@ struct Storage::Impl {
         for (const auto& [n, ix]: cat().indexes) {
             if (ix.table != rel_key(t.schema, t.name) || !ix.ctr || !ix.gin) continue;
             if (ix.derived()) {
+                if (applying) continue;   // as index_cols'
                 // Its operator class written (CREATE stores it: index_sql).
                 const auto oc = gin_opclass(ix.opclass, TypeId::unknown);
                 auto k = index_key_expr(*self, t, ix);
@@ -3292,6 +3395,7 @@ struct Storage::Impl {
         LOGOS_TRY(auto* ix, index_ctr(g.ctr));
         for (const auto& k: keys) {
             LOGOS_TRY_VOID(index_key_error(catch_as_error([&]{ ix->upsert(U8StringView(k.data(), k.size())); })));
+            if (auto* const r = telling_keys(g.ix, g.ctr)) { LOGOS_TRY_VOID(r->index_key(g.ctr, true, k)); }
         }
         return {};
     }
@@ -3303,6 +3407,7 @@ struct Storage::Impl {
         LOGOS_TRY(auto* ix, index_ctr(g.ctr));
         for (const auto& k: keys) {
             LOGOS_TRY_VOID(catch_as_error([&]{ ix->remove(U8StringView(k.data(), k.size())); }));
+            if (auto* const r = telling_keys(g.ix, g.ctr)) { LOGOS_TRY_VOID(r->index_key(g.ctr, false, k)); }
         }
         return {};
     }
@@ -3320,6 +3425,7 @@ struct Storage::Impl {
     // An index's container filled from the table's rows (CREATE INDEX, a table rewritten).
     Expected<void> index_fill(const Index& ix, const Table& t, const std::pair<Rows, std::vector<int64_t>>& rows)
     {
+        if (telling(t) && !ix.derived()) rec->fill_index(t.oid, ix.ctr);
         KeyRun run;
         if (ix.gin && ix.derived()) {
             // FTS4: an expression's values computed.
@@ -3372,7 +3478,8 @@ struct Storage::Impl {
                 LOGOS_TRY_VOID(key_run_add(run, vals, rows.second[i]));
             }
         }
-        return index_add_sorted(ix.ctr, run);
+        LOGOS_TRY_VOID(index_add_sorted(ix.ctr, run));
+        return tell_run(ix.derived() ? &ix : nullptr, ix.ctr, run);
     }
 
     static Expected<WritKeyImage> key(std::string_view k)
@@ -3834,13 +3941,24 @@ struct Storage::Impl {
     // `is` (null: it goes). Nothing else writes to them.
     Expected<void> put_derived(uint64_t oid, const ObjDoc* was, const ObjDoc* is)
     {
+        LOGOS_TRY_VOID(drop_name(oid, was, is));
+        return put_name_and_refs(oid, was, is);
+    }
+    // The two halves: of several documents changed at once, the names that go do so first,
+    // since one object may take the name another had.
+    static std::string name_of_doc(const ObjDoc* o) { return o ? name_key(o->schema, name_class(o->kind), o->name) : std::string(); }
+    Expected<void> drop_name(uint64_t oid, const ObjDoc* was, const ObjDoc* is)
+    {
+        const auto before = name_of_doc(was);
+        if (!was || before == name_of_doc(is)) return {};
         LOGOS_TRY(auto c, wobjs(oid));
-        auto name_of = [](const ObjDoc* o) { return o ? name_key(o->schema, name_class(o->kind), o->name) : std::string(); };
-        if (const auto before = name_of(was), after = name_of(is); before != after) {
-            if (was) {
-                LOGOS_TRY(auto k, key(before));
-                LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(k.view()); }));
-            }
+        LOGOS_TRY(auto k, key(before));
+        return catch_as_error([&]{ c.names->remove_key(k.view()); });
+    }
+    Expected<void> put_name_and_refs(uint64_t oid, const ObjDoc* was, const ObjDoc* is)
+    {
+        LOGOS_TRY(auto c, wobjs(oid));
+        if (const auto after = name_of_doc(is); name_of_doc(was) != after) {
             if (is) {
                 LOGOS_TRY(auto nd, name_doc(oid, is->kind));
                 LOGOS_TRY(auto k, key(after));
@@ -3934,6 +4052,7 @@ struct Storage::Impl {
         LOGOS_TRY(auto c, wobjs(tmp ? TempBase : 0));
         LOGOS_TRY(uint64_t oid, catch_as_error([&]{ return c.objects->append(bytes); }));
         if (tmp) oid += TempBase;
+        else if (rec) rec->document(oid);
         name_pg_oid(oid, o.pg_oid);
         // CL5: a database's attributes are its owner's and ACL (no object's).
         if (o.rolowner && o.kind != "dbattr") wcat().owners[oid] = o.rolowner;
@@ -4260,6 +4379,7 @@ struct Storage::Impl {
         LOGOS_TRY(auto c, wobjs(oid));
         LOGOS_TRY_VOID(put_derived(oid, &o, nullptr));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.objects->remove(c.rid); }));
+        if (rec && !temp_id(oid)) rec->no_document(oid);
         wcat().owners.erase(oid);
         wcat().acls.erase(oid);
         wcat().comments.erase(oid);
@@ -4403,7 +4523,7 @@ struct Storage::Impl {
             LOGOS_TRY(auto o, object(1));
             o.next_oid = c.next_pg;
             LOGOS_TRY(auto bytes, encode(o));
-            LOGOS_TRY_VOID(catch_as_error([&]{ objects->update(1, bytes); }));
+            LOGOS_TRY_VOID(obj_update(DatabaseOid, bytes));
             c.written_next_pg = c.next_pg;
         }
 #ifndef NDEBUG

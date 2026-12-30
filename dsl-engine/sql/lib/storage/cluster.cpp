@@ -440,6 +440,7 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
         if (cm.catalog_changed(c.catalog_->version)) {
             LOGOS_TRY_VOID(cm.assign_keys());
         }
+        LOGOS_TRY_VOID(cm.tell_end());   // a prepared writer writes no more
         LOGOS_TRY_VOID(catch_as_error([&]{ store::internal::prepare_two_phase(cm.owriter, mark); }));
         cm.tp_prepared = true;
         return {};

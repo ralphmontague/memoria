@@ -563,12 +563,13 @@ Expected<void> Storage::create_sequence(std::shared_ptr<Sequence> q)
     const bool tmp = temp_id(q->schema);
     LOGOS_TRY_VOID(m.write_on(tmp));
     q->ctr = m.new_ctr(tmp);
-    LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(m.wsnp_of(q->ctr), Heap(), ctr_id(q->ctr)); }));
+    LOGOS_TRY_VOID(m.make_ctr<Heap>(q->ctr));
     LOGOS_TRY(auto* h, m.heap(q->ctr));
     const auto row = Impl::seq_row(q->start, false);
     LOGOS_TRY(uint64_t rid, catch_as_error([&]{ return h->append(Span<const uint8_t>(row.data(), row.size())); }));
     if (rid != Impl::SeqRid) return make_error(ErrorCode::CORRUPT_DATA, "sequence {}: its state's RID is {}", q->name, rid);
     m.rids_given(q->ctr, int64_t(rid) + 1);
+    if (m.rec && !tmp) { LOGOS_TRY_VOID(m.rec->set_sequence(q->ctr, q->start, false)); }
     ObjDoc o{.kind = "sequence", .name = q->name, .schema = q->schema, .tablespace = DefaultTablespaceOid,
              .refs = {q->schema, DefaultTablespaceOid}, .containers = {q->ctr}, .sql = q->sql};
     o.owner = Impl::owner_of(*q);

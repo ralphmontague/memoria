@@ -73,6 +73,7 @@ struct CatalogMark {
 };
 
 class ChangeListener;
+struct CommandSink;
 
 class Storage final: public StoreAccess {
 public:
@@ -358,6 +359,10 @@ public:
     // The session's settings, for "$user" in the search path (its
     // session_authorization; "memoria" when not set): the engine's map, which
     // outlives the storage.
+    // Who is given the database's transactions as commands from the next one on; null:
+    // nobody. An OLTP store's, while no session of it writes.
+    void tell(std::unique_ptr<CommandSink> to);
+
     void set_settings_source(const std::map<std::string, std::string>* settings) noexcept;
     // session_authorization changed: the names resolve anew.
     void user_changed() noexcept { rebind(); }
@@ -643,6 +648,8 @@ private:
 
     Storage() = default;
     friend class Inspection;
+    friend class Follower;
+    friend struct Mirror;
 public:
     // Opaque (lib/storage's): named by its helpers there.
     struct Shared;

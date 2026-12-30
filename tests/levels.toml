@@ -124,7 +124,7 @@ under = ["circuit"]
 [area.sql]
 src = ["dsl-engine/", "tests/capi/", "tests/sql_functions/", "tests/unit/data/sql/", "tests/unit/sql_corpus.hpp",
        "tests/unit/plan_text.hpp", "tests/unit/plan_cache_law.hpp"]
-tests = ["label:sql", "label:sql-jit", "label:capi", "label:viewdiff", "^sql_functions\\.", "^(swmr|oltp)\\.sql$", "unit:sql",
+tests = ["label:sql", "label:sql-jit", "label:capi", "label:viewdiff", "^sql_functions\\.", "^(swmr|oltp)\\.sql$", "label:mirror", "unit:sql",
          "unit:sql_*"]
 under = ["pg", "msqld", "introspect"]
 

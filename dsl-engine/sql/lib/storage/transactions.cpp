@@ -20,9 +20,18 @@ namespace memoria::sql {
 
 // ---- statements and transactions
 
+void Storage::tell(std::unique_ptr<CommandSink> to)
+{
+    if (!impl_->is_oltp() || impl_->rec) terminate("Storage::tell: not an OLTP store, or within a transaction");
+    impl_->sh->sink = std::move(to);
+}
+
 Expected<void> Storage::begin_statement(bool write)
 {
     auto& m = *impl_;
+#ifndef NDEBUG
+    if (!m.open()) mirror_swaps(m);
+#endif
     if (!m.open()) {
         // A write takes the branch before it reads the catalog: what it
         // waited for is in what it reads.
@@ -1054,7 +1063,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     // statement's, rolled back.
     std::optional<Error> seq_error;
     // What wrote the rows did it at its statement's end; the rest is here.
-    if (ok && !m.tp_prepared) {
+    if (ok && !m.tp_prepared && !m.applying) {
         auto w = settle_views();
         if (w && m.writing()) {
             if (m.sh->keeper) w = m.sh->keeper->keep(*this);
@@ -1067,14 +1076,16 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     }
     // The relations' keys' OIDs of a changed catalog (series 6 R1); a
     // cluster's prepared writer had them before its prepare (CL3).
-    if (ok && m.catalog_changed(catalog_->version) && !m.tp_prepared) {
+    if (ok && m.catalog_changed(catalog_->version) && !m.tp_prepared && !m.applying) {
         if (auto w = m.assign_keys(); !w) {
             seq_error = std::move(w.error());
             ok = false;
         }
     }
     if (ok) {
-        if (auto w = m.seq_flush(); !w) {
+        auto w = m.seq_flush();
+        if (w) w = m.tell_end();
+        if (!w) {
             seq_error = std::move(w.error());
             ok = false;
         }
@@ -1117,21 +1128,18 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         struct Changing {
             std::atomic<bool>& flag;
             bool on;
-            ~Changing() { if (on) flag.store(false, std::memory_order_seq_cst); }
+            void done() { if (std::exchange(on, false)) flag.store(false, std::memory_order_seq_cst); }
+            ~Changing() { done(); }
         } changing{m.sh->catalog_changing, catalog};
         if (catalog) m.sh->catalog_changing.store(true, std::memory_order_seq_cst);
         auto r = catch_as_error([&]{
             store::internal::commit(m.owriter, point ? ConsistencyPoint::YES : ConsistencyPoint::NO);
         });
-        // V-b: which of the two a failed commit left is not known here.
         const bool done = bool(r);
-        if (done) m.committed_now = true;
-        else m.sh->keeper.reset();
-        // The session store's after the database's (SS-2). If it fails, the
-        // database's commit is there all the same, and counts as any.
-        if (done) r = m.tcommit();
         uint64_t seq = 0;
         if (done) {
+            // Its number at once: another session's consistency point has it from here on, and says so to who listens.
+            m.committed_now = true;
             seq = ++m.sh->commits;
             m.tell_changes(seq, catalog ? catalog_ : nullptr);
             if (no_sync && !point) m.sh->dirty = true;
@@ -1143,16 +1151,21 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 std::lock_guard lk(m.sh->fiber_mutex);
                 m.sh->fiber_cv.notify_all();
             }
+            // The session store's after the database's (SS-2). If it fails, the
+            // database's commit is there all the same, and counts as any.
+            r = m.tcommit();
         }
+        // V-b: which of the two a failed commit left is not known here.
+        else m.sh->keeper.reset();
+        if (!r) m.after_failed_commit(catalog_->version, done);
+        else if (catalog) m.keep_committed(catalog_->version);
+        changing.done();
+        // Other sessions may run meanwhile: they see all of the commit, and do not write yet.
+        m.told(done);
         m.drop_branch();
         if (!r) {
-            m.after_failed_commit(catalog_->version, done);
             if (done && !point && !no_sync) (void)m.wait_durable(seq);
             return r;
-        }
-        if (catalog) {
-            m.keep_committed(catalog_->version);
-            return {};
         }
         if (point || no_sync) return {};
         return m.wait_durable(seq);

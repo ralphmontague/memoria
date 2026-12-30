@@ -69,6 +69,17 @@ catch_discover_tests(memoria_unit_tests
 add_test(NAME oltp.sql COMMAND memoria_unit_tests "[sql]~[savepoints]~[threads]")
 set_tests_properties(oltp.sql PROPERTIES TIMEOUT 1500 LABELS "oltp;unit" ENVIRONMENT "MEMORIA_SQL_STORE=oltp")
 
+# The same, each database with a follower (docs/replication-ddl-design.md, 9): the process ends
+# where the two differ. `swap`: they change places after some commits; the incremental views'
+# circuit is not the follower's, and its time is a server's own: their tests are not of it.
+foreach(shard RANGE 11)
+  add_test(NAME oltp.mirror.${shard} COMMAND memoria_unit_tests "[sql]~[savepoints]~[threads]" --shard-count 12 --shard-index ${shard})
+  set_tests_properties(oltp.mirror.${shard} PROPERTIES TIMEOUT 1500 LABELS "oltp;unit;mirror" ENVIRONMENT "MEMORIA_SQL_STORE=oltp;MEMORIA_SQL_MIRROR=1")
+  add_test(NAME oltp.swap.${shard} COMMAND memoria_unit_tests "[sql]~[savepoints]~[threads]~[incremental-views]~[views-time]"
+                                           --shard-count 12 --shard-index ${shard})
+  set_tests_properties(oltp.swap.${shard} PROPERTIES TIMEOUT 1500 LABELS "oltp;unit;mirror" ENVIRONMENT "MEMORIA_SQL_STORE=oltp;MEMORIA_SQL_MIRROR=swap")
+endforeach()
+
 # The same on a store of branches (docs/sql-branches-design.md, BR1): SWMR's
 # block counters, the database its branch main.
 add_test(NAME swmr.sql COMMAND memoria_unit_tests "[sql]~[savepoints]~[threads]")
