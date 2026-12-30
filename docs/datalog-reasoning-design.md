@@ -512,8 +512,7 @@ it, and no law of section 5 is about Deem. The portability of programs is not a 
 Deem's engine and this one, in Logos too, will use a common code base. What it asks of the code
 written now: the parts that know nothing of a DBMS (shapes, batches, the graph and its nodes, the
 circuit) stay apart from those that do (tables, transactions, rights, sessions), as `ee` and `sql`
-are apart, and meet at the boundary named below. This engine's name comes later, some variation
-on Deem.
+are apart, and meet at the boundary named below. This engine's name came later: Deem as well (the user, 2026-12-29; [deem-language-design.md](deem-language-design.md)).
 
 **The syntax** here is classical Datalog, in Soufflé's dialect, and stays so. Deem's own has grown
 heavy, and the user may bring it back to classical Datalog too. What this engine adds (phases,
@@ -685,7 +684,7 @@ Then SQL's part, with queues and channels.
   is a cycle. *Recommended:* a column can be declared to name the relation (`"is"`, `"has"`), and
   dependencies are followed by its constants.
 - **Q2. Negation through recursion.** "True unless shown otherwise" easily makes a circle.
-  *Recommended:* refused at first, with the cycle shown. The well-founded semantics, with a third
+  Proposed since in [deem-language-design.md](deem-language-design.md), 3. *Recommended:* refused at first, with the cycle shown. The well-founded semantics, with a third
   value "undefined", can come later as a stratum's own way of running.
 - **Q3. Which accelerator first?** The contract is neutral (decided by the user, 2026-12-25), so
   this is only K10's choice, made by the machine there is then.
