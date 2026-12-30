@@ -182,6 +182,25 @@ def killed(name, sql, at, dbs):
 
 
 RENAME, DROP = "alter database a rename to b", "drop database a"
+def disk_is_full():
+    """CREATE DATABASE says so, in PostgreSQL's words for programs, and leaves nothing behind."""
+    data = os.path.join(WORK, "full")
+    s = Server(data)
+    c = s.client()
+    q(c, "create table t (n int)")
+    for template in ("", " template postgres"):
+        open(s.log + ".full", "w").close()
+        _, err = c.query("create database d" + template)
+        check(err and err.fields.get("C") == "53100", "a database on a full disk%s: %s" % (template, err and err.fields))
+        check(not [n for n in os.listdir(data) if n.startswith("d.")], "nothing is left of it: %s" % os.listdir(data))
+        check(q(c, "select count(*) from t")[0][0] == "0", "the server goes on")
+        os.remove(s.log + ".full")
+        q(c, "create database d" + template)
+        q(c, "drop database d")
+    c.terminate()
+    s.stop()
+
+
 CASES = [
     ("rename_1", RENAME, "rename DATA/a.actors ", ["a"]),
     ("rename_2", RENAME, "rename DATA/a.mdb ", ["b"]),
@@ -195,6 +214,7 @@ CASES = [
 def main():
     try:
         names_are_flushed()
+        disk_is_full()
         for case in CASES:
             killed(*case)
     except Exception:

@@ -37,6 +37,7 @@
 #include <filesystem>
 #include <format>
 #include <future>
+#include <latch>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -451,7 +452,9 @@ public:
     Server(std::string directory, Rooms rooms): directory_(std::move(directory)), rooms_(std::move(rooms)) {}
     ~Server() override
     {
-        shards_.reset();
+        // Their threads use the pointer till they have ended, and reset() clears it first.
+        if (shards_) shards_.get_deleter()(shards_.get());
+        (void)shards_.release();
         ends_soon(false);
     }
 
@@ -494,9 +497,16 @@ public:
         s.shard.refused_kept = KeptRefused;
         // Each of the shards has its part. A directory that is there may have another number of them.
         s.memory = settings.memory_mb << 20;
-        LOGOS_TRY(shards_, actors::Shards::open(directory_.string(), s,
+        // The shards run before open() returns them, and what a crash left goes out at once: it waits for `shards_`.
+        auto opened = actors::Shards::open(directory_.string(), s,
             [this](std::string_view type, uint64_t actor) { return body(type, actor); },
-            [this](uint64_t shard, const actors::Shard::Out& o) { return went_out(shard, o); }));
+            [this](uint64_t shard, const actors::Shard::Out& o) {
+                has_shards_.wait();
+                return shards_ && went_out(shard, o);
+            });
+        if (opened) shards_ = std::move(*opened);
+        has_shards_.count_down();
+        if (!opened) return std::unexpected(std::move(opened.error()));
         if (fresh) { LOGOS_TRY_VOID(rename_file(first, key)); }
         const auto stats = shards_->stats();
         for (size_t i = 0; i < stats.size(); i++) {
@@ -1052,6 +1062,7 @@ private:
     uint64_t types_given_{};
     uint64_t carried_{};
     bool stopped_{}, no_actions_{};
+    std::latch has_shards_{1};                                // that `shards_` is what it will be
     std::unique_ptr<actors::Shards> shards_;                  // the last: its threads use the others
 
     static Unexpected of_shards(const Error& e)

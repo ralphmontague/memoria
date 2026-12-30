@@ -16,6 +16,7 @@
 //
 //   rename FROM TO | remove PATH | mkdir PATH | flush DIR
 //
+// While the file NAMES_LOG.full is there, no file can grow: the disk is full.
 // NAMES_KILL: a line that begins so is the process's last deed, SIGKILL follows it.
 
 #include <dlfcn.h>
@@ -57,6 +58,14 @@ int note(int result, const std::string& what)
 }
 
 extern "C" {
+
+int posix_fallocate(int fd, off_t pos, off_t length)
+{
+    static const auto real = next<int(int, off_t, off_t)>("posix_fallocate");
+    const char* const log = std::getenv("NAMES_LOG");
+    return log && ::access((std::string(log) + ".full").c_str(), F_OK) == 0 ? ENOSPC : real(fd, pos, length);
+}
+int posix_fallocate64(int fd, off64_t pos, off64_t length) { return ::posix_fallocate(fd, pos, length); }
 
 int rename(const char* from, const char* to) noexcept
 {

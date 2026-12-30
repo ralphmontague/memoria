@@ -82,7 +82,7 @@ public:
     };
     // What went out of the actors, in a shard's thread, when it is durable. After a crash the last ones come again, with the numbers that they had:
     // (shard, number) is one message. It must not wait for these shards: of what is below only the calls with `then` are for it. False: it is not
-    // taken yet, and comes again after another open, until taken() says so.
+    // taken yet, and comes again after another open, until taken() says so. The first of them may come before open() has returned the shards.
     using Out = std::function<bool(uint64_t shard, const Shard::Out&)>;
 
     // `maker` is called in all threads.

@@ -1848,8 +1848,11 @@ estimate).
   block as the flush had written it: a commit with old contents in one of its blocks, an
   error of a walk or of a seal, or a failed assertion in the allocation pool.
 - It takes a cache smaller than what the writer works on: with 64 and 256 KB some 4 % of random
-  schedules did it, with 64 MB none. msqld's group commit calls `flush_head()`, so its databases
-  could be hit, by a large transaction beside others' commits. The rule C3 had said that a
+  schedules did it, with 64 MB none. msqld's group commit calls `flush_head()`, and its databases
+  were hit: a server from before the correction, with a writer's cache of 64 KB, damaged its
+  database in 4 of 5 runs of transactions that insert and delete at random keys. With the
+  server's own settings, and with `--cache-budget 1`, it did not in 6 runs of a minute, on
+  databases of a few megabytes. The rule C3 had said that a
   block changed during its write is dirty again; that is so for a change that is marked.
 - **What an open writer holds stays dirty.** Tests: BC20's; 1,140 random schedules after it, none
   failed. The cost: under 0.1 % of a commit's instructions (`confirmed_bench`: 96,166 before,

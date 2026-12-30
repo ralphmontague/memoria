@@ -61,6 +61,9 @@ Unexpected sql_failure(std::string_view state, std::string message)
     return make_error(ErrorCode::INVALID_ARGUMENT, "{} (SQLSTATE {})", message, state);
 }
 
+// The SQLSTATE of a statement that a file has failed.
+const char* file_state(const Error& e) noexcept { return error_code(e) == ErrorCode::OUT_OF_SPACE ? "53100" : "58030"; }
+
 // Text from a client in the server's encoding, UTF8, with no NUL: else
 // PostgreSQL's 22021 (Q-R9: NULs in a value cut an error's fields, and
 // invalid bytes reached the catalog).
@@ -2881,13 +2884,13 @@ Expected<std::shared_ptr<sql::ActorHost>> Server::actors_of(const std::shared_pt
         s.memory_mb = size_t(options_.actor_memory);
         // It reads and flushes files, and waits for the threads that it starts.
         auto host = reactor::engine().run_in_thread_pool([&] { return sql::ActorHost::open(dir, s); });
-        if (!host) return sql_failure("58030", std::format("the actors in {} cannot be opened: {}", dir, to_string(host.error())));
+        if (!host) return sql_failure(file_state(host.error()), std::format("the actors in {} cannot be opened: {}", dir, to_string(host.error())));
         for (const auto& [shard, why]: (*host)->dropped_points()) tell_dropped_point(std::format("the actors of database {}: shard {}", h->name, shard), why);
         {
             auto session = h->db->session();
             if (auto r = (*host)->resume(session); !r) {
                 (void)reactor::engine().run_in_thread_pool([&] { return (*host)->stop(); });
-                return sql_failure("58030", std::format("the messages to the actors in {} cannot be read: {}", dir, sql::sql_message(r.error())));
+                return sql_failure(file_state(r.error()), std::format("the messages to the actors in {} cannot be read: {}", dir, sql::sql_message(r.error())));
             }
         }
         h->actions = fibers::fiber(fibers::attributes{"msqld actions"}, [this, &h = *h, host = *host] { run_actions(h, host); });
@@ -3120,7 +3123,7 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
     }
     if (!made_file) {
         std::filesystem::remove(tmp, ec);
-        return sql_failure("58030", std::format("could not create database \"{}\": {}", name, to_string(made_file.error())));
+        return sql_failure(file_state(made_file.error()), std::format("could not create database \"{}\": {}", name, to_string(made_file.error())));
     }
     LOGOS_TRY(auto h, host(name, path, 0));
     divide_caches(h);   // its part of the budget before it is served
