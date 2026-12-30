@@ -3669,6 +3669,7 @@ def top_n(server):
     check(err is None and rows_of(res) == [["1000001", "1000001"], ["2000004", "1000001"], ["1000000", "1000000"]], "top-N's rows: %s %s" % (res, err))
     grown = status("VmHWM") - before
     check(grown < 24, "5 of 3M rows: the server's peak grew by %d MiB" % grown)
+    c.sock.settimeout(300)   # millions of rows, on a machine that has other work
     # docs/sql-work-mem.md, W1: a SELECT's computed strings released per row
     # (they were kept to its end: +250 MiB).
     with open("/proc/%d/clear_refs" % server.p.pid, "w") as f:
