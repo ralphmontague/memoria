@@ -880,6 +880,7 @@ TEST_CASE("a server that never leads for long gets the shard more and more rarel
     std::mutex lock;
     std::map<uint64_t, Clock::time_point> led;                  // the second one, by the term
     std::map<uint64_t, int64_t> waits;                          // ms from there till it told the first one to lead
+    std::map<uint64_t, Clock::time_point> told;                 // when that was
     // The third one never asks to lead: the first two have the lead in turn.
     const Untapped untapped(c.net);
     c.net.gate([&](uint64_t from, uint64_t to, const replication::Message* m, const actors::Bytes*) {
@@ -887,14 +888,18 @@ TEST_CASE("a server that never leads for long gets the shard more and more rarel
         if (m) {
             const std::lock_guard guard(lock);
             if (from == 2 && m->kind == Kind::ENTRIES) led.try_emplace(m->term, Clock::now());
-            if (from == 2 && m->kind == Kind::LEAD_NOW) waits.try_emplace(m->term, std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - led.at(m->term)).count());
+            if (from == 2 && m->kind == Kind::LEAD_NOW && told.try_emplace(m->term, Clock::now()).second) {
+                waits.try_emplace(m->term, std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - led.at(m->term)).count());
+            }
             if (from == 3 && (m->kind == Kind::PRE_VOTE || m->kind == Kind::VOTE)) return false;
         }
         return !(silent && (from == 1 || to == 1));
     });
     for (size_t i = 0; i < 3; i++) must(c.open(i, c.settings(i, 1)));
     REQUIRE(in(20s, [&] { return c.leads(0) == 0; }));
-    // The first one is cut off till the second one leads, and leads again.
+    // The first one is cut off till the second one leads, and leads again. `gap`: ms from when the second one gave the lead away last till it had it again. If that
+    // is longer than it waits, all is forgotten, as is right, and a machine with much to do can make it so.
+    int64_t gap = 0;
     const auto goes = [&] {
         const auto times = [&] { const std::lock_guard guard(lock); return std::pair(led.size(), waits.size()); };
         const auto before = times();
@@ -903,22 +908,32 @@ TEST_CASE("a server that never leads for long gets the shard more and more rarel
         silent = false;
         REQUIRE(in(20s, [&] { return times().second > before.second && c.at(1)->leader(0) == 1 && c.at(0)->leader(0) == 1; }));
         const std::lock_guard guard(lock);
+        const auto last = std::prev(told.end());
+        gap = last == told.begin() ? 0 : std::chrono::duration_cast<std::chrono::milliseconds>(led.at(last->first) - std::prev(last)->second).count();
         return waits.rbegin()->second;
     };
     std::vector<int64_t> all;
-    (void)goes();                                               // it may have led before that, or not
-    for (int k = 0; k < 4; k++) {
-        if (k == 3) std::this_thread::sleep_for(400ms);         // longer than the first wait, and not than the last one
-        all.push_back(goes());
+    bool slow = true;
+    for (int tries = 0; slow && tries < 8; tries++) {
+        if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(2 * all.back()));
+        all.clear();
+        slow = false;
+        (void)goes();                                           // it may have led before that, or not
+        for (int k = 0; !slow && k < 4; k++) {
+            if (k == 3) std::this_thread::sleep_for(400ms);     // longer than the first wait, and not than the last one
+            all.push_back(goes());
+            slow = gap >= (k ? 100 << k : 200);
+        }
     }
     CAPTURE(all);
+    REQUIRE_FALSE(slow);
     for (size_t i = 0; i < all.size(); i++) CHECK(all[i] >= 200 << i);
     // It has led for long, and that is forgotten.
     std::this_thread::sleep_for(std::chrono::milliseconds(2 * all.back()));
     const int64_t once = goes(), twice = goes();
     CAPTURE(once, twice);
     CHECK(once < 1000);
-    CHECK(twice >= 200);
+    if (gap < 200) CHECK(twice >= 200);
     CHECK(twice < 1500);
 }
 

@@ -101,16 +101,30 @@ bool in(std::chrono::milliseconds time, auto&& what)
     return true;
 }
 
-// Ports that nobody has now. The system gives those from 32768 on to whoever connects, also between this and the open of a server here. These are below, and other
-// processes of the tests begin elsewhere.
+// Ports that nobody has now. The system gives those from 32768 on to whoever connects, also between this and the open of a server here. These are below, in blocks
+// of 100: a process of the tests has a block to itself while it lives, by a socket at the block's first port, which it keeps.
 std::vector<uint16_t> ports(size_t n)
 {
-    static uint32_t next = uint32_t(::getpid()) % 750 * 16;
+    static const uint32_t block = [] {
+        for (uint32_t i = 0; i < 120; i++) {
+            const uint32_t b = 20'000 + (uint32_t(::getpid()) + i) % 120 * 100;
+            const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            a.sin_port = htons(uint16_t(b));
+            if (::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0) return b;
+            ::close(fd);
+        }
+        FAIL("no block of ports is free");
+        return 0u;
+    }();
+    static uint32_t next = 0;
     std::vector<int> all;
     std::vector<uint16_t> ports;
     for (int tries = 0; ports.size() < n; tries++) {
         REQUIRE(tries < 1000);
-        const uint16_t port = uint16_t(20'000 + next++ % 12'000);
+        const uint16_t port = uint16_t(block + 1 + next++ % 99);
         const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_in a{};
         a.sin_family = AF_INET;
