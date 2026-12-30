@@ -1,6 +1,6 @@
 # Copies on other servers
 
-**Status:** draft 2026-12-28. RP1 to RP5 are built (section 13), the rest is not. What the user decided is marked **(user)**. The rest is proposed; the questions are in section 12.
+**Status:** draft 2026-12-28. RP1 to RP6 are built (section 13), the rest is not. What the user decided is marked **(user)**. The rest is proposed; the questions are in section 12.
 
 A shard of topics and actors, and msqld's databases, are kept on several servers. If one is lost, the others go on with everything that was confirmed. Topics and msqld get this together **(user, 2026-12-27)**. It takes the place of what [queues-design.md](queues-design.md), section 10, says about copies, and answers Q7 of [actors-design.md](actors-design.md).
 
@@ -349,7 +349,7 @@ RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simul
 3. **RP3. Shards on a group of one** (begun: [shard-log-design.md](shard-log-design.md)): the log before the store, rare points. RL10. This step pays by itself if answers get faster.
 4. **RP4. Shards on several servers** (built, without QUIC: [shard-copies-design.md](shard-copies-design.md)), over HRPC: batches, states for others, the table of clients. RL3, RL6, RL9.
 5. **RP5. The stores** (built: [confirmed-points-design.md](confirmed-points-design.md)): publishing apart, going back. RL7, RL8.
-6. **RP6. msqld** (begun: [replication-ddl-design.md](replication-ddl-design.md), a draft with steps RD-a to RD-f): deltas from the storage's recorder, the documents of the catalog, the leader ahead of the confirmation, followers that apply databases side by side; then the commands, one kind after another. RL11, RL12.
+6. **RP6. msqld** (built, over TCP and without actors: [replication-ddl-design.md](replication-ddl-design.md), [msqld-copies-design.md](msqld-copies-design.md)): deltas from the storage's recorder, the documents of the catalog, the leader ahead of the confirmation, followers that apply databases side by side; then the commands, one kind after another. RL11, RL12.
 7. **RP7. Reading** by leases and from followers.
 
 **To measure.** In RP3: answers a second and their p99 from 1 and 24 shards with 64 and 512 clients, against today's (`benchmarks/actors_bench`), with points being written beside the log. In RP4: the same with 3 servers; the time without a leader after one is lost. In RP6: a COMMIT of one row and of 10,000 with 3 servers; the bytes of an entry against the bytes of the rows; a COMMIT in one database while another writes a transaction of a million rows, for the size of a piece.

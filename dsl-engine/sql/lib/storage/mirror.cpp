@@ -157,8 +157,9 @@ bool idle(Storage::Impl& m)
 
 void mirror_ends(Storage::Impl& m)
 {
+    if (!m.on_home()) return;       // the sink is that thread's
     auto* const x = dynamic_cast<Mirror*>(m.sh->sink.get());
-    if (!x || x->compared || !m.on_home() || !idle(m)) return;
+    if (!x || x->compared || !idle(m)) return;
     {
         std::lock_guard lk(m.sh->impls_mutex);
         if (m.sh->impls.size() != 1) return;
@@ -169,8 +170,9 @@ void mirror_ends(Storage::Impl& m)
 
 void mirror_swaps(Storage::Impl& m)
 {
+    if (!m.on_home()) return;
     auto* const x = dynamic_cast<Mirror*>(m.sh->sink.get());
-    if (!x || Mirror::mode() != "swap" || x->commits < 3 || !m.on_home() || !idle(m)) return;
+    if (!x || Mirror::mode() != "swap" || x->commits < 3 || !idle(m)) return;
     if (auto r = x->swap(m); !r) terminate(std::format("RD5: {}", to_string(r.error())).c_str());
 }
 

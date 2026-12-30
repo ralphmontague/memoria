@@ -696,17 +696,20 @@ struct Script final: copies_impl::Confirmed {
         Raw bytes;                      // none: the group's own
         uint64_t term{};
         bool own{};
+        bool statement{};
     };
     std::vector<One> entries;
     uint64_t leads{};
+    std::optional<uint64_t> statements_done;     // none: all are
 
     uint64_t last() const override { return entries.size(); }
     uint64_t term_at(uint64_t i) const override { return i ? entries.at(i - 1).term : 0; }
     uint64_t led() const override { return leads; }
-    uint64_t done() const override { return entries.size(); }
+    uint64_t done() const override { return statements_done.value_or(entries.size()); }
     Expected<std::optional<Entry>> entry(uint64_t i, bool) override
     {
         const One& e = entries.at(i - 1);
+        if (e.statement) return Entry{{e.term, {}}, {}, true};
         if (e.bytes.empty()) return std::nullopt;
         LOGOS_TRY(copies_impl::Heads heads, copies_impl::heads_of(e.bytes));
         return Entry{std::move(heads), e.own ? std::span<const uint8_t>() : std::span(e.bytes)};
@@ -802,6 +805,16 @@ TEST_CASE("copies: which entries a database is given, and which it needs", "[sql
         log.add(2, {{1, FL}});
         CHECK(give() == "1/1F 2/1FL reached:2");
         CHECK(f.needs() == 3);
+    }
+    SECTION("nothing past a statement on databases that is not done") {
+        log.add(1, {{1, FL}});
+        log.entries.push_back({{}, 1, false, true});
+        log.add(1, {{2, FL}});
+        log.statements_done = 0;
+        CHECK(give() == "1/1FL");
+        CHECK(give() == "");
+        log.statements_done = 2;
+        CHECK(give() == "1/2FL reached:1");
     }
     SECTION("the lead, and an entry of another leader") {
         log.add(1, {{1, FL}});
@@ -902,6 +915,25 @@ TEST_CASE("copies: whose pieces are in the next entry", "[sql][copies]")
     all[2].led = 0;
     CHECK(taken(5000) == "1:5 ");
     CHECK(all[2].to->pieces.empty());
+
+    // A transaction of two databases: after what the other one gave before, and both or none.
+    all[2].led = 2;
+    const auto both = [&](uint64_t number, uint32_t other, uint64_t its) {
+        Piece p{{2, number}, 0, Raw(1000)};
+        p.with = std::make_shared<Piece::With>(other, Piece{{2, its}, 0, Raw(1000)});
+        CHECK(all.at(1).to->send(p, false));
+    };
+    next = 0;
+    both(6, 2, 7);
+    put(2, 6);
+    CHECK(taken(9000) == "2:6 ");
+    CHECK(taken(9000) == "2:7 1:6 ");
+    both(7, 2, 8);
+    all[2].led = 0;
+    CHECK(taken(9000) == "");
+    CHECK(taken(9000) == "");
+    CHECK(all[1].to->pieces.empty());
+    for (auto& [oid, f]: all) CHECK(f.to->piece_bytes == 0);
 }
 
 TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
@@ -1369,6 +1401,11 @@ TEST_CASE("copies: what a directory has to have", "[sql][copies]")
         fs::copy_file(d.file(A), s.dir.file(A), fs::copy_options::overwrite_existing);
         CHECK(why().find("had those up to 1") != std::string::npos);
     }
+    SECTION("the way to the others") {
+        auto r = Copies::open({.self = 1, .servers = {{1, "a"}, {2, "b"}}, .directory = s.dir.path.string()});
+        REQUIRE_FALSE(r);
+        CHECK(to_string(r.error()).find("a group of 2 servers needs links") != std::string::npos);
+    }
 }
 
 TEST_CASE("copies: the state's file says that the last commit is confirmed", "[sql][copies]")
@@ -1468,12 +1505,19 @@ TEST_CASE("copies: the group's log fails on the leader", "[sql][copies]")
     Server& s = g.led(A);
     CHECK(tried(s.db(A), "insert into t values (1, 'one')") == "ok");
     disks[s.id].fails = true;
-    {
+    const auto said = [&] { CHECK(until([&] { return s.copies->status().trouble.find("the disk is gone") != std::string::npos; })); };
+    SECTION("under a statement on databases") {
+        const auto r = s.copies->confirm({.what = DatabaseStatement::What::RENAME, .oid = A, .name = "x"});
+        REQUIRE_FALSE(r);
+        CHECK(sqlstate(r.error()) == "40003");
+        said();
+    }
+    SECTION("under a COMMIT") {
         Running lost(s, A, "insert into t values (2, 'lost')");
         REQUIRE(lost.ends());
         CHECK(lost.result == "40003");
     }
-    CHECK(until([&] { return s.copies->status().trouble.find("the disk is gone") != std::string::npos; }));
+    said();
     Server* now = nullptr;
     now = &g.another(A, s);
     CHECK(tried(now->db(A), "insert into t values (3, 'three')") == "ok");
@@ -1911,6 +1955,31 @@ TEST_CASE("copies: statements on databases that contradict earlier ones are refu
         g.same(oid);
         for (auto& x: g.servers) CHECK(x->sound(oid));
     }
+    s.copies->halt();
+    CHECK(says({.what = What::RENAME, .oid = A, .name = "w"}) == "57P01");
+}
+
+TEST_CASE("copies: a server that has lost a database's file knows its name", "[sql][copies]")
+{
+    // Or it would do a statement that the others refuse.
+    using What = DatabaseStatement::What;
+    Group g(3, {A, B}, "", 5, [](Copies::Settings& s) { s.asks = false; });
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    const auto name = [&](uint32_t oid) { return must(copies_impl::read_kept((bad.dir.path / "group.state").string()))->databases.at(oid).name; };
+    must(g.led(A).copies->confirm({.what = What::RENAME, .oid = A, .name = "x"}));
+    must(g.led(A).copies->confirm({.what = What::RENAME, .oid = B, .name = "y"}));
+    REQUIRE(until([&] { return name(A) == "x" && name(B) == "y"; }));
+    bad.stop();
+    fs::remove(bad.dir.file(A));
+    must(bad.open());
+    REQUIRE(until([&] { return g.leader(A) && g.leader(A) != &bad; }));
+    const auto r = g.led(A).copies->confirm({.what = What::RENAME, .oid = B, .name = "x"});
+    REQUIRE_FALSE(r);
+    CHECK(sqlstate(r.error()) == "42P04");
+    must(g.led(A).copies->confirm({.what = What::RENAME, .oid = A, .name = "z"}));
+    REQUIRE(until([&] { return name(A) == "z"; }));
+    CHECK(name(B) == "y");
 }
 
 TEST_CASE("copies: files that came take their places, whatever cuts it short", "[sql][copies]")

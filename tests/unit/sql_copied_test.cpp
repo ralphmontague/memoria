@@ -26,6 +26,7 @@
 #include <catch2/generators/catch_generators_all.hpp>
 
 #include <atomic>
+#include <csignal>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -35,6 +36,7 @@
 #include <thread>
 #include <vector>
 
+#include <sys/resource.h>
 #include <unistd.h>
 
 using namespace memoria;
@@ -628,6 +630,65 @@ TEST_CASE("copied: the lead is lost under a change of the catalog", "[sql][copie
     CHECK(tried(ddl.db, "select c from t") == (agreed ? "ok" : "42703"));
     CHECK(ask_elsewhere(*a->db, "select count(c) from t") == (agreed ? "1" : "42703"));
     if (agreed) for (const Sent& s: a->sent) b->apply(s);
+    CHECK(difference(*a, *b) == "");
+}
+
+// The database's commit goes first (docs/session-store-design.md, SS-2). Here the session's store has more to write than a file may have.
+TEST_CASE("copied: the session's store fails after the database's commit", "[sql][copied]")
+{
+    const File f = made("insert into t values (1, 'one')");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    a->at_once = false;
+    const bool agreed = GENERATE(true, false);
+    INFO("agreed: " << agreed);
+    Database s = a->db->session();
+    exec(s, "create temp table before (x int); insert into before values (7)");
+    const size_t first = a->sent.size();
+    exec(s, "begin; alter table t add c int default 5; create temp table mine as select x, repeat(md5(x::text), 4) as m from generate_series(1, 100000) x");
+
+    std::string result;
+    {
+        struct Limit {
+            rlimit old{};
+            void (*handler)(int){};
+            Limit()
+            {
+                REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
+                handler = std::signal(SIGXFSZ, SIG_IGN);
+                rlimit now = old;
+                now.rlim_cur = 6u << 20;
+                REQUIRE(::setrlimit(RLIMIT_FSIZE, &now) == 0);
+            }
+            ~Limit() { ::setrlimit(RLIMIT_FSIZE, &old), std::signal(SIGXFSZ, handler); }
+        } limit;
+        fibers::fiber commit([&] { result = tried(s, "commit"); });
+        pass();
+        REQUIRE(a->sent.size() == first + 1);
+        CHECK(result == "");                    // it waits, whatever became of the other store
+        CHECK(tried(*a->db, "select c from t") == "42703");
+        if (agreed) a->st().agreed(a->st().last_place().number);
+        else {
+            a->st().stop_leading();
+            a->go_back();
+        }
+        commit.join();
+    }
+    CHECK(result == (agreed ? "58030" : "40003"));
+    // What the group has is there, for all; of the session's own what was there before.
+    for (Database* d: {&*a->db, &s}) CHECK(tried(*d, "select c from t") == (agreed ? "ok" : "42703"));
+    CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "1");
+    CHECK(tried(s, "select * from mine") == "42P01");
+    CHECK(ask(s, "select x from before") == "7");
+    if (!agreed) return;
+    b->apply(a->sent.back());
+    CHECK(difference(*a, *b) == "");
+    // And it goes on.
+    a->at_once = true;
+    exec(*a->db, "insert into t values (2, 'two', 6)");
+    b->apply(a->sent.back());
+    CHECK(tried(s, "create temp table mine (x int)") == "ok");
     CHECK(difference(*a, *b) == "");
 }
 

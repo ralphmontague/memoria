@@ -102,8 +102,9 @@ public:
         size_t piece_bytes{size_t(256) << 10};
         size_t queue_bytes{size_t(4) << 20};        // of a database, each way
         size_t open_bytes{size_t(64) << 20};        // entries that are not confirmed
-        // How many entries the log keeps that no database here needs any more, and how many bytes about. A server that lacks one that is gone gets a state.
-        uint64_t keep{1 << 20};
+        // What the log keeps that no database here needs any more: about so many bytes, and no more than so many entries. A server that lacks one
+        // that is gone gets a state. Entries of small commits are a hundred bytes: a limit of them would come long before that of the bytes.
+        uint64_t keep{~uint64_t{0}};
         uint64_t keep_bytes{uint64_t(1) << 30};
         // A database that stopped here is asked of the server that leads. Else it stays as it is, to be looked at.
         bool asks{true};

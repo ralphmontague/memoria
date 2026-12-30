@@ -759,7 +759,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach(uint32_t oid, const memoria::sql:
         }
     }
     if (i.st().doubt()) i.to->doubt = place;
-    m.names[oid] = name;
+    m.names[oid] = name.empty() ? m.kept.databases[oid].name : name;
     m.attached.emplace(oid, i.to);
     return c;
 }

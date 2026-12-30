@@ -173,6 +173,10 @@ What a database's part does after `Copies::halt()`: it waits for `Copy::stop()`.
 
 Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: servers stop, are killed and cut off, messages are lost, doubled and delayed, and each writer notes what it was told. `MEMORIA_COPIES_SEED` and `MEMORIA_COPIES_SECONDS` give another run or a longer one.
 
+*Mutants of `lib/copies` (2026-12-30).* Every fourth of 761 was tried: a condition that never holds, a boundary moved by one, a call that is gone. Those that lived and were not the same program gave tests: nothing goes to a database past a statement that is not done, the pieces of a transaction of two databases, a log that fails under a statement on databases, a server that has lost a database's file and knows its name, a statement when the group has stopped. Not tested still: the flushes of directories when a state's files take their places (it needs a power failure), and that the state's file is gone just then.
+
+*A session's temporary relations* are committed after the database. If that fails the COMMIT waits for the group all the same: what the group has is there for everybody, the session keeps what it had before, and is told 58030. If the lead is lost meanwhile it is 40003.
+
 **MC-c (2026-12-30).** msqld itself: section 13, which also says what was built otherwise than proposed. `dsl-engine/msqld/group.{hpp,cpp}`, `--make-group`, `--copies`, `--copy`, `--copies-plain`, the relations `msql_group` and `msql_copies`, `ctest -R msqld.copies`.
 
 *Found by its tests, in MC-b:* a server that had led and then followed read the catalog of the time before, if its last commit was on the disk already. It did not know the tables that its own sessions had made, and its copy stopped ("it has no table of RID n"). `Follower::begin()` refreshes the catalog now, with the writer in its hands.
@@ -395,4 +399,4 @@ A copy may be ahead of I, since each database passes over what it has. Its place
 
 **What nobody can help.** Only a server whose databases are all sound leads and gives states. If two of three servers have lost a database each, not the same one, and the third one is so far behind that it needs a state itself, nobody leads. The way out is by hand: stop the servers and copy the file of the lost database from the one that has it. *Not built: that a server with a lost database leads and asks a follower for it.*
 
-**The log may lose its beginning now**: `Copies::Settings::keep` gets the limits that a shard of actors has.
+**The log may lose its beginning now.** `Copies::Settings::keep_bytes` says how much of it stays for the others, 1 GiB. There is no limit of entries, as a shard of actors has one of 2^20: with small commits that would be 100 MB. *Measured* with `--copies-log 1`: a server that missed 4,000 commits of one client, a short row each, got the entries, one that missed 16,000 got the databases.
