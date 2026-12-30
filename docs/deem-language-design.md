@@ -1,6 +1,6 @@
 # Deem: the logic and the language
 
-**Status:** draft 2026-12-29, written after a discussion with the user; Q1 and Q2 decided 2026-12-30. Nothing of it is built, but for what section 2 lists. What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
+**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Nothing of it is built, but for what section 2 lists. What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
 
 Deem is Memoria's dialect of Datalog with what is around it: events, states, actions, phases, actors **(user)**. Logos has a facility of the same name. The dialect moves to Logos later and gets a somewhat different specialization there **(user)**; section 11.
 
@@ -91,7 +91,7 @@ look(q)   :- ask(q), gap danger(q).      // not excluded and not certain
 | Cause | `must` | `may` |
 |---|---|---|
 | `open`: a fact that is not known | known to be so | not known to be otherwise |
-| `cut`: a recursion that was stopped | the rows found; after a deletion, those of the levels below the tail's | everything |
+| `cut`: a recursion that was stopped | the rows found; after a deletion, none till the end | everything |
 | `conflict`: rules that exclude each other (section 4) | rows without an unbeaten rival | rows that are not beaten |
 | `circle`: a negation that rests on itself | true whichever way the circle goes | true in some way |
 | `structure`: a container that answers approximately ([deem-structures-design.md](deem-structures-design.md), 3) | by its side | by its side |
@@ -354,7 +354,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 **Steps**, each with its laws and its costs:
 
 0. **DL0.** Built: `mdatalog` renamed to `deem`, with its sources and the tests' options. No change of behaviour.
-1. **DL1.** Two sides from `open` and `cut`, by a rewrite into ordinary rules. What acts reads `must`. B1, B2, B4, B5.
+1. **DL1.** Two sides from `open` and `cut` ([deem-sides-design.md](deem-sides-design.md)). What acts reads `must`. B1, B2, B4, B5.
 2. **DL2.** Labels, `key`, `over`. B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `sys_trace`, kinds and places, `dated`, `sys_suppose`. B7.
 4. **DL4.** `path`, `fact`, `bits`, `draw` and `pick`. B9.
@@ -365,5 +365,5 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 
 - **Q1. Who draws E and M, the engine or rules?** Decided by the user, 2026-12-30: rules (section 9). The engine gives the boundary and its place.
 - **Q2. Do actions read `must` unless told otherwise?** Decided by the user, 2026-12-30: actions read `must` only (section 3). The other way round a cut could cause an action.
-- **Q3. Is a gap of a cut recursion "everything"?** *Recommended: yes*, though it is coarse: a budget that ran out in one part of a graph leaves every other question open too. A finer way is to follow which questions' rows wait in the tail; it needs relations on demand, where each question has rows of its own.
+- **Q3. Is a gap of a cut recursion "everything"?** Decided by the user, 2026-12-30: yes. It is coarse: a budget that ran out in one part of a graph leaves every other question open too. A finer way is to follow which questions' rows wait in the tail; it needs relations on demand, where each question has rows of its own.
 - **Q4. The words** `open`, `upper`, `lower`, `circular`, `key`, `over`, `dated`, `draw`, `pick`, and `may` and `gap` before a condition.
