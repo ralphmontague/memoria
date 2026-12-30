@@ -25,6 +25,7 @@
 #include <memoria/sql/range.hpp>
 
 #include <format>
+#include <set>
 
 namespace memoria::sql {
 
@@ -59,10 +60,26 @@ Expected<void> storable(const std::string& col, SqlType type)
     return {};
 }
 
-namespace ddl_impl {
-
-
-}   // namespace ddl_impl
+// Whether a value of type `t` may have one of the composite type `mod` in it: as an array's
+// element, a composite's attribute, a bound of a range or of a multirange. As
+// CheckAttributeType, which refuses a type made a member of itself.
+static bool holds_composite(SqlType t, int32_t mod)
+{
+    std::vector<SqlType> left{t};
+    std::set<std::pair<TypeId, int32_t>> seen;
+    while (!left.empty()) {
+        SqlType x = left.back();
+        left.pop_back();
+        if (x.id == TypeId::array) x = x.element();
+        if (x.mod < 0 || !seen.emplace(x.id, x.mod).second) continue;
+        if (x.id == TypeId::record) {
+            if (x.mod == mod) return true;
+            for (const auto& f: record_shape_fields(x.mod)) left.push_back(f.type);
+        }
+        else if (x.id == TypeId::range || x.id == TypeId::multirange) left.push_back(range_desc(x.mod).subtype);
+    }
+    return false;
+}
 
 // G10: WITH (storage parameters), PostgreSQL's reloptions.c: `kind` 'i' a
 // btree index's, 'g' a gin index's, 't' a table's, 'm' a materialized view's; a value missing: "true"
@@ -368,7 +385,7 @@ uint32_t next_gen_seq(const Table& t)
 bool constraint_named(const Table& t, std::string_view n)
 {
     return std::ranges::any_of(t.checks, [&](const Table::Check& c) { return c.name == n; })
-        || std::ranges::any_of(t.uniques, [&](const UniqueKey& u) { return u.name == n; });
+        || std::ranges::any_of(t.uniques, [&](const UniqueKey& u) { return !u.index && u.name == n; });
 }
 
 std::string check_name(const Table& t, std::string_view table, ExprRef e)
@@ -454,7 +471,7 @@ void name_not_nulls(Table& t, std::string_view table)
     }
     auto taken = [&](const std::string& n) {
         return std::ranges::any_of(t.checks, [&](const Table::Check& x) { return x.name == n; })
-            || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return x.name == n; })
+            || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return !x.index && x.name == n; })
             || std::ranges::any_of(t.fkeys, [&](const ForeignKey& x) { return x.name == n; })
             || std::ranges::any_of(t.cols, [&](const Column& x) { return x.nn_name == n; });
     };
@@ -566,7 +583,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         t.cols.push_back(std::move(col));
         auto taken = [&](const std::string& n) {
             return std::ranges::any_of(t.checks, [&](const Table::Check& x) { return x.name == n; })
-                || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return x.name == n; });
+                || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return !x.index && x.name == n; });
         };
         for (const auto& k: ar_checks) {
             std::string name = k.name;
@@ -618,13 +635,13 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         if (!named(ar.column())) return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", ar.column(), t.name));
         if (named(ar.target())) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), t.name));
         for (auto& c: t.checks) if (c.name == ar.column()) c.name = ar.target();
-        for (auto& u: t.uniques) if (u.name == ar.column()) u.name = ar.target();
+        for (auto& u: t.uniques) if (!u.index && u.name == ar.column()) u.name = ar.target();
         for (auto& c: t.cols) if (c.nn_name == ar.column()) c.nn_name = ar.target();
     }
     else if (ar.alter_op() == "drop_constraint") {
         // A CHECK's (K-R5), a key's (G2); a foreign key is an object of its own.
         auto n = std::erase_if(t.checks, [&](const Table::Check& c) { return c.name == ar.column(); });
-        n += std::erase_if(t.uniques, [&](const UniqueKey& u) { return u.name == ar.column(); });
+        n += std::erase_if(t.uniques, [&](const UniqueKey& u) { return !u.index && u.name == ar.column(); });
         if (n == 0) return sql_error("42704", std::format("constraint \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
     }
     else if (ar.alter_op() == "drop") {
@@ -1359,7 +1376,7 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
                 auto t = type_named(unplaced(def.type), scope);
                 if (!t) return Unexpected(std::move(t.error()));
                 LOGOS_TRY_VOID(storable(def.name, *t));
-                if (t->id == TypeId::record && t->mod == u.mod && u.mod >= 0) {
+                if (u.mod >= 0 && holds_composite(*t, u.mod)) {
                     return sql_error("42P16", std::format("composite type {} cannot be made a member of itself", u.name));
                 }
                 auto d = domain_named(def.type, scope);

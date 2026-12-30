@@ -2422,6 +2422,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
         for (auto& [n, ix]: m.wcat().indexes) {
             if (ix.table == from_key) ix.table = dest_key;
         }
+        LOGOS_TRY_VOID(m.rename_rowtype(*tp));
     }
     else if (auto v = m.wcat().views.find(from_key); v != m.wcat().views.end()) {
         auto node = m.wcat().views.extract(v);
@@ -2452,6 +2453,35 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     // Its readers' trees name it by its RID (M3).
     LOGOS_TRY_VOID(storage_impl::reread_dependents(m, before));   // S4b
     catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::Impl::rename_rowtype(const Table& t)
+{
+    std::string schema_of_t;
+    for (const auto& [n, o]: cat().schemas) {
+        if (o == t.schema) schema_of_t = n;
+    }
+    const std::string now = rowtype_name(schema_of_t, t.name);
+    for (auto& [rid, fp]: wcat().functions) {
+        if (!std::ranges::contains(fp->rowtypes(), t.oid)) continue;
+        auto nf = std::make_shared<Function>(*fp);
+        for (auto& a: nf->args) {
+            if (a.rowtype == t.oid) a.type_name = now;
+        }
+        if (nf->ret_rowtype == t.oid) nf->ret_name = now;
+        std::string schema;
+        for (const auto& [n, o]: cat().schemas) {
+            if (o == nf->schema) schema = n;
+        }
+        nf->sql = function_sql(*nf, schema);
+        LOGOS_TRY_VOID(write_on(temp_id(rid)));
+        LOGOS_TRY(auto o, object(rid));
+        o.name = function_identity(*nf);
+        o.sql = nf->sql;
+        LOGOS_TRY_VOID(save(rid, o));
+        fp = std::move(nf);
+    }
     return {};
 }
 

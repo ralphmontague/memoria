@@ -2141,6 +2141,9 @@ struct Storage::Impl {
         return catch_as_error([&]{ c.objects->update(c.rid, bytes); });
     }
 
+    // The table has another name: the functions that take or give its rows name it in their SQL.
+    Expected<void> rename_rowtype(const Table& t);
+
     // ---- the catalog's temporary part (SS-2): the session's relations, in
     // its catalog only, never published.
     static bool temp_entries(const Catalog& c)

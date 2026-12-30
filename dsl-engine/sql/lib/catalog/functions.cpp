@@ -55,6 +55,12 @@ std::string dollar_quoted(std::string_view body, std::string_view word = "functi
     return tag + std::string(body) + tag;
 }
 
+}   // namespace
+
+std::string rowtype_name(std::string_view schema, std::string_view table) { return quoted_name(schema) + "." + quoted_name(table); }
+
+namespace {
+
 struct Resolved {
     SqlType type;
     std::string name;      // format_type's
@@ -108,7 +114,7 @@ Expected<Resolved> resolve_type(const TypeName& tn, const std::string& schema, c
             }
             r.type = SqlType{TypeId::record, record_shape(fields)};
             r.rowtype = t->table->oid;
-            r.name = quoted_name(t->schema_name) + "." + quoted_name(t->table->name);
+            r.name = rowtype_name(t->schema_name, t->table->name);
             return r;
         }
     }

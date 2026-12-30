@@ -1216,11 +1216,8 @@ Expected<void> Storage::Impl::load()
             LOGOS_TRY(auto d, storage_impl::copy_def(o->def));
             f->def = std::make_shared<const lw::WritCtr>(std::move(d));
         }
-        // Its body's objects: the document's references past its schema and row types.
-        const auto rts = f->rowtypes();
-        for (uint64_t r: o->refs) {
-            if (r != o->schema && std::ranges::find(rts, r) == rts.end()) f->refs.push_back(r);
-        }
+        // Its body's objects: the document's references past its schema and row types (refs_of).
+        for (size_t i = 1 + f->rowtypes().size(); i < o->refs.size(); i++) f->refs.push_back(o->refs[i]);
         wcat().functions[oid] = std::move(f);
     }
     // The defaults nextval of a sequence, with its name now (SQ2: the

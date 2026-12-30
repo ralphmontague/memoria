@@ -466,16 +466,23 @@ Expected<uint64_t> Storage::make_wrapper()
 
 
 
+// What its document refers to: its schema, its row types' tables, then its body's objects,
+// which load() takes back by their places (one of them may be a row type's table again).
+static std::vector<uint64_t> refs_of(const Function& f)
+{
+    std::vector<uint64_t> r{f.schema};
+    for (uint64_t t: f.rowtypes()) r.push_back(t);
+    for (uint64_t t: f.refs) {
+        if (t != f.schema) r.push_back(t);
+    }
+    return r;
+}
+
 Expected<void> Storage::create_function(std::shared_ptr<Function> f)
 {
     auto& m = *impl_;
     ObjDoc o{.kind = "function", .name = function_identity(*f), .schema = f->schema, .tablespace = 0,
-             .refs = {f->schema}, .containers = {}, .sql = f->sql};
-    // Its row types' tables, its body's objects: dropped with CASCADE only (pg_depend's).
-    for (uint64_t t: f->rowtypes()) o.refs.push_back(t);
-    for (uint64_t t: f->refs) {
-        if (std::ranges::find(o.refs, t) == o.refs.end()) o.refs.push_back(t);
-    }
+             .refs = refs_of(*f), .containers = {}, .sql = f->sql};   // dropped with CASCADE only (pg_depend's)
     // One of a temporary object's: temporary itself, in the session's store
     // (PostgreSQL's "effectively temporary"), gone with the session.
     const bool tmp = std::ranges::any_of(o.refs, [](uint64_t r) { return temp_id(r); });
@@ -505,11 +512,7 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     LOGOS_TRY(auto o, m.object(f->oid));
     o.name = function_identity(*f);
     o.schema = f->schema;
-    o.refs = {f->schema};
-    for (uint64_t t: f->rowtypes()) o.refs.push_back(t);
-    for (uint64_t t: f->refs) {
-        if (std::ranges::find(o.refs, t) == o.refs.end()) o.refs.push_back(t);
-    }
+    o.refs = refs_of(*f);
     o.sql = f->sql;
     o.def = {};   // M3 Q5: a rename's copy keeps its tree; a new body has none (set_function_def's)
     if (f->def) { LOGOS_TRY(o.def, storage_impl::copy_def(*f->def)); }

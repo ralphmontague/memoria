@@ -2243,7 +2243,7 @@ Expected<void> set_constraints(Prepared& p)
                     found = true;
                 }
                 const bool other = std::ranges::any_of(t->checks, [&](const Table::Check& c) { return c.name == s.names()[i]; })
-                                || std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == s.names()[i]; });
+                                || std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return !u.index && u.name == s.names()[i]; });
                 if (other) return sql_error("55000", std::format("constraint \"{}\" is not deferrable", s.names()[i]));
             }
             if (!found) return sql_error("42704", std::format("constraint \"{}\" does not exist", s.names()[i]));

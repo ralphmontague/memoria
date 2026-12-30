@@ -1,0 +1,80 @@
+-- A constraint and an index of one name (docs/replication-ddl-design.md, RD-b): a constraint's name is no index's, and
+-- what is done to the one leaves the other as it is.
+create table t (a int primary key, b int unique, c int, constraint ck check (c > 0));
+create unique index tu on t (c);
+alter index tu rename to ck;
+alter table t rename constraint ck to ck2;
+\d t
+insert into t values (1, 1, 1);
+insert into t values (2, 2, 1);
+alter table t drop constraint t_b_key;
+insert into t values (2, 1, 2);
+insert into t values (3, 3, 2);
+insert into t values (3, 3, 0);
+alter table t rename constraint ck2 to ck;
+alter table t drop constraint ck;
+insert into t values (3, 3, 2);
+insert into t values (3, 3, 0);
+alter table t drop constraint ck;
+alter table t rename constraint ck to x;
+alter table t validate constraint ck;
+alter table t add constraint ck check (b > 0);
+alter table t add constraint ck check (b > 1);
+insert into t values (4, 0, 7);
+alter table t drop constraint ck;
+alter table t add constraint ck foreign key (b) references t (a);
+insert into t values (4, 9, 7);
+alter table t drop constraint ck;
+alter table t add constraint ck unique (a, b);
+alter table t add constraint ck2 unique (a, b);
+alter table t rename constraint ck2 to ck;
+begin;
+set constraints ck immediate;
+rollback;
+insert into t values (3, 4, 5) on conflict on constraint ck do nothing;
+select conname, contype from pg_constraint where conrelid = 't'::regclass order by 1;
+select indexname from pg_indexes where tablename = 't' order by 1;
+drop table t;
+
+-- A type is no member of itself, by whatever way.
+create type a as (x int);
+create type b as (y a);
+create type c as (y b[], z int);
+create type r as range (subtype = b);
+create type d as (y r);
+create type e as (y r_multirange[]);
+alter type a add attribute z a;
+alter type a add attribute z a[];
+alter type a add attribute z b;
+alter type a add attribute z c;
+alter type a add attribute z r;
+alter type a add attribute z r[];
+alter type a add attribute z r_multirange;
+alter type a add attribute z d;
+alter type a add attribute z e[];
+alter type a add attribute i int, add attribute z b;
+alter type a alter attribute x type b;
+create type a2 as (x int);
+alter type b add attribute z a2;
+alter type b add attribute z2 a2[];
+alter type a2 add attribute v b;
+select ((row(row(7), row(8), null)::b).z).x;
+
+-- A table renamed whose rows functions take and give.
+create table bt (a int primary key, b text);
+create function f1(x int) returns setof bt language sql begin atomic select * from bt where a = x; end;
+create function f2(x bt) returns int language sql as 'select x.a';
+create function f3(x bt) returns bt language plpgsql as 'begin return x; end';
+alter table bt rename to bt2;
+insert into bt2 values (3, 'x');
+select * from f1(3);
+select f2(w), (f3(w)).b from bt2 w;
+select proname, pg_get_function_arguments(oid), pg_get_function_result(oid) from pg_proc where proname in ('f1', 'f2', 'f3') order by 1;
+create table bt (a int);
+create function f2(x bt) returns int language sql as 'select -x.a';
+insert into bt values (4);
+select f2(w) from bt w;
+select f2(w) from bt2 w;
+drop function f2(bt);
+select f2(w) from bt2 w;
+drop table bt2 cascade;

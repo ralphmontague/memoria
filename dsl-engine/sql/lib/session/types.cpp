@@ -801,7 +801,7 @@ Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vect
         // The name: given, or <table>_<columns>_fkey (ChooseForeignKeyConstraintNameAddition).
         auto taken = [&](const std::string& n) {
             return std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == n; })
-                || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == n; })
+                || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return !x.index && x.name == n; })
                 || std::ranges::any_of(t->fkeys, [&](const ForeignKey& x) { return x.name == n; });
         };
         fk.name = d.name;
@@ -917,7 +917,7 @@ Expected<void> fk_clone_into(Storage& st, const ForeignKey& pfk, const std::stri
     nf.ref_parts.clear();
     auto taken = [&](const std::string& n) {
         return std::ranges::any_of(c->checks, [&](const Table::Check& x) { return x.name == n; })
-            || std::ranges::any_of(c->uniques, [&](const UniqueKey& x) { return x.name == n; })
+            || std::ranges::any_of(c->uniques, [&](const UniqueKey& x) { return !x.index && x.name == n; })
             || std::ranges::any_of(c->fkeys, [&](const ForeignKey& x) { return x.name == n; });
     };
     if (taken(nf.name)) {
@@ -1680,7 +1680,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
         if (key_of_name(*t, ar.column())) return rename_key(st, key, ar.column(), ar.target());
         if (auto f = std::ranges::find(t->fkeys, ar.column(), &ForeignKey::name); f != t->fkeys.end()) {
             if (std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == ar.target(); })
-                || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == ar.target(); })
+                || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return !x.index && x.name == ar.target(); })
                 || std::ranges::any_of(t->fkeys, [&](const ForeignKey& x) { return x.name == ar.target(); })
                 || std::ranges::any_of(t->cols, [&](const Column& x) { return x.nn_name == ar.target(); })) {
                 return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), t->name));

@@ -920,7 +920,7 @@ Expected<void> run_collation(Prepared& p, Ctx& ctx)
         else if (d.provider == 'i') d.version = icu_collation_version(d.locale, d.rules);
     }
     // Its canonical SQL (the catalog's).
-    std::string sql = std::format("CREATE COLLATION {}.{} (provider = {}", sql_ident(st.catalog().schema_name(schema)), sql_ident(s.name()),
+    std::string sql = std::format("CREATE COLLATION {}.{} (provider = {}", quote_ident_text(st.catalog().schema_name(schema)), quote_ident_text(s.name()),
                                   d.provider == 'i' ? "icu" : d.provider == 'b' ? "builtin" : "libc");
     if (d.provider == 'c') sql += ", lc_collate = " + coll_literal(collcollate) + ", lc_ctype = " + coll_literal(collctype);
     else sql += ", locale = " + coll_literal(d.locale);

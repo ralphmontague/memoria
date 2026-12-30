@@ -54,6 +54,8 @@ Expected<void> function_compile(Function& f);
 Expected<void> native_check(const Function& f);
 
 std::string function_sql(const Function& f, std::string_view schema_name);
+// The name of a table's row type in a function's SQL.
+std::string rowtype_name(std::string_view schema, std::string_view table);
 
 Expected<std::shared_ptr<Function>> function_of_sql(std::string_view sql, const RowTypeLookup& rows, const TypeScope* scope = nullptr);
 
