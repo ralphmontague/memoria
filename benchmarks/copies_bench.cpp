@@ -16,7 +16,7 @@
 // What copies of shards cost (docs/shard-copies-design.md, SC-b and SC-c): servers in one process, each with a directory, threads and a reactor's thread of its own,
 // connected by HRPC over the loopback.
 //
-//   copies_bench SERVERS SHARDS CLIENTS [SECONDS=4] [DIR=/dev/shm] [WARM=2] [THREADS=8] [LOST=0] [ANY=0] [AWAY=0] [SETTLED=3000]
+//   copies_bench SERVERS SHARDS CLIENTS [SECONDS=4] [DIR=/dev/shm] [WARM=2] [THREADS=8] [LOST=0] [ANY=0] [AWAY=0] [SETTLED=3000] [ASKS=0]
 //     SERVERS: 1 is shards with logs and nobody else. Each client waits for one answer at a time, from whoever leads the shard. THREADS: of each server.
 //     LOST: so many times in turn a server that leads something goes without a word, and comes back a second later: how long nobody answers for its shards.
 //     Less than 0: it stops as it should, and hands its shards over before.
@@ -24,6 +24,7 @@
 //     AWAY: each shard has so many MB. A server that leads nothing goes away until the others' logs have forgotten what it lacks, and gets the states
 //     when it comes back: how long that takes, and how long the clients wait meanwhile.
 //     SETTLED: Shards::Others::settled in ms, 0 with AWAY if it is not given.
+//     ASKS: of 100 calls so many are questions (Shards::ask()), which change nothing.
 
 #include <memoria/actors/hrpc_links.hpp>
 #include <memoria/actors/shards.hpp>
@@ -87,6 +88,12 @@ struct Sum final: Body {
         w.number(n);
         out.push_back({OUTSIDE, std::move(w.out)});
         return {};
+    }
+    Expected<Bytes> answer(std::span<const uint8_t>) override
+    {
+        circuit::PackWriter w;
+        w.number(n);
+        return std::move(w.out);
     }
     std::optional<int64_t> wake() const override { return std::nullopt; }
     size_t bytes() const override { return 100; }
@@ -158,7 +165,7 @@ int main(int argc, char** argv)
     const auto arg = [&](int i, double otherwise) { return argc > i ? std::atof(argv[i]) : otherwise; };
     const size_t servers = size_t(arg(1, 0)), shards = size_t(arg(2, 1)), clients = size_t(arg(3, 64));
     if (!servers || !shards || !clients || servers > 5) {
-        std::fprintf(stderr, "usage: copies_bench SERVERS SHARDS CLIENTS [SECONDS] [DIR] [WARM] [THREADS] [LOST] [ANY] [AWAY] [SETTLED]\n");
+        std::fprintf(stderr, "usage: copies_bench SERVERS SHARDS CLIENTS [SECONDS] [DIR] [WARM] [THREADS] [LOST] [ANY] [AWAY] [SETTLED] [ASKS]\n");
         return 2;
     }
     const double seconds = arg(4, 4), warm = arg(6, 2);
@@ -168,6 +175,7 @@ int main(int argc, char** argv)
     const bool any = arg(9, 0) != 0;
     const uint64_t away = uint64_t(arg(10, 0));
     const std::chrono::milliseconds settled(int64_t(arg(11, away ? 0 : 3000)));        // Others::settled; that server is to lead nothing
+    const uint64_t asks = uint64_t(arg(12, 0));
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::signal(SIGPIPE, SIG_IGN);
     fs::create_directories(directory);
@@ -288,11 +296,13 @@ int main(int argc, char** argv)
         while (!stop.load(std::memory_order_relaxed)) {
             const uint64_t shard = dice() % shards, a = actors[shard][dice() % EACH];
             const auto t = Clock::now();
-            call(shard, [&](Shards& s) {
+            const auto at = any ? std::optional<size_t>(dice() % servers) : std::nullopt;
+            if (dice() % 100 < asks) call(shard, [&](Shards& s) { return s.ask(a, {}); }, at);
+            else call(shard, [&](Shards& s) {
                 circuit::PackWriter w;
                 w.number(dice() % 1000);
                 return s.send(a, std::move(w.out));
-            }, any ? std::optional<size_t>(dice() % servers) : std::nullopt);
+            }, at);
             if (measured.load(std::memory_order_relaxed)) {
                 const double us = std::chrono::duration<double, std::micro>(Clock::now() - t).count();
                 const auto guard = away ? std::unique_lock(waits_lock) : std::unique_lock<std::mutex>();

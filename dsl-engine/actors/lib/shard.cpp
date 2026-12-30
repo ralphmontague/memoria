@@ -2472,6 +2472,7 @@ Expected<std::unique_ptr<Shard>> Shard::start(std::unique_ptr<Impl> impl, const 
         group.message_bytes = others->message_bytes;
         group.states = &impl->states;
         group.chance = others->chance;
+        group.tick = others->tick;
     }
     LOGOS_TRY(const auto names, catch_as_error([&] { return impl->store->open()->container_names(); }));
     if (names.empty()) {                // new, or its maker stopped before the first commit
@@ -2808,6 +2809,14 @@ Expected<Shard::Round> Shard::ask_round()
     }
     return error_code(r.error()) == ErrorCode::REFUSED ? std::unexpected(std::move(r.error())) : impl_->undone(std::move(r.error()));
 }
+// Nothing changes the state between this and whoever looks at it: they are of one thread.
+bool Shard::leads_surely() const noexcept
+{
+    if (!impl_->log) return true;
+    const replication::Proof& proof = impl_->log->proof();
+    return impl_->leading && proof.holds(impl_->log->term(), proof.now());
+}
+
 bool Shard::is_there(const Round& round) const noexcept { return !impl_->log || impl_->log->is_there({round.number, round.term}); }
 
 uint64_t Shard::new_caller() noexcept

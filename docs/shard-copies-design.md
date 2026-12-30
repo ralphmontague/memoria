@@ -213,7 +213,7 @@ A shard that nobody else has costs what it did before SC-a (`actors_bench one 10
 
 **When it goes again.** At once if the leader is another one, and otherwise after 10 ticks without an answer, then every 20. At most 4096 calls or 8 MiB are under way from one server to one shard. A server that is elected and does not lead yet keeps what comes until it does.
 
-**Reading.** A leader that was cut off does not know it for 1 to 2 s, and may be behind another one. So `look`, `ask`, `types` and `inside` wait for proof that this server led after they came: the end of a turn that began after them, or a round of heartbeats (`Core::read()`), one for all that wait. `room` is a guess in any case and does not wait.
+**Reading.** A leader that was cut off does not know it for 1 to 2 s, and may be behind another one. So `look`, `ask`, `types` and `inside` wait for proof that this server led after they came: the end of a turn that began after them, a lease, as a rule ([replica-reads-design.md](replica-reads-design.md)), or a round of heartbeats (`Core::read()`), one for all that wait. `room` is a guess in any case and does not wait.
 
 **Messages between shards** go to the server that leads the other shard, as far as this one knows, and the answer goes to the server that sent them. If either is wrong they are lost and go again (SC-b).
 

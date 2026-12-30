@@ -793,10 +793,10 @@ struct Shards::Impl {
     }
 
     // After the turn, if there was something for one: they see what came before them. With others not before it is sure that this server led after they
-    // came: `sure`, or a question to them.
+    // came: `sure`, a lease, or a question to them.
     void look(Node& n, bool sure)
     {
-        if (!settings.others || sure) {
+        if (!settings.others || sure || n.shard->leads_surely()) {
             look_all(n, std::exchange(n.asking, {}));
             look_all(n, std::exchange(n.looks, {}));
             return;
@@ -932,6 +932,7 @@ struct Shards::Impl {
         of.log = bool(logs);
         if (const auto& o = settings.others) {
             of.others = Shard::Others{o->self, o->servers, o->joins, [links = o->links, shard = n.index](replication::Message m) { links->send(shard, std::move(m)); }, o->keep, o->keep_bytes};
+            of.others->tick = o->tick;
         }
         const auto part = [&](store::SharedDevice& in) { return fresh ? in.make_part(n.index, FIRST_SIZE) : Expected<store::BlockDevicePtr>(in.part(n.index)); };
         LOGOS_TRY(auto data, part(*device));

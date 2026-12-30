@@ -2871,7 +2871,7 @@ TEST_CASE("a question that comes with a call", "[shards][copies]")
     Cluster c("with", 1);
     for (size_t i = 0; i < 3; i++) {
         auto s = c.settings(i, 1);
-        s.others->tick = 50ms;
+        s.others->tick = 100ms;
         must(c.open(i, s));
     }
     const uint64_t a = c.actors(1)[0];
@@ -2882,8 +2882,12 @@ TEST_CASE("a question that comes with a call", "[shards][copies]")
     third.only([](uint64_t, uint64_t, const replication::Message& m) { return m.kind != Kind::ENTRIES || m.count; });
     third.call(me, 1, send_of(a, 1)).question(me, 1, 20, ask_of(a)).to(1);
     CHECK(in(300ms, [&] { return third.count("1: answered 20") == 1; }));
+    // That one has renewed the lease of the leader, which then needs nobody till the lease ends. The lead lasts longer.
+    third.question(me, 1, 19, ask_of(a)).to(1);
+    CHECK(in(300ms, [&] { return third.count("1: answered 19") == 1; }));
+    std::this_thread::sleep_for(920ms);
     third.question(me, 1, 21, ask_of(a)).to(1);
-    std::this_thread::sleep_for(50ms);
+    std::this_thread::sleep_for(30ms);
     CHECK(third.count("1: answered 21") == 0);  // this one does need more
     third.only({});
     CHECK(in(3s, [&] { return third.count("1: answered 21") == 1; }));

@@ -53,6 +53,7 @@ public:
         uint64_t keep_bytes{1 << 30};   // and no more than so many bytes of them. Past that such a server gets the state
         uint64_t chance{};              // replication::Group::Settings::chance
         uint64_t message_bytes{1 << 20};    // of the entries in one message, and of the state
+        std::chrono::milliseconds tick{};   // replication::Group::Settings::tick
     };
     // What the actors of several shards may take together.
     struct Memory {
@@ -184,6 +185,8 @@ public:
     };
     Expected<Round> ask_round();
     bool is_there(const Round& round) const noexcept;
+    // The same without a question, as long as the server has a lease (docs/replica-reads-design.md, 5). False: it is to be asked.
+    bool leads_surely() const noexcept;
 
     // ---- Calls that may come twice (docs/shard-copies-design.md, "SC-c in detail")
     //
