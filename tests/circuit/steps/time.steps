@@ -1,0 +1,25 @@
+@0 reads("oven", 95). reads("lamp", 99).
+@30 reads("lamp", 20).
+@40 reads("lamp", 99).
+@59 reads("oven", 97).
+@60
+? h.held
+? why h.held("oven", 60)
+@99
+@100
+// One more span: it counts from when it began.
+h.span(90).
+@101
+? h.held
+@120 reads("oven", 10).
+? h.held
+- h.span(60).
+@130
+? h.held
+? h.since
+// The machine has the library's text already.
+.init r = time.Held<symbol>(hot)
+r.span(5).
+@131
+@136
+? r.held

@@ -1,0 +1,42 @@
+// A case is decided as a like one was, factor by factor.
+
+// Precedent<C>(level, favours, decided, asked):
+//   level(c, f, n)     case c has the factor f to the degree n, 1 or more; a factor that is not named it does not have, 0
+//   favours(f, o)      the more of f, the more it speaks for the outcome o; f has one such outcome
+//   decided(p, o)      the precedents
+//   asked(c)           the cases to be decided
+//
+// c follows p if it has at least as much of all that speaks for p's outcome, and at most as much of all that speaks for another.
+//
+//   .init j = precedent.Precedent<symbol>(level, favours, decided, asked)
+//   +ask_a_judge(c) :- +asked(c), gap j.outcome(c, _).
+.comp Precedent<C>(level(c: C, factor: symbol, n: number), favours(factor: symbol, outcome: symbol), decided(c: C, outcome: symbol), asked(c: C)) {
+    // Certain if there are precedents for c and they agree. If they do not, or there is none, the outcomes that are possible are in the gap.
+    .decl outcome(c: C, o: symbol) key c
+    .decl follows(c: C, p: C, o: symbol)
+    // Why c does not follow p.
+    .decl short(c: C, p: C, factor: symbol)
+    // Of a case that follows none: the precedents that it is short of in the fewest factors.
+    .decl closest(c: C, p: C, n: number)
+
+    .decl has(c: C, factor: symbol, n: number)
+    has(c, f, n) :- asked(c), level(c, f, n).
+    has(c, f, 0) :- asked(c), favours(f, _), !level(c, f, _).
+    .decl had(p: C, factor: symbol, n: number)
+    had(p, f, n) :- decided(p, _), level(p, f, n).
+    had(p, f, 0) :- decided(p, _), favours(f, _), !level(p, f, _).
+
+    short(c, p, f) :- decided(p, o), favours(f, o), had(p, f, m), has(c, f, n), n < m.
+    short(c, p, f) :- decided(p, o), favours(f, other), other != o, had(p, f, m), has(c, f, n), n > m.
+    follows(c, p, o) :- asked(c), decided(p, o), !short(c, p, _).
+
+    .decl settled(c: C)
+    settled(c) :- follows(c, _, _).
+    precedent: outcome(c, o) :- follows(c, _, o).
+    // Every outcome is a candidate, and none wins.
+    none: outcome(c, o) :- asked(c), !settled(c), favours(_, o), favours(_, other), other != o.
+
+    .decl far(c: C, p: C, n: number)
+    far(c, p, n) :- asked(c), !settled(c), decided(p, _), n = count : short(c, p, _).
+    closest(c, p, n) :- far(c, p, n), n = min m : far(c, _, m).
+}

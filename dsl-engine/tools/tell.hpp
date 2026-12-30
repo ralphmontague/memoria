@@ -17,6 +17,7 @@
 // What a Datalog machine says, as text: deem's --steps and --mcp.
 
 #include <memoria/circuit/machine.hpp>
+#include <memoria/sql/datalog.hpp>
 
 #include <cstdio>
 #include <memory>
@@ -115,10 +116,10 @@ std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& ty
 // A program for many machines (docs/datalog-memory-design.md, 4): its rules are a type, and its facts are for each machine of it.
 struct Typed {
     std::shared_ptr<const circuit::MachineType> type;
-    std::vector<ee::Rule> facts;
+    ee::Program facts;                          // its rules are the program's facts
     std::vector<circuit::Note> notes;           // about the rules; some may be untrue once there are the facts
 };
-Expected<Typed> typed(const std::string& program, const std::string& file);
+Expected<Typed> typed(const std::string& program, const std::string& file, const sql::DatalogLibrary& library);
 
 class Teller {
 public:

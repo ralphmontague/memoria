@@ -56,16 +56,16 @@ Expected<void> Program::declare(const ee::Program& more)
     std::set<std::string_view> names;
     for (const auto& r: more.rels) {
         if (program_.find_rel(r.name) >= 0 || !names.insert(r.name).second) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: relation '{}' is declared already", more.file, r.loc.line,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: relation '{}' is declared already", more.file_of(r.loc), r.loc.line,
                               r.loc.column, r.name);
         }
         if (!r.choice.empty()) {
             return make_error(ErrorCode::UNSUPPORTED, "{}:{}:{}: relation '{}' has a choice-domain, which the circuit does not have",
-                              more.file, r.loc.line, r.loc.column, r.name);
+                              more.file_of(r.loc), r.loc.line, r.loc.column, r.name);
         }
         for (const auto& a: r.attrs) {
             if (a.kind == ee::Kind::boolean) {
-                return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: attribute {} has no type", more.file, r.loc.line,
+                return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: attribute {} has no type", more.file_of(r.loc), r.loc.line,
                                   r.loc.column, a.name);
             }
         }

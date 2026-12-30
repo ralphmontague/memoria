@@ -32,6 +32,17 @@ namespace memoria::ee {
 struct Loc {
     uint32_t line{};
     uint32_t column{};
+    uint32_t text{};           // whose: 0 the program's own, n the nth of Program::texts
+};
+
+// The same, for whoever has the file elsewhere.
+struct Place {
+    uint32_t line{};
+    uint32_t column{};
+
+    Place() = default;
+    Place(Loc l) noexcept: line(l.line), column(l.column) {}
+    operator Loc() const noexcept { return {line, column, 0}; }
 };
 
 struct Attr {
@@ -160,8 +171,14 @@ struct Rule {
     std::vector<std::string> var_names;
 };
 
+// The library's text `time` is the file `library/time.dl` in places. What only looks senseless in it is not told: its author meant it.
+constexpr std::string_view LIBRARY_FILES = "library/";
+constexpr bool of_library(std::string_view file) noexcept { return file.starts_with(LIBRARY_FILES); }
+
 struct Program {
     std::string file;
+    std::vector<std::string> texts;    // the files of definitions that were not in the program's own text
+    const std::string& file_of(Loc at) const noexcept { return at.text ? texts[at.text - 1] : file; }
     OverVector<RelDecl> rels;
     std::vector<Rule> rules;   // a fact is a rule without a body
     std::vector<std::string> phases;   // in their order; none: one without a name
@@ -183,6 +200,15 @@ struct Program {
     OverMap<std::string, std::vector<std::string>, std::less<>> adts;
     // Other names of types (`.type Id = number`): what an attribute of one is.
     OverMap<std::string, Attr, std::less<>> types;
+    // The components defined, as written, for a text that comes later; and the texts of the library that are used, by their names
+    // (docs/deem-components-design.md, 4).
+    struct Component {
+        std::string text;
+        std::string file;
+        Loc loc;                       // where it begins there
+    };
+    OverMap<std::string, Component, std::less<>> components;
+    OverMap<std::string, std::string, std::less<>> uses;
     bool is_enum(std::string_view adt) const noexcept {
         const auto* const is = adts.get(adt);
         if (!is) return false;
@@ -201,6 +227,8 @@ struct Program {
         p.records = decltype(p.records)::on(base.records);
         p.adts = decltype(p.adts)::on(base.adts);
         p.types = decltype(p.types)::on(base.types);
+        p.components = decltype(p.components)::on(base.components);
+        p.uses = decltype(p.uses)::on(base.uses);
         p.by_name = decltype(p.by_name)::on(base.by_name);
         return p;
     }

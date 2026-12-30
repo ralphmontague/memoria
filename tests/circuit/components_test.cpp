@@ -1,0 +1,557 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Components (docs/deem-components-design.md, 6): a component is its text, and those of the library against plain models.
+
+#include "seeds.hpp"
+#include "stories.hpp"
+
+#include <memoria/deem/library.hpp>
+
+#include <regex>
+
+namespace {
+
+// A machine by a text that may use the library.
+struct Kept {
+    std::unique_ptr<Machine> own = std::make_unique<Machine>();
+    Machine& m = *own;
+    size_t refused{};
+    std::string last;
+    sql::DatalogLibrary library = deem::library();
+
+    explicit Kept(const std::string& text) { give(text); }
+    Kept(sql::DatalogLibrary of, const std::string& text): library(std::move(of)) { give(text); }
+    void give(const std::string& text, int weight = 1)
+    {
+        const auto p = sql::parse_datalog(text, "t.dl", &m.declared(), &library);
+        if (!p) FAIL(text << "\n" << p.error().message());
+        if (weight > 0) {
+            if (auto d = m.declare(*p); !d) FAIL(d.error().message());
+        }
+        for (const auto& r: p->rules) {
+            if (weight < 0) {
+                if (auto gone = m.remove(r, p->file_of(r.loc)); !gone) FAIL(gone.error().message());
+            }
+            else if (auto a = m.add(r, p->file_of(r.loc)); !a) {
+                refused++;
+                last = a.error().message();
+            }
+        }
+    }
+    void step(int64_t time, const std::string& facts = "", const std::string& gone = "")
+    {
+        if (!gone.empty()) give(gone, -1);
+        if (!facts.empty()) give(facts);
+        if (auto r = m.step(time); !r) FAIL(r.error().message());
+    }
+    // `gap`: those that may be so.
+    std::set<std::string> rows(const std::string& rel, bool gap = false)
+    {
+        const int r = m.declared().find_rel(rel);
+        REQUIRE(r >= 0);
+        std::set<std::string> out;
+        const auto put = [&](auto row) {
+            std::string s;
+            for (size_t i = 0; i < row.size(); i++) {
+                const auto k = m.declared().rels[size_t(r)].attrs[i].kind;
+                s += (i ? " " : "") + (k == ee::Kind::symbol ? std::string(m.symbols().text(row[i])) : std::to_string(flow::int_of_word(row[i])));
+            }
+            out.insert(std::move(s));
+        };
+        if (gap) m.gap(size_t(r), put);
+        else m.rows(size_t(r), put);
+        return out;
+    }
+};
+
+// Facts of two numbers, as a text: those that came, and those that went.
+struct Changes {
+    std::string in, out;
+    void of(const char* rel, const std::set<std::pair<int, int>>& was, const std::set<std::pair<int, int>>& is)
+    {
+        for (const auto& [x, y]: is) if (!was.contains({x, y})) in += std::format("{}({}, {}). ", rel, x, y);
+        for (const auto& [x, y]: was) if (!is.contains({x, y})) out += std::format("{}({}, {}). ", rel, x, y);
+    }
+};
+
+using Facts = std::vector<std::tuple<std::string, Row, int>>;
+
+void change(Machine& m, const Facts& facts, const std::string& prefix, const std::set<std::string>& outside)
+{
+    for (const auto& [rel, row, w]: facts) {
+        const std::string name = rel.starts_with("not ") ? "not " + (outside.contains("o") ? "" : prefix) + rel.substr(4) : (outside.contains(rel) ? "" : prefix) + rel;
+        const Word words[] = {flow::word_of_int(row[0]), flow::word_of_int(row[1])};
+        const int r = m.declared().find_rel(name);
+        INFO(name);
+        REQUIRE(r >= 0);
+        REQUIRE(m.change(size_t(r), words, w));
+    }
+}
+
+// What is told of an instance, in the names of the program that it was made of.
+std::map<std::string, Lines> told_of(Machine& m, const std::string& prefix, const std::set<std::string>& outside, bool alone)
+{
+    std::map<std::string, Lines> out;
+    const auto without = [&](std::string s) {
+        for (size_t at; (at = s.find(prefix)) != s.npos;) s.erase(at, prefix.size());
+        return s;
+    };
+    for (auto& [name, lines]: told(m, true)) {
+        const std::string is = without(name);
+        const bool own = is != name || outside.contains(is) || std::ranges::any_of(outside, [&](const auto& o) { return is == "not " + o || is == "may " + o || is == "gap " + o || is == "? " + o; });
+        if (!own && !alone) continue;           // of all instances together
+        for (auto& l: lines) l = without(l);
+        std::ranges::sort(lines);
+        out[is] = std::move(lines);
+    }
+    return out;
+}
+
+}
+
+TEST_CASE("a component is its text (C1, C3, C4)", "[machine][components]")
+{
+    size_t rows = 0, gaps = 0, actions = 0, moved = 0, second = 0, in_place = 0, taken = 0;
+    for (const uint64_t seed: seeds(1200)) {
+        INFO("seed " << seed);
+        Story story(seed * 2 + 1);
+        // 0: alone; 1: another instance beside it; 2: what it does not write is given to it.
+        const size_t way = seed % 3;
+        std::string decls = story.decls;
+        if (way == 1) decls = std::regex_replace(decls, std::regex("\\.budget[^\n]*\n"), "");       // that is cut is told of a phase, whosever rules they are
+        std::vector<std::string> rules;
+        for (size_t i = 10; i-- > 0;) rules.push_back(story.rule());
+        const std::set<std::string> outside = way == 2 ? std::set<std::string>{"e", "s", "i", "o"} : std::set<std::string>{};
+        std::string own = decls, given, takes, gives;
+        if (way == 2) {
+            std::erase_if(rules, [](const std::string& r) { return std::regex_search(r, std::regex("\n(\\+|-|\\+!|may )[so]\\(")); });
+            std::string inside;
+            for (const auto& line: std::views::split(decls, '\n')) {
+                const std::string l(std::string_view(line.begin(), line.end()));
+                std::smatch is;
+                (std::regex_search(l, is, std::regex("^\\.decl ([esio])\\(")) ? own : inside) += l + "\n";
+                if (!is.empty()) {
+                    takes += (takes.empty() ? "" : ", ") + ("given_" + is[1].str()) + "(x: number, y: number)";
+                    gives += (gives.empty() ? "" : ", ") + is[1].str();
+                    given += l + "\n";
+                }
+            }
+            own = inside;
+        }
+        std::string body = own, plain = decls;
+        for (const auto& r: rules) {
+            plain += r + "\n";
+            body += (way == 2 ? std::regex_replace(r, std::regex("\\b([esio])\\("), "given_$1(") : r) + "\n";
+        }
+        const std::string comp = ".comp P" + (takes.empty() ? "" : "(" + takes + ")") + " {\n" + body + "}\n";
+        const std::string args = gives.empty() ? "" : "(" + gives + ")";
+        INFO(plain << "\n" << given << comp);
+        // The order of a rule's joins may go by the names of its relations, so those of the program itself are in the order of the instance's: p_a, p.a.
+        std::string names;
+        for (const auto& line: std::views::split(own, '\n')) {
+            const std::string l(std::string_view(line.begin(), line.end()));
+            std::smatch is;
+            if (std::regex_search(l, is, std::regex("^\\.decl (\\w+)\\("))) names += (names.empty() ? "" : "|") + is[1].str();
+        }
+        plain = std::regex_replace(plain, std::regex("\\b(" + names + ")\\b(?=\\(| \\d)"), "p_$1");
+        Kept a(plain), b(given + comp);
+        if (way == 1) b.give(".init q = P\n");
+        const size_t q = b.refused;
+        b.give(".init p = P" + args + "\n");
+        INFO(a.last << "\n" << b.last);
+        REQUIRE(b.refused - q == a.refused);
+        taken += a.m.rules();
+        int64_t time = 0;
+        for (size_t step = 0; step < 6; step++) {
+            const Given g = story.some(time, step == 0);
+            time = g.time;
+            change(a.m, g.facts, "p_", outside);
+            change(b.m, g.facts, "p.", outside);
+            if (way == 1) {
+                change(b.m, story.some(time, false).facts, "q.", {});
+                second++;
+            }
+            // A rule out by the text that is told of it, and in again.
+            if (step && way != 1 && a.m.rules()) {
+                const auto numbers = a.m.numbers(), others = b.m.numbers();
+                REQUIRE(numbers.size() == others.size());
+                const size_t n = story.dice(numbers.size());
+                for (auto* const k: {&a, &b}) {
+                    const auto told = k->m.rule((k == &a ? numbers : others)[n]);
+                    REQUIRE(told);
+                    const std::string text = ".phase " + k->m.phases()[told->phase] + "\n" + told->text;
+                    INFO(text);
+                    const size_t before = k->m.rules();
+                    k->give(text, -1);
+                    if (step % 2) k->give(text);
+                    REQUIRE(k->m.rules() <= before);
+                }
+                REQUIRE(a.m.rules() == b.m.rules());
+                moved++;
+            }
+            REQUIRE(a.m.step(time));
+            REQUIRE(b.m.step(time));
+            auto is = told_of(b.m, "p.", outside, way != 1), want = told_of(a.m, "p_", outside, true);
+            for (const auto& [name, lines]: want) {
+                if (way == 1 && !is.contains(name)) {
+                    REQUIRE((name.contains("sys_") || name == "now" || name == "the rest"));
+                    continue;
+                }
+                INFO(name);
+                REQUIRE(is.at(name) == lines);
+                rows += lines.size();
+                gaps += name.starts_with("gap ") ? lines.size() : 0;
+                actions += name == "a" ? lines.size() : 0;
+            }
+            if (way != 1) {
+                const auto x = a.m.circuit().sizes(), y = b.m.circuit().sizes();
+                REQUIRE(x.tokens == y.tokens);
+                REQUIRE(x.facts == y.facts);
+            }
+            in_place += way == 2;
+        }
+    }
+    CAPTURE(rows, gaps, actions, moved, second, in_place, taken);
+    CHECK(rows > 80'000);
+    CHECK(gaps > 400);
+    CHECK(actions > 100);
+    CHECK(moved > 500);
+}
+
+TEST_CASE("a component's texts are kept, and where they were written", "[machine][components]")
+{
+    Kept k(".decl hot(m: number) state\n\n  .comp Held(on(x: number)) {\n    .decl held(x: number)\n    held(x) :- on(x).\n}\n");
+    REQUIRE(k.m.rules() == 0);
+    k.give(".init h = Held(hot)");
+    const auto told = k.m.rule(k.m.numbers().at(0));
+    REQUIRE(told);
+    CHECK(told->place == "t.dl:5:5");
+    CHECK(told->text == "h.held(x) :- hot(x).");
+    CHECK(k.m.declared().components.get("Held")->loc.line == 3);
+    // One line, begun in the middle of it.
+    k.give(".decl more(x: number) .comp One(on(x: number)) { .decl r(x: number) r(x) :- on(x). }");
+    k.give(".init o = One(hot)");
+    CHECK(k.m.place_of(k.m.newest()) == "t.dl:1:69");
+    // Without an instance nothing is read of what is kept.
+    const auto p = sql::parse_datalog("more(1).", "u.dl", &k.m.declared());
+    REQUIRE(p);
+    CHECK(p->texts.empty());
+}
+
+TEST_CASE("what a text defines is told once", "[machine][components]")
+{
+    Kept k(".decl hot(m: number) state\n.comp Outer(on(x: number)) { .comp Inner { .decl i(x: number) i(1). } .init in = Inner .decl r(x: number) r(x) :- on(x). }\n");
+    CHECK(k.m.declared().components.size() == 1);
+    // What only makes use of it does not define it, nor does one that uses the library.
+    const auto p = sql::parse_datalog(".init o = Outer(hot)", "u.dl", &k.m.declared());
+    REQUIRE(p);
+    CHECK(p->components.size() == 0);
+    const auto q = sql::parse_datalog(".use time .init h = time.Held<number>(hot)", "u.dl", &k.m.declared(), &k.library);
+    REQUIRE(q);
+    CHECK(q->components.size() == 0);
+    CHECK(q->uses.size() == 1);
+}
+
+TEST_CASE("a rule's text has the names of its own instance", "[machine][components]")
+{
+    Kept k(".decl hot(x: number) state\n.decl on(x: number) state\n.comp C(on(x: number)) { .decl r(x: number) r(x) :- on(x). }\n.init a = C(hot)\n.init b = C(on)\n");
+    std::set<std::string> texts;
+    for (const uint64_t n: k.m.numbers()) texts.insert(k.m.rule(n)->text);
+    CHECK(texts == std::set<std::string>{"a.r(x) :- hot(x).", "b.r(x) :- on(x)."});
+}
+
+TEST_CASE("the library's text that a machine has is the one it goes on with", "[machine][components][library]")
+{
+    const auto library = [](std::string text) {
+        return sql::DatalogLibrary{[text](std::string_view name) { return name == "own" ? std::optional(text) : std::nullopt; }, {"own"}};
+    };
+    const std::string old = "// Old.\n.comp Base(on(x: number)) { .decl r(x: number) r(x) :- on(x). }\n.comp Both(on(x: number)) : Base(on) { .init in = Base(on) }\n";
+    Kept k(library(old), ".use own\n.decl hot(x: number) state\n.init a = own.Both(hot)\n");
+    k.library = library(".comp Both(on(x: number)) { .decl r(x: number) r(x + 1) :- on(x). }\n");
+    // Named again, named by its text alone, and without a library at all.
+    k.give(".use own\n.init b = own.Both(hot)\n");
+    k.give(".init c = own.Both(hot)\n");
+    const auto p = sql::parse_datalog(".use own\n.init d = own.Both(hot)\n", "t.dl", &k.m.declared());
+    REQUIRE(p);
+    k.step(1, "hot(7).");
+    for (const char* r: {"a.r", "a.in.r", "b.r", "b.in.r", "c.r"}) CHECK(k.rows(r) == std::set<std::string>{"7"});
+    // Somebody who does not know the machine, and has another text.
+    const auto other = sql::parse_datalog(".use own", "o.dl", nullptr, &k.library);
+    REQUIRE(other);
+    const auto refused = k.m.declare(*other);
+    REQUIRE(!refused);
+    CHECK(refused.error().message() == "o.dl: the library's text 'own' is in use already, and is another one");
+
+    k.library = library(".comp C { }\n.decl r(x: number)\n");
+    const auto wrong = sql::parse_datalog(".use own", "w.dl", nullptr, &k.library);
+    REQUIRE(!wrong);
+    CHECK(wrong.error().message() == "library/own.dl:2:1: a text of the library has components only");
+}
+
+TEST_CASE("names that begin as a directive does", "[machine][components]")
+{
+    Kept k(".comp C { .decl overdue(x: number) .decl used(x: number) .decl over(x: number) .decl use(x: number) overdue(1). used(2). over(3). use(4). }\n"
+           ".init a = C\n.decl r(x: number) r(x) :- a.overdue(x). r(x) :- a.used(x). r(x) :- a.over(x). r(x) :- a.use(x).\n");
+    REQUIRE(k.refused == 0);
+    k.step(1);
+    CHECK(k.rows("r") == std::set<std::string>{"1", "2", "3", "4"});
+}
+
+TEST_CASE("the library: time.Held", "[machine][components][library]")
+{
+    size_t came = 0, held = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        const bool state = dice(2);
+        Kept k(std::string(".use time\n.decl s(x: number) ") + (state ? "state" : "input") + "\n.decl on(x: number)\non(x) :- s(x), x != 9.\n");
+        std::map<int, int64_t> since;
+        std::set<int> on, spans;
+        std::set<std::string> want_held;
+        std::map<std::pair<int, int>, bool> told;               // of an x since it is on, a span
+        const bool late = dice(3) == 0;                        // the instance comes when there is something already
+        const std::string init = ".init h = time.Held<number>(on)\n";
+        if (!late) k.give(init);
+        bool made = !late;
+        int64_t time = 10;
+        std::string log;
+        for (size_t step = 0; step < 25; step++) {
+            time += int64_t(dice(4));
+            std::string in, out;
+            if (!made && step == 5) {
+                k.give(init);
+                made = true;
+            }
+            for (int x = 0; x < 3; x++) {
+                if (dice(3)) continue;
+                const std::string f = std::format("s({}). ", x);
+                on.contains(x) ? out += f : in += f;
+                if (!on.erase(x)) on.insert(x);
+            }
+            if (made && dice(4) == 0) {
+                const int s = int(dice(6));
+                (spans.contains(s) ? out : in) += std::format("h.span({}). ", s);
+                if (!spans.erase(s)) spans.insert(s);
+            }
+            log += std::format("@{} +{} -{}\n", time, in, out);
+            INFO(log);
+            if (!in.empty()) k.give(in);
+            if (!out.empty()) k.give(out, -1);
+            // A step, and those that it asks for at the same time.
+            std::set<std::string> now, want;
+            size_t more = 0;
+            do {
+                REQUIRE(k.m.step(time));
+                if (made) now.merge(k.rows("h.came"));
+                REQUIRE(++more < 10);
+            } while (k.m.waiting());
+            if (!made) continue;
+            for (int x = 0; x < 3; x++) {
+                if (!on.contains(x)) {
+                    since.erase(x);
+                    std::erase_if(told, [&](const auto& t) { return t.first.first == x; });
+                    continue;
+                }
+                since.emplace(x, time);
+            }
+            std::erase_if(told, [&](const auto& t) { return !spans.contains(t.first.second); });
+            std::set<std::string> times, holds;
+            for (const auto& [x, t]: since) {
+                times.insert(std::format("{} {}", x, t));
+                for (const int s: spans) {
+                    if (time - t < s) continue;
+                    holds.insert(std::format("{} {}", x, s));
+                    if (!std::exchange(told[{x, s}], true)) want.insert(std::format("{} {}", x, s));
+                }
+            }
+            REQUIRE(k.rows("h.since") == times);
+            REQUIRE(k.rows("h.held") == holds);
+            REQUIRE(now == want);
+            came += want.size();
+            held += holds.size();
+        }
+        REQUIRE(k.refused == 0);
+    }
+    CHECK(came > 1000);
+    CHECK(held > 3000);
+}
+
+TEST_CASE("the library: tree.Tree and tree.Default", "[machine][components][library]")
+{
+    size_t circles = 0, values = 0, commons = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        const int n = 3 + int(dice(8));
+        const bool wild = dice(3) == 0;            // any pairs; else a node lies below one with a smaller number
+        Kept k(".use tree\n.decl up(x: number, y: number) input\n.decl says(x: number, v: number) input\n.init t = tree.Tree<number>(up)\n"
+               ".init d = tree.Default<number, number>(t.within, t.depth, says)\n");
+        REQUIRE(k.refused == 0);
+        std::set<std::pair<int, int>> up, says;
+        for (size_t step = 0; step < 8; step++) {
+            const auto up_was = up, says_was = says;
+            const auto flip = [&](auto& of, int x, int y) {
+                if (!of.erase({x, y})) of.insert({x, y});
+            };
+            for (size_t i = step ? 2 : size_t(n); i-- > 0;) {
+                const int x = int(dice(size_t(n)));
+                if (!wild) {
+                    const auto was = std::ranges::find(up, x, &std::pair<int, int>::first);
+                    if (was != up.end()) flip(up, x, was->second);
+                    else if (x) flip(up, x, int(dice(size_t(x))));
+                }
+                else flip(up, x, int(dice(size_t(n))));
+                if (dice(2)) flip(says, int(dice(size_t(n))), int(dice(3)));
+            }
+            Changes c;
+            c.of("up", up_was, up);
+            c.of("says", says_was, says);
+            k.step(int64_t(step), c.in, c.out);
+            // The model: a walk up from each node.
+            std::set<int> nodes;
+            for (const auto& [x, y]: up) nodes.insert({x, y});
+            std::map<int, std::set<int>> above;
+            for (const int x: nodes) {
+                std::vector<int> todo{x};
+                while (!todo.empty()) {
+                    const int at = todo.back();
+                    todo.pop_back();
+                    if (!above[x].insert(at).second) continue;
+                    for (const auto& [a, b]: up) if (a == at) todo.push_back(b);
+                }
+            }
+            std::set<std::string> within, depth, circle, parents, from, value;
+            const auto text = [](auto... x) { std::string s; ((s += (s.empty() ? "" : " ") + std::to_string(x)), ...); return s; };
+            for (const int x: nodes) {
+                depth.insert(text(x, above[x].size()));
+                size_t most = 0;
+                for (const int y: above[x]) {
+                    within.insert(text(x, y));
+                    if (std::ranges::contains(says, y, &std::pair<int, int>::first)) most = std::max(most, above[y].size());
+                }
+                for (const int y: above[x]) {
+                    if (above[y].size() != most) continue;
+                    for (const auto& [node, v]: says) {
+                        if (node != y) continue;
+                        from.insert(text(x, y));
+                        value.insert(text(x, v));
+                    }
+                }
+            }
+            for (const auto& [x, y]: up) {
+                if (above[y].contains(x)) circle.insert(text(x));
+                for (const auto& [a, b]: up) if (a == x && y < b) parents.insert(text(x, y, b));
+            }
+            REQUIRE(k.rows("t.within") == within);
+            REQUIRE(k.rows("t.depth") == depth);
+            REQUIRE(k.rows("t.circle") == circle);
+            REQUIRE(k.rows("t.parents") == parents);
+            REQUIRE(k.rows("d.from") == from);
+            REQUIRE(k.rows("d.value") == value);
+            for (size_t i = 0; i < 4 && !nodes.empty(); i++) {
+                const int x = *std::next(nodes.begin(), ptrdiff_t(dice(nodes.size()))), y = *std::next(nodes.begin(), ptrdiff_t(dice(nodes.size())));
+                size_t most = 0;
+                std::set<int> want, got;
+                for (const int z: above[x]) if (above[y].contains(z)) most = std::max(most, above[z].size());
+                for (const int z: above[x]) if (above[y].contains(z) && above[z].size() == most) want.insert(z);
+                const std::optional<Word> cells[] = {flow::word_of_int(x), flow::word_of_int(y), std::nullopt};
+                REQUIRE(k.m.ask(size_t(k.m.declared().find_rel("t.common")), cells, [&](auto row) { got.insert(int(flow::int_of_word(row[2]))); }));
+                REQUIRE(got == want);
+                commons += want.size();
+            }
+            circles += circle.size();
+            values += value.size();
+        }
+    }
+    CHECK(circles > 100);
+    CHECK(values > 2000);
+    CHECK(commons > 1000);
+}
+
+TEST_CASE("the library: precedent.Precedent", "[machine][components][library]")
+{
+    size_t certain = 0, conflicts = 0, open = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        const std::vector<std::string> outcomes = dice(2) ? std::vector<std::string>{"yes", "no"} : std::vector<std::string>{"yes", "no", "later"};
+        const int factors = 2 + int(dice(4));
+        Kept k(".use precedent\n.decl level(c: number, f: symbol, n: number) input\n.decl favours(f: symbol, o: symbol) input\n"
+               ".decl decided(c: number, o: symbol) input\n.decl asked(c: number) input\n.init j = precedent.Precedent<number>(level, favours, decided, asked)\n");
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        std::map<int, std::string> favours;
+        std::string in;
+        for (int f = 0; f < factors; f++) {
+            favours[f] = dice.of(outcomes);
+            in += std::format("favours(\"f{}\", \"{}\"). ", f, favours[f]);
+        }
+        std::map<std::pair<int, int>, int> level;
+        std::map<int, std::string> decided;
+        std::set<int> asked;
+        std::set<std::string> there;                // the facts of all three
+        k.give(in);
+        for (size_t step = 0; step < 6; step++) {
+            for (size_t i = step ? 3 : 12; i-- > 0;) {
+                const std::pair at{int(dice(10)), int(dice(size_t(factors)))};
+                if (!level.erase(at)) level[at] = 1 + int(dice(3));
+            }
+            for (size_t i = step ? 2 : 8; i-- > 0;) {
+                const int c = int(dice(10)), a = int(dice(10));
+                if (!decided.erase(c)) decided[c] = dice.of(outcomes);
+                if (!asked.erase(a)) asked.insert(a);
+            }
+            std::set<std::string> facts;
+            for (const auto& [at, n]: level) facts.insert(std::format("level({}, \"f{}\", {}). ", at.first, at.second, n));
+            for (const auto& [c, o]: decided) facts.insert(std::format("decided({}, \"{}\"). ", c, o));
+            for (const int c: asked) facts.insert(std::format("asked({}). ", c));
+            std::string come, gone;
+            for (const auto& f: facts) if (!there.contains(f)) come += f;
+            for (const auto& f: there) if (!facts.contains(f)) gone += f;
+            there = std::move(facts);
+            k.step(int64_t(step), come, gone);
+            const auto at = [&](int c, int f) { const auto l = level.find({c, f}); return l == level.end() ? 0 : l->second; };
+            std::set<std::string> all, sure, maybe, follows, closest;
+            for (const auto& [f, o]: favours) all.insert(o);
+            for (const int c: asked) {
+                std::set<std::string> say;
+                std::map<int, int> far;
+                for (const auto& [p, o]: decided) {
+                    int lacks = 0;
+                    for (int f = 0; f < factors; f++) lacks += favours[f] == o ? at(c, f) < at(p, f) : at(c, f) > at(p, f);
+                    far[p] = lacks;
+                    if (lacks) continue;
+                    say.insert(o);
+                    follows.insert(std::format("{} {} {}", c, p, o));
+                }
+                if (say.size() == 1) sure.insert(std::format("{} {}", c, *say.begin()));
+                else for (const auto& o: say.empty() && all.size() > 1 ? all : say) maybe.insert(std::format("{} {}", c, o));
+                certain += say.size() == 1;
+                conflicts += say.size() > 1;
+                open += say.empty();
+                if (!say.empty() || far.empty()) continue;
+                const int least = std::ranges::min(far | std::views::values);
+                for (const auto& [p, n]: far) if (n == least) closest.insert(std::format("{} {} {}", c, p, n));
+            }
+            REQUIRE(k.rows("j.follows") == follows);
+            REQUIRE(k.rows("j.outcome") == sure);
+            REQUIRE(k.rows("j.outcome", true) == maybe);
+            REQUIRE(k.rows("j.closest") == closest);
+        }
+    }
+    CHECK(certain > 500);
+    CHECK(conflicts > 100);
+    CHECK(open > 500);
+}

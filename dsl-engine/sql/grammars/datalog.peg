@@ -50,6 +50,7 @@
     HEADS       = 11
     QUALS       = 12
     BASES       = 13
+    GIVEN       = 14
     SRC_LINE    = 50
     SRC_SPAN    = 51
 }
@@ -67,7 +68,7 @@
     IO_PARAMS   = 10    // ITEMS: LIST of IO_PARAM, or null
     IO_PARAM    = 11    // NAME, VALUE: STRING, IDENT or NUMBER text
     PRAGMA_ITEM = 12
-    CLAUSE      = 13    // NAME: NAME_REF, its label, or null, HEADS: LIST of ATOM, BODY: DISJ or null
+    CLAUSE      = 13    // NAME: QNAME, its label, or null, HEADS: LIST of ATOM, BODY: DISJ or null
     DISJ        = 14    // ITEMS: CONJ
     CONJ        = 15    // ITEMS: literals and DISJ (a parenthesised body)
     NEG_LIT     = 16    // VALUE: an ATOM or a constraint
@@ -86,8 +87,8 @@
     FLOAT_CONST = 29    // VALUE
     STR_CONST   = 30    // VALUE: with its quotes
     AGGREGATE   = 31    // NAME, VALUE: the target or null, BODY: ATOM or CONJ
-    COMP_DEF    = 32    // V7.1: NAME, PARAMS: LIST of NAME_REF or null, BASES: LIST of COMP_REF or null, ITEMS
-    COMP_REF    = 33    // NAME, ARGS: LIST of QNAME or null
+    COMP_DEF    = 32    // V7.1: NAME, PARAMS: LIST of NAME_REF or null, GIVEN: LIST of FORMAL or null, BASES: LIST of COMP_REF or null, ITEMS
+    COMP_REF    = 33    // NAME: QNAME, ARGS: LIST of QNAME or null, types; GIVEN: LIST of QNAME or null, relations
     INIT        = 34    // NAME, VALUE: COMP_REF
     OVERRIDE    = 35    // NAME
     QNAME       = 36    // ITEMS: NAME_REF, a qualified name's parts (a.b.c)
@@ -102,8 +103,10 @@
     PHASE       = 45    // NAME
     BUDGET      = 46    // NAME: QNAME, VALUE: NUMBER
     TABLE       = 47    // NAME: LIST of names (VAR, or STR_CONST: a quoted one), VALUE: LIST (the word `as`, a name) or null, ITEMS: LIST of TCOLUMN
-    OVER        = 49    // ITEMS: LIST of NAME_REF, labels, each over the next (docs/deem-exceptions-design.md)
+    OVER        = 49    // ITEMS: LIST of QNAME, labels, each over the next (docs/deem-exceptions-design.md)
     TCOLUMN     = 48    // NAME: a name, ITEMS: the words, names and constants after it, for the reader to tell
+    USE         = 50    // NAME: a text of the library (docs/deem-components-design.md)
+    FORMAL      = 51    // NAME, ARGS: LIST of ATTR or null: a relation that a component is given
 }
 
 %tokens {
@@ -119,6 +122,7 @@
     PHASE      = ".phase"
     BUDGET     = ".budget"
     OVER       = ".over"
+    USE        = ".use"
     TABLE      = ".table"
     // A dot inside or before a name whose letters begin as a directive does (crm.company,
     // `p(1).types(2).`): the text's scan before the parse writes this byte in its place
@@ -190,15 +194,22 @@
 %rules {
     program <- item* => { CODE: PROGRAM, ITEMS: $1 }
 
-    item <- decl / type_decl / io_decl / pragma / phase / budget / over / table / comp / init / override / clause
+    item <- decl / type_decl / io_decl / pragma / phase / budget / over / table / use / comp / init / override / clause
 
     // ── Components (docs/sql-engine-design.md, 5.2.1, V7.1) ───────────────
 
-    comp <- COMP IDENT comp_params? comp_bases? LBRACE item* RBRACE
-            => { CODE: COMP_DEF, NAME: $2, PARAMS: $3, BASES: $4, ITEMS: $6 }
+    // A text of the library, whose components are `text.Name`.
+    use <- USE IDENT => { CODE: USE, NAME: $2 }
+    comp <- COMP IDENT comp_params? comp_given? comp_bases? LBRACE item* RBRACE
+            => { CODE: COMP_DEF, NAME: $2, PARAMS: $3, GIVEN: $4, BASES: $5, ITEMS: $7 }
     comp_params <- LT rel_name (COMMA rel_name)* GT => { CODE: LIST, ITEMS: $... }
     comp_bases <- COLON comp_ref (COMMA comp_ref)* => { CODE: LIST, ITEMS: $... }
-    comp_ref <- IDENT comp_args? => { CODE: COMP_REF, NAME: $1, ARGS: $2 }
+    // The relations it is given, by the names it has for them.
+    comp_given <- LPAREN formal (COMMA formal)* RPAREN => { CODE: LIST, ITEMS: $... }
+    formal <- rel_name LPAREN attrs? RPAREN => { CODE: FORMAL, NAME: $1, ARGS: $3 }
+    comp_ref <- comp_name comp_args? comp_rels? => { CODE: COMP_REF, NAME: $1, ARGS: $2, GIVEN: $3 }
+    comp_name <- rel_name (dot rel_name)? => { CODE: QNAME, ITEMS: $... }
+    comp_rels <- LPAREN qname (COMMA qname)* RPAREN => { CODE: LIST, ITEMS: $... }
     comp_args <- LT qname (COMMA qname)* GT => { CODE: LIST, ITEMS: $... }
     init <- INIT IDENT EQ comp_ref => { CODE: INIT, NAME: $2, VALUE: $4 }
     override <- OVERRIDE IDENT => { CODE: OVERRIDE, NAME: $2 }
@@ -229,7 +240,8 @@
     budget <- BUDGET qname NUMBER => { CODE: BUDGET, NAME: $2, VALUE: $3 }
     // Rules of the first label win over those of the next.
     over <- OVER over_name over_name+ => { CODE: OVER, ITEMS: $... }
-    over_name <- IDENT !LPAREN !dot !COLON => { CODE: NAME_REF, VALUE: $1 }
+    over_name <- word (dot word)* !LPAREN !COLON => { CODE: QNAME, ITEMS: $... }
+    word <- IDENT => { CODE: NAME_REF, VALUE: $1 }
 
     // ── Declarations ──────────────────────────────────────────────────────
 
@@ -269,7 +281,7 @@
     // ── Clauses ───────────────────────────────────────────────────────────
 
     clause <- label? heads body_part? dot => { CODE: CLAUSE, NAME: $1, HEADS: $2, BODY: $3 }
-    label <- IDENT COLON => { CODE: NAME_REF, VALUE: $1 }
+    label <- word (dot word)* COLON => { CODE: QNAME, ITEMS: $... }
     heads <- head (COMMA head)* => { CODE: LIST, ITEMS: $... }
     // `!r(..)`: known not to be so; `may r(..)`: possible.
     head <- change

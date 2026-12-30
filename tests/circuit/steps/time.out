@@ -1,0 +1,34 @@
+@0
+@30
+@40
+@59
+@60
+  alarm("oven", 0)
+h.held
+  h.held("oven", 60)
+why
+  h.held("oven", 60)  given
+@99
+@100
+  alarm("lamp", 40)
+@101
+h.held
+  h.held("lamp", 60)
+  h.held("oven", 60)
+  h.held("oven", 90)
+@120
+h.held
+  h.held("lamp", 60)
+@130
+h.held
+  h.held("lamp", 90)
+h.since
+  h.since("lamp", 40)
+note: library/time.dl:22:5: nothing fills 'r.span': no rule, no fact, and it is no input; did you mean 'h.span'?
+note: library/time.dl:23:5: nothing fills 'r.span': no rule, no fact, and it is no input; did you mean 'h.span'?
+note: library/time.dl:24:5: nothing fills 'r.span': no rule, no fact, and it is no input; did you mean 'h.span'?
+note: library/time.dl:27:5: nothing fills 'r.span': no rule, no fact, and it is no input; did you mean 'h.span'?
+@131
+@136
+r.held
+  r.held("lamp", 5)

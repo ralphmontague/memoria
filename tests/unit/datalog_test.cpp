@@ -572,7 +572,7 @@ TEST_CASE("datalog: components", "[datalog][components]")
     CHECK(ov.lines("b.r") == Lines{"0", "2"});
     // The errors name the place.
     CHECK_THAT(error_of(".init x = Nope\n"), ContainsSubstring("t.dl:1:11: component 'Nope' is not defined"));
-    CHECK_THAT(error_of(".comp C<T> { }\n.init x = C\n"), ContainsSubstring("component 'C' takes 1 type arguments, given 0"));
+    CHECK_THAT(error_of(".comp C<T> { }\n.init x = C\n"), ContainsSubstring("component 'C' takes 1 type argument, given 0"));
     CHECK_THAT(error_of(".comp C { .init y = C }\n.init x = C\n"), ContainsSubstring("t.dl:1:11: component 'C' instantiates itself"));
     CHECK_THAT(error_of(".comp C : C { }\n.init x = C\n"), ContainsSubstring("t.dl:1:11: component 'C' inherits itself"));
     CHECK_THAT(error_of(".comp A { .init p = B .init q = B .init r = B }\n.comp B { .init p = A .init q = A .init r = A }\n.init x = A\n"),

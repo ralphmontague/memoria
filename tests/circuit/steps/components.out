@@ -1,0 +1,111 @@
+note: components.dl:14:11: nothing fills 'p.none': no rule, no fact, and it is no input
+note: components.dl:42:36: no rule reads 'o.seen', and it is no output
+note: components.dl:43:59: no rule reads 'o.ours', and it is no output
+note: components.dl:50:10: no rule reads 'k.rank', and it is no output
+note: components.dl:51:11: no rule reads 'k.rank', and it is no output
+note: components.dl:62:1: no rule reads 'rule', and it is no output
+@1
+  tell("second", "oven", 1)
+  tell("speed", "oven", 3)
+a.speed
+  a.speed("oven", 3)
+p.both
+  p.both("oven", 3, 1)
+a.near("oven", 5)
+  a.near("oven", 5)
+a.near("oven", 9)
+  a.near("oven", 9)
+known
+  known("lamp")
+  known("oven")
+o.seen
+o.ours
+  o.ours("oven")
+k.rank
+  k.rank("oven", 2)
+@2
+why
+  a.speed("oven", 1)  by 'a.half', components.dl:14:11
+    hot("oven")  given
+    fan("oven")  given
+    wins over a.speed("oven", 3)  by components.dl:13:11: 'a.half' is over 'a.full'
+why not
+  no a.speed("oven", 3)
+    a.speed("oven", 3)  by 'a.full', components.dl:13:11, does not win:
+      IN THE WAY  a.speed("oven", 1)  by components.dl:14:11: 'a.half' is over 'a.full'
+why
+  p.both("oven", 3, 1)  by components.dl:33:5
+    p.one.speed("oven", 3)  by 'p.one.full', components.dl:13:11
+      hot("oven")  given
+    p.two.speed("oven", 1)  by 'p.two.half', components.dl:14:11
+      hot("oven")  given
+      hot("oven")  given
+      wins over p.two.speed("oven", 3)  by components.dl:13:11: 'p.two.half' is over 'p.two.full'
+sys_over
+  sys_over("a.half", "a.full")
+  sys_over("k.high", "k.low")
+  sys_over("p.here", "p.one.full")
+  sys_over("p.one.half", "p.one.full")
+  sys_over("p.two.half", "p.two.full")
+rule
+  rule("deciding", "", "a.near(x, n + 1) :- a.near(x, n), n < 100.")
+  rule("deciding", "", "a.near(x, n) :- a.speed(x, n).")
+  rule("deciding", "", "p.both(x, p, q) :- p.one.speed(x, p), p.two.speed(x, q).")
+  rule("deciding", "", "p.one.near(x, n + 1) :- p.one.near(x, n), n < 100.")
+  rule("deciding", "", "p.one.near(x, n) :- p.one.speed(x, n).")
+  rule("deciding", "", "p.two.near(x, n + 1) :- p.two.near(x, n), n < 100.")
+  rule("deciding", "", "p.two.near(x, n) :- p.two.speed(x, n).")
+  rule("deciding", "", "sys_over(\"k.high\", \"k.low\") :- hot(\"oven\").")
+  rule("deciding", "a.full", "a.full: a.speed(x, 3) :- hot(x).")
+  rule("deciding", "a.half", "a.half: a.speed(x, 1) :- hot(x), fan(x).")
+  rule("deciding", "k.high", "k.high: k.rank(x, 2) :- hot(x).")
+  rule("deciding", "k.low", "k.low: k.rank(x, 1) :- hot(x).")
+  rule("deciding", "p.here", "p.here: p.one.speed(x, 6) :- hot(x), x = \"kiln\".")
+  rule("deciding", "p.one.full", "p.one.full: p.one.speed(x, 3) :- hot(x).")
+  rule("deciding", "p.one.half", "p.one.half: p.one.speed(x, 1) :- hot(x), p.none(x).")
+  rule("deciding", "p.one.half", "p.one.half: p.one.speed(x, 5) :- hot(x), x = \"kiln\".")
+  rule("deciding", "p.two.full", "p.two.full: p.two.speed(x, 3) :- hot(x).")
+  rule("deciding", "p.two.half", "p.two.half: p.two.speed(x, 1) :- hot(x), hot(x).")
+  rule("sensing", "", "+hot(m) :- reads(m, x), x > 90.")
+  rule("sensing", "", "+known(m) :- reads(m, _).")
+  rule("sensing", "", "-hot(m) :- reads(m, x), x <= 90, hot(m).")
+  rule("sensing", "", "o.ours(x) :- hot(x).")
+  rule("sensing", "", "o.seen(x) :- fan(x).")
+  rule("sensing", "", "sys_over(\"a.half\", \"a.full\").")
+  rule("sensing", "", "sys_over(\"p.here\", \"p.one.full\").")
+  rule("sensing", "", "sys_over(\"p.one.half\", \"p.one.full\").")
+  rule("sensing", "", "sys_over(\"p.two.half\", \"p.two.full\").")
+  rule("telling", "", "rule(p, l, t) :- sys_rule(_, p, _, t, l).")
+  rule("telling", "", "tell(\"second\", m, q) :- reads(m, _), p.both(m, _, q).")
+  rule("telling", "", "tell(\"speed\", m, n) :- reads(m, _), a.speed(m, n).")
+@3
+  tell("second", "oven", 1)
+  tell("speed", "oven", 3)
+a.speed
+  a.speed("oven", 3)
+@4
+  tell("second", "oven", 1)
+  tell("speed", "oven", 1)
+a.speed
+  a.speed("oven", 1)
+@5
+  tell("second", "stove", 1)
+  tell("speed", "stove", 7)
+a.speed
+  a.speed("oven", 0)
+  a.speed("stove", 7)
+@6
+  tell("second", "stove", 1)
+  tell("speed", "stove", 7)
+late.speed
+  late.speed("oven", 1)
+  late.speed("stove", 1)
+note: components.steps:31:79: no rule reads 'w.warm', and it is no output
+@7
+w.warm
+  w.warm("oven")
+  w.warm("stove")
+w.speed
+  w.speed("oven", 1)
+  w.speed("stove", 1)
+refused: components.steps:38:1: component 'Warm' is defined already, and otherwise (components.steps:31:1)

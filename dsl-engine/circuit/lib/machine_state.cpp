@@ -272,6 +272,20 @@ struct MachineState::Saving {
         }
         return std::move(w.out);
     }
+    // The components it can make instances of, after that; they are not of a type's name, since they change nothing in what it does.
+    static void definitions(std::vector<uint8_t>& program, const Machine& m)
+    {
+        ee::Program own;
+        for (const auto& [name, c]: m.user_.components.own()) {
+            own.components.emplace(name, c);
+        }
+        for (const auto& [name, text]: m.user_.uses.own()) {
+            own.uses.emplace(name, text);
+        }
+        PackWriter w;
+        pack_definitions(w, own);
+        program.insert(program.end(), w.out.begin(), w.out.end());
+    }
     static Expected<void> program(PackReader& r, Machine& m, const Of& of)
     {
         ee::Program user = unpack_program(r), inner;
@@ -307,6 +321,7 @@ struct MachineState::Saving {
         }
         std::vector<std::string> phases;
         times(r, [&] { phases.emplace_back(r.text()); });
+        unpack_definitions(r, user);
         if (!r.ok || phases.empty()) {
             return cannot_be_read("program");
         }
@@ -339,6 +354,12 @@ struct MachineState::Saving {
         }
         for (const auto& [name, is]: user.types) {
             m.user_.types.emplace(name, is);
+        }
+        for (const auto& [name, c]: user.components) {
+            m.user_.components.emplace(name, c);
+        }
+        for (const auto& [name, text]: user.uses) {
+            m.user_.uses.emplace(name, text);
         }
         for (size_t i = known; i < user.rels.size(); i++) {
             m.demands_ = m.demands_ || user.rels[i].demand;
@@ -1476,7 +1497,9 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
         LOGOS_TRY(now.tables, tables.done());
         LOGOS_TRY_VOID(whole(YOUNG, young.out));
         // The program, the machine's memory, its rules.
-        LOGOS_TRY_VOID(whole(PROGRAM, Saving::program(m)));
+        auto declared = Saving::program(m);
+        Saving::definitions(declared, m);
+        LOGOS_TRY_VOID(whole(PROGRAM, declared));
         LOGOS_TRY_VOID(whole(MEMORY, Saving::memory(m)));
         uint64_t rules = anew ? 0 : has_->rules;
         const auto of_type = [&](uint64_t id) { return m.type_ && m.type_->machine().kept_.contains(id); };

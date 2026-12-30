@@ -86,6 +86,18 @@
 {"jsonrpc": "2.0", "id": 90, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "go(3, \"today\")"}}}
 {"jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "heavy(3)."}}}
 {"jsonrpc": "2.0", "id": 92, "method": "tools/call", "params": {"name": "program", "arguments": {"relation": "sys_over"}}}
+{"jsonrpc": "2.0", "id": 93, "method": "tools/call", "params": {"name": "library", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 94, "method": "tools/call", "params": {"name": "library", "arguments": {"name": "time"}}}
+{"jsonrpc": "2.0", "id": 95, "method": "tools/call", "params": {"name": "library", "arguments": {"name": "tme"}}}
+{"jsonrpc": "2.0", "id": 96, "method": "tools/call", "params": {"name": "add", "arguments": {"text": ".decl warm(m: symbol) state\n.decl tell(m: symbol, s: number) action\n.init w = time.Held<symbol>(warm)"}}}
+{"jsonrpc": "2.0", "id": 97, "method": "tools/call", "params": {"name": "add", "arguments": {"source": "warmth", "text": ".use time\n.decl warm(m: symbol) state\n.decl tell(m: symbol, s: number) action\n.init w = time.Held<symbol>(warm)\nw.span(60).\ntell(m, s) :- w.came(m, s)."}}}
+{"jsonrpc": "2.0", "id": 98, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 1000, "facts": "warm(\"oven\")."}}}
+{"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 1060, "once": true}}}
+{"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "tell(\"oven\", 60)"}}}
+{"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "w.held(\"oven\", 60)"}}}
+{"jsonrpc": "2.0", "id": 102, "method": "tools/call", "params": {"name": "program", "arguments": {"relation": "w.held"}}}
+{"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": {"name": "add", "arguments": {"text": ".init v = time.Held<number>(warm)"}}}
+{"jsonrpc": "2.0", "id": 104, "method": "tools/call", "params": {"name": "notes", "arguments": {}}}
 {"jsonrpc": "2.0", "id": 79, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}
 {"jsonrpc": "2.0", "id": 80, "method": "tools/call", "params": {"name": "step", "arguments": {}}}
 {"jsonrpc": "2.0", "id": 81, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}

@@ -1,0 +1,66 @@
+@1
+f.value
+  f.value("animal", "no")
+  f.value("bird", "yes")
+  f.value("dog", "no")
+  f.value("penguin", "no")
+  f.value("rex", "no")
+  f.value("tux", "no")
+  f.value("tweety", "yes")
+why
+  f.value("tux", "no")  by library/tree.dl:41:5
+    f.from("tux", "penguin")  by library/tree.dl:40:5
+      t.within("tux", "penguin")  by library/tree.dl:19:5
+        t.within("tux", "tux")  by library/tree.dl:18:5
+          t.node("tux")  by library/tree.dl:16:5
+            kind("tux", "penguin")  by tree.dl:5:50
+        kind("tux", "penguin")  as above
+      flies("penguin", "no")  by tree.dl:8:46
+      t.depth("penguin", 3)  by library/tree.dl:20:5
+        t.node("penguin")  by library/tree.dl:16:5
+          kind("penguin", "bird")  by tree.dl:5:25
+        count = 3 for "penguin"
+          of a match
+            t.within("penguin", "bird")  by library/tree.dl:19:5
+              t.within("penguin", "penguin")  by library/tree.dl:18:5
+                t.node("penguin")  as above
+              kind("penguin", "bird")  as above
+          of a match
+            t.within("penguin", "animal")  by library/tree.dl:19:5
+              t.within("penguin", "bird")  as above
+              kind("bird", "animal")  by tree.dl:5:1
+          of a match
+            t.within("penguin", "penguin")  as above
+      max = 3 for "tux"
+        of 3
+          t.within("tux", "penguin")  as above
+          flies("penguin", "no")  as above
+          t.depth("penguin", 3)  as above
+    flies("penguin", "no")  as above
+t.common("tux", "tweety", _)
+  t.common("tux", "tweety", "bird")
+t.common("tux", "rex", _)
+  t.common("tux", "rex", "animal")
+@2
+f.value("tux", _)
+  f.value("tux", "yes")
+f.from("tux", _)
+  f.from("tux", "bird")
+@3
+t.circle
+  t.circle("animal")
+  t.circle("bird")
+  t.circle("penguin")
+  t.circle("tux")
+t.parents
+  t.parents("tweety", "bird", "dog")
+@4
+t.circle
+t.depth
+  t.depth("animal", 1)
+  t.depth("bird", 2)
+  t.depth("dog", 2)
+  t.depth("penguin", 3)
+  t.depth("rex", 3)
+  t.depth("tux", 4)
+  t.depth("tweety", 3)

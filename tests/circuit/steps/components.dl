@@ -1,0 +1,64 @@
+// Components of one's own: relations as parameters, what an instance's names are (docs/deem-components-design.md, 2 and 3).
+.decl hot(m: symbol) state
+.decl reads(m: symbol, x: number) event
+.decl tell(what: symbol, m: symbol, x: number) action
+.decl fan(m: symbol) state
+
+.phase sensing
+
+// Two rules that may contradict each other, with labels, a phase and a budget of its own.
+.comp Speed<T>(on(x: T), slow(x: T)) {
+    .phase deciding
+    .decl speed(x: T, n: number) key x
+    full: speed(x, 3) :- on(x).
+    half: speed(x, 1) :- on(x), slow(x).
+    .over half full
+    .decl near(x: T, n: number)
+    .budget near 5
+    near(x, n) :- speed(x, n).
+    near(x, n + 1) :- near(x, n), n < 100.
+}
+
++hot(m) :- reads(m, x), x > 90.
+-hot(m) :- reads(m, x), x <= 90, hot(m).
+
+.init a = Speed<symbol>(hot, fan)
+// What was given may be another instance's.
+.comp Pair(on(x: symbol)) {
+    .decl none(x: symbol)
+    .init one = Speed<symbol>(on, none)
+    .init two = Speed<symbol>(on, on)
+    .decl both(x: symbol, p: number, q: number)
+    .phase deciding
+    both(x, p, q) :- one.speed(x, p), two.speed(x, q).
+    // Labels of the instance in this one.
+    one.half: one.speed(x, 5) :- on(x), x = "kiln".
+    here: one.speed(x, 6) :- on(x), x = "kiln".
+    .over here one.full
+}
+.init p = Pair(hot)
+
+// A base sees its own parameters and what is outside: this `fan` is the program's, whatever the component below calls so.
+.comp Seen { .decl seen(x: symbol) seen(x) :- fan(x). }
+.comp Ours(fan(x: symbol)) : Seen { .decl ours(x: symbol) ours(x) :- fan(x). }
+.init o = Ours(hot)
+
+// Labels that are written out in a rule for sys_over are the instance's.
+.comp Rank(on(x: symbol)) {
+    .phase deciding
+    .decl rank(x: symbol, n: number) key x
+    low: rank(x, 1) :- on(x).
+    high: rank(x, 2) :- on(x).
+    sys_over("high", "low") :- on("oven").
+}
+.init k = Rank(hot)
+
+// The phase of a component ends with it: this rule is of the first.
+.decl known(m: symbol) state
++known(m) :- reads(m, _).
+
+.phase telling
+.decl rule(phase: symbol, label: symbol, text: symbol)
+rule(p, l, t) :- sys_rule(_, p, _, t, l).
+tell("speed", m, n) :- reads(m, _), a.speed(m, n).
+tell("second", m, q) :- reads(m, _), p.both(m, _, q).

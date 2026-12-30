@@ -184,6 +184,10 @@ add_executable(exceptions_bench)
 target_link_libraries(exceptions_bench PRIVATE MemoriaSql MemoriaCircuit)
 target_sources(exceptions_bench PRIVATE exceptions_bench.cpp)
 
+add_executable(library_bench)
+target_link_libraries(library_bench PRIVATE MemoriaSql MemoriaCircuit MemoriaDeemLib)
+target_sources(library_bench PRIVATE library_bench.cpp)
+
 add_executable(machine_store_bench)
 target_link_libraries(machine_store_bench PRIVATE MemoriaSql MemoriaMachine)
 target_sources(machine_store_bench PRIVATE machine_store_bench.cpp)

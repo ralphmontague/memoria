@@ -1,0 +1,34 @@
+refused: components_refused.steps:1:11: component 'Held' takes 1 relation, on, given 0
+refused: components_refused.steps:2:11: component 'Held' takes 1 relation, on, given 2
+refused: components_refused.steps:3:11: component 'Held' is given 'hott' as its relation 'on', and there is no such relation
+refused: components_refused.steps:4:11: component 'Held' takes on(x: symbol), and 'pair' has 2 columns
+refused: components_refused.steps:5:11: component 'Held' takes on(x: symbol), and the column 'n' of 'num' is a number
+refused: components_refused.steps:6:11: type 'symbl' is not declared
+refused: components_refused.steps:7:11: component 'Held' takes 1 type argument, given 0
+refused: components_refused.steps:8:11: component 'Hold' is not defined
+refused: components_refused.steps:9:11: component 'time.Held' is not defined: '.use time' brings it in
+refused: components_refused.steps:10:11: component 'time.Hold' is not defined: '.use time' brings it in
+refused: components_refused.steps:11:1: the library has no text 'tme'; it has precedent, time, tree
+refused: components_refused.steps:12:26: component 'A' writes into 'on', which it is given: it reads that, and has relations of its own for what it says
+refused: components_refused.steps:13:27: component 'A' writes into 'on', which it is given: it reads that, and has relations of its own for what it says
+refused: components_refused.steps:14:26: component 'A' has a budget for 'on', which it is given: it reads that, and has relations of its own for what it says
+refused: components_refused.steps:15:34: component 'A' has an .output of 'on', which it is given: it reads that, and has relations of its own for what it says
+refused: components_refused.steps:16:36: component 'B' writes into 'on', which it is given: it reads that, and has relations of its own for what it says
+refused: components_refused.steps:17:32: component 'A' declares the relation 'on', which it is given
+refused: components_refused.steps:18:24: component 'A' takes two relations 'on'
+refused: components_refused.steps:19:26: '.use' in a component: a text is used at the top
+refused: components_refused.steps:20:26: component 'A' instantiates itself
+refused: components_refused.steps:22:49: variable y in the head is not grounded
+refused: components_refused.steps:24:36: type 'symbll' is not declared
+note: components_refused.dl:7:5: no rule reads 'a.held', and it is no output
+refused: components_refused.steps:27:1: there is an instance 'a' already
+refused: components_refused.dl:12:5: a budget is for a relation that rules derive, and 'c.s' is a state
+refused: components_refused.dl:14:36: 'c.s' is a state: only a relation that rules derive is on demand
+refused: components_refused.dl:15:35: the first attribute of the timer 'c.s' is its time, a number
+refused: components_refused.dl:16:40: component 'Nowhere' is not defined, in 'c' of components_refused.steps:31:1
+refused: components_refused.dl:18:31: component 'Writes' writes into 'on', which it is given: it reads that, and has relations of its own for what it says, in 'c' of components_refused.steps:32:1
+@1
+a.held
+  a.held("oven")
+refused: components_refused.steps:36:11: component 'time.Hold' is not defined: the library's text has time.Held
+refused: components_refused.steps:37:11: component 'time.Held' takes on(x: number), and the column 'm' of 'hot' is a symbol

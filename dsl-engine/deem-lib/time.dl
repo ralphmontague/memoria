@@ -1,0 +1,28 @@
+// How long something has been so without a break.
+
+// Held<T>(on): `on` is any relation of one column. A break is a step in which the row is not there.
+//
+//   .init hot = time.Held<symbol>(over_90)
+//   hot.span(60).
+//   alarm(m) :- hot.came(m, 60).
+.comp Held<T>(on(x: T)) {
+    // To be told of: so many seconds. A fact, or a rule's; one that comes later counts from `since` as well.
+    .decl span(seconds: number)
+    // It has been so since the time t.
+    .decl since(x: T, t: number) state
+    // It has been so for so many seconds, now.
+    .decl came(x: T, seconds: number)
+    // It has been so for so many seconds or more.
+    .decl held(x: T, seconds: number) state
+
+    .decl due(t: number, x: T, since: number, seconds: number) timer
+
+    -since(x, t) :- since(x, t), !on(x).
+    +since(x, t) :- on(x), now(t), !since(x, _).
+    +due(t + s, x, t, s) :- on(x), now(t), !since(x, _), span(s).
+    +due(t + s, x, t, s) :- +span(s), since(x, t).
+    came(x, s) :- due(_, x, t, s), since(x, t), on(x), span(s).
+    +held(x, s) :- came(x, s).
+    -held(x, s) :- held(x, s), !on(x).
+    -held(x, s) :- held(x, s), !span(s).
+}

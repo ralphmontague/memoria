@@ -1217,7 +1217,7 @@ namespace {
 std::optional<std::string> needs_steps(const Program& program)
 {
     const auto at = [&](Loc l, const std::string& what) {
-        return std::format("{}:{}:{}: {}: it needs steps, and this is a run", program.file, l.line, l.column, what);
+        return std::format("{}:{}:{}: {}: it needs steps, and this is a run", program.file_of(l), l.line, l.column, what);
     };
     for (const auto& r: program.rels) {
         if (r.is != RelKind::plain) {
@@ -1259,13 +1259,13 @@ Expected<Analysed> analyse(Program program)
     for (auto& rel: program.rels) {
         for (auto& a: rel.attrs) {
             if (a.kind == Kind::boolean) {
-                return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: attribute {} has no type", program.file,
+                return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: attribute {} has no type", program.file_of(rel.loc),
                                   rel.loc.line, rel.loc.column, a.name);
             }
         }
     }
     for (auto& rule: program.rules) {
-        if (auto e = RuleChecker(program, rule, program.file).run()) {
+        if (auto e = RuleChecker(program, rule, program.file_of(rule.loc)).run()) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}", *e);
         }
     }
@@ -1365,7 +1365,7 @@ Expected<Analysed> analyse(Program program)
                 const auto& rule = program.rules[size_t(e.rule)];
                 return make_error(ErrorCode::INVALID_ARGUMENT,
                                   "{}:{}:{}: '{}' depends on '{}' through a negation or an aggregate in a recursion "
-                                  "(over {})", program.file, rule.loc.line, rule.loc.column,
+                                  "(over {})", program.file_of(rule.loc), rule.loc.line, rule.loc.column,
                                   program.rels[size_t(v)].name, program.rels[size_t(e.to)].name, names);
             }
         }

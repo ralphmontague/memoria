@@ -25,6 +25,7 @@
 #include <memoria/core/error.hpp>
 
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -33,9 +34,18 @@
 
 namespace memoria::sql {
 
+// Texts of components that a program brings in by `.use` (docs/deem-components-design.md, 5).
+struct DatalogLibrary {
+    std::function<std::optional<std::string>(std::string_view name)> text;
+    std::vector<std::string> names;
+
+    std::string lacks(std::string_view name) const;     // the message
+};
+
 // `known`: what was declared before, for a text that goes on with a program: its types can be named, and a record is of the type that its place has. What is returned
-// has the text's own declarations only.
-Expected<ee::Program> parse_datalog(std::string_view source, std::string file = "<program>", const ee::Program* known = nullptr);
+// has the text's own declarations only. Its rules may be of other texts, `Program::file_of(rule.loc)`. Without a library there is no `.use`.
+Expected<ee::Program> parse_datalog(std::string_view source, std::string file = "<program>", const ee::Program* known = nullptr,
+                                    const DatalogLibrary* library = nullptr);
 
 // What is wrong with a program, for a caller that has places and codes of its own.
 struct DatalogError {
@@ -43,6 +53,7 @@ struct DatalogError {
     std::string what;
     std::string code;    // an SQLSTATE
     std::string hint;
+    std::string file{};  // of another text, whose place it is
 };
 
 // `.table crm.orders as orders(id, customer as who, amount or 0, "Closed At" not null)`: an SQL

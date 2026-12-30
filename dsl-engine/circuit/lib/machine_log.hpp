@@ -38,6 +38,9 @@ void pack(PackWriter& w, const ee::RelDecl& d);
 ee::RelDecl unpack_relation(PackReader& r);
 void pack(PackWriter& w, const ee::Program& p);         // without its rules
 ee::Program unpack_program(PackReader& r);
+// Its components and the library's texts that it uses; nothing if there are none.
+void pack_definitions(PackWriter& w, const ee::Program& p);
+void unpack_definitions(PackReader& r, ee::Program& p);
 
 inline void put_int(PackWriter& w, int64_t v) { w.number(uint64_t(v) << 1 ^ uint64_t(v >> 63)); }
 inline int64_t get_int(PackReader& r)

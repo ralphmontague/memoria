@@ -1,0 +1,42 @@
+@1
+@2
+@2 +1
+  judge("smoke")
+  say("fire", "grave")
+  say("puddle", "light")
+j.outcome
+  j.outcome("fire", "grave")
+  j.outcome("puddle", "light")
+  ? j.outcome("smoke", "grave")
+  ? j.outcome("smoke", "light")
+j.closest
+  j.closest("smoke", "flood", 1)
+why
+  j.outcome("fire", "grave")  by 'j.precedent', library/precedent.dl:35:16
+    j.follows("fire", "flood", "grave")  by library/precedent.dl:31:5
+      open("fire")  given
+      decided("flood", "grave")  by precedent.steps:1:57
+      no j.short("fire", "flood", _)
+why not
+  no j.follows("smoke", "flood", _)
+    by library/precedent.dl:31:5  lacks one condition:
+      open("smoke")
+      decided("flood", "grave")
+      IN THE WAY  j.short("smoke", "flood", "harm")
+@3
+@3 +1
+  say("haze", "grave")
+why
+  j.outcome("haze", "grave")  by 'j.precedent', library/precedent.dl:35:16
+    j.follows("haze", "smoke", "grave")  by library/precedent.dl:31:5
+      open("haze")  given
+      decided("smoke", "grave")  by precedent.steps:13:1
+      no j.short("haze", "smoke", _)
+@4
+j.outcome("haze", _)
+  ? j.outcome("haze", "grave")
+  ? j.outcome("haze", "light")
+why not
+  no j.outcome("haze", "grave")
+    j.outcome("haze", "grave")  by 'j.precedent', library/precedent.dl:35:16, does not win:
+      IN THE WAY  j.outcome("haze", "light")  by library/precedent.dl:35:16: both rules are 'j.precedent'

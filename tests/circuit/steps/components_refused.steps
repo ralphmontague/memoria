@@ -1,0 +1,37 @@
+.init a = Held<symbol>
+.init a = Held<symbol>(hot, hot)
+.init a = Held<symbol>(hott)
+.init a = Held<symbol>(pair)
+.init a = Held<symbol>(num)
+.init a = Held<symbl>(hot)
+.init a = Held(hot)
+.init a = Hold<symbol>(hot)
+.init a = time.Held<symbol>(hot)
+.init a = time.Hold<symbol>(hot)
+.use tme
+.comp A(on(x: symbol)) { on(x) :- hot(x). } .init a = A(hot)
+.comp A(on(x: symbol)) { +on(x) :- hot(x). } .init a = A(hot)
+.comp A(on(x: symbol)) { .budget on 3 } .init a = A(hot)
+.comp A(on(x: symbol)) { .output on } .init a = A(hot)
+.comp A(on(x: symbol)) { .comp B { on("b"). } .init b = B } .init a = A(hot)
+.comp A(on(x: symbol)) { .decl on(x: symbol) }
+.comp A(on(x: symbol), on(x: symbol)) { }
+.comp A(on(x: symbol)) { .use time }
+.comp A(on(x: symbol)) { .init a = A(on) } .init a = A(hot)
+// Of a definition that the machine keeps, the place is where it was written, and then where it is made use of.
+.comp Bad(on(x: symbol)) { .decl r(x: symbol) r(y) :- on(x). }
+.init a = Bad(hot)
+.comp Worse(on(x: symbol)) { .decl r(x: symbll) }
+.init w = Worse(hot)
+.init a = Held<symbol>(hot)
+.init a = Held<symbol>(hot)
+.init c = Budget(hot)
+.init c = Asked(hot)
+.init c = Late(hot)
+.init c = None(hot)
+.init c = Outer(hot)
+@1 hot("oven").
+? a.held
+.use time
+.init h = time.Hold<symbol>(hot)
+.init h = time.Held<number>(hot)

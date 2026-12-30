@@ -1,0 +1,21 @@
+level("flood", "harm", 3). level("flood", "people", 2). decided("flood", "grave").
+level("spill", "harm", 1). level("spill", "warned", 1). decided("spill", "light").
+@1
+level("fire", "harm", 3). level("fire", "people", 5).
+level("puddle", "warned", 2).
+level("smoke", "harm", 2). level("smoke", "people", 2).
+@2 asked("fire"). asked("puddle"). asked("smoke").
+? j.outcome
+? j.closest
+? why j.outcome("fire", "grave")
+? why not j.follows("smoke", "flood", _)
+// It is decided by somebody, and is a precedent from now on.
+decided("smoke", "grave").
+level("haze", "harm", 2). level("haze", "people", 3).
+@3 asked("haze").
+? why j.outcome("haze", "grave")
+// Precedents that contradict each other: a conflict, for whoever resolves it.
+level("fog", "harm", 2). level("fog", "people", 3). decided("fog", "light").
+@4
+? j.outcome("haze", _)
+? why not j.outcome("haze", "grave")

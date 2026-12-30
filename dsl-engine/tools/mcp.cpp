@@ -15,6 +15,7 @@
 #include "mcp.hpp"
 #include "tell.hpp"
 
+#include <memoria/deem/library.hpp>
 #include <memoria/machine/stored_machine.hpp>
 #include <memoria/mcp/server.hpp>
 #include <memoria/sql/datalog.hpp>
@@ -60,6 +61,7 @@ constexpr std::string_view instructions =
     "may paid(i) :- order(i, _).                    where an open state can be so at all\n"
     "fast: ship(i, \"today\") :- paid(i).            a rule with a label; .over fast slow says that it wins over rules labeled slow\n"
     "ask(i) :- order(i, _), gap ship(i, _).         r(..) is what is certain, may r(..) what may be so, gap r(..) what may be and is not certain\n"
+    ".use time  .init h = time.Held<symbol>(hot)    a component of the library, given your relation hot: its own are h.came, h.held; library tells\n"
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"
     "A rule that is refused changes nothing, and the message says why. When something is not as you expect, ask why and why_not before "
@@ -133,6 +135,11 @@ constexpr mcp::Tool tool_list[] = {
     {"notes", "What looks senseless now",
      "Relations that rules read and nothing fills, those that nobody reads, rules whose parts nothing joins. Returns {notes, count}.",
      R"({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":10000,"default":200}},"additionalProperties":false})",
+     true},
+    {"library", "Components that are ready to use",
+     "Texts of components, brought in by .use NAME: how long something has been so, trees with defaults, decisions by precedent. Returns "
+     "{texts: [{name, about}]}. With name: that text, {name, text}. A text begins with what its components take and give; .init makes an instance.",
+     R"({"type":"object","properties":{"name":{"type":"string","description":"One of the texts"}},"additionalProperties":false})",
      true},
     {"take_back", "Take back what was given",
      "Undo what was added and removed since the last step, rules and facts; declarations stay.",
@@ -272,7 +279,8 @@ const char* word_for(const ee::RelDecl& r)
 class MachineService: public mcp::Service {
 public:
     // `stored`: where the machine is kept, or nothing.
-    explicit MachineService(std::unique_ptr<machine::StoredMachine> stored): stored_(std::move(stored)), m_(stored_ ? stored_->machine() : own_)
+    MachineService(std::unique_ptr<machine::StoredMachine> stored, sql::DatalogLibrary library):
+        stored_(std::move(stored)), m_(stored_ ? stored_->machine() : own_), library_(std::move(library))
     {
         m_.set_limits(limits_);
         m_.set_history(history_, HISTORY_BYTES);
@@ -285,14 +293,14 @@ public:
             }
             about_.instructions = told_;
             // Texts that the machine had before keep their names to themselves.
-            for (const uint64_t n: m_.numbers()) {
-                const auto place = m_.place_of(n);
-                if (place && place->starts_with("add")) {
-                    size_t number = 0;
-                    const auto [end, ec] = std::from_chars(place->data() + 3, place->data() + place->size(), number);
-                    if (ec == std::errc() && *end == ':') sources_ = std::max(sources_, number);
-                }
-            }
+            const auto had = [&](const std::string& place) {
+                if (!place.starts_with("add")) return;
+                size_t number = 0;
+                const auto [end, ec] = std::from_chars(place.data() + 3, place.data() + place.size(), number);
+                if (ec == std::errc() && *end == ':') sources_ = std::max(sources_, number);
+            };
+            for (const uint64_t n: m_.numbers()) had(m_.place_of(n).value_or(""));
+            for (const auto& [name, c]: m_.declared().components) had(c.file + ":");
         }
     }
 
@@ -321,6 +329,7 @@ public:
         if (tool == "why_not") return why(args, true);
         if (tool == "program") return program(args);
         if (tool == "notes") return notes(args);
+        if (tool == "library") return library(args);
         if (tool == "take_back") return take_back();
         if (tool == "what_if") return what_if(args);
         if (tool == "suppose") return done(m_.suppose());
@@ -345,7 +354,7 @@ public:
     Added put(const std::string& text, const std::string& source)
     {
         Added a;
-        const auto p = sql::parse_datalog(text, source, &m_.declared());
+        const auto p = sql::parse_datalog(text, source, &m_.declared(), &library_);
         if (!p) {
             a.refused.emplace_back(p.error().message());
             return a;
@@ -357,7 +366,7 @@ public:
         std::vector<circuit::Note> said;
         for (const auto& r: p->rules) {
             const uint64_t newest = m_.newest();
-            const auto notes = m_.add(r, source);
+            const auto notes = m_.add(r, p->file_of(r.loc));
             if (!notes) {
                 a.refused.emplace_back(notes.error().message());
                 continue;
@@ -377,6 +386,7 @@ private:
     std::unique_ptr<machine::StoredMachine> stored_;
     circuit::Machine own_;
     circuit::Machine& m_;
+    sql::DatalogLibrary library_;
     std::string told_;
     mcp::About about_{about_deem};
     Teller teller_{m_};
@@ -417,6 +427,31 @@ private:
         return w.take();
     }
 
+    // A text that the machine uses is told as the machine has it.
+    Answer library(const Object& args)
+    {
+        const auto name = text_of(args, "name");
+        if (!name) return std::unexpected(name.error());
+        const auto text = [&](const std::string& of) {
+            const auto* const used = m_.declared().uses.get(of);
+            return used ? std::optional(*used) : library_.text(of);
+        };
+        JsonWriter w;
+        w.begin_object();
+        if (*name) {
+            const auto t = text(**name);
+            if (!t) return wrong(library_.lacks(**name));
+            w.key("name").value(**name).key("text").value(*t);
+        }
+        else {
+            w.key("texts").begin_array();
+            for (const auto& n: library_.names) w.begin_object().key("name").value(n).key("about").value(deem::about(text(n).value_or(""))).end_object();
+            w.end_array();
+        }
+        w.end_object();
+        return w.take();
+    }
+
     Answer remove(const Object& args)
     {
         const auto text = text_of(args, "text");
@@ -439,7 +474,7 @@ private:
         };
         for (const uint64_t n: numbers) took(m_.remove(n));
         if (*text) {
-            const auto p = sql::parse_datalog(**text, "remove", &m_.declared());
+            const auto p = sql::parse_datalog(**text, "remove", &m_.declared(), &library_);
             if (!p) refused.emplace_back(p.error().message());
             else for (const auto& r: p->rules) took(m_.remove(r, "remove"));
         }
@@ -455,7 +490,7 @@ private:
         const auto text = text_of(args, "text");
         if (!text) return std::unexpected(text.error());
         if (!*text) return wrong("text is required");
-        const auto p = sql::parse_datalog(**text, "check", &m_.declared());
+        const auto p = sql::parse_datalog(**text, "check", &m_.declared(), &library_);
         if (!p) return wrong(p.error());
         if (!p->rels.empty()) return wrong("a declaration can't be checked: add it, and check the rules then");
         uint64_t good = 0;
@@ -573,7 +608,7 @@ private:
             if (rel < 0) return wrong("relation '" + s + "' is not declared");
             return std::pair{size_t(rel), std::optional<std::vector<std::optional<Word>>>{}};
         }
-        const auto p = sql::parse_datalog(s + ".", std::string(key), &m_.declared());
+        const auto p = sql::parse_datalog(s + ".", std::string(key), &m_.declared(), &library_);
         if (!p) return wrong(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty() || !p->rels.empty()) return wrong(std::string(key) + " is one row: r(1, _)");
         const auto of = m_.cells_of(p->rules[0], std::string(key));
@@ -862,7 +897,7 @@ private:
         if (!limit) return std::unexpected(limit.error());
         const auto at = time_of(*time);
         if (!at) return std::unexpected(at.error());
-        const auto p = sql::parse_datalog(**text, "what if", &m_.declared());
+        const auto p = sql::parse_datalog(**text, "what if", &m_.declared(), &library_);
         if (!p) return wrong(p.error());
         if (!p->rels.empty()) return wrong("a declaration stays when what is supposed goes: add it first");
         if (const auto st = m_.suppose(); !st) return wrong(st.error());
@@ -953,7 +988,7 @@ private:
 
 }
 
-int run_mcp(const std::string& program, const std::string& file, const std::string& store)
+int run_mcp(const std::string& program, const std::string& file, const std::string& store, const sql::DatalogLibrary& library)
 {
     std::unique_ptr<machine::StoredMachine> stored;
     if (!store.empty()) {
@@ -966,7 +1001,7 @@ int run_mcp(const std::string& program, const std::string& file, const std::stri
         tell_dropped_point(store, stored->dropped_point());
     }
     const bool is_new = !stored || stored->is_new();
-    MachineService service(std::move(stored));
+    MachineService service(std::move(stored), library);
     if (!program.empty() && is_new) {
         const auto added = service.put(program, file);
         for (const auto& r: added.refused) std::cerr << "refused: " << r << "\n";

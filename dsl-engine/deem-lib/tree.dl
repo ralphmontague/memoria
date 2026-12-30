@@ -1,0 +1,42 @@
+// What a thing is a kind of or lies within, and values given at a node that hold below it.
+
+// Tree<T>(up): `up` says of a node what is right above it. A node may lie nowhere, and there may be many trees.
+//
+//   .init t = tree.Tree<symbol>(kind_of)
+//   bird(x) :- t.within(x, "bird").
+.comp Tree<T>(up(x: T, parent: T)) {
+    .decl node(x: T)
+    // x is y, or lies below it.
+    .decl within(x: T, y: T)
+    // How many nodes there are from x to the top, x and the top counted.
+    .decl depth(x: T, n: number)
+    // The nearest node within which both lie. Asked for a pair: `? t.common("a", "b", _)`, or a rule that has both.
+    .decl common(x: T, y: T, z: T) demand
+
+    node(x) :- up(x, _).
+    node(y) :- up(_, y).
+    within(x, x) :- node(x).
+    within(x, z) :- within(x, y), up(y, z).
+    depth(x, n) :- node(x), n = count : within(x, _).
+    common(x, y, z) :- within(x, z), within(y, z), depth(z, n), n = max m : { within(x, w), within(y, w), depth(w, m) }.
+
+    // What makes it no tree: a node that lies below itself, and one with two parents. Either way the rows above are what the pairs say.
+    .decl circle(x: T)
+    .decl parents(x: T, y: T, z: T)
+    circle(x) :- up(x, y), within(y, x).
+    parents(x, y, z) :- up(x, y), up(x, z), y < z.
+}
+
+// Default<T, V>(within, depth, given): a value given at a node holds for all that lies within it, unless a node nearer to the thing gives another.
+//
+//   .init t = tree.Tree<symbol>(kind_of)
+//   .init flies = tree.Default<symbol, symbol>(t.within, t.depth, says)
+//   says("bird", "yes").  says("penguin", "no").
+.comp Default<T, V>(within(x: T, y: T), depth(x: T, n: number), given(y: T, v: V)) {
+    // The nearest node, x or above it, that has a value.
+    .decl from(x: T, y: T)
+    .decl value(x: T, v: V)
+
+    from(x, y) :- within(x, y), given(y, _), depth(y, n), n = max m : { within(x, z), given(z, _), depth(z, m) }.
+    value(x, v) :- from(x, y), given(y, v).
+}

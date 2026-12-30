@@ -1,0 +1,197 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
+//
+//   library_bench held|tree|precedent [KEPT=1000] [STEPS=200]
+//
+// held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
+// eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
+// decided ones.
+
+#include <memoria/circuit/machine.hpp>
+#include <memoria/deem/library.hpp>
+#include <memoria/sql/datalog.hpp>
+
+#include <fmt/format.h>
+
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+using namespace memoria;
+using circuit::Word;
+
+namespace {
+
+// The thread's own instructions in user space.
+struct Counter {
+    int fd{-1};
+    Counter()
+    {
+        perf_event_attr a{};
+        a.type = PERF_TYPE_HARDWARE;
+        a.size = sizeof(a);
+        a.config = PERF_COUNT_HW_INSTRUCTIONS;
+        a.exclude_kernel = 1;
+        a.exclude_hv = 1;
+        fd = int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
+    }
+    uint64_t now() const
+    {
+        uint64_t v = 0;
+        return fd >= 0 && read(fd, &v, sizeof(v)) == sizeof(v) ? v : 0;
+    }
+};
+
+template<class T>
+T must(Expected<T> v)
+{
+    if (!v) {
+        fmt::print(stderr, "{}\n", to_string(v.error()));
+        std::exit(1);
+    }
+    if constexpr (!std::is_void_v<T>) return std::move(*v);
+}
+
+uint64_t median(std::vector<uint64_t> v)
+{
+    std::ranges::sort(v);
+    return v[v.size() / 2];
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    const std::string_view way = argc > 1 ? argv[1] : "";
+    const int kept = argc > 2 ? std::atoi(argv[2]) : 1000, steps = argc > 3 ? std::atoi(argv[3]) : 200;
+    std::string text;
+    if (way == "held") {
+        text = ".use time\n.decl so(x: number) state\n.decl act(x: number) action\n.init h = time.Held<number>(so)\nh.span(60).\nact(x) :- h.came(x, 60).\n";
+    }
+    else if (way == "tree") {
+        text = ".use tree\n.decl up(x: number, p: number) input\n.decl says(x: number, v: number) input\n"
+               ".init t = tree.Tree<number>(up)\n.init d = tree.Default<number, number>(t.within, t.depth, says)\n"
+               ".output d.value\n";
+    }
+    else if (way == "precedent") {
+        text = ".use precedent\n.decl level(c: number, f: symbol, n: number) input\n.decl favours(f: symbol, o: symbol) input\n"
+               ".decl decided(c: number, o: symbol) input\n.decl asked(c: number) input\n"
+               ".init j = precedent.Precedent<number>(level, favours, decided, asked)\n.output j.outcome\n.output j.closest\n"
+               "favours(\"f0\", \"yes\"). favours(\"f1\", \"yes\"). favours(\"f2\", \"yes\"). favours(\"f3\", \"no\"). favours(\"f4\", \"no\"). favours(\"f5\", \"no\").\n";
+    }
+    if (text.empty() || kept < 0 || steps < 1) {
+        fmt::print(stderr, "usage: library_bench held|tree|precedent [KEPT=1000] [STEPS=200]\n");
+        return 1;
+    }
+    const auto library = deem::library();
+    Counter counter;
+    const uint64_t i0 = counter.now();
+    const auto program = must(sql::parse_datalog(text, "bench.dl", nullptr, &library));
+    const uint64_t i1 = counter.now();
+    circuit::Machine m;
+    must(m.declare(program));
+    for (const auto& r: program.rules) must(m.add(r, program.file_of(r.loc)));
+    fmt::print("{}: {} instr to read the program, {} to add its {} rules and facts\n", way, i1 - i0, counter.now() - i1, program.rules.size());
+
+    const auto change = [&](const char* relation, std::initializer_list<Word> row, int64_t by) {
+        must(m.change(size_t(m.declared().find_rel(relation)), std::vector<Word>(row), by));
+    };
+    const auto n = [](int64_t v) { return flow::word_of_int(v); };
+    const auto s = [&](const std::string& v) { return m.symbols().intern(v); };
+    uint64_t acted = 0;
+    const auto run = [&](int64_t at) {
+        const uint64_t a = counter.now();
+        must(m.step(at));
+        m.actions([&](size_t, auto) { acted++; });
+        while (m.waiting()) must(m.step(at));
+        return counter.now() - a;
+    };
+    std::vector<uint64_t> first, second;
+    if (way == "held") {
+        for (int x = 0; x < kept; x++) change("so", {n(x)}, 1);
+        run(0);
+        run(60);
+        for (int i = 0; i < steps; i++) {
+            change("so", {n(kept + i)}, 1);
+            first.push_back(run(100 + 100 * i));
+            second.push_back(run(160 + 100 * i));
+        }
+        fmt::print("  it begins: median {} instr; its time comes: {}; {} acts\n", median(first), median(second), acted);
+    }
+    else if (way == "tree") {
+        for (int x = 1; x < kept; x++) change("up", {n(x), n((x - 1) / 8)}, 1);
+        change("says", {n(0), n(0)}, 1);
+        run(0);
+        int depth = 1;
+        for (int x = kept - 1; x > 0; x = (x - 1) / 8) depth++;
+        std::vector<uint64_t> back;
+        // Of the nodes with 64 leaves below them, those in the middle.
+        int at = kept - 1;
+        for (int k = 0; k < 2 && at > 0; k++) at = (at - 1) / 8;
+        for (int i = 0; i < steps; i++) {
+            change("up", {n(kept + i), n((kept + i - 1) / 8)}, 1);
+            first.push_back(run(1 + 3 * i));
+            change("says", {n(at / 2 + 1), n(7)}, 1);
+            second.push_back(run(2 + 3 * i));
+            change("says", {n(at / 2 + 1), n(7)}, -1);
+            back.push_back(run(3 + 3 * i));
+        }
+        fmt::print("  a leaf at depth {}: median {} instr; a value at a node: {}, and back: {}\n", depth, median(first), median(second), median(back));
+    }
+    else {
+        const Word f[] = {s("f0"), s("f1"), s("f2"), s("f3"), s("f4"), s("f5")}, yes = s("yes"), no = s("no");
+        uint64_t dice = 1;
+        const auto roll = [&](uint64_t of) {
+            dice = dice * 6364136223846793005u + 1442695040888963407u;
+            return int64_t((dice >> 33) % of);
+        };
+        const auto levels = [&](int64_t c) {
+            int64_t sum = 0;
+            for (int k = 0; k < 6; k++) {
+                const int64_t v = 1 + roll(9);
+                sum += k < 3 ? v : -v;
+                change("level", {n(c), f[k], n(v)}, 1);
+            }
+            return sum;
+        };
+        for (int c = 0; c < kept; c++) {
+            const int64_t sum = levels(c);
+            change("decided", {n(c), sum > 0 ? yes : no}, 1);
+        }
+        run(0);
+        std::vector<uint64_t> back;
+        for (int i = 0; i < steps; i++) {
+            levels(kept + i);
+            change("asked", {n(kept + i)}, 1);
+            first.push_back(run(1 + 2 * i));
+            change("asked", {n(kept + i)}, -1);
+            second.push_back(run(2 + 2 * i));
+        }
+        fmt::print("  a case is asked about: median {} instr; and no longer: {}\n", median(first), median(second));
+    }
+    return 0;
+}

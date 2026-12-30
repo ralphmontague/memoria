@@ -1,0 +1,11 @@
+// The library's tree: kinds of birds, and what holds of them unless something nearer says otherwise.
+.use tree
+.decl kind(x: symbol, y: symbol) input
+.decl flies(x: symbol, v: symbol) input
+kind("bird", "animal"). kind("penguin", "bird"). kind("tux", "penguin"). kind("tweety", "bird"). kind("rex", "dog"). kind("dog", "animal").
+.init t = tree.Tree<symbol>(kind)
+.init f = tree.Default<symbol, symbol>(t.within, t.depth, flies)
+flies("animal", "no"). flies("bird", "yes"). flies("penguin", "no").
+.output t.circle
+.output t.parents
+.output f.value

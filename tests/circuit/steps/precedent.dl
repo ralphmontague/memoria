@@ -1,0 +1,16 @@
+// The library's precedent: is a danger grave? No rule says so, decided cases do.
+.use precedent
+.decl level(c: symbol, f: symbol, n: number) input
+.decl favours(f: symbol, o: symbol) input
+.decl decided(c: symbol, o: symbol) input
+.decl asked(c: symbol) event
+.decl open(c: symbol) state
++open(c) :- asked(c).
+favours("harm", "grave"). favours("people", "grave"). favours("warned", "light").
+.init j = precedent.Precedent<symbol>(level, favours, decided, open)
+
+.decl say(c: symbol, o: symbol) action
+.decl judge(c: symbol) action
+.phase answer
+say(c, o) :- +open(c), j.outcome(c, o).
+judge(c) :- +open(c), gap j.outcome(c, _).

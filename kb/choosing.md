@@ -39,10 +39,15 @@ the point of the problem.
    Memoria process: kb/http-server.md. For clients in other languages, or for
    production, use gRPC and an established HTTP server.
 
+8. **Do rules decide what follows from events, and must they say why?**
+   kb/event-rules.md: a Datalog machine with states, timers, exceptions and a small library, for
+   reasoning that is taken out of a program or a language model. For a few fixed conditions, code
+   is enough; for rules in production today, use Drools.
+
 ## Not covered yet
 
 There is no entry yet for the per-CPU reactor and fibers on their own (the RPC and HTTP
-entries use them), nor for the DSL engine's Datalog and incremental (CEP) mode on its own
+entries use them), nor for the DSL engine's batch Datalog and incremental (CEP) mode on its own
 (kb/embedded-sql.md names it). Until there is, read their design documents
 (AGENTS.md lists them), and prefer an established runtime (Seastar, Boost.Asio) for
 anything that must work today.

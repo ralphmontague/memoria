@@ -61,6 +61,7 @@ public:
     Expected<void> declare(const ee::Program& more);
     const ee::Program& declared() const noexcept { return user_; }
 
+    // kb-anchor: circuit.machine.add
     // As Program's; the rule names its phase. A fact of an event, a state or a timer is a change
     // from outside, for the next step. The notes are in the user's terms: of a relation on demand none is "unread".
     Expected<std::vector<Note>> add(ee::Rule rule, const std::string& file);
@@ -77,6 +78,7 @@ public:
     // before. An input's is counted, as Circuit::change does.
     Expected<void> change(size_t relation, std::span<const Word> row, int weight);
 
+    // kb-anchor: circuit.machine.step
     // Times do not go back. After an error of the circuit the machine is of no use, unless it has limits.
     Expected<void> step(int64_t time);
 
@@ -152,6 +154,7 @@ public:
     // rules asked for in the last step. CONFLICT if a rule or a fact that is no event came or went since that step.
     Expected<void> ask(size_t relation, std::span<const std::optional<Word>> cells, const std::function<void(std::span<const Word>)>& fn);
 
+    // kb-anchor: circuit.machine.why
     // Why a row of `rows`, `gap` or `actions` is there (docs/datalog-why-design.md, 3), in the user's terms: relations
     // by their ids here, rules by the numbers of sys_rule. What an earlier step wished is not gone back to.
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
@@ -277,7 +280,7 @@ private:
         uint64_t times{1};
         uint32_t phase{}, head{};
         uint32_t file{};                        // of files_
-        ee::Loc loc;
+        ee::Place loc;
         bool on_event{};                        // it matches an event, a timer, `+r` or `-r`
         bool momentary{};
         ee::Few<Read, 2> reads;                 // wherever in it, by their numbers

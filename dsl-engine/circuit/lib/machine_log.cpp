@@ -183,6 +183,40 @@ ee::Program unpack_program(PackReader& r)
     return p;
 }
 
+void pack_definitions(PackWriter& w, const ee::Program& p)
+{
+    if (p.components.size() == 0 && p.uses.size() == 0) {
+        return;
+    }
+    w.number(p.components.size());
+    for (const auto& [name, c]: p.components) {
+        w.text(name);
+        w.text(c.text);
+        w.text(c.file);
+        pack(w, c.loc);
+    }
+    w.number(p.uses.size());
+    for (const auto& [name, text]: p.uses) {
+        w.text(name);
+        w.text(text);
+    }
+}
+
+void unpack_definitions(PackReader& r, ee::Program& p)
+{
+    if (!r.ok || !r.more()) {
+        return;
+    }
+    for (size_t n = r.count(); n > 0 && r.ok; n--) {
+        std::string name = string_of(r), text = string_of(r), file = string_of(r);
+        p.components.emplace(std::move(name), ee::Program::Component{std::move(text), std::move(file), loc_of(r)});
+    }
+    for (size_t n = r.count(); n > 0 && r.ok; n--) {
+        std::string name = string_of(r);
+        p.uses.emplace(std::move(name), string_of(r));
+    }
+}
+
 // ---- A row's cells
 
 namespace {
@@ -350,6 +384,7 @@ void MachineLog::declared(const ee::Program& p)
 {
     PackWriter of;
     pack(of, p);
+    pack_definitions(of, p);
     const size_t from = w_.out.size();
     entry(w_, DECLARE, of);
     for (Mark& m: marks_) {
@@ -511,7 +546,8 @@ Expected<void> MachineLog::replay(Machine& m, std::span<const uint8_t> bytes)
         PackReader of(e->of);
         switch (e->is) {
             case DECLARE: {
-                const auto p = unpack_program(of);
+                auto p = unpack_program(of);
+                unpack_definitions(of, p);
                 if (!of.ok) {
                     return broken();
                 }

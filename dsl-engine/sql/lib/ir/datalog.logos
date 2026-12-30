@@ -35,7 +35,7 @@ pub schema IoParams : code(0x000100000000000A) { items: Option<WRef<List>> = 2, 
 pub schema IoParam : code(0x000100000000000B) { name: &str = 1, value: &str = 3, span: i64 = 51 }
 pub schema PragmaItem : code(0x000100000000000C) { span: i64 = 51 }
 // name: its label. heads: Atoms and Changes.
-pub schema Clause : code(0x000100000000000D) { name: Option<WRef<NameRef>> = 1, body: Option<WRef<Disj>> = 10, heads: WRef<List> = 11, span: i64 = 51 }
+pub schema Clause : code(0x000100000000000D) { name: Option<WRef<QName>> = 1, body: Option<WRef<Disj>> = 10, heads: WRef<List> = 11, span: i64 = 51 }
 pub schema Disj : code(0x000100000000000E) { items: WSeq<WRef<Conj>> = 2, span: i64 = 51 }
 pub schema Conj : code(0x000100000000000F) { items: WSeq<WRef<Term>> = 2, span: i64 = 51 }
 pub schema NegLit : code(0x0001000000000010) { value: WRef<Literal> = 3, span: i64 = 51 }
@@ -56,10 +56,10 @@ pub schema UintConst : code(0x000100000000001C) { value: &str = 3, span: i64 = 5
 pub schema FloatConst : code(0x000100000000001D) { value: &str = 3, span: i64 = 51 }
 pub schema StrConst : code(0x000100000000001E) { value: &str = 3, span: i64 = 51 }
 pub schema Aggregate : code(0x000100000000001F) { name: &str = 1, value: Option<WRef<Expr>> = 3, body: WRef<AggBody> = 10, span: i64 = 51 }
-// params: NameRefs; bases: CompRefs.
-pub schema CompDef : code(0x0001000000000020) { name: &str = 1, items: WSeq<WRef<Item>> = 2, params: Option<WRef<List>> = 9, bases: Option<WRef<List>> = 13, span: i64 = 51 }
-// args: QNames.
-pub schema CompRef : code(0x0001000000000021) { name: &str = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+// params: NameRefs; bases: CompRefs; given: Formals.
+pub schema CompDef : code(0x0001000000000020) { name: &str = 1, items: WSeq<WRef<Item>> = 2, params: Option<WRef<List>> = 9, bases: Option<WRef<List>> = 13, given: Option<WRef<List>> = 14, span: i64 = 51 }
+// args, types, and given, relations: QNames.
+pub schema CompRef : code(0x0001000000000021) { name: WRef<QName> = 1, args: Option<WRef<List>> = 7, given: Option<WRef<List>> = 14, span: i64 = 51 }
 pub schema Init : code(0x0001000000000022) { name: &str = 1, value: WRef<CompRef> = 3, span: i64 = 51 }
 pub schema Override : code(0x0001000000000023) { name: &str = 1, span: i64 = 51 }
 pub schema QName : code(0x0001000000000024) { items: WSeq<WRef<NameRef>> = 2, span: i64 = 51 }
@@ -85,13 +85,17 @@ pub schema Budget : code(0x000100000000002E) { name: WRef<QName> = 1, value: &st
 pub schema Table : code(0x000100000000002F) { name: WRef<List> = 1, items: WRef<List> = 2, value: Option<WRef<List>> = 3, span: i64 = 51 }
 pub schema TableColumn : code(0x0001000000000030) { name: WRef<Expr> = 1, items: Option<WSeq<WRef<Expr>>> = 2, span: i64 = 51 }
 // `.over a b`: labels, each over the next.
-pub schema Over : code(0x0001000000000031) { items: WSeq<WRef<NameRef>> = 2, span: i64 = 51 }
+pub schema Over : code(0x0001000000000031) { items: WSeq<WRef<QName>> = 2, span: i64 = 51 }
+// `.use time`: a text of the library.
+pub schema Use : code(0x0001000000000032) { name: &str = 1, span: i64 = 51 }
+// A relation that a component is given: its name inside, and args: Attrs.
+pub schema Formal : code(0x0001000000000033) { name: WRef<NameRef> = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
 
 // A program's or a component's item.
 pub schema enum Item : category(0x0001000000000000) {
     Decl(Decl), TypeDef(TypeDef), Io(Io), PragmaItem(PragmaItem), CompDef(CompDef),
     Init(Init), Override(Override), Clause(Clause), Phase(Phase), Budget(Budget),
-    Table(Table), Over(Over),
+    Table(Table), Over(Over), Use(Use),
 }
 
 // An expression.
@@ -149,5 +153,6 @@ export AggBody;
 // Reached only as a LIST's elements.
 export Attr;
 export IoParam;
+export Formal;
 export Table;
 export TableColumn;

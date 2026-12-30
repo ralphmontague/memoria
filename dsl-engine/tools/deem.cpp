@@ -64,6 +64,7 @@
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/machine/stored_machine.hpp>
+#include <memoria/deem/library.hpp>
 #include <memoria/circuit/program.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 #include <memoria/sql/datalog.hpp>
@@ -88,6 +89,7 @@ using namespace memoria::deem;
 namespace {
 
 sql::DatalogOptions options;   // --fold
+sql::DatalogLibrary components = deem::library();   // --lib
 
 // The relations a rule reads negated: such a relation is often the bound of a
 // generator (`gen(x+1) :- gen(x), !lim(x).`), and without its facts the
@@ -119,7 +121,7 @@ std::set<std::string> fact_relations(const ee::Program& p)
 // `strip`: without the facts of fact_relations (the check gives them).
 Expected<sql::DatalogEngine> make_engine(const std::string& text, const std::string& file, bool strip = false)
 {
-    LOGOS_TRY(auto program, sql::parse_datalog(text, file));
+    LOGOS_TRY(auto program, sql::parse_datalog(text, file, nullptr, &components));
     if (strip) {
         const auto fr = fact_relations(program);
         std::erase_if(program.rules, [&](const ee::Rule& r) { return fr.contains(r.head.rel); });
@@ -326,7 +328,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     auto reference = make_engine(text, file);
     if (!reference) return fail(reference.error());
     if (auto r = reference->load_inputs(facts); !r) return fail(r.error());
-    auto read = sql::parse_datalog(text, name);
+    auto read = sql::parse_datalog(text, name, nullptr, &components);
     if (!read) return fail(read.error());
     const ee::Program& p = *read;
     // The relations in another order than the program's: a rule is given by names.
@@ -447,7 +449,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     const std::string source = std::filesystem::path(file).filename();
     deem::Typed of;
     if (of_type) {
-        auto t = deem::typed(text, source);
+        auto t = deem::typed(text, source, components);
         if (!t) {
             std::cout << "refused: " << t.error().message() << "\n";
             return 1;
@@ -479,8 +481,9 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         std::cout << "refused: " << e.message() << "\n";
         failed = true;
     };
-    const auto take = [&](std::span<const ee::Rule> rules, const std::string& where, int weight, std::vector<circuit::Note> said) {
-        for (const auto& r: rules) {
+    const auto take = [&](const ee::Program& p, int weight, std::vector<circuit::Note> said) {
+        for (const auto& r: p.rules) {
+            const std::string& where = p.file_of(r.loc);
             if (weight < 0) {
                 if (auto gone = m.remove(r, where); !gone) refused(gone.error());
                 continue;
@@ -495,12 +498,12 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         }
     };
     const auto change = [&](const std::string& what, const std::string& where, int weight) {
-        auto p = sql::parse_datalog(what, where, &m.declared());
+        auto p = sql::parse_datalog(what, where, &m.declared(), &components);
         if (!p) return refused(p.error());
         if (weight > 0) {
             if (auto r = m.declare(*p); !r) return refused(r.error());
         }
-        take(p->rules, where, weight, {});
+        take(*p, weight, {});
     };
     const auto say = [](std::vector<std::string> lines) {
         std::ranges::sort(lines);
@@ -517,7 +520,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     size_t number = 0;
     // `? r(1, _)`: the rows, derived for this if the relation is on demand.
     const auto ask = [&](const std::string& what, const std::string& where) {
-        const auto p = sql::parse_datalog(what, where, &m.declared());
+        const auto p = sql::parse_datalog(what, where, &m.declared(), &components);
         if (!p) return refused(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
             std::cout << "refused: " << where << ":" << number << ": ? asks for a relation's rows: ? r, or ? r(1, _)\n";
@@ -540,7 +543,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     // `? why r(1, "a")`, `? why not r(1, _)`: the tree, a line a node.
     const auto why = [&](const std::string& what, const std::string& where, bool is_not) {
         using circuit::Reason;
-        const auto p = sql::parse_datalog(what, where, &m.declared());
+        const auto p = sql::parse_datalog(what, where, &m.declared(), &components);
         if (!p) return refused(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
             std::cout << "refused: " << where << ":" << number << ": ? why asks for one row: ? why r(1, \"a\")\n";
@@ -663,7 +666,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         }
         return std::pair{time, size_t(end.ptr - l.data())};
     };
-    if (!stored || stored->is_new()) of.type ? take(of.facts, source, 1, std::move(of.notes)) : change(text, source, 1);
+    if (!stored || stored->is_new()) of.type ? take(of.facts, 1, std::move(of.notes)) : change(text, source, 1);
     else if (!file.empty() && !of.type) std::cerr << "deem: " << store << " has its machine, and " << file << " is not taken\n";
     if (failed) return 1;
     for (std::string line; kept() && std::getline(script, line);) {
@@ -770,7 +773,10 @@ int main(int argc, char** argv)
 {
     constexpr auto usage = "usage: deem program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n"
                            "       deem [program.dl] --steps script | --mcp  [--store file]\n"
-                           "       deem program.dl --steps script --typed  [--store file]\n";
+                           "       deem program.dl --steps script --typed  [--store file]\n"
+                           "       deem --library [text]\n"
+                           "  --lib DIR: texts of components, DIR/NAME.dl for `.use NAME`, before those that are built in\n";
+    std::optional<std::string> library;
     std::string file, facts = ".", out = ".", expect, steps, store;
     bool stats = false, mcp = false, typed = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
@@ -780,6 +786,14 @@ int main(int argc, char** argv)
         else if (a.rfind("-F", 0) == 0 && a.size() > 2) facts = a.substr(2);
         else if (a == "-D" && i + 1 < argc) out = argv[++i];
         else if (a.rfind("-D", 0) == 0 && a.size() > 2) out = a.substr(2);
+        else if (a == "--lib" && i + 1 < argc) {
+            if (!std::filesystem::is_directory(argv[++i])) {
+                std::cerr << "deem: --lib " << argv[i] << ": no such directory\n";
+                return 2;
+            }
+            components = deem::library(argv[i]);
+        }
+        else if (a == "--library") library = i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : "";
         else if (a == "--stats") stats = true;
         else if (a == "--mcp") mcp = true;
         else if (a == "--typed") typed = true;
@@ -795,6 +809,16 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    if (library && library->empty()) {
+        for (const auto& name: components.names) std::cout << name << ": " << deem::about(components.text(name).value_or("")) << "\n";
+        return 0;
+    }
+    if (library) {
+        const auto text = components.text(*library);
+        if (!text) std::cerr << "deem: " << components.lacks(*library) << "\n";
+        std::cout << text.value_or("");
+        return text ? 0 : 1;
+    }
     if (!store.empty() && !mcp && steps.empty()) {
         std::cerr << "deem: --store is for a machine: --steps or --mcp\n";
         return 2;
@@ -803,7 +827,7 @@ int main(int argc, char** argv)
         std::cerr << "deem: --typed is for --steps, with a program\n";
         return 2;
     }
-    if (mcp && file.empty()) return run_mcp("", "", store);
+    if (mcp && file.empty()) return run_mcp("", "", store, components);
     if (file.empty() && (steps.empty() || store.empty())) {
         std::cerr << usage;
         return 2;
@@ -818,7 +842,7 @@ int main(int argc, char** argv)
         ss << in.rdbuf();
     }
     const std::string text = ss.str();
-    if (mcp) return run_mcp(text, std::filesystem::path(file).filename(), store);
+    if (mcp) return run_mcp(text, std::filesystem::path(file).filename(), store, components);
     if (steps == "-") {
         return run_steps(text, file, std::cin, "-", store, typed);
     }
@@ -837,7 +861,7 @@ int main(int argc, char** argv)
         return dbsp_check(text, file, facts, uint64_t(dbsp_seed));
     }
 
-    auto program = sql::parse_datalog(text, file);
+    auto program = sql::parse_datalog(text, file, nullptr, &components);
     if (!program) {
         std::cerr << to_string(program.error()) << "\n";
         return 1;

@@ -100,7 +100,7 @@ private:
     };
     struct Known {
         uint32_t file{};                        // of files_
-        ee::Loc loc;                            // the first one's, if it was added more than once
+        ee::Place loc;                          // the first one's, if it was added more than once
         uint32_t head{};
         uint64_t times{};
         ee::Few<Read, 2> reads;                 // each relation once, the most of its hows

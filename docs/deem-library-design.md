@@ -1,6 +1,6 @@
 # Deem: the standard library
 
-**Status:** draft 2026-12-29, nothing built. Second of three documents, after [deem-language-design.md](deem-language-design.md) (the language, the split into three parts, the marks) and before [deem-structures-design.md](deem-structures-design.md). What the user decided is marked **(user)**.
+**Status:** draft 2026-12-29. Built 2026-12-30: how components are delivered, and `time`, `tree`, `precedent` (LB1, [deem-components-design.md](deem-components-design.md)); that document says what they are now, and the sections here what was thought before. Second of three documents, after [deem-language-design.md](deem-language-design.md) (the language, the split into three parts, the marks) and before [deem-structures-design.md](deem-structures-design.md). What the user decided is marked **(user)**.
 
 General concepts, ready to use, written in the language **(user)**. Each is a component of rules. A model takes one, gives it its relations, and adds its own rules beside. It can also read the component's rules, ask `why` of its rows and replace it.
 
@@ -11,7 +11,7 @@ General concepts, ready to use, written in the language **(user)**. Each is a co
 - **Its laws**, as programs with expected rows, and random ones against a plain model where there is one.
 - **Its costs**: what an event costs, in instructions, by a named probe.
 - **An entry in `kb/`**: for which problem, and when not.
-- **A version.** A machine keeps the one it has until it is told to take another.
+- **A version.** A machine keeps the text it has, and that is its version.
 
 **How it is delivered** (the first step is made precise in [deem-components-design.md](deem-components-design.md)):
 
@@ -23,11 +23,11 @@ General concepts, ready to use, written in the language **(user)**. Each is a co
 
 A module of Reeve can hold components of its own.
 
-Tried 2026-12-30 on today's machine. A component in the program or added while it runs, definition and `.init` in one piece of text, works, and `why` goes through its rules. Three things are missing:
+Tried 2026-12-30 on the machine as it was. A component in the program or added while it runs, definition and `.init` in one piece of text, worked, and `why` went through its rules. Three things were missing, and LB1 has built them:
 
-1. A running machine forgets a definition after the piece of text it came in: a later `.init` says "component 'Held' is not defined".
-2. A component cannot take a relation as a parameter ([deem-language-design.md](deem-language-design.md), 8), so what it reads is copied into it. Nearly all the components below take one, so this has to come before LB1 and not with DL5.
-3. `why` names a component's rule by file and line. With labels (section 4 there) it can name the component and the rule.
+1. A running machine forgot a definition after the piece of text it came in: a later `.init` said "component 'Held' is not defined".
+2. A component could not take a relation as a parameter ([deem-language-design.md](deem-language-design.md), 8), so what it read was copied into it. Nearly all the components below take one, so this had to come before LB1 and not with DL5.
+3. `why` named a component's rule by file and line. With labels (section 4 there) it names the component and the rule.
 
 | Component | Question | Stands on | Structures |
 |---|---|---|---|

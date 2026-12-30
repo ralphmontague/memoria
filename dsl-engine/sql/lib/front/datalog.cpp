@@ -26,9 +26,17 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 
 namespace memoria::sql {
+
+std::string DatalogLibrary::lacks(std::string_view name) const
+{
+    std::string has;
+    for (const auto& n: names) has += (has.empty() ? "" : ", ") + n;
+    return std::format("the library has no text '{}'; it has {}", name, has);
+}
 
 using namespace memoria::ee;
 
@@ -113,20 +121,23 @@ size_t ProgramText::origin(size_t off) const noexcept
     return p.macro ? p.from : p.from + (off - p.at);
 }
 
-DatalogState::DatalogState(std::string_view source, const ProgramText& text, std::string file): source_(source), text_(&text)
+ProgramSource::ProgramSource(std::string_view s, const ProgramText& t, Loc at): source(s), text(&t), begins(at), line_starts{0}
 {
-    program.file = std::move(file);
-    line_starts_.push_back(0);
     for (size_t i = 0; i < source.size(); i++) {
         if (source[i] == '\n') {
-            line_starts_.push_back(i + 1);
+            line_starts.push_back(i + 1);
         }
     }
 }
 
+DatalogState::DatalogState(std::string_view source, const ProgramText& text, std::string file): source_(source, text), now_(&source_)
+{
+    program.file = std::move(file);
+}
+
 std::string DatalogState::source(size_t off, size_t length) const
 {
-    const std::string_view t = text_->text;
+    const std::string_view t = now_->text->text;
     if (length > t.size() || off > t.size() - length) return {};
     std::string r(t.substr(off, length));
     std::ranges::replace(r, ProgramText::NameDot, '.');
@@ -135,13 +146,14 @@ std::string DatalogState::source(size_t off, size_t length) const
 
 Loc DatalogState::loc(size_t off) const noexcept
 {
-    if (off > text_->text.size()) {
+    if (off > now_->text->text.size()) {
         return {};
     }
-    off = text_->origin(off);
-    auto it = std::upper_bound(line_starts_.begin(), line_starts_.end(), off);
-    const size_t line = size_t(it - line_starts_.begin());
-    return Loc{uint32_t(line), uint32_t(off - line_starts_[line - 1] + 1)};
+    off = now_->text->origin(off);
+    const auto& starts = now_->line_starts;
+    const size_t line = size_t(std::ranges::upper_bound(starts, off) - starts.begin());
+    const Loc from = now_->begins;
+    return Loc{uint32_t(line) + from.line - 1, uint32_t(off - starts[line - 1]) + (line == 1 ? from.column : 1), from.text};
 }
 
 bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> attrs, const std::vector<Qualifier>& qualifiers)
@@ -532,6 +544,34 @@ std::optional<DatalogError> DatalogState::finish()
         a.record = record_of(name, 0);
         a.domain = domain_of(name, 0);
         program.types[name] = std::move(a);
+    }
+    for (const Given& g: given) {
+        const Program* p = &program;
+        int id = p->find_rel(g.rel);
+        if (id < 0 && known) id = (p = known)->find_rel(g.rel);
+        if (id < 0) {
+            add_error(g.at, std::format("component '{}' is given '{}' as its relation '{}', and there is no such relation", g.component, g.rel, g.name));
+            continue;
+        }
+        const auto& has = p->rels[size_t(id)].attrs;
+        std::string takes = g.name + "(";
+        for (const Attr& a: g.attrs) takes += (takes.back() == '(' ? "" : ", ") + a.name + ": " + a.type_name;
+        takes += ")";
+        if (has.size() != g.attrs.size()) {
+            add_error(g.at, std::format("component '{}' takes {}, and '{}' has {} {}", g.component, takes, g.rel, has.size(), has.size() == 1 ? "column" : "columns"));
+            continue;
+        }
+        for (size_t i = 0; i < has.size(); i++) {
+            const Attr& a = g.attrs[i];
+            const auto wants = kind_of(a.type_name, g.at, 0);
+            const auto is = p == &program ? kind_of(has[i].type_name, p->rels[size_t(id)].loc, 0) : std::optional(has[i].kind);
+            if (!wants || !is) continue;
+            const std::string record = p == &program ? record_of(has[i].type_name, 0) : has[i].record;
+            const std::string domain = p == &program ? domain_of(has[i].type_name, 0) : has[i].domain;
+            if (*wants != *is || record_of(a.type_name, 0) != record || domain_of(a.type_name, 0) != domain) {
+                add_error(g.at, std::format("component '{}' takes {}, and the column '{}' of '{}' is a {}", g.component, takes, has[i].name, g.rel, has[i].type_name));
+            }
+        }
     }
     for (size_t i = 0; i < program.rels.size(); i++) {
         RelDecl& r = program.rels.change(i);
@@ -978,13 +1018,18 @@ namespace {
 
 namespace dl = memoria::sql::ir::datalog;   // the tree's schemas (lib/ir/datalog.logos)
 using logos::idl::overloaded;
+using Tree = logos::writ::Writ;
+
+// A text for the parser, and its tree.
+std::expected<ProgramText, DatalogError> expanded(std::string_view source);
+std::expected<Tree, DatalogError> parsed(std::string_view text, const DatalogState& places);
 
 // The reader of the parse's tree (docs/sql-engine-design.md, 6.7): the program's
 // items into the builder; a body split into rules (DNF). It reads the tree through
 // the sql-ir views (docs/sql-ir-design.md, R3).
 class Reader {
 public:
-    Reader(DatalogState& st, std::vector<DatalogTable>* tables): st_(st), tables_(tables) {}
+    Reader(DatalogState& st, std::vector<DatalogTable>* tables, const DatalogLibrary* library): st_(st), tables_(tables), library_(library) {}
 
     // Where an expression begins in the source, and where it ends.
     size_t offset(const dl::Expr& e) const noexcept
@@ -998,7 +1043,11 @@ public:
 
     void program(const dl::Program& root)
     {
-        collect(root.items(), nullptr, globals_);
+        each(root.items(), [&](const dl::Item& i) {
+            if (const auto* u = i.get_if<dl::Use>()) use(std::string(u->name()), at(*u));
+        });
+        collect(root.items(), nullptr, globals_, {});
+        if (st_.wrong()) return;     // one of the texts it uses cannot be read
         each(root.items(), [&](const dl::Item& i) { item(i); });
     }
 
@@ -1077,33 +1126,62 @@ private:
         const CompDef* parent{};
         std::map<std::string, CompDef, std::less<>> nested;
         std::vector<std::string> params;
+        std::vector<dl::Formal> given;           // the relations it takes
+        const ProgramSource* from{};             // the text it is in
+        std::string library;                     // that text's name, if it is the library's
+        std::string name() const { return library.empty() || parent ? std::string(node.name()) : library + "." + std::string(node.name()); }
     };
 
-    // An instance being expanded: its path's prefix, the relations and types it
-    // declares (relative names, a nested instance's under its name), the enclosing one.
+    using Names = std::map<std::string, std::string, std::less<>>;
+
+    // An instance being expanded: its path's prefix, the relations, types and labels it
+    // declares (relative names, a nested instance's under its name), the relations it was given, the enclosing one.
     struct Inst {
         std::string prefix;
         std::set<std::string, std::less<>> rels;
         std::set<std::string, std::less<>> types;
+        std::set<std::string, std::less<>> labels;
+        Names given;
         const Inst* outer{};
     };
 
     // The context of the items being read: the instance, the component's type
-    // arguments, the component (for its nested components), the relations whose
+    // arguments and the relations given to it, the component (for its nested components), the relations whose
     // inherited clauses are overridden.
     struct Ctx {
         const Inst* inst{};
-        std::map<std::string, std::string, std::less<>> targs;
+        Names targs;
+        Names given;
         const CompDef* def{};
         std::set<std::string, std::less<>> overridden;
     };
 
-    void collect(const logos::idl::Seq<dl::Item>& items, const CompDef* parent, std::map<std::string, CompDef, std::less<>>& into)
+    // A text that is not the program's own: the library's, or a definition that was kept.
+    struct Loaded {
+        std::string source;
+        ProgramText text;
+        std::optional<ProgramSource> as;
+        std::optional<Tree> tree;
+    };
+
+    // While it lives the places are those of a component's text.
+    class In {
+    public:
+        In(DatalogState& st, const ProgramSource* s): st_(st), was_(st.reading()) { st_.read(s); }
+        ~In() { st_.read(was_); }
+        In(const In&) = delete;
+
+    private:
+        DatalogState& st_;
+        const ProgramSource* was_;
+    };
+
+    void collect(const logos::idl::Seq<dl::Item>& items, const CompDef* parent, std::map<std::string, CompDef, std::less<>>& into, const std::string& library)
     {
         each(items, [&](const dl::Item& it) {
             const auto* i = it.get_if<dl::CompDef>();
             if (!i) return;
-            const std::string nm(i->name());
+            const std::string nm = (parent || library.empty() ? "" : library + ".") + std::string(i->name());
             if (into.contains(nm)) {
                 st_.add_error(at(*i), std::format("component '{}' is defined twice", nm));
                 return;
@@ -1111,25 +1189,132 @@ private:
             auto& d = into[nm];
             d.node = *i;
             d.parent = parent;
+            d.from = st_.reading();
+            d.library = library;
             for (const auto& p: elements<dl::NameRef>(i->params())) d.params.emplace_back(p.value());
-            collect(i->items(), &d, d.nested);
+            d.given = elements<dl::Formal>(i->given());
+            for (size_t k = 0; k < d.given.size(); k++) {
+                const auto of = d.given[k].name();
+                if (std::ranges::contains(d.given | std::views::take(k), of.value(), [](const dl::Formal& f) { return f.name().value(); })) {
+                    st_.add_error(at(of), std::format("component '{}' takes two relations '{}'", nm, of.value()));
+                }
+            }
+            each(i->items(), [&](const dl::Item& in) {
+                if (const auto* u = in.get_if<dl::Use>()) st_.add_error(at(*u), "'.use' in a component: a text is used at the top");
+                const auto* r = in.get_if<dl::Decl>();
+                if (!r) return;
+                for (const auto& n: elements<dl::NameRef>(r->name())) {
+                    if (std::ranges::contains(d.given, n.value(), [](const dl::Formal& f) { return f.name().value(); })) {
+                        st_.add_error(at(n), std::format("component '{}' declares the relation '{}', which it is given", nm, n.value()));
+                    }
+                }
+            });
+            if (!parent && !st_.reading()->begins.text) {     // it is written here, and not kept already
+                const auto span = uint64_t(i->span());
+                st_.program.components[nm] = {st_.source(tom::span_start(span), tom::span_length(span)), st_.program.file, at(*i)};
+            }
+            collect(i->items(), &d, d.nested, library);
         });
     }
 
-    const CompDef* find_comp(std::string_view nm, const CompDef* from) const
+    // Reads a text that is not the program's own: its components are among `globals_` then.
+    void load(std::string source, const std::string& file, Loc begins, const std::string& library)
+    {
+        st_.program.texts.push_back(file);
+        begins.text = uint32_t(st_.program.texts.size());
+        Loaded& l = *loaded_.emplace_back(std::make_unique<Loaded>());
+        l.source = std::move(source);
+        auto text = expanded(l.source);
+        if (text) l.text = std::move(*text);
+        else l.text.text = l.source;
+        l.as.emplace(l.source, l.text, begins);
+        const In in(st_, &*l.as);
+        const auto refused = [&](const DatalogError& e) { st_.add_error({e.loc.line, e.loc.column, begins.text}, e.what, e.code, e.hint); };
+        if (!text) return refused(text.error());
+        auto tree = parsed(l.text.text, st_);
+        if (!tree) return refused(tree.error());
+        l.tree.emplace(std::move(*tree));
+        const auto root = dl::Program::view(l.tree->root_object());
+        if (!root) return;
+        each(root->items(), [&](const dl::Item& i) {
+            if (const auto* u = i.get_if<dl::Use>()) use(std::string(u->name()), at(*u));
+            else if (!i.get_if<dl::CompDef>() && !i.get_if<dl::PragmaItem>()) st_.add_error(at(i), "a text of the library has components only");
+        });
+        collect(root->items(), nullptr, globals_, library);
+    }
+
+    // `.use time`: what was used before is used as it was.
+    void use(const std::string& name, Loc where)
+    {
+        if (used_.contains(name)) return;
+        const std::string* const kept = st_.known ? st_.known->uses.get(name) : nullptr;
+        std::optional<std::string> text;
+        if (kept) {
+            text = *kept;
+        }
+        else if (!library_) {
+            return st_.add_error(where, std::format("'.use {}': there is no library here, whose text is kept with the program", name), "0A000",
+                                 "The components can be written into the program.");
+        }
+        else if (!(text = library_->text(name))) {
+            return st_.add_error(where, library_->lacks(name));
+        }
+        used_.insert(name);
+        if (!kept) st_.program.uses.emplace(name, *text);
+        load(std::move(*text), std::format("{}{}.dl", LIBRARY_FILES, name), {1, 1, 0}, name);
+    }
+
+    const CompDef* find_comp(std::string_view nm, const CompDef* from)
     {
         for (const CompDef* d = from; d; d = d->parent) {
             if (auto it = d->nested.find(nm); it != d->nested.end()) return &it->second;
         }
-        auto it = globals_.find(nm);
-        return it == globals_.end() ? nullptr : &it->second;
+        const size_t dot = nm.find('.');
+        const std::string full = (from && !from->library.empty() && dot == nm.npos ? from->library + "." : "") + std::string(nm);
+        const auto there = [&]() -> const CompDef* {
+            const auto it = globals_.find(full);
+            return it == globals_.end() ? nullptr : &it->second;
+        };
+        if (const auto* d = there(); d || !st_.known) return d;
+        if (const size_t at = full.find('.'); at != full.npos) {
+            if (const std::string text = full.substr(0, at); !used_.contains(text) && st_.known->uses.contains(text)) use(text, {});
+        }
+        else if (const auto* c = st_.known->components.get(full)) {
+            load(c->text, c->file, c->loc, {});
+        }
+        return there();
+    }
+
+    // What a relation is called in the context, and whether it is one that the component was given.
+    std::pair<std::string, bool> name_of(const std::string& nm) const
+    {
+        if (const auto it = ctx_.given.find(nm); it != ctx_.given.end()) return {it->second, true};
+        for (const Inst* i = ctx_.inst; i; i = i->outer) {
+            if (i->rels.contains(nm)) return {i->prefix + nm, false};
+            if (i == ctx_.inst) continue;
+            if (const auto it = i->given.find(nm); it != i->given.end()) return {it->second, true};
+        }
+        return {nm, false};
     }
 
     // A relation's name in the context: the innermost instance declaring it, else global.
-    std::string resolve_rel(const std::string& nm) const
+    std::string resolve_rel(const std::string& nm) const { return name_of(nm).first; }
+
+    // The same, for one that is written to: what a component was given it only reads.
+    std::string written(const std::string& nm, Loc where, std::string_view how)
+    {
+        auto [name, given] = name_of(nm);
+        if (given) {
+            st_.add_error(where, std::format("component '{}' {} '{}', which it is given: it reads that, and has relations of its own for what it says",
+                                             ctx_.def ? ctx_.def->name() : std::string(), how, nm));
+        }
+        return name;
+    }
+
+    std::string resolve_label(const std::string& nm) const
     {
         for (const Inst* i = ctx_.inst; i; i = i->outer) {
-            if (i->rels.contains(nm)) return i->prefix + nm;
+            if (i->labels.contains(nm)) return i->prefix + nm;
         }
         return nm;
     }
@@ -1143,24 +1328,51 @@ private:
         return nm;
     }
 
-    // A component reference's definition and type arguments (resolved in the context).
-    std::optional<std::pair<const CompDef*, std::map<std::string, std::string, std::less<>>>> comp_of(const dl::CompRef& ref)
+    struct Ref {
+        const CompDef* def{};
+        Names targs;
+        Names given;
+    };
+
+    // A component reference's definition, type arguments and relations (resolved in the context). `looked_at`: the relations are to be checked.
+    std::optional<Ref> comp_of(const dl::CompRef& ref, bool looked_at)
     {
-        const auto nm = ref.name();
+        const std::string nm = qname(ref.name());
         const CompDef* d = find_comp(nm, ctx_.def);
         if (!d) {
-            st_.add_error(at(ref), std::format("component '{}' is not defined", nm));
+            const std::string text = nm.substr(0, nm.find('.'));
+            const bool there = nm.contains('.') && !used_.contains(text) && library_ && std::ranges::contains(library_->names, text);
+            std::string has;
+            for (const auto& [name, c]: globals_) {
+                if (!c.library.empty() && c.library == text) has += (has.empty() ? ": the library's text has " : ", ") + name;
+            }
+            st_.add_error(at(ref), std::format("component '{}' is not defined{}", nm, there ? std::format(": '.use {}' brings it in", text) : has));
             return std::nullopt;
         }
         std::vector<std::string> args;
         for (const auto& a: elements<dl::QName>(ref.args())) args.push_back(resolve_type(qname(a)));
         if (args.size() != d->params.size()) {
-            st_.add_error(at(ref), std::format("component '{}' takes {} type arguments, given {}", nm, d->params.size(), args.size()));
+            st_.add_error(at(ref), std::format("component '{}' takes {} type {}, given {}", nm, d->params.size(), d->params.size() == 1 ? "argument" : "arguments", args.size()));
             return std::nullopt;
         }
-        std::map<std::string, std::string, std::less<>> targs;
-        for (size_t i = 0; i < args.size(); i++) targs[d->params[i]] = args[i];
-        return std::pair{d, std::move(targs)};
+        Ref r{d, {}, {}};
+        for (size_t i = 0; i < args.size(); i++) r.targs[d->params[i]] = args[i];
+        const auto rels = elements<dl::QName>(ref.given());
+        if (rels.size() != d->given.size()) {
+            std::string takes;
+            for (const auto& f: d->given) takes += (takes.empty() ? ", " : " and ") + std::string(f.name().value());
+            st_.add_error(at(ref), std::format("component '{}' takes {} {}{}, given {}", nm, d->given.size(), d->given.size() == 1 ? "relation" : "relations", takes, rels.size()));
+            return std::nullopt;
+        }
+        for (size_t i = 0; i < rels.size(); i++) {
+            const std::string name(d->given[i].name().value());
+            r.given[name] = resolve_rel(qname(rels[i]));
+            if (!looked_at) continue;
+            Names was = std::exchange(ctx_.targs, r.targs);
+            st_.given.push_back({at(ref), d->name(), name, attrs(d->given[i].args()), r.given[name]});
+            ctx_.targs = std::move(was);
+        }
+        return r;
     }
 
     // What an instance of the component declares (its bases' and nested instances' too).
@@ -1168,15 +1380,11 @@ private:
     {
         if (in.size() > MaxCompDepth || std::ranges::contains(in, &d) || made_ > MaxCompItems) return;     // expand() says it
         in.push_back(&d);
+        const In text(st_, d.from);
         Ctx saved = ctx_;
         ctx_.def = &d;
         for (const auto& b: elements<dl::CompRef>(d.node.bases())) {
-            if (auto c = comp_of(b)) {
-                ctx_.targs = c->second;
-                declared(*c->first, into, in);
-                ctx_ = saved;
-                ctx_.def = &d;
-            }
+            if (const auto c = comp_of(b, false)) declared(*c->def, into, in);
         }
         each(d.node.items(), [&](const dl::Item& it) {
             made_++;
@@ -1186,37 +1394,51 @@ private:
             else if (const auto* t = it.get_if<dl::TypeDef>()) {
                 into.types.emplace(t->name().value());
             }
+            else if (const auto* x = it.get_if<dl::Clause>()) {
+                if (const auto l = x->name()) into.labels.insert(qname(*l));
+            }
             else if (const auto* n = it.get_if<dl::Init>()) {
-                if (auto c = comp_of(n->value())) {
+                if (const auto c = comp_of(n->value(), false)) {
                     Inst sub;
-                    ctx_.targs = c->second;
-                    declared(*c->first, sub, in);
+                    declared(*c->def, sub, in);
                     const std::string j(n->name());
                     for (const auto& r: sub.rels) into.rels.insert(j + "." + r);
                     for (const auto& t: sub.types) into.types.insert(j + "." + t);
-                    ctx_ = saved;
-                    ctx_.def = &d;
+                    for (const auto& l: sub.labels) into.labels.insert(j + "." + l);
                 }
             }
         });
         ctx_ = saved;
     }
 
-    // `.init j = C<...>` in the context: the instance's items expanded.
+    // `.init j = C<...>(...)` in the context: the instance's items expanded.
     void instantiate(const dl::Init& init)
     {
         const std::string j(init.name());
-        auto c = comp_of(init.value());
+        const Loc where = at(init);
+        auto c = comp_of(init.value(), true);
         if (!c) return;
-        if (!may_expand(*c->first, at(init), "instantiates")) return;
+        if (!may_expand(*c->def, where, "instantiates")) return;
         auto inst = std::make_unique<Inst>();
         inst->prefix = (ctx_.inst ? ctx_.inst->prefix : std::string()) + j + ".";
         inst->outer = ctx_.inst;
+        struct Inside {
+            std::string& now;
+            std::string was;
+            ~Inside() { now = std::move(was); }
+        } const inside{st_.inside, st_.inside};
+        if (inside.was.empty()) st_.inside = std::format(", in '{}' of {}:{}:{}", j, st_.program.file_of(where), where.line, where.column);
         Ctx saved = ctx_;
-        ctx_.targs = c->second;
-        declared(*c->first, *inst);
+        ctx_.targs = c->targs;
+        declared(*c->def, *inst);
+        const auto there = [&](const std::string& r) { return st_.program.find_rel(inst->prefix + r) >= 0 || (st_.known && st_.known->find_rel(inst->prefix + r) >= 0); };
+        if (std::ranges::any_of(inst->rels, there)) {
+            ctx_ = saved;
+            return st_.add_error(where, std::format("there is an instance '{}' already", inst->prefix.substr(0, inst->prefix.size() - 1)));
+        }
+        inst->given = c->given;
         ctx_.inst = inst.get();
-        expand(*c->first, c->second, {});
+        expand(*c->def, c->targs, c->given, {});
         ctx_ = saved;
         instances_.push_back(std::move(inst));
     }
@@ -1225,7 +1447,7 @@ private:
     bool may_expand(const CompDef& d, Loc where, std::string_view how)
     {
         if (const auto it = std::ranges::find(expanding_, &d); it != expanding_.end()) {
-            st_.add_error(where, std::format("component '{}' {} itself{}", d.node.name(), how, std::next(it) == expanding_.end() ? "" : ", by way of others"));
+            st_.add_error(where, std::format("component '{}' {} itself{}", d.name(), how, std::next(it) == expanding_.end() ? "" : ", by way of others"));
             return false;
         }
         if (expanding_.size() >= MaxCompDepth) {
@@ -1243,14 +1465,16 @@ private:
     }
 
     // A component's items in the current instance: its bases' first (their clauses
-    // of a relation it overrides dropped), then its own.
-    void expand(const CompDef& d, const std::map<std::string, std::string, std::less<>>& targs,
-                const std::set<std::string, std::less<>>& overridden)
+    // of a relation it overrides dropped), then its own. A phase named in it ends with it.
+    void expand(const CompDef& d, const Names& targs, const Names& given, const std::set<std::string, std::less<>>& overridden)
     {
         expanding_.push_back(&d);
+        const In text(st_, d.from);
+        const std::string phase = phase_;
         Ctx saved = ctx_;
         ctx_.def = &d;
         ctx_.targs = targs;
+        ctx_.given = given;
         std::set<std::string, std::less<>> own;
         each(d.node.items(), [&](const dl::Item& it) {
             if (const auto* o = it.get_if<dl::Override>()) own.emplace(o->name());
@@ -1258,10 +1482,8 @@ private:
         auto down = overridden;
         down.insert(own.begin(), own.end());
         for (const auto& b: elements<dl::CompRef>(d.node.bases())) {
-            if (auto c = comp_of(b); c && may_expand(*c->first, at(b), "inherits")) {
-                expand(*c->first, c->second, down);
-                ctx_.def = &d;
-                ctx_.targs = targs;
+            if (auto c = comp_of(b, true); c && may_expand(*c->def, at(b), "inherits")) {
+                expand(*c->def, c->targs, c->given, down);
             }
         }
         ctx_.overridden = overridden;
@@ -1270,6 +1492,7 @@ private:
             if (!too_many(at(d.node))) item(i);
         });
         ctx_ = saved;
+        phase_ = phase;
         expanding_.pop_back();
     }
 
@@ -1370,6 +1593,7 @@ private:
             [](const dl::CompDef&) {},    // collected
             [&](const dl::Init& x) { instantiate(x); },
             [](const dl::Override&) {},   // read by expand
+            [](const dl::Use&) {},        // read first
             [](const dl::PragmaItem&) {},
             [&](const dl::Table& x) { table(x); },
             [&](const dl::Phase& x) {
@@ -1387,12 +1611,12 @@ private:
                 if (bad != std::errc() || n == 0) {
                     st_.add_error(at(x), std::format("a budget is a number of levels, 1 or more, not {}", v));
                 }
-                st_.program.budgets.push_back({qname(x.name()), n, at(x)});
+                st_.program.budgets.push_back({written(qname(x.name()), at(x), "has a budget for"), n, at(x)});
             },
             [&](const dl::Over& x) {
                 // Facts of the machine's own relation: precedence is data.
                 std::vector<std::string> labels;
-                each(x.items(), [&](const dl::NameRef& n) { labels.emplace_back(n.value()); });
+                each(x.items(), [&](const dl::QName& n) { labels.push_back(resolve_label(qname(n))); });
                 for (size_t i = 0; i + 1 < labels.size(); i++) {
                     Rule r;
                     r.loc = r.head.loc = at(x);
@@ -1457,7 +1681,7 @@ private:
             [&](const dl::Io& x) {
                 std::vector<IoTarget> ts;
                 each(x.items(), [&](const dl::IoTarget& t) {
-                    IoTarget r{resolve_rel(qname(t.name())), at(t), {}};
+                    IoTarget r{written(qname(t.name()), at(t), "has an " + std::string(x.op()) + " of"), at(t), {}};
                     if (const auto ps = t.params()) {
                         for (const auto& p: elements<dl::IoParam>(ps->items())) {
                             const auto v = p.value();
@@ -1472,13 +1696,16 @@ private:
                 std::vector<Atom> heads;
                 std::vector<std::string> of_heads;
                 const auto body = x.body();
-                const std::string label(x.name() ? std::string(x.name()->value()) : std::string());
+                renamed_.clear();
+                const std::string label = x.name() ? resolve_label(qname(*x.name())) : std::string();
+                if (x.name()) rename(*x.name(), qname(*x.name()) + ":", label + ":");       // its node has the colon
                 tell_ = body && many(x);
                 for (const auto& h: elements<dl::Head>(x.heads())) {
                     const auto* c = h.get_if<dl::Change>();
                     const dl::Atom a = c ? c->value() : *h.get_if<dl::Atom>();
                     // A clause of a relation the deriving component overrides: not inherited.
                     if (ctx_.overridden.contains(qname(a.name()))) return;
+                    written(qname(a.name()), at(a), "writes into");
                     heads.push_back(c ? change(*c) : atom(a));
                     if (tell_) of_heads.push_back(text(h));
                 }
@@ -1559,14 +1786,30 @@ private:
         return heads > 1 || bodies > 1 || inner;
     }
 
-    // A node's text, as written.
+    // A name in a clause of an instance is another in the machine.
+    template<class Node>
+    void rename(const Node& n, std::string_view was, const std::string& is)
+    {
+        if (was == is) return;
+        const auto span = uint64_t(n.span());
+        renamed_[tom::span_start(span)] = {tom::span_length(span), is};
+    }
+
+    // A node's text, as written, with the names that the machine has.
     template<class Node>
     std::string text(const Node& n)
     {
         uint64_t span{};
         if constexpr (requires { n.span(); }) span = uint64_t(n.span());
         else span = n.visit([](const auto& x) { return uint64_t(x.span()); });
-        return st_.source(tom::span_start(span), tom::span_length(span));
+        size_t from = tom::span_start(span);
+        const size_t end = from + tom::span_length(span);
+        std::string r;
+        for (auto it = renamed_.lower_bound(from); it != renamed_.end() && it->first < end; ++it) {
+            r += st_.source(from, it->first - from) + it->second.second;
+            from = it->first + it->second.first;
+        }
+        return r + st_.source(from, end - from);
     }
 
     Literal literal(const dl::Literal& n)
@@ -1611,9 +1854,21 @@ private:
     Atom atom(const dl::Atom& n)
     {
         Atom a;
-        a.rel = resolve_rel(qname(n.name()));
+        const std::string name = qname(n.name());
+        a.rel = resolve_rel(name);
+        rename(n.name(), name, a.rel);
         a.loc = at(n);
         a.args = exprs(n.args());
+        if (!ctx_.inst || a.rel != "sys_over") return a;
+        // Labels that are written out are the instance's.
+        size_t i = 0;
+        for (const auto& x: elements<dl::Expr>(n.args())) {
+            Expr& e = *a.args[i++];
+            if (const auto* c = x.get_if<dl::StrConst>()) {
+                e.text = resolve_label(e.text);
+                rename(*c, c->value(), '"' + e.text + '"');
+            }
+        }
         return a;
     }
 
@@ -1664,6 +1919,10 @@ private:
 
     DatalogState& st_;
     std::vector<DatalogTable>* tables_;   // a view's; null: the program has none
+    const DatalogLibrary* library_;
+    std::vector<std::unique_ptr<Loaded>> loaded_;
+    std::set<std::string, std::less<>> used_;   // texts of the library, loaded
+    std::map<size_t, std::pair<size_t, std::string>> renamed_;     // in the clause that is read: where a name is, its length, and what it is in the machine
     std::map<std::string, CompDef, std::less<>> globals_;
     std::vector<std::unique_ptr<Inst>> instances_;
     std::string phase_;
@@ -1690,7 +1949,7 @@ namespace {
 bool name_dot(std::string_view src, size_t dot) noexcept
 {
     static constexpr std::string_view words[]{"decl", "type", "input", "output", "printsize", "pragma", "comp",
-                                              "init", "override", "phase", "budget", "table"};
+                                              "init", "override", "phase", "budget", "table", "over", "use"};
     auto ident = [](char c) { return std::isalnum(uint8_t(c)) || c == '_' || c == '?'; };
     const auto rest = src.substr(dot + 1);
     const auto w = std::ranges::find_if(words, [&](std::string_view d) { return rest.starts_with(d); });
@@ -1936,39 +2195,54 @@ std::string_view first_word(std::string_view t)
     return {};
 }
 
-std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables, const Program* known = nullptr)
+std::expected<ProgramText, DatalogError> expanded(std::string_view source)
 {
     auto text = preprocess(source);
-    if (!text) return std::unexpected(std::move(text.error()));
+    if (!text) return text;
     if (auto deep = scan(text->text)) return std::unexpected(std::move(*deep));
-    DatalogState st(source, *text, std::move(file));
-    const std::string_view t = text->text;
+    return text;
+}
+
+std::expected<Tree, DatalogError> parsed(std::string_view t, const DatalogState& places)
+{
     datalog_grammar::DatalogParser p(t);
     auto doc = p.parse_program();
     if (!doc || doc.root().is_null() || !p.at_eof()) {
         std::string_view last = p.furthest_text();       // of what was read
         if (last.empty() || last.data() < t.data() || last.data() >= t.data() + t.size()) last = first_word(t);
         std::string near(last);
-        const Loc at = st.loc(last.empty() ? t.find_last_not_of(" \t\r\n") + 1 : size_t(last.data() - t.data()));
+        const Loc at = places.loc(last.empty() ? t.find_last_not_of(" \t\r\n") + 1 : size_t(last.data() - t.data()));
         std::ranges::replace(near, ProgramText::NameDot, '.');
         return std::unexpected(DatalogError{at, "syntax error " + (near.empty() ? std::string("at the end") : std::format("near '{}'", near)), "42601", {}});
     }
-    const auto root = ir::datalog::Program::view(doc.root_object());
+    return doc;
+}
+
+std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables, const Program* known = nullptr,
+                                                  const DatalogLibrary* library = nullptr)
+{
+    auto text = expanded(source);
+    if (!text) return std::unexpected(std::move(text.error()));
+    DatalogState st(source, *text, std::move(file));
+    auto tree = parsed(text->text, st);
+    if (!tree) return std::unexpected(std::move(tree.error()));
+    const auto root = ir::datalog::Program::view(tree->root_object());
     if (!root) return std::unexpected(DatalogError{{}, "the parse is not a program", "XX000", {}});
     st.sql_types = tables != nullptr;
     st.known = known;
-    Reader(st, tables).program(*root);
+    Reader(st, tables, library).program(*root);
     if (auto err = st.finish()) return std::unexpected(std::move(*err));
     return std::move(st.program);
 }
 
 }
 
-Expected<Program> parse_datalog(std::string_view source, std::string file, const Program* known)
+Expected<Program> parse_datalog(std::string_view source, std::string file, const Program* known, const DatalogLibrary* library)
 {
-    auto p = read_program(source, file, nullptr, known);
+    auto p = read_program(source, file, nullptr, known, library);
     if (p) return std::move(*p);
     const DatalogError& e = p.error();
+    if (!e.file.empty()) file = e.file;
     if (!e.loc.line) return make_error(ErrorCode::PARSE_ERROR, "{}: {}", file, e.what);
     return make_error(ErrorCode::PARSE_ERROR, "{}:{}:{}: {}", file, e.loc.line, e.loc.column, e.what);
 }

@@ -1,0 +1,20 @@
+@1
+? f.value
+? why f.value("tux", "no")
+? t.common("tux", "tweety", _)
+? t.common("tux", "rex", _)
+// What a node says goes, and the one above speaks.
+- flies("penguin", "no").
+@2
+? f.value("tux", _)
+? f.from("tux", _)
+// No tree: told, and it ends.
+kind("animal", "tux"). kind("tweety", "dog").
+@3
+? t.circle
+? t.parents
+- kind("animal", "tux").
+- kind("tweety", "dog").
+@4
+? t.circle
+? t.depth

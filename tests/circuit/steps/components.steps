@@ -1,0 +1,38 @@
+@1 reads("oven", 95). reads("lamp", 20).
+? a.speed
+? p.both
+? a.near("oven", 5)
+? a.near("oven", 9)
+? known
+? o.seen
+? o.ours
+? k.rank
+@2 fan("oven").
+? why a.speed("oven", 1)
+? why not a.speed("oven", 3)
+? why p.both("oven", 3, 1)
+? sys_over
+? rule
+// Its text is the rule: out, and in again.
+- .phase deciding a.half: a.speed(x, 1) :- hot(x), fan(x).
+@3 reads("oven", 99).
+? a.speed
+.phase deciding a.half: a.speed(x, 1) :- hot(x), fan(x).
+@4 reads("oven", 99).
+? a.speed
+// A rule from outside with an instance's label, and one that is over it.
+.phase deciding a.half: a.speed(x, 7) :- hot(x), x = "stove". off: a.speed(x, 0) :- hot(x), x = "oven". .over off a.half
+@5 reads("stove", 100).
+? a.speed
+// The machine knows the definition, and this one is of no text of its own.
+.init late = Speed<symbol>(hot, hot)
+@6 reads("stove", 100).
+? late.speed
+.comp Warm<T>(on(x: T)) : Speed<T>(on, on) { .decl warm(x: T) .phase deciding warm(x) :- on(x), speed(x, _). }
+.init w = Warm<symbol>(hot)
+@7
+? w.warm
+? w.speed
+// Defined once more as it was; and otherwise.
+.comp Warm<T>(on(x: T)) : Speed<T>(on, on) { .decl warm(x: T) .phase deciding warm(x) :- on(x), speed(x, _). }
+.comp Warm<T>(on(x: T)) { .decl warm(x: T) warm(x) :- on(x). }

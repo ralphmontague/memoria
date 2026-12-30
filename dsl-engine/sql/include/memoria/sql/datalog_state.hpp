@@ -79,17 +79,30 @@ struct ProgramText {
     size_t origin(size_t off) const noexcept;
 };
 
+// A text that is read, and where it stands in its file.
+struct ProgramSource {
+    ProgramSource(std::string_view source, const ProgramText& text, ee::Loc begins = {1, 1, 0});
+
+    std::string_view source;
+    const ProgramText* text;
+    ee::Loc begins;
+    std::vector<size_t> line_starts;
+};
+
 class DatalogState {
 public:
     // The source as written, and the text the tree was read from.
     DatalogState(std::string_view source, const ProgramText& text, std::string file);
 
     // The place in the source of a byte offset of the text.
-    size_t origin(size_t offset) const noexcept { return text_->origin(offset); }
+    size_t origin(size_t offset) const noexcept { return now_->text->origin(offset); }
     // Its line and column there.
     ee::Loc loc(size_t offset) const noexcept;
     // What is written there; nothing if the length is not known.
     std::string source(size_t off, size_t length) const;
+    // The text whose places those are: the program's, or one of a definition that is elsewhere.
+    const ProgramSource* reading() const noexcept { return now_; }
+    void read(const ProgramSource* s) noexcept { now_ = s; }
 
     struct Qualifier {
         std::string_view name;
@@ -125,17 +138,29 @@ public:
     // An error the reader finds (finish() reports the first).
     void add_error(ee::Loc loc, std::string what, std::string code = "42601", std::string hint = {})
     {
-        errors_.push_back({loc, std::move(what), std::move(code), std::move(hint)});
+        if (loc.text) what += inside;
+        errors_.push_back({loc, std::move(what), std::move(code), std::move(hint), loc.text ? program.file_of(loc) : std::string()});
     }
+    bool wrong() const noexcept { return !errors_.empty(); }
+    std::string inside;              // of an error in another text: the instance that it is in
+
+    // A relation that a component's instance was given, to be looked at when all are declared.
+    struct Given {
+        ee::Loc at;
+        std::string component;
+        std::string name;            // the component's for it
+        std::vector<ee::Attr> attrs;
+        std::string rel;
+    };
+    std::vector<Given> given;
 
     ee::Program program;
     bool sql_types{};      // a view's program: a type may be one of SQL's (datalog_domain_kind)
     const ee::Program* known{};      // what was declared before this text
 
 private:
-    std::string_view source_;
-    const ProgramText* text_;
-    std::vector<size_t> line_starts_;
+    ProgramSource source_;
+    const ProgramSource* now_;
     // A type's parts: base names or other types.
     std::map<std::string, std::pair<std::vector<std::string>, ee::Loc>, std::less<>> types_;
     std::map<std::string, std::pair<std::vector<ee::Attr>, ee::Loc>, std::less<>> records_;

@@ -1,0 +1,18 @@
+// What is wrong with a component, or with what it is given.
+.decl hot(m: symbol) state
+.decl pair(a: symbol, b: symbol)
+.decl num(n: number)
+.comp Held<T>(on(x: T)) {
+    .decl held(x: T)
+    held(x) :- on(x).
+}
+// Of what is wrong in these it is told where they are made use of.
+.comp Budget(on(x: symbol)) {
+    .decl s(x: symbol) state
+    .budget s 3
+}
+.comp Asked(on(x: symbol)) { .decl s(x: symbol) state demand }
+.comp Late(on(x: symbol)) { .decl s(x: symbol) timer }
+.comp None(on(x: symbol)) { .init in = Nowhere(on) }
+.comp Outer(on(x: symbol)) { .init in = Writes(on) }
+.comp Writes(on(x: symbol)) { on("b"). }

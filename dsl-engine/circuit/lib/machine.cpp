@@ -276,13 +276,13 @@ Expected<void> Machine::declare(const ee::Program& more)
     }
     for (const auto& r: more.rels) {
         if (!own && (r.name == "now" || r.name.starts_with("sys_"))) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", more.file, r.loc.line, r.loc.column,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", more.file_of(r.loc), r.loc.line, r.loc.column,
                               r.name == "now" ? "'now' is the step's time, which every program has"
                                               : std::format("'{}': names that begin with 'sys_' are the machine's own", r.name));
         }
         rels.push_back(r);
         if (!r.key.empty()) {
-            LOGOS_TRY_VOID(may_have_key(r, more.file));
+            LOGOS_TRY_VOID(may_have_key(r, more.file_of(r.loc)));
             ee::RelDecl by = r;
             by.name = "by " + r.name;
             by.attrs.insert(by.attrs.begin(), {"rule", ee::Kind::symbol, "symbol", ""});
@@ -296,7 +296,7 @@ Expected<void> Machine::declare(const ee::Program& more)
             rels.back().is = RelKind::event;
         }
         if (r.open && r.is != RelKind::state) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is {}: only a state can be open", more.file, r.loc.line, r.loc.column, r.name,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is {}: only a state can be open", more.file_of(r.loc), r.loc.line, r.loc.column, r.name,
                               word_for(r.is));
         }
         if (r.open) {
@@ -342,9 +342,21 @@ Expected<void> Machine::declare(const ee::Program& more)
         const auto* const was = user_.types.get(name);
         LOGOS_TRY_VOID(again(name, was && same(*was, is), inner.types));
     }
+    // The same definition once more is none.
+    for (const auto& [name, c]: more.components) {
+        if (const auto* const was = user_.components.get(name); was && was->text != c.text) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}: component '{}' is defined already, and otherwise ({})", place_at(c.file, c.loc), name,
+                              place_at(was->file, was->loc));
+        }
+    }
+    for (const auto& [name, text]: more.uses) {
+        if (const auto* const was = user_.uses.get(name); was && *was != text) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}: the library's text '{}' is in use already, and is another one", more.file, name);
+        }
+    }
     for (const auto& r: more.rels) {
         if (r.demand && (r.is != RelKind::plain || r.input)) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is {}: only a relation that rules derive is on demand", more.file,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is {}: only a relation that rules derive is on demand", more.file_of(r.loc),
                               r.loc.line, r.loc.column, r.name, r.is == RelKind::plain ? "an input" : word_for(r.is));
         }
         if (r.demand && !demands_) {
@@ -355,7 +367,7 @@ Expected<void> Machine::declare(const ee::Program& more)
     inner.by_name.clear();
     for (ee::RelDecl r: rels) {
         if (r.is == RelKind::timer && (r.attrs.empty() || r.attrs[0].kind != ee::Kind::number || !r.attrs[0].record.empty())) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: the first attribute of the timer '{}' is its time, a number", more.file,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: the first attribute of the timer '{}' is its time, a number", more.file_of(r.loc),
                               r.loc.line, r.loc.column, r.name);
         }
         r.input = r.input || (r.is != RelKind::plain && r.is != RelKind::action);
@@ -370,12 +382,12 @@ Expected<void> Machine::declare(const ee::Program& more)
         const int there = user_.find_rel(b.rel);
         const ee::RelDecl* const r = fresh != rels.end() ? &*fresh : there >= 0 ? &user_.rels[size_t(there)] : nullptr;
         if (r && r->demand) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is on demand: what is asked of it is asked whole, without a budget", more.file,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is on demand: what is asked of it is asked whole, without a budget", more.file_of(b.loc),
                               b.loc.line, b.loc.column, b.rel);
         }
         const bool own_one = r && (r->name == "now" || r->name.starts_with("sys_"));
         if (!r || r->is != RelKind::plain || own_one) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a budget is for a relation that rules derive, and '{}' is {}", more.file,
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a budget is for a relation that rules derive, and '{}' is {}", more.file_of(b.loc),
                               b.loc.line, b.loc.column, b.rel, !r ? "not declared" : own_one ? "the machine's own" : word_for(r->is));
         }
     }
@@ -391,6 +403,12 @@ Expected<void> Machine::declare(const ee::Program& more)
     }
     for (const auto& [name, is]: more.types) {
         user_.types.emplace(name, is);
+    }
+    for (const auto& [name, c]: more.components) {
+        user_.components.emplace(name, c);
+    }
+    for (const auto& [name, text]: more.uses) {
+        user_.uses.emplace(name, text);
     }
     for (const auto& r: rels) {
         Known k;
@@ -2372,6 +2390,9 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
                           "the rule's matches";
         }
     }
+    if (ee::of_library(out.place)) {
+        out.product.clear();
+    }
     return out;
 }
 
@@ -4321,7 +4342,7 @@ void Machine::note(size_t relation, bool filled, const std::string& place, std::
         return;
     }
     if (filled) {
-        if (!d.output && !d.printsize && !d.demand) {
+        if (!d.output && !d.printsize && !d.demand && !ee::of_library(place)) {
             out.push_back({Note::unread, std::format("{}: no rule reads '{}', and it is no output", place, d.name), relation});
         }
         return;

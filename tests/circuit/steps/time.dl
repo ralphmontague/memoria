@@ -1,0 +1,11 @@
+// The library's time: an alarm for what has been hot for a minute without a break.
+.use time
+.decl reads(m: symbol, x: number) event
+.decl hot(m: symbol) state
++hot(m) :- reads(m, x), x > 90.
+-hot(m) :- reads(m, x), x <= 90, hot(m).
+
+.init h = time.Held<symbol>(hot)
+h.span(60).
+.decl alarm(m: symbol, since: number) action
+alarm(m, t) :- h.came(m, 60), h.since(m, t).

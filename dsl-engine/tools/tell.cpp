@@ -22,18 +22,20 @@
 
 namespace memoria::deem {
 
-Expected<Typed> typed(const std::string& program, const std::string& file)
+Expected<Typed> typed(const std::string& program, const std::string& file, const sql::DatalogLibrary& library)
 {
-    LOGOS_TRY(auto p, sql::parse_datalog(program, file));
+    LOGOS_TRY(auto p, sql::parse_datalog(program, file, nullptr, &library));
     auto m = std::make_unique<circuit::Machine>();
     LOGOS_TRY_VOID(m->declare(p));
     Typed t;
+    t.facts.file = p.file;
+    t.facts.texts = p.texts;
     for (auto& r: p.rules) {
         if (r.body.empty()) {
-            t.facts.push_back(std::move(r));
+            t.facts.rules.push_back(std::move(r));
             continue;
         }
-        LOGOS_TRY(auto notes, m->add(std::move(r), file));
+        LOGOS_TRY(auto notes, m->add(r, p.file_of(r.loc)));
         t.notes.insert(t.notes.end(), std::make_move_iterator(notes.begin()), std::make_move_iterator(notes.end()));
     }
     LOGOS_TRY(t.type, circuit::MachineType::make(std::move(m)));

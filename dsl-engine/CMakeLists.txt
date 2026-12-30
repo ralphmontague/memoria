@@ -46,11 +46,12 @@ add_subdirectory(machine)
 add_subdirectory(replication)
 add_subdirectory(actors)
 add_subdirectory(sql)
+add_subdirectory(deem-lib)
 add_subdirectory(bindings)
 
 # deem: a Datalog program run as `souffle` runs it (-F facts, -D outputs).
 add_executable(deem tools/deem.cpp tools/tell.cpp tools/mcp.cpp)
-target_link_libraries(deem PRIVATE MemoriaSql MemoriaMachine McpLib)
+target_link_libraries(deem PRIVATE MemoriaSql MemoriaDeemLib MemoriaMachine McpLib)
 
 # msql: the SQL engine's shell.
 # docs/msql-design.md.
