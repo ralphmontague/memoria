@@ -104,7 +104,7 @@ under = ["datalog", "actors"]
 
 # The core of a replicated group (docs/raft-core-design.md).
 [area.replication]
-src = ["dsl-engine/replication/", "tests/replication/"]
+src = ["dsl-engine/replication/", "tests/replication/", "tests/unit/message_limit.hpp"]
 tests = ["label:replication"]
 
 # Actors in a store (docs/actors-shard-design.md).

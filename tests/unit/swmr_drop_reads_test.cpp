@@ -18,14 +18,13 @@
 #include <memoria/api/map/map_api.hpp>
 #include <memoria/api/store/swmr_store_api.hpp>
 #include <memoria/memoria.hpp>
-#include <memoria/store/device/block_device.hpp>
 #include <memoria/store/swmr/device_swmr_store.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "power_cut_disk.hpp"
+
 #include <memory>
-#include <span>
-#include <string>
 #include <vector>
 
 using namespace memoria;
@@ -37,16 +36,13 @@ using CtrID = ApiProfileCtrID<CoreApiProfile>;
 using StorePtr = SharedPtr<ISWMRStore<CoreApiProfile>>;
 using enum ConsistencyPoint;
 
-// What stays when a store is closed. It does not grow.
-using Disk = std::vector<uint8_t>;
-
 // Counts the reads.
 class Counted final: public store::BlockDevice {
-    store::RamDevice on_;
+    test::DiskDevice on_;
     uint64_t& reads_;
 
 public:
-    Counted(Disk& d, uint64_t& reads): on_(std::span<uint8_t>(d)), reads_(reads) {}
+    Counted(test::Disk& d, uint64_t& reads): on_(d), reads_(reads) {}
 
     size_t alignment() const noexcept override { return on_.alignment(); }
     uint64_t size() const noexcept override { return on_.size(); }
@@ -99,7 +95,8 @@ TEST_CASE("a drop and the removal of a range do not read the leaves", "[store][s
     for (const auto kind: KINDS)
     {
         INFO("kind " << int(kind));
-        Disk disk(24 << 20);
+        test::Disk disk(test::Raw(24 << 20, 0));
+        disk.most = 24 << 20;
         uint64_t reads = 0;
         {
             StorePtr store = create_device_swmr_store(std::make_unique<Counted>(disk, reads), kind);
@@ -154,7 +151,8 @@ TEST_CASE("snapshots of many containers leave nothing behind", "[store][swmr][ol
     for (const auto kind: KINDS)
     {
         INFO("kind " << int(kind));
-        Disk disk(64 << 20);
+        test::Disk disk(test::Raw(64 << 20, 0));
+        disk.most = 64 << 20;
         uint64_t reads = 0;
         StorePtr store = create_device_swmr_store(std::make_unique<Counted>(disk, reads), kind);
         for (int round = 0; round < 4; round++)

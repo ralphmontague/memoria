@@ -123,7 +123,7 @@ The stress test's commits are large, and two flushes are right for them.
 
 1. **F1 (built).** The list and the check at the open, still with two flushes. SF3, and SF1, SF4, SF5 on images.
 2. **F2 (built).** One flush, an option of the store. SF1, SF2, SF4, SF5, SF6.
-3. **F3 (built).** The default, who says what a store left, two flushes on request. Still to measure: `actors_bench` with 1 and 24 shards, msqld's COMMIT of one row, the time of an open.
+3. **F3 (built).** The default, who says what a store left, two flushes on request. Measured, section 9.
 
 ## 9. Costs
 
@@ -150,3 +150,23 @@ F2, `log_bench` with batches of entries of 100 bytes, every batch a point; Samsu
 With 24 writers and batches of one entry, that is 16,600 batches a second where two flushes give 8,900. Instructions a commit are the same: 106,845 with two flushes and 106,690 with one, for 1 entry; 258,141 and 257,875 for 40.
 
 A writable open makes one flush. After a crash it also reads the listed blocks, at most 88, one after another. A clean close makes one more point when the last one had one flush.
+
+F3, answers a second and p99 in ms, `actors_bench many 10000 8 SHARDS CLIENTS DIR 3` on the same disk, the middle one of three runs, the modes in turn, 2026-12-28:
+
+| Shards | Clients | Two flushes | p99 | One flush | p99 |
+|---|---|---|---|---|---|
+| 1 | 64 | 8,040 | 17.1 | 8,120 | 16.5 |
+| 1 | 512 | 17,020 | 37.7 | 17,070 | 40.1 |
+| 24 | 64 | 7,900 | 17.5 | 11,320 | 12.6 |
+| 24 | 512 | 23,180 | 46.5 | 32,810 | 31.2 |
+
+With one shard nothing changes. A turn there makes more new blocks than the list holds (88), so its point takes two flushes in any case.
+
+msqld, `INSERT` of one row in a transaction of its own, medians of three runs of 2 s:
+
+| Clients | Two flushes: commits a second | p50 | p99 | One flush: commits a second | p50 | p99 |
+|---|---|---|---|---|---|---|
+| 1 | 146 | 6.7 | 14.1 | 280 | 3.2 | 9.9 |
+| 16 | 1,390 | 11.9 | 25.6 | 2,380 | 5.0 | 15.9 |
+
+A start of msqld after SIGKILL takes 20 ms with either.

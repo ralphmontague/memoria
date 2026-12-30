@@ -82,14 +82,17 @@ struct Message {
         PRE_VOTE, PRE_VOTE_ANSWER, VOTE, VOTE_ANSWER,
         ENTRIES,            // also a heartbeat, with no entries
         ENTRIES_ANSWER,     // also to a STATE
-        STATE               // made by the driver: state_message()
+        STATE,              // made by the driver: state_message()
+        LEAD_NOW,           // from the leader: the receiver is to ask for votes (hand_over())
+        // The driver's own, for which it is a state in pieces (group.hpp). The core is not given them.
+        PIECE, PIECE_ANSWER
     };
 
     Kind kind{};
     ServerID from{}, to{};
     uint64_t term{};                    // PRE_VOTE and a `yes` to it: the term the sender would begin
 
-    // PRE_VOTE, VOTE: the sender's last entry. ENTRIES: the one before the first.
+    // PRE_VOTE, VOTE: the sender's last entry; LEAD_NOW: its index. ENTRIES: the one before the first.
     // STATE: the last one in the state. ENTRIES_ANSWER, yes: the last one that is
     // surely the leader's; no: the one that did not fit, and in `last` and
     // `index_term` one after which nothing agrees. The answers to votes: the
@@ -105,7 +108,7 @@ struct Message {
     uint64_t round{};                   // returned by the answer
     uint64_t opening{};                 // ENTRIES_ANSWER: the sender's; ENTRIES: the receiver's, as it last said
     bool yes{};
-    bool whole{};                       // VOTE_ANSWER, PRE_VOTE_ANSWER: the sender has all it ever confirmed
+    bool whole{};                       // VOTE_ANSWER, PRE_VOTE_ANSWER: the sender has all it ever confirmed; ENTRIES_ANSWER: and it could lead
 
     Data data;                          // ENTRIES, STATE: the driver's
 };
@@ -176,19 +179,29 @@ public:
     // An error: the message can't be of a sound group. Nothing goes on then.
     Expected<void> step(const Message& message);
     void tick();
+    // Its driver can do nothing as the leader. It keeps entries and votes as before, and waits longer than others before it asks to lead: then its log
+    // has something that they lack. It gives them that, and leads no more.
+    void yield() noexcept;
     void written(uint64_t number);
 
     // The leader only; REFUSED otherwise. The index of the first of them.
     Expected<uint64_t> propose(uint64_t count, Data data);
     // Its entry's index. CONFLICT: another change is not confirmed, or the
-    // leader has confirmed nothing yet, or the learner is behind.
+    // leader has confirmed nothing yet, or the learner is behind, or could not lead.
     Expected<uint64_t> change(Change what, ServerID server);
+    // The other server is to lead: a voter that says it can. Until then, or till hands_to() is 0 again since it did not work for election_ticks,
+    // nothing is proposed or changed here: CONFLICT.
+    Expected<void> hand_over(ServerID to);
+    ServerID hands_to() const noexcept { return hands_to_; }
+    // On the leader, of a voter that could lead: how many entries it does not have, as far as it has said. None: it could not.
+    std::optional<uint64_t> lacks(ServerID server) const noexcept;
     // A ticket. When the lead is lost its reads are never given out.
     Expected<uint64_t> read();
 
     // Of the state with the entries up to `index`, begin - 1 <= index <= applied.
     Expected<State> state_at(uint64_t index) const;
-    void state_sent(ServerID to, bool good);
+    // `index`: it has the state with the entries up to there. None: it got none.
+    void state_sent(ServerID to, std::optional<uint64_t> index);
     // With such a state; on the leader only.
     Expected<Message> state_message(ServerID to, uint64_t index) const;
     // The log begins with this entry now; the one before it is applied.
@@ -199,6 +212,8 @@ public:
     ServerID id() const noexcept { return id_; }
     Role role() const noexcept { return role_; }
     ServerID leader() const noexcept { return leader_; }
+    // The leader sends its entries to somebody, maybe only to a server that has gone and has not heard of it.
+    bool tells() const noexcept { return !peers_.empty(); }
     uint64_t term() const noexcept { return kept_.term; }
     uint64_t begin() const noexcept { return base_ + 1; }
     uint64_t end() const noexcept { return last_ + 1; }
@@ -218,6 +233,7 @@ private:
         Mode mode{};
         bool waiting{};                 // PROBE: a message is under way
         bool active{};                  // answered since the last look
+        bool can{};                     // it could lead
         std::deque<uint64_t> sent;      // STREAM: the last entries of the messages under way
         uint64_t round{};
         uint64_t opening{};
@@ -246,6 +262,7 @@ private:
     uint64_t whole_at_{NEVER};
 
     Role role_{Role::FOLLOWER};
+    bool yields_{};
     ServerID leader_{};
     uint32_t elapsed_{}, timeout_{}, beat_{};
     std::map<ServerID, bool> yes_;      // to its last question, and whether they are whole
@@ -257,6 +274,8 @@ private:
     uint64_t own_first_{};              // the first entry of its term
     uint64_t round_{};
     std::deque<Read> reads_;            // a ticket is its round
+    ServerID hands_to_{};
+    uint32_t hands_for_{};              // ticks
 
     uint64_t issued_{}, written_{};
     std::deque<Pending> pending_;
@@ -292,10 +311,15 @@ private:
     void find_reads();
 
     void send_entries(ServerID to, Peer& peer, bool heartbeat);
+    void needs_state(ServerID server, Peer& peer);
+    bool removed(ServerID server) const noexcept;
+    bool knows(ServerID server, const Peer& peer) const noexcept;       // that it was removed, or never will
     void entries_message(ServerID to, const Peer& peer, uint64_t before, uint64_t end);
     void heartbeat();
     uint64_t add_own(Write::Own own, uint64_t count, Data data);
     void set_peers();
+    Expected<void> takes() const;
+    void tell_to_lead();
 
     void on_vote(const Message& m);
     void vote_answer(const Message& to, bool yes);
@@ -303,6 +327,7 @@ private:
     void answer(const Message& to, bool yes, uint64_t index, uint64_t hint = 0, uint64_t hint_term = 0);
     Expected<void> on_entries(const Message& m);
     Expected<void> on_state(const Message& m);
+    void on_lead_now(const Message& m);
     Expected<void> on_answer(const Message& m);
 };
 

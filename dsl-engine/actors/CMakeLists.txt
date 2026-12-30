@@ -22,5 +22,10 @@ target_sources(MemoriaActors PRIVATE ${MEMORIA_ACTORS_SOURCES})
 target_include_directories(MemoriaActors PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
-target_link_libraries(MemoriaActors PUBLIC MemoriaMachine MemoriaCircuit AppInit Stores Containers PRIVATE MemoriaReplication)
+target_link_libraries(MemoriaActors PUBLIC MemoriaMachine MemoriaCircuit MemoriaReplication AppInit Stores Containers)
 set_target_properties(MemoriaActors PROPERTIES OUTPUT_NAME memoria_actors)
+
+# The way between servers over HRPC (docs/shard-copies-design.md, SC-b). Apart, so that a shard needs no reactor.
+add_library(MemoriaActorsLinks STATIC links/hrpc_links.cpp)
+target_link_libraries(MemoriaActorsLinks PUBLIC MemoriaActors ReactorLib)
+set_target_properties(MemoriaActorsLinks PROPERTIES OUTPUT_NAME memoria_actors_links)

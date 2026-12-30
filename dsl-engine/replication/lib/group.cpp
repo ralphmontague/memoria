@@ -27,28 +27,114 @@ namespace {
 // Entries read at a time. They are a turn's each, so they are not small.
 constexpr uint64_t SOME = 16;
 
+// Ticks. A server that answered no longer ago is there.
+constexpr uint64_t HERE = 3;
+
+// Sizes that are kept in memory; those of older entries are read.
+constexpr size_t SIZES = 1 << 16;
+
 }
 
-State Group::first_state(const Settings& settings) { return {0, 0, {0, {{settings.id}, {}}}}; }
+State Group::first_state(const Settings& settings)
+{
+    return {0, 0, {0, {settings.joins ? std::vector<ServerID>() : settings.voters.empty() ? std::vector{settings.id} : settings.voters, {}}}};
+}
 
 Group::~Group() noexcept = default;
+
+bool Group::alone() const noexcept
+{
+    return only_voter() && !core_->tells();         // learners are told, and so is a server that has gone, for a while
+}
+
+bool Group::only_voter() const noexcept
+{
+    const Members& m = core_->members();
+    return m.voters.size() == 1 && m.voters.front() == core_->id();
+}
+
+bool Group::answers(ServerID server) const noexcept
+{
+    const auto last = answered_.find(server);
+    return server == core_->id() || (last != answered_.end() && ticks_ - last->second <= HERE);
+}
 
 Expected<std::unique_ptr<Group>> Group::open(store::BlockDevicePtr device, bool fresh, const State& state, const Settings& settings)
 {
     std::unique_ptr<Group> g(new Group());
-    LOGOS_TRY(g->log_, Log::open(std::move(device), fresh, {settings.id, state, settings.cache_mb}));
+    g->settings_ = settings;
+    LOGOS_TRY(g->log_, Log::open(std::move(device), fresh, {settings.id, state, settings.cache_mb, settings.taken}));
     Opening o = g->log_->opening();
     std::random_device chance;
-    o.number = uint64_t{chance()} << 32 | chance() | 1;
+    o.number = (settings.chance ? settings.chance : uint64_t{chance()} << 32 | chance()) | 1;
     o.seed = o.number;
+    // Nobody knows what a server with this number had before.
+    o.lost = o.lost || state.members.members.voters.empty();
+    g->opening_ = o.number;
+    g->random_.seed(o.number + 1);
     g->has_ = g->confirmed_ = g->point_ = state.index;
-    g->core_.emplace(std::move(o), Params{});
+    g->sizes_from_ = o.end;
+    Params params;
+    params.fit = [g = g.get()](uint64_t from, uint64_t to) { return g->fit(from, to); };
+    g->core_.emplace(std::move(o), std::move(params));
     LOGOS_TRY_VOID(g->work());
-    // With other voters it would have to ask them.
-    if (g->core_->role() != Role::LEADER) {
-        return make_error(ErrorCode::UNSUPPORTED, "server {} is not alone in its group", settings.id);
+    if (!settings.send && g->core_->role() != Role::LEADER) {
+        return make_error(ErrorCode::UNSUPPORTED, "server {} is not alone in its group, and can't write to the others", settings.id);
     }
     return g;
+}
+
+// The sizes of what is written from `first` on; what was there before goes.
+void Group::sized(uint64_t first, const Write& w)
+{
+    if (first < sizes_from_ || first > sizes_from_ + sizes_.size()) {
+        sizes_.clear();
+        sizes_from_ = first;
+    }
+    sizes_.resize(first - sizes_from_);
+    for (uint64_t i = 0; i < w.count; i++) {
+        sizes_.push_back(w.own == Write::Own::NONE ? static_cast<const Entries*>(w.data.get())->list[w.skip + i].bytes.size() : 0);
+    }
+    if (sizes_.size() > SIZES) {
+        sizes_from_ += sizes_.size() - SIZES;
+        sizes_.erase(sizes_.begin(), sizes_.end() - ptrdiff_t(SIZES));
+    }
+}
+
+uint64_t Group::fit(uint64_t from, uint64_t to)
+{
+    std::shared_ptr<const Entries> old;
+    if (from < sizes_from_) {
+        to = std::min({to, sizes_from_, from + SOME});
+        auto some = log_->read(from, to);
+        if (!some) {                                // the message for it will say so
+            return from + 1;
+        }
+        old = std::move(*some);
+    }
+    uint64_t bytes = 0, end = from;
+    while (end < to) {
+        bytes += old ? old->list[end - from].bytes.size() : sizes_[end - sizes_from_];
+        if (end > from && bytes > settings_.message_bytes) {
+            break;
+        }
+        end++;
+    }
+    return end;
+}
+
+// Before a write that may take the log's beginning away.
+void Group::drop()
+{
+    uint64_t to = drop_;
+    if (to && !alone()) {
+        const uint64_t end = core_->end(), last = std::max(end > settings_.keep ? end - settings_.keep : 0, log_->last(settings_.keep_bytes));
+        to = std::min({to, last, held()});
+    }
+    if (to > dropped_) {
+        core_->dropped(to);
+        dropped_ = to;
+    }
 }
 
 // All that the core asks for.
@@ -56,12 +142,44 @@ Expected<void> Group::work()
 {
     while (true)
     {
-        const Output out = core_->take();
+        Output out = core_->take();
         confirmed_ = std::max(confirmed_, out.apply);
+        if (!out.reads.empty()) {
+            there_ = {out.reads.back().ticket, core_->term()};
+        }
+        // Before the writes: what the core says to others does not need them.
+        for (Message& m: out.messages) {
+            if (m.kind == Message::Kind::ENTRIES && m.count) {
+                auto data = log_->read(m.index + 1, m.index + m.count + 1, out.writes);
+                if (!data) {
+                    // As if it were lost on its way. Another server may have these entries when it leads.
+                    std::fprintf(stderr, "replication: server %" PRIu64 " can't read the entries from %" PRIu64 " on for another one: %s\n",
+                                 core_->id(), m.index + 1, std::string(data.error().message()).c_str());
+                    continue;
+                }
+                m.data = std::move(*data);
+            }
+            if (settings_.send) {
+                settings_.send(std::move(m));
+            }
+        }
+        for (const ServerID to: out.states) {
+            if (const auto it = giving_.find(to); it == giving_.end() || it->second.there) {     // else it asked for one itself
+                give_state(to);
+            }
+        }
         if (out.writes.empty()) {
             return {};
         }
-        LOGOS_TRY_VOID(log_->perform(out.writes, drop_));       // after an error it refuses all that follows
+        for (const Write& w: out.writes) {
+            if (w.restart) {
+                return make_error(ErrorCode::UNSUPPORTED, "a state came for the server {}, and nobody takes it", core_->id());
+            }
+            if (w.cut_from || w.count) {
+                sized(w.count ? w.first : w.cut_from, w);
+            }
+        }
+        LOGOS_TRY_VOID(log_->perform(out.writes, dropped_));    // after an error it refuses all that follows
         core_->written(out.writes.back().number);
         // A core that counts on entries that are gone would promise them to others.
         if (core_->begin() != log_->begin()) {
@@ -69,6 +187,50 @@ Expected<void> Group::work()
             std::terminate();
         }
     }
+}
+
+Expected<void> Group::hear(const Message& message)
+{
+    if (replaced_) {
+        return {};
+    }
+    if (message.kind == Message::Kind::ENTRIES_ANSWER) {
+        answered_[message.from] = ticks_;
+    }
+    if (message.kind == Message::Kind::PIECE) {
+        return piece_came(message);
+    }
+    if (message.kind == Message::Kind::PIECE_ANSWER) {
+        piece_answered(message);
+        return work();
+    }
+    if (message.kind == Message::Kind::ENTRIES_ANSWER && message.yes) {
+        if (const auto it = giving_.find(message.from); it != giving_.end() && it->second.there) {
+            it->second.has = std::max(it->second.has, message.index);
+            it->second.silent = 0;
+        }
+    }
+    if (message.kind == Message::Kind::ENTRIES && message.count) {
+        drop();
+    }
+    LOGOS_TRY_VOID(core_->step(message));
+    return work();
+}
+
+Expected<void> Group::tick()
+{
+    if (replaced_) {
+        return {};
+    }
+    ticks_++;
+    tick_states();
+    core_->tick();
+    return work();
+}
+
+bool Group::leads() const noexcept
+{
+    return core_->role() == Role::LEADER && core_->term_of(confirmed_) == core_->term();
 }
 
 Expected<const Entries::One*> Group::at(uint64_t index)
@@ -101,10 +263,24 @@ Expected<std::optional<Group::Entry>> Group::peek()
     return after(index);
 }
 
-Expected<uint64_t> Group::add(uint8_t kind, std::span<const uint8_t> bytes)
+Expected<std::optional<Group::Entry>> Group::ahead()
+{
+    for (uint64_t index = has_ + 1; index < log_->end(); index++) {
+        LOGOS_TRY(ahead_, log_->read(index, index + 1));        // not read_: another entry may take its place yet
+        if (const Entries::One& e = ahead_->list[0]; e.kind < KIND_MEMBERS) {
+            return Entry{index, e.kind, e.bytes};
+        }
+    }
+    return std::nullopt;
+}
+
+Expected<Group::Proposed> Group::propose(uint8_t kind, std::span<const uint8_t> bytes)
 {
     if (kind >= KIND_MEMBERS) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "entries of the kind {} are the group's own", kind);
+    }
+    if (!leads()) {
+        return make_error(ErrorCode::REFUSED, "server {} does not lead the group, {} does", core_->id(), core_->leader());
     }
     if (has_ < confirmed_) {
         LOGOS_TRY(const auto left, peek());
@@ -113,17 +289,101 @@ Expected<uint64_t> Group::add(uint8_t kind, std::span<const uint8_t> bytes)
         }
     }
     auto data = std::make_shared<Entries>();
-    data->list.push_back({bytes, 0, kind, 0});      // the write ends before this returns
-    if (drop_) {
-        core_->dropped(drop_);
+    if (alone()) {
+        data->list.push_back({bytes, 0, kind, 0});      // the write ends before this returns
     }
+    else {
+        data->owned.assign(bytes.begin(), bytes.end());
+        data->list.push_back({data->owned, 0, kind, 0});
+    }
+    drop();
+    // The core asks for its size at once.
+    Write w;
+    w.count = 1;
+    w.data = data;
+    sized(core_->end(), w);
     LOGOS_TRY(const uint64_t index, core_->propose(1, std::move(data)));
+    const Proposed made{index, core_->term()};
     LOGOS_TRY_VOID(work());
-    if (confirmed_ < index) {
-        return make_error(ErrorCode::CONFLICT, "entry {} was written, and is not confirmed", index);
+    return made;
+}
+
+Expected<void> Group::hand_over(ServerID to)
+{
+    LOGOS_TRY_VOID(core_->hand_over(to));
+    return work();
+}
+
+std::optional<uint64_t> Group::lacks(ServerID server, bool soon)
+{
+    if (!answers(server) || (soon && !giving_.empty())) {
+        return std::nullopt;
     }
-    has_ = index;
-    return index;
+    const auto n = core_->lacks(server);
+    const uint64_t end = core_->end();
+    if (n && *n && soon && fit(end - *n, end) != end) {              // also when the log does not have them any more
+        return std::nullopt;
+    }
+    return n;
+}
+
+Expected<void> Group::change(Change what, ServerID server)
+{
+    Members after = members();
+    if (what == Change::REMOVE && server == core_->id()) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "server {} leads the group, and is to hand it over before it is removed", server);
+    }
+    if (what == Change::MAKE_VOTER && !answers(server)) {
+        return make_error(ErrorCode::CONFLICT, "server {} does not answer", server);
+    }
+    if (what == Change::MAKE_VOTER || after.votes(server)) {
+        std::erase(after.voters, server);
+        if (what == Change::MAKE_VOTER) {
+            after.voters.push_back(server);
+        }
+        const auto here = size_t(std::ranges::count_if(after.voters, [&](ServerID id) { return answers(id); }));
+        if (here < after.majority()) {
+            return make_error(ErrorCode::CONFLICT, "of the {} servers that would vote then, {} answer", after.voters.size(), here);
+        }
+    }
+    LOGOS_TRY_VOID(core_->change(what, server));
+    if (what == Change::REMOVE) {
+        giving_.erase(server);
+    }
+    return work();
+}
+
+Expected<Group::Round> Group::ask_round()
+{
+    if (!leads()) {
+        return make_error(ErrorCode::REFUSED, "server {} does not lead the group, {} does", core_->id(), core_->leader());
+    }
+    LOGOS_TRY(const uint64_t number, core_->read());
+    const Round round{number, core_->term()};
+    LOGOS_TRY_VOID(work());
+    return round;
+}
+
+// Terms never go down along a log, so nothing of an older one comes after a confirmed entry of a later one.
+Group::Fate Group::fate(const Proposed& entry) const noexcept
+{
+    const uint64_t term = confirmed_ + 1 >= core_->begin() ? core_->term_of(confirmed_) : 0;
+    if (confirmed_ < entry.index) {
+        return term > entry.term ? Fate::GONE : Fate::OPEN;
+    }
+    return entry.index >= core_->begin() && core_->term_of(entry.index) == entry.term ? Fate::THERE : Fate::GONE;
+}
+
+void Group::has(const Proposed& entry) noexcept { has_ = std::max(has_, entry.index); }
+
+Expected<uint64_t> Group::add(uint8_t kind, std::span<const uint8_t> bytes)
+{
+    LOGOS_TRY(const Proposed made, propose(kind, bytes));
+    if (fate(made) != Fate::THERE) {
+        return make_error(ErrorCode::CONFLICT, "entry {} was written, and is not confirmed", made.index);
+    }
+    has(made);
+    return made.index;
 }
 
 State Group::state() const

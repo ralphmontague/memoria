@@ -1,0 +1,82 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+// Links over HRPC (docs/shard-copies-design.md, "SC-b in detail"): from each server a connection to each other one, over which it sends.
+
+#pragma once
+
+#include <memoria/actors/links.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace memoria::actors {
+
+// What has to be the same on all servers for a turn to be: the program, the version of a turn, the C library and what its functions choose by.
+std::string build_of_this_program();
+
+class HrpcLinks final: public Links {
+public:
+    struct Address {
+        std::string host;                       // an IPv4 address
+        uint16_t port{};
+        bool operator==(const Address&) const = default;
+    };
+    struct Settings {
+        std::string group;                      // Shards::Others::group
+        uint64_t self{};
+        uint64_t shards{};                      // of the directory
+        std::map<uint64_t, Address> servers;    // all of them; this one listens at its own
+        bool plain{};                           // TCP: whoever can reach the port is believed. It has to be said
+        std::string build;                      // none: build_of_this_program()
+        int cpu{};                              // the reactor's thread that has the connections; the program has started it
+        size_t batch{1 << 20};                  // bytes that go at once, about
+        size_t waiting{64 << 20};               // bytes for one server; what is more is lost, entries and notes first
+        std::chrono::milliseconds pause{100};   // before a connection is tried again, at first
+        std::chrono::milliseconds longest{2000};
+    };
+    static Expected<std::shared_ptr<HrpcLinks>> make(Settings settings);
+    ~HrpcLinks() noexcept override;
+
+    // Not in a fiber of the thread that is to have the connections.
+    Expected<void> start(Take take, Hear hear) override;
+    void send(uint64_t shard, replication::Message message) override;
+    void tell(uint64_t to, uint64_t shard, std::vector<uint8_t> note) override;
+    void stop() noexcept override;
+    // Other addresses, this server's own as it was. Connections to servers that are not among them, or are elsewhere now, end, and nothing more comes from the
+    // former. In any thread but not in a fiber of the one that has the connections; two calls at once are not for this.
+    Expected<void> set_servers(std::map<uint64_t, Address> servers);
+
+    struct Stats {
+        uint64_t messages{}, batches{}, bytes{}, lost{};        // to others
+        uint64_t came{}, refused{};                             // from others; connections that were refused, here or there
+        std::string why;                                        // the last of those
+        uint64_t connections{};                                 // that are there, both ways
+    };
+    Stats stats() const;
+    bool connected(uint64_t server) const noexcept;             // to it; for a moment also to one that is about to refuse
+
+    struct Impl;
+
+private:
+    explicit HrpcLinks(std::shared_ptr<Impl> impl) noexcept;
+    std::shared_ptr<Impl> impl_;
+};
+
+}

@@ -54,6 +54,7 @@ public:
         // first members; a server that is to be added to one knows none.
         State state;
         uint64_t cache_mb{64};
+        bool taken{};                       // the state came from another server: it is no loss that the log ends before it
     };
 
     // `fresh`: a store is made there. With entries in the state, all
@@ -86,6 +87,10 @@ public:
     uint64_t begin() const noexcept { return table_.begin; }
     uint64_t end() const noexcept { return table_.end; }
     uint64_t blocks() const noexcept { return table_.blocks(); }
+    // The first entry that begins in the log's last blocks: so few of them
+    // that they have `bytes`, all of them where they have less. Asked with
+    // the same `bytes` each time it looks at the new blocks only.
+    uint64_t last(uint64_t bytes) noexcept;
 
 private:
     using Store = IOLTPStore<CoreApiProfile>;
@@ -94,6 +99,7 @@ private:
     Opening opening_;
     std::string loss_, broken_;             // broken_: the error after which nothing is written
     LogTable table_;
+    struct Last { uint64_t from{}, to{}, bytes{}; } last_;      // last(): the blocks from .. to - 1, all finished, have so many
     uint64_t number_{};                     // of the container: another one after a log that could not be read
     Kept kept_;
 

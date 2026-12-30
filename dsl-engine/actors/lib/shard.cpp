@@ -29,8 +29,10 @@
 #include <memoria/memoria_app_init.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <deque>
 #include <filesystem>
+#include <format>
 #include <list>
 #include <map>
 #include <mutex>
@@ -53,26 +55,40 @@ using CtrID = ApiProfileCtrID<CoreApiProfile>;
 using Store = IOLTPStore<CoreApiProfile>;
 
 // Raised by hand when the values are others: such a store is refused.
-// Format 2 is read too: its rows end before `reached`, and its shard's own row before the time.
-constexpr uint64_t FORMAT = 3, FORMAT_BEFORE = 2;
+// Format 2 is read too: its rows end before `reached`, and its shard's own row before the time. Format 3 is this one without callers.
+constexpr uint64_t FORMAT = 4, FORMAT_OLDEST = 2;
 
 enum Of: uint64_t { ACTORS, QUEUES, STATES, CONTAINERS };
 
-CtrID id_of(uint64_t which)
+// `side`: 0, 1, 2 and so on. Another server's state is made beside the one that is there, as the next one. The last one that has the shard's own row counts.
+CtrID id_of(uint64_t which, uint64_t side)
 {
-    CtrID id(1, 0x4d41, 0x4143, which + 1);
+    CtrID id(1, 0x4d41, 0x4143, side * CONTAINERS + which + 1);
     id.set_type(CtrID::Type::TYPE1);
     return id;
 }
+std::optional<uint64_t> side_of(CtrID id)
+{
+    id.set_type(CtrID::Type::TYPE1);
+    const uint64_t number = id.atom(3) & 0xffff'ffff;
+    const uint64_t side = number ? (number - 1) / CONTAINERS : 0;
+    return number && id == id_of((number - 1) % CONTAINERS, side) ? std::optional(side) : std::nullopt;
+}
 
-// The numbers in a shard that are no actors: its two queues, itself, the types that it was told, and what it took from other shards.
-constexpr uint64_t OUT = 0, REFUSED = 1, SELF = 2, TOLD = 3, LINKS = uint64_t{1} << SHARD_BITS, FIRST_ACTOR = 2 * LINKS;
+// The numbers in a shard that are no actors: its two queues, itself, the types that it was told, whoever calls it by numbers, and what it took from other
+// shards.
+constexpr uint64_t OUT = 0, REFUSED = 1, SELF = 2, TOLD = 3, CALLERS = 4, LINKS = uint64_t{1} << SHARD_BITS, FIRST_ACTOR = 2 * LINKS;
+
+// Of SELF, in another row: why the state is of no use.
+constexpr uint64_t USELESS = 1;
 
 // Actors' entries by a few each, so that one with many does not hold up the others.
 constexpr size_t SLICE = 16;
 
 // A turn of a shard with a log that took longer has an outcome in any case.
 constexpr std::chrono::milliseconds LONG{100};
+// Entries of the log that has() knows of, beside those that the store had.
+constexpr size_t RAN = 1 << 16;
 
 // A new log's file, at first.
 constexpr uint64_t LOG_SIZE = 4 << 20;
@@ -177,6 +193,42 @@ struct Row {
     }
 };
 
+// Whoever numbers its calls.
+struct Caller {
+    uint64_t last{}, has{};             // the last call done; up to here it has the answers
+    int64_t time{};                     // of the last turn with one
+    std::map<uint64_t, Bytes> answers;  // of those after `has`, that are not empty
+    uint64_t over{};                    // up to here the turns have ended
+
+    Bytes bytes() const
+    {
+        PackWriter w;
+        w.number(last);
+        w.number(has);
+        put_int(w, time);
+        w.number(answers.size());
+        for (const auto& [number, a]: answers) {
+            w.number(number);
+            w.text({reinterpret_cast<const char*>(a.data()), a.size()});
+        }
+        return std::move(w.out);
+    }
+    static Expected<Caller> of(std::span<const uint8_t> bytes, uint64_t number)
+    {
+        PackReader r(bytes);
+        Caller c;
+        c.last = c.over = r.number();
+        c.has = r.number();
+        c.time = get_int(r);
+        for (size_t n = r.count(); n && r.ok; n--) {
+            const uint64_t of = r.number();
+            const std::string_view a = r.text();
+            c.answers.emplace(of, Bytes(a.begin(), a.end()));
+        }
+        return r.ok ? Expected<Caller>(std::move(c)) : damaged("row of the caller", number);
+    }
+};
+
 struct Held {
     int64_t time;
     uint8_t is;
@@ -235,7 +287,7 @@ public:
     {
         Expected<void> st{};
         Bytes buf;
-        LOGOS_TRY_VOID(catch_as_error([&] {
+        auto got = catch_as_error([&] {
             for (auto cur = ctr::lower_bound(ctr_, at(from)); cur && cur.key() < at(to); cur.advance()) {
                 auto more = fn(int64_t(UUID(cur.key()).lo() ^ SIGN), entry_bytes(cur, buf));
                 if (!more) {
@@ -245,9 +297,14 @@ public:
                     return;
                 }
             }
-        }));
+        });
+        if (!got) {
+            failed = to_string(got.error());
+            return got;
+        }
         return st;
     }
+    std::string failed;                 // why the store could not be read
     Expected<void> put(int64_t number, std::span<const uint8_t> value) override
     {
         if (!written_) {
@@ -289,11 +346,23 @@ struct Shard::Impl {
     uint64_t tried{};                   // the last turn's entry
     uint64_t had{};                     // up to here the store had them at the open
     uint64_t last{};                    // that the log was known to have
-    std::vector<uint64_t> ran;          // the turns after that
+    std::deque<uint64_t> ran;           // the turns after that
     // A turn is new; or it is one of the log's, and `outcome` is known; or it is the log's last one, and nobody knows.
     enum class Run { NEW, AGAIN, LAST } run{Run::NEW};
     turn_log::Outcome outcome;
     size_t met{};                       // so many of its steps, when it was known
+    // Of several servers (docs/shard-copies-design.md): this one gives the group its turns. Alone it always does.
+    bool leading{true};
+    enum class Waits { NOTHING, ENTRY, OUTCOME } waits{Waits::NOTHING};         // the turn, for what to be confirmed
+    replication::Group::Proposed waited{}, asked{};     // that entry; the last turn's
+    bool logged_turn{}, slow{};         // the turn has an entry; it took long
+    size_t turn_taken{};
+    uint64_t made{};                    // a checksum of what the last one made, 0: not known
+    uint64_t first_made{};              // the same of the one that runs again, where it ran first: the turn after it says so, if that one is there. Then a turn
+                                        // that made something else is not stored, and the program that did it can be replaced
+    uint64_t stored{};                  // the last entry that the store's last commit has
+    uint64_t held_back{};               // the last one that was confirmed when a turn was left to wait for the entry after it
+    turn_log::Head rules;               // of the turn that is done: the settings where it ran first
     uint64_t since_point{};             // bytes of the log
     std::chrono::steady_clock::time_point last_point{std::chrono::steady_clock::now()};
     std::unordered_set<uint64_t> were_stuck;    // while the shard is opened
@@ -341,6 +410,8 @@ struct Shard::Impl {
     std::vector<Coming> coming;
     std::map<uint64_t, uint64_t> links, links_now;     // by shard: the last number taken; what this turn adds
     uint64_t last_actor{}, actors_written{};
+    std::map<uint64_t, Caller> callers;                 // with what this turn adds
+    std::set<uint64_t> callers_now, callers_gone;       // changed by it; forgotten by it
 
     // The shard's two queues.
     struct Own {
@@ -362,14 +433,17 @@ struct Shard::Impl {
         decltype(std::declval<Store&>().open()) snapshot;
         decltype(find<Values>(std::declval<const decltype(snapshot)&>(), CtrID())) ctrs[CONTAINERS];
 
-        explicit Last(Store& store): snapshot(store.open())
+        Last(Store& store, uint64_t side): snapshot(store.open())
         {
             for (uint64_t i = 0; i < CONTAINERS; i++) {
-                ctrs[i] = find<Values>(snapshot, id_of(i));
+                ctrs[i] = find<Values>(snapshot, id_of(i, side));
             }
         }
     };
     std::unique_ptr<Last> last_commit;
+    uint64_t side{}, last_side{};       // id_of(); the last one that there is
+    std::string spoiled;                // of several servers: why a row could not be read here; the next tick says that the state is of no use
+    std::string useless;                // why; then all that is not of `states` is as it was, and nobody uses it
 
     ~Impl() noexcept
     {
@@ -383,10 +457,22 @@ struct Shard::Impl {
         }
     }
 
+    // A transaction of the store. What it throws, a block that can't be read, is an error here.
+    template <typename Fn>
+    Expected<void> change(Fn&& fn)
+    {
+        try {
+            return store->write(std::forward<Fn>(fn));
+        }
+        catch (...) {
+            return std::unexpected(error_from_exception(std::current_exception()));
+        }
+    }
+
     Expected<const Ctr*> read(Of which)
     {
         if (!last_commit) {
-            LOGOS_TRY(last_commit, catch_as_error([&] { return std::make_unique<Last>(*store); }));
+            LOGOS_TRY(last_commit, catch_as_error([&] { return std::make_unique<Last>(*store, side); }));
         }
         return &*last_commit->ctrs[which];
     }
@@ -394,10 +480,10 @@ struct Shard::Impl {
     // The entries with keys (hi, from) to (hi, end), while `fn` says true.
     Expected<void> each(Of which, uint64_t hi, uint64_t from, const std::function<Expected<bool>(uint64_t, std::span<const uint8_t>)>& fn)
     {
-        LOGOS_TRY(const Ctr* const ctr, read(which));
         Expected<void> st{};
         Bytes buf;
-        LOGOS_TRY_VOID(catch_as_error([&] {
+        LOGOS_TRY(const Ctr* const ctr, read(which));
+        auto got = catch_as_error([&] {
             for (auto cur = ctr::lower_bound(*ctr, key(hi, from)); cur; cur.advance()) {
                 const UUID k = cur.key();
                 if (k.hi() != hi) {
@@ -411,8 +497,34 @@ struct Shard::Impl {
                     return;
                 }
             }
-        }));
+        });
+        if (!got) {
+            spoil(got.error());
+            return got;
+        }
+        if (!st && error_code(st.error()) == ErrorCode::CORRUPT_DATA) {
+            spoil(st.error());
+        }
         return st;
+    }
+    void spoil(const Error& e)
+    {
+        if (log && !log->only_voter()) {        // the others can read it
+            spoiled = to_string(e);
+        }
+    }
+    // Whoever asked for something that this server alone can't read is to ask again, and another one leads then.
+    template <typename T>
+    Expected<T> or_elsewhere(Expected<T> v)
+    {
+        if (!v && !spoiled.empty()) {
+            return make_error(ErrorCode::REFUSED, "the shard {} cannot be read on this server: {}", settings.index, spoiled);
+        }
+        return v;
+    }
+    Expected<Live*> asked_for(uint64_t actor)
+    {
+        return shard_of(actor) == settings.index ? or_elsewhere(this->actor(number_of(actor))) : Expected<Live*>(nullptr);
     }
 
     // ---- What the store has, at an open and after a turn that failed
@@ -447,6 +559,9 @@ struct Shard::Impl {
         coming.clear();
         links.clear();
         links_now.clear();
+        callers.clear();
+        callers_now.clear();
+        callers_gone.clear();
         for (Own* const q: {&out, &bad}) {
             q->add.clear();
             q->done = q->last = 0;
@@ -458,14 +573,16 @@ struct Shard::Impl {
             PackReader r(v);
             format = r.number();
             last_actor = r.number();
-            if (format == FORMAT) {
+            if (format > FORMAT_OLDEST && format <= FORMAT) {
                 time = int64_t(r.fixed());
                 places = r.number();
                 forget = r.number();
             }
+            LOGOS_TRY(const auto of_log, log_state(v, settings.index));
+            made = of_log ? of_log->sum : 0;
             return r.ok ? Expected<bool>(false) : damaged("own row", settings.index);
         }));
-        if (format != FORMAT && format != FORMAT_BEFORE) {
+        if (format < FORMAT_OLDEST || format > FORMAT) {
             return make_error(ErrorCode::UNSUPPORTED, "the shard was written in format {}, and this version of the program knows {}", format, FORMAT);
         }
         actors_written = last_actor;
@@ -506,6 +623,16 @@ struct Shard::Impl {
                         }
                         walk_written = {walked, walk};
                     }
+                }
+                else if (n == CALLERS) {
+                    const uint64_t number = UUID(cur.key()).lo();
+                    auto c = Caller::of(bytes, number);
+                    if (!c) {
+                        st = std::unexpected(std::move(c.error()));
+                        return;
+                    }
+                    callers.emplace(number, std::move(*c));
+                    continue;
                 }
                 else if (n >= LINKS && n < FIRST_ACTOR) {
                     links[n - LINKS] = r.number();
@@ -588,9 +715,24 @@ struct Shard::Impl {
         return {};
     }
 
-    Expected<void> whole() const
+    Expected<void> sound() const
     {
         return broken.empty() ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "the shard has to be opened again after an error: {}", broken);
+    }
+    // It may be given something.
+    Expected<void> whole() const
+    {
+        LOGOS_TRY_VOID(sound());
+        if (!leading) {
+            return make_error(ErrorCode::REFUSED, "this server does not lead the shard {}, {} does", settings.index, log->leader());
+        }
+        if (waits != Waits::NOTHING) {
+            return make_error(ErrorCode::CONFLICT, "a turn of the shard {} is not confirmed yet", settings.index);
+        }
+        if (log && log->hands_to()) {
+            return make_error(ErrorCode::CONFLICT, "the server {} is to lead the shard {} now", log->hands_to(), settings.index);
+        }
+        return {};
     }
 
     // Nothing of this turn has been. With a log it may have been, or will be when the shard is opened.
@@ -795,7 +937,7 @@ struct Shard::Impl {
         Bytes buf;
         LOGOS_TRY_VOID(catch_as_error([&] {
             auto cur = ctr::lower_bound(*ctr, key(next, 0));
-            for (; cur && given < settings.follow && rows < settings.follow * 64; cur.advance(), rows++) {
+            for (; cur && given < rules.follow && rows < rules.follow * 64; cur.advance(), rows++) {
                 const uint64_t n = UUID(cur.key()).hi();
                 const auto row = Row::of(entry_bytes(cur, buf), n);
                 if (!row) {
@@ -957,15 +1099,18 @@ struct Shard::Impl {
     // Its body: the state in the store, and then the entries that it took, once more. What they send was sent. Empty, or why it can't be.
     Expected<std::string> load(Live& a)
     {
+        LOGOS_TRY(const Ctr* const states, read(STATES));
         const std::string type = a.type;
+        std::string failed;
         const auto made = [&]() -> Expected<void> {
             a.met = a.row.seen;
             a.crossed = a.went_over = false;
             set_type(a, a.row.type);
             LOGOS_TRY(a.body, maker(a.type, actor_of(settings.index, a.number)));
-            LOGOS_TRY(const Ctr* const states, read(STATES));
             ActorShelf shelf(*states, a.number);
-            LOGOS_TRY(const bool there, a.body->open(shelf));
+            auto opened = a.body->open(shelf);
+            failed = std::move(shelf.failed);
+            LOGOS_TRY(const bool there, std::move(opened));
             if (!there && a.row.done > 0) {
                 return make_error(ErrorCode::CORRUPT_DATA, "it took {} entries, and its state is not there", a.row.done);
             }
@@ -995,6 +1140,11 @@ struct Shard::Impl {
             weigh(a, 0);
             if (ends(st.error())) {
                 return std::unexpected(std::move(st.error()));
+            }
+            // It would stop on all servers, and the others can read it.
+            if (!failed.empty() && log && !log->only_voter()) {
+                spoiled = std::format("the actor {} cannot be read: {}", a.number, failed);
+                return make_error(ErrorCode::CORRUPT_DATA, "{}", spoiled);
             }
             return st.error().message().empty() ? std::string("it cannot be read") : std::string(st.error().message());
         }
@@ -1034,7 +1184,7 @@ struct Shard::Impl {
             refuse(actor_of(settings.index, from.number), 0, time, "", m.bytes);
             return {};
         }
-        if (shard_of(m.to) >= settings.shards) {
+        if (shard_of(m.to) >= rules.shards) {
             refuse(m.to, 0, time, "there is no such actor", m.bytes);
             return {};
         }
@@ -1149,31 +1299,468 @@ struct Shard::Impl {
     bool has_to_do() const
     {
         return !ready.empty() || !coming.empty() || !gone.empty() || !links_now.empty() || last_actor != actors_written || !opening.empty() || walk
-            || !new_told.empty() || !out.add.empty() || !bad.add.empty() || std::ranges::any_of(touched, &Live::is_new);
+            || !callers_now.empty() || !callers_gone.empty() || !new_told.empty() || !out.add.empty() || !bad.add.empty() || std::ranges::any_of(touched, &Live::is_new);
     }
 
-    // A new turn: it is in the log before anything of it is done.
+    // A new turn: it is in the log before anything of it is done. With others in the group it may not be done when this returns (go_on()).
     Expected<size_t> turn(int64_t now)
     {
         tried = 0;
-        if (log && (said || has_to_do() || (!wakes.empty() && wakes.begin()->first <= now))) {
-            const auto bytes = calls.with({now, settings.turn, settings.follow, settings.refused_kept, settings.shards});
+        run = Run::NEW;
+        outcome = {};
+        rules = {now, settings.turn, settings.follow, settings.refused_kept, settings.shards, made};
+        const bool does = said || has_to_do() || (!wakes.empty() && wakes.begin()->first <= now);
+        logged_turn = log && does;
+        if (does && !callers.empty()) {
+            forget_callers(now);
+        }
+        if (logged_turn) {
+            const auto bytes = calls.with(rules);
             tried = log->end();
-            LOGOS_TRY(tried, log->add(turn_log::TURN, bytes));
-            last = tried;
+            LOGOS_TRY(asked, log->propose(turn_log::TURN, bytes));
+            tried = asked.index;
+            waited = asked;
+            waits = Waits::ENTRY;
             since_point += bytes.size();
         }
         calls.clear();
         called = said = false;
-        outcome = {};
-        return work(now);
+        turn_taken = 0;
+        if (logged_turn) {
+            LOGOS_TRY_VOID(go_on());
+        }
+        else {
+            LOGOS_TRY(turn_taken, work(now));
+            LOGOS_TRY_VOID(finish());
+        }
+        return turn_taken;
     }
 
-    // The log's turns that the store does not have. What came of each is in the entry after it; the last one may have none.
-    Expected<void> run_again()
+    // ---- Whoever numbers its calls
+
+    void new_caller(uint64_t number)
     {
-        while (true)
+        callers.try_emplace(number);
+        callers_now.insert(number);
+    }
+    // `bytes`: up to where it has the answers, and this one's.
+    Expected<void> call_done(uint64_t caller, uint64_t number, std::span<const uint8_t> bytes)
+    {
+        const auto it = callers.find(caller);
+        PackReader r(bytes);
+        const uint64_t has = r.number();
+        const auto answer = rest_of(r, bytes);
+        if (it == callers.end() || number != it->second.last + 1 || has >= number || !r.ok) {
+            return make_error(ErrorCode::CORRUPT_DATA, "the call {} of the caller {} does not come after those before it", number, caller);
+        }
+        Caller& c = it->second;
+        c.last = number;
+        c.has = std::max(c.has, has);
+        c.answers.erase(c.answers.begin(), c.answers.upper_bound(c.has));
+        if (!answer.empty()) {
+            c.answers.emplace(number, Bytes(answer.begin(), answer.end()));
+        }
+        callers_now.insert(caller);
+        return {};
+    }
+    void forget_caller(uint64_t caller)
+    {
+        callers.erase(caller);
+        callers_now.erase(caller);
+        callers_gone.insert(caller);
+    }
+    // The leader says so in an entry, so it is the same on all servers, whatever their settings.
+    void forget_callers(int64_t now)
+    {
+        std::vector<uint64_t> silent;
+        for (const auto& [number, c]: callers) {
+            if (!callers_now.contains(number) && now - c.time > settings.callers_kept.count()) {
+                silent.push_back(number);
+            }
+        }
+        for (const uint64_t number: silent) {
+            forget_caller(number);
+            calls.add({.is = turn_log::Is::CALLER_GONE, .actor = number});
+        }
+    }
+
+    // The turn, as far as it goes. False: an entry of it is not confirmed yet.
+    Expected<bool> go_on()
+    {
+        if (waits == Waits::ENTRY) {
+            if (!confirmed()) {
+                return false;
+            }
+            LOGOS_TRY(turn_taken, work(rules.now));
+            LOGOS_TRY_VOID(tell_outcome());
+        }
+        if (waits == Waits::OUTCOME && !confirmed()) {
+            return false;
+        }
+        LOGOS_TRY_VOID(finish());
+        return true;
+    }
+    bool confirmed() noexcept
+    {
+        if (log->fate(waited) != replication::Group::Fate::THERE) {
+            return false;
+        }
+        log->has(waited);
+        last = waited.index;
+        waits = Waits::NOTHING;
+        return true;
+    }
+    // Nobody sees what a turn did before the log has what it refused. A long one says that it refused nothing: a last turn that says nothing was
+    // short, and so its steps have more than enough time in another run.
+    Expected<void> tell_outcome()
+    {
+        if (outcome.empty() && !slow) {
+            return {};
+        }
+        const Bytes bytes = outcome.bytes();
+        LOGOS_TRY(waited, log->propose(turn_log::OUTCOME, bytes));
+        waits = Waits::OUTCOME;
+        since_point += bytes.size();
+        stats.outcomes++;
+        return {};
+    }
+    Expected<void> finish()
+    {
+        if (logged_turn) {
+            made = checksum();
+            if (const uint64_t first = std::exchange(first_made, 0); first && made != first) {
+                return make_error(ErrorCode::CORRUPT_DATA, "it made something else here than where it ran first");
+            }
+        }
+        LOGOS_TRY_VOID(commit(false, logged_turn));
+        stats.turns++;
+        return {};
+    }
+
+    // Of what others see of a turn, before its commit.
+    uint64_t checksum() const noexcept
+    {
+        uint64_t h = 0x9e3779b97f4a7c15;
+        const auto mix = [&](uint64_t v) {
+            h = (h ^ v) * 0xff51afd7ed558ccd;
+            h ^= h >> 32;
+        };
+        mix(uint64_t(time));
+        mix(turn_taken);
+        mix(wakes.empty() ? 0 : uint64_t(wakes.begin()->first));
+        for (const Own* const q: {&out, &bad}) {
+            mix(q->last);
+            for (const Bytes& v: q->add) {
+                mix(v.size());
+                size_t i = 0;
+                for (; i + 8 <= v.size(); i += 8) {
+                    uint64_t word;
+                    std::memcpy(&word, v.data() + i, 8);
+                    mix(word);
+                }
+                uint64_t rest = 0;
+                std::memcpy(&rest, v.data() + i, v.size() - i);
+                mix(rest);
+            }
+        }
+        return h | 1;
+    }
+
+    Expected<Went> went(Expected<void> heard)
+    {
+        if (!heard) {
+            return undone(std::move(heard.error()));
+        }
+        if (log && log->replaced()) {
+            broken = "the leader's state has come, and is not opened yet";
+            return Went{.replaced = true};
+        }
+        if (!useless.empty()) {
+            return Went{};
+        }
+        const bool led = leading;
+        auto w = spoiled.empty() ? progress() : make_error(ErrorCode::CORRUPT_DATA, "{}", spoiled);
+        // Whoever leads is right, or finds a row that it can't read, and then another one leads.
+        if (!w && !log->only_voter() && error_code(w.error()) == ErrorCode::CORRUPT_DATA) {
+            LOGOS_TRY_VOID(is_useless(to_string(w.error())));
+            return Went{.lost = led};
+        }
+        return w ? std::move(w) : undone(std::move(w.error()));
+    }
+    // It is written down before anything else: what is wrong here may be older than the last point, and would not be found again.
+    Expected<void> is_useless(std::string why)
+    {
+        useless = why.empty() ? "it is damaged" : std::move(why);
+        waits = Waits::NOTHING;
+        leading = false;
+        if (auto st = change([&](auto& txn) {
+            txn.set_consistency_point(ConsistencyPoint::YES);
+            put(*find<Values>(txn, id_of(ACTORS, side)), key(SELF, USELESS), std::span(reinterpret_cast<const uint8_t*>(useless.data()), useless.size()));
+        }); !st) {
+            return undone(std::move(st.error()));
+        }
+        log->want_state(true);
+        return {};
+    }
+
+    // ---- A state for another server, and from one (docs/shard-copies-design.md, "SC-d in detail"): the rows of the three containers in their order
+
+    struct ShardStates final: replication::States {
+        Impl& s;
+        explicit ShardStates(Impl& impl): s(impl) {}
+
+        struct Rows final: Copy {
+            std::unique_ptr<Last> last;
+            uint64_t which{}, hi{}, lo{};       // the next one is not before this key
+
+            Expected<Bytes> next(size_t most) override
+            {
+                PackWriter w;
+                Bytes buf;
+                LOGOS_TRY_VOID(catch_as_error([&] {
+                    for (; which < CONTAINERS; which++, hi = lo = 0) {
+                        for (auto cur = ctr::lower_bound(*last->ctrs[which], key(hi, lo)); cur; cur.advance()) {
+                            const UUID k = cur.key();
+                            hi = k.hi();
+                            lo = k.lo();
+                            if (w.out.size() >= most) {
+                                return;
+                            }
+                            w.byte(uint8_t(which));
+                            w.number(hi);
+                            w.fixed(lo);
+                            const auto bytes = entry_bytes(cur, buf);
+                            w.text({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+                        }
+                    }
+                }));
+                return std::move(w.out);
+            }
+        };
+        Expected<std::unique_ptr<Copy>> copy() override
         {
+            // One that was elected has turns to run yet, and the first of them may say that this state is wrong. It may need the other server for that
+            // turn to be confirmed; what it says of the one before is so in any case.
+            if (!s.leading) {
+                LOGOS_TRY(const auto e, s.log->ahead());
+                if (e && e->kind == turn_log::TURN) {
+                    LOGOS_TRY(const auto t, turn_log::Turn::of(e->bytes));
+                    if (s.differs_before(t.head.before)) {
+                        return nullptr;
+                    }
+                }
+            }
+            auto rows = std::make_unique<Rows>();
+            LOGOS_TRY(rows->last, catch_as_error([&] { return std::make_unique<Last>(*s.store, s.side); }));
+            LOGOS_TRY(const auto log, log_state(*rows->last));
+            if (!log) {
+                return damaged("own row", s.settings.index);
+            }
+            rows->state = log->state;
+            return rows;
+        }
+
+        Bytes own;                              // the shard's row, till all others are there
+        replication::State coming;
+        bool begun{};                           // since the shard was opened
+
+        Expected<void> begin(const replication::State& state) override
+        {
+            coming = state;
+            if (begun) {
+                for (uint64_t i = 0; i < CONTAINERS; i++) {
+                    s.leftover.push_back(id_of(i, s.last_side));
+                }
+            }
+            begun = true;
+            s.last_side++;
+            return s.change([&](auto& txn) {
+                txn.set_consistency_point(ConsistencyPoint::NO);
+                for (uint64_t i = 0; i < CONTAINERS; i++) {
+                    memoria::create<Values>(txn, Values(), id_of(i, s.last_side));
+                }
+            });
+        }
+        Expected<void> add(std::span<const uint8_t> bytes) override
+        {
+            return s.change([&](auto& txn) -> Expected<void> {
+                txn.set_consistency_point(ConsistencyPoint::NO);
+                PackReader r(bytes);
+                std::optional<uint64_t> of;
+                decltype(find<Values>(txn, CtrID())) ctr;
+                while (r.more()) {
+                    const uint64_t which = r.byte(), hi = r.number(), lo = r.fixed();
+                    const std::string_view text = r.text();
+                    const std::span value(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+                    if (!r.ok || which >= CONTAINERS) {
+                        return make_error(ErrorCode::CORRUPT_DATA, "another server's state cannot be read");
+                    }
+                    if (which == ACTORS && hi == SELF) {
+                        own.assign(value.begin(), value.end());
+                        continue;
+                    }
+                    if (of != which) {
+                        ctr = find<Values>(txn, id_of(which, s.last_side));
+                        of = which;
+                    }
+                    put(*ctr, key(hi, lo), value);
+                }
+                return {};
+            });
+        }
+        Expected<void> end() override
+        {
+            LOGOS_TRY(auto log, log_state(own, s.settings.index));
+            if (!log || log->state != coming) {
+                return make_error(ErrorCode::CORRUPT_DATA, "another server's state is not of the entry {}", coming.index);
+            }
+            log->taken = true;
+            PackReader r(own);
+            (void)r.number();
+            const uint64_t last_actor = r.number();
+            const int64_t time = int64_t(r.fixed());
+            const uint64_t places = r.number(), forget = r.number();
+            const Bytes row = own_row(last_actor, time, places, forget, log);
+            // Twice, since a store whose last point is not whole opens at the one before, and the log begins after this state.
+            for (int i = 0; i < 2; i++) {
+                LOGOS_TRY_VOID(s.change([&](auto& txn) {
+                    txn.set_consistency_point(ConsistencyPoint::YES);
+                    put(*find<Values>(txn, id_of(ACTORS, s.last_side)), key(SELF, 0), row);
+                }));
+            }
+            return {};
+        }
+    };
+    ShardStates states{*this};
+
+    // Which containers are the shard's. The others go: a state that did not come to its end, or the one before.
+    Expected<void> find_side(const auto& names)
+    {
+        std::set<uint64_t> sides;
+        for (const CtrID& name: names) {
+            sides.insert(*side_of(name));
+        }
+        last_side = *sides.rbegin();
+        LOGOS_TRY_VOID(catch_as_error([&] {
+            const auto snapshot = store->open();
+            for (const uint64_t one: sides | std::views::reverse) {         // the one before may be there no more, or be one that can't be read
+                if (std::ranges::find(names, id_of(ACTORS, one)) != names.end()) {
+                    const auto rows = find<Values>(snapshot, id_of(ACTORS, one));
+                    if (const auto cur = ctr::lower_bound(*rows, key(SELF, 0)); cur && UUID(cur.key()).hi() == SELF && UUID(cur.key()).lo() == 0) {
+                        side = one;
+                        return;
+                    }
+                }
+            }
+        }));
+        for (const CtrID& name: names) {
+            if (side_of(name) != side) {
+                leftover.push_back(name);
+            }
+        }
+        return {};
+    }
+
+    // The containers that count no more go in parts, one with each tick: all at once would hold up the thread, for seconds if they have gigabytes.
+    std::vector<CtrID> leftover;
+    uint64_t part{1000};                // entries
+
+    void remove_leftover()
+    {
+        if (leftover.empty()) {
+            return;
+        }
+        const auto began = std::chrono::steady_clock::now();
+        bool whole = false;
+        const auto remove = [&](uint64_t most) {
+            return change([&](auto& txn) {
+                const auto ctr = find<Values>(txn, leftover.back());
+                whole = ctr->size() <= most;
+                txn.set_consistency_point(whole && leftover.size() == 1 ? ConsistencyPoint::YES : ConsistencyPoint::NO);
+                if (whole) {
+                    txn.drop_ctr(leftover.back());
+                }
+                else {
+                    ctr->remove_keys(0, most);
+                }
+            });
+        };
+        auto st = remove(part);
+        if (!st) {                      // a leaf that can't be read is none that a drop of the whole container reads
+            st = remove(~uint64_t{0});
+        }
+        if (!st) {
+            std::fprintf(stderr, "actors: the shard %llu can't remove what it had before a state of another server; it is tried again when the shard is opened: %s\n",
+                         (unsigned long long)settings.index, to_string(st.error()).c_str());
+        }
+        if (whole || !st) {
+            leftover.pop_back();
+        }
+        const auto took = std::chrono::steady_clock::now() - began;
+        if (took < std::chrono::milliseconds(15)) {
+            part *= 2;
+        }
+        else if (took > std::chrono::milliseconds(30) && part > 1) {
+            part /= 2;
+        }
+    }
+    Expected<Went> progress()
+    {
+        Went w;
+        if (!log) {
+            return w;
+        }
+        const bool leads = log->leads();
+        // Between two terms that a server leads there is a time when it does not, and this is asked after each message.
+        if (!leads && (leading || waits != Waits::NOTHING)) {       // or it was about to lead
+            w.lost = leading;
+            leading = false;
+            LOGOS_TRY_VOID(as_stored());
+        }
+        if (waits != Waits::NOTHING) {
+            LOGOS_TRY(const bool done, go_on());
+            if (!done || leading) {
+                w.turned = done;
+                return w;
+            }
+        }
+        if (!leading) {
+            LOGOS_TRY_VOID(run_log(leads));
+            if (leads && waits == Waits::NOTHING) {
+                LOGOS_TRY_VOID(begin_to_lead());
+            }
+        }
+        return w;
+    }
+    // Everything that is not in the store's last commit is forgotten, and the entries after that are run again.
+    Expected<void> as_stored()
+    {
+        waits = Waits::NOTHING;
+        calls.clear();
+        called = said = false;
+        run = Run::NEW;
+        outcome = {};
+        out.take = bad.take = 0;
+        log->back(stored);
+        return start(false);
+    }
+    // All turns of the log are done.
+    Expected<void> begin_to_lead()
+    {
+        LOGOS_TRY_VOID(start(true));
+        calls.add({turn_log::Is::OPENED});          // it goes with the next turn that has something to do
+        run = Run::NEW;
+        leading = true;
+        return {};
+    }
+
+    // The log's turns that the store does not have. What came of each is in the entry after it. The last one waits for it, unless this server leads
+    // and so knows that there is none.
+    Expected<void> run_log(bool leads)
+    {
+        while (leads || held_back != log->confirmed())
+        {
+            const uint64_t before = log->index();
             LOGOS_TRY(const auto e, log->next());
             if (!e) {
                 break;
@@ -1183,55 +1770,74 @@ struct Shard::Impl {
             }
             const uint64_t index = e->index;
             const Bytes bytes(e->bytes.begin(), e->bytes.end());
+            LOGOS_TRY(auto then, log->peek());
+            if (!then && !leads) {
+                log->back(before);
+                held_back = log->confirmed();
+                break;
+            }
             since_point += bytes.size();
-            LOGOS_TRY(const auto then, log->peek());
             run = then ? Run::AGAIN : Run::LAST;
             outcome = {};
             met = 0;
-            last = index;
-            ran.push_back(last);
+            has_run(index);
             if (then && then->kind == turn_log::OUTCOME) {
                 LOGOS_TRY(outcome, turn_log::Outcome::of(then->bytes));
-                last = then->index;
-                ran.push_back(last);
+                has_run(then->index);
                 LOGOS_TRY_VOID(log->next());
+                LOGOS_TRY(then, log->peek());
+            }
+            if (then && then->kind == turn_log::TURN) {
+                LOGOS_TRY(const auto t, turn_log::Turn::of(then->bytes));
+                first_made = t.head.before;
             }
             if (auto st = once_more(bytes); !st) {
                 return make_error(error_code(st.error()), "the log's entry {}: {}", index, st.error().message());
             }
             stats.run_again++;
+            if (waits != Waits::NOTHING) {
+                return {};
+            }
         }
         run = Run::NEW;
         return {};
     }
+    void has_run(uint64_t entry)
+    {
+        last = entry;
+        ran.push_back(entry);
+        if (ran.size() > RAN) {
+            ran.pop_front();
+        }
+    }
+    bool differs_before(uint64_t before) const noexcept { return before && made && before != made; }
     Expected<void> once_more(std::span<const uint8_t> bytes)
     {
         LOGOS_TRY(auto t, turn_log::Turn::of(bytes));
-        const Settings own = settings;
-        settings.turn = size_t(t.head.turn);
-        settings.follow = size_t(t.head.follow);
-        settings.refused_kept = size_t(t.head.refused_kept);
-        settings.shards = t.head.shards;
-        auto st = [&]() -> Expected<void> {
-            for (turn_log::Call c; t.next(c);) {
-                LOGOS_TRY_VOID(call(c));
-            }
-            if (!t.ok()) {
-                return make_error(ErrorCode::CORRUPT_DATA, "it is no turn");
-            }
-            called = said = false;
-            LOGOS_TRY_VOID(work(t.head.now));
-            if (run == Run::AGAIN && met != outcome.refused.size() + outcome.stopped.size()) {
+        if (differs_before(t.head.before)) {
+            return make_error(ErrorCode::CORRUPT_DATA, "the turn before it made something else here than where it ran first");
+        }
+        rules = t.head;
+        for (turn_log::Call c; t.next(c);) {
+            LOGOS_TRY_VOID(call(c));
+        }
+        if (!t.ok()) {
+            return make_error(ErrorCode::CORRUPT_DATA, "it is no turn");
+        }
+        called = said = false;
+        logged_turn = true;
+        LOGOS_TRY(turn_taken, work(rules.now));
+        if (run == Run::AGAIN) {
+            if (met != outcome.refused.size() + outcome.stopped.size()) {
                 return make_error(ErrorCode::CORRUPT_DATA, "the first run of the turn refused {} entries and stopped {} actors, and another one came to {} of them",
                                   outcome.refused.size(), outcome.stopped.size(), met);
             }
-            return {};
-        }();
-        settings.turn = own.turn;
-        settings.follow = own.follow;
-        settings.refused_kept = own.refused_kept;
-        settings.shards = own.shards;
-        return st;
+        }
+        else {
+            LOGOS_TRY_VOID(tell_outcome());
+        }
+        LOGOS_TRY_VOID(go_on());
+        return {};
     }
     Expected<void> call(const turn_log::Call& c)
     {
@@ -1280,6 +1886,14 @@ struct Shard::Impl {
         case Is::FORGET:
             bad.take = std::max(bad.take, c.number);
             return {};
+        case Is::CALLER:
+            new_caller(c.actor);
+            return {};
+        case Is::CALLED:
+            return call_done(c.actor, c.number, c.bytes);
+        case Is::CALLER_GONE:
+            forget_caller(c.actor);
+            return {};
         }
         return {};
     }
@@ -1311,11 +1925,15 @@ struct Shard::Impl {
         return out.put(std::move(w.out));
     }
 
+    // The steps of a turn; what came of them is in memory.
     Expected<size_t> work(int64_t now)
     {
         // Time goes on with what is done, so that it is the same for whoever does the same.
         if (has_to_do() || (!wakes.empty() && wakes.begin()->first <= now)) {
             time = std::max(time, now);
+        }
+        for (const uint64_t n: callers_now) {
+            callers[n].time = time;
         }
         for (Coming& c: std::exchange(coming, {})) {
             LOGOS_TRY(Live* const a, actor(c.actor));
@@ -1349,7 +1967,7 @@ struct Shard::Impl {
         }
         size_t taken = 0;
         const auto began = std::chrono::steady_clock::now();
-        while (taken < settings.turn && !ready.empty()) {
+        while (taken < rules.turn && !ready.empty()) {
             const uint64_t n = ready.front();
             ready.pop_front();
             is_ready.erase(n);
@@ -1360,7 +1978,7 @@ struct Shard::Impl {
                 }
                 return make_error(ErrorCode::CORRUPT_DATA, "there are entries for the actor {}, and it is not there", n);
             }
-            LOGOS_TRY(const size_t some, take(*a, std::min(SLICE, settings.turn - taken)));
+            LOGOS_TRY(const size_t some, take(*a, std::min<size_t>(SLICE, rules.turn - taken)));
             taken += some;
             if (!a->stuck.empty()) {
                 continue;                               // it keeps its place, for the next open
@@ -1373,21 +1991,14 @@ struct Shard::Impl {
                 }
             }
         }
-        // Nobody sees what a turn did before the log has what it refused. A long one says that it refused nothing: a last turn that says nothing was
-        // short, and so its steps have more than enough time in another run.
-        if (log && run != Run::AGAIN && (!outcome.empty() || std::chrono::steady_clock::now() - began > LONG)) {
-            const Bytes bytes = outcome.bytes();
-            LOGOS_TRY(last, log->add(turn_log::OUTCOME, bytes));
-            since_point += bytes.size();
-            stats.outcomes++;
-        }
-        LOGOS_TRY_VOID(commit(false));
-        stats.turns++;
+        slow = std::chrono::steady_clock::now() - began > LONG;
         return taken;
     }
 
     // The new entries, what goes out, and the states that are due, or all.
-    Expected<void> commit(bool all)
+    // `logged`: a turn of the log. The store has each of them, also one that changed nothing: what is read from the store when this server begins to lead
+    // is the state after the last one.
+    Expected<void> commit(bool all, bool logged = false)
     {
         if (all) {
             for (const auto& [n, a]: live) {
@@ -1416,7 +2027,7 @@ struct Shard::Impl {
             }
         }
         std::vector<std::pair<Live*, Row>> rows;
-        bool writes = (all && since_point > 0) || !gone.empty() || !links_now.empty() || last_actor != actors_written || !new_told.empty() || new_former || walk_written != std::pair(walked, walk);
+        bool writes = logged || (all && since_point > 0) || !gone.empty() || !links_now.empty() || !callers_now.empty() || !callers_gone.empty() || last_actor != actors_written || !new_told.empty() || new_former || walk_written != std::pair(walked, walk);
         for (Live* const a: touched) {
             a->keeps = a->took > 0 && a->body && (all || a->leaves || a->crossed || a->took >= settings.keep_entries || a->took_bytes >= settings.keep_bytes);
             Row row = a->row;
@@ -1446,8 +2057,8 @@ struct Shard::Impl {
             const size_t from = a->keeps ? a->took : 0;
             writes = writes || std::ranges::any_of(a->entries.begin() + ptrdiff_t(from), a->entries.end(), [](const Held& e) { return !e.written; });
         }
-        if (settings.refused_kept && !bad.add.empty() && bad.last + bad.add.size() > settings.refused_kept) {
-            bad.take = std::max(bad.take, bad.last + bad.add.size() - settings.refused_kept);
+        if (rules.refused_kept && !bad.add.empty() && bad.last + bad.add.size() > rules.refused_kept) {
+            bad.take = std::max(bad.take, bad.last + bad.add.size() - rules.refused_kept);
         }
         for (const Own* const q: {&out, &bad}) {
             writes = writes || !q->add.empty() || std::min(q->take, q->last) > q->done;
@@ -1455,15 +2066,16 @@ struct Shard::Impl {
         if (writes) {
             const auto now = std::chrono::steady_clock::now();
             const bool point = log ? all || since_point >= settings.point_bytes || now - last_point >= settings.point_time : settings.durable;
-            LOGOS_TRY_VOID(store->write([&](auto& txn) -> Expected<void> {
+            LOGOS_TRY_VOID(change([&](auto& txn) -> Expected<void> {
                 txn.set_consistency_point(point ? ConsistencyPoint::YES : log ? ConsistencyPoint::NO : ConsistencyPoint::AUTO);
-                const auto actors = find<Values>(txn, id_of(ACTORS));
-                const auto queues = find<Values>(txn, id_of(QUEUES));
-                const auto states = find<Values>(txn, id_of(STATES));
+                const auto actors = find<Values>(txn, id_of(ACTORS, side));
+                const auto queues = find<Values>(txn, id_of(QUEUES, side));
+                const auto states = find<Values>(txn, id_of(STATES, side));
                 return write(*actors, *queues, *states, rows);
             }));
             stats.commits++;
             last_commit.reset();
+            stored = log ? log->index() : 0;
             if (log && point) {
                 log->point(log->state());
                 since_point = 0;
@@ -1527,7 +2139,13 @@ struct Shard::Impl {
                 w.number(number);
                 put(actors, key(LINKS + shard, 0), w.out);
             }
-            put(actors, key(SELF, 0), own_row(last_actor, time, places, bad.take, log ? std::optional(LogState{log->state(), true}) : std::nullopt));
+            for (const uint64_t n: callers_now) {
+                put(actors, key(CALLERS, n), callers.at(n).bytes());
+            }
+            for (const uint64_t n: callers_gone) {
+                actors.remove_all(key(CALLERS, n), key(CALLERS, n + 1));
+            }
+            put(actors, key(SELF, 0), own_row(last_actor, time, places, bad.take, log ? std::optional(LogState{log->state(), true, false, made}) : std::nullopt));
             for (const Told& t: new_told) {
                 PackWriter w;
                 w.text(t.type);
@@ -1554,7 +2172,8 @@ struct Shard::Impl {
     // What the store has of the log, if the shard has one; `made`: the log is there.
     struct LogState {
         replication::State state;
-        bool made{};
+        bool made{}, taken{};           // `taken`: the state is another server's, and nothing was written since it came
+        uint64_t sum{};                 // `made` of the last turn: after a crash it may be the state of the last point that differs
     };
     // `forget`: the refused entries that go with the next commit.
     static Bytes own_row(uint64_t last_actor, int64_t time, uint64_t places, uint64_t forget, const std::optional<LogState>& log)
@@ -1565,7 +2184,7 @@ struct Shard::Impl {
         w.fixed(uint64_t(time));
         w.number(places);
         w.number(forget);
-        w.byte(log ? log->made ? 2 : 1 : 0);
+        w.byte(log ? log->taken ? 3 : log->made ? 2 : 1 : 0);
         if (log) {
             const auto& [index, term, at] = log->state;
             w.number(index);
@@ -1577,25 +2196,35 @@ struct Shard::Impl {
                     w.number(id);
                 }
             }
+            w.fixed(log->sum);
         }
         return std::move(w.out);
     }
-    Expected<std::optional<LogState>> log_state()
+    static Expected<std::optional<LogState>> log_state(const Last& last)
+    {
+        Bytes buf;
+        std::optional<LogState> log;
+        LOGOS_TRY_VOID(catch_as_error([&]() -> Expected<void> {
+            const auto cur = ctr::lower_bound(*last.ctrs[ACTORS], key(SELF, 0));
+            LOGOS_TRY(log, log_state(cur && UUID(cur.key()) == key(SELF, 0) ? entry_bytes(cur, buf) : std::span<const uint8_t>(), 0));
+            return {};
+        }));
+        return log;
+    }
+    static Expected<std::optional<LogState>> log_state(std::span<const uint8_t> v, uint64_t index)
     {
         std::optional<LogState> log;
-        LOGOS_TRY_VOID(each(ACTORS, SELF, 0, [&](uint64_t, std::span<const uint8_t> v) -> Expected<bool> {
-            PackReader r(v);
-            const uint64_t format = r.number();
-            (void)r.number();
-            if (format != FORMAT) {
-                return false;                       // start() says what is to be said
-            }
+        PackReader r(v);
+        const uint64_t format = r.number();
+        (void)r.number();
+        if (r.ok && format > FORMAT_OLDEST && format <= FORMAT) {           // else start() says what is to be said
             (void)r.fixed();
             (void)r.number();
             (void)r.number();
             if (const uint8_t has = r.byte()) {
                 log.emplace();
-                log->made = has == 2;
+                log->made = has >= 2;
+                log->taken = has == 3;
                 log->state.index = r.number();
                 log->state.term = r.number();
                 log->state.members.index = r.number();
@@ -1605,10 +2234,10 @@ struct Shard::Impl {
                         id = r.number();
                     }
                 }
+                log->sum = r.more() ? r.fixed() : 0;
             }
-            return r.ok ? Expected<bool>(false) : damaged("own row", settings.index);
-        }));
-        return log;
+        }
+        return r.ok ? Expected<std::optional<LogState>>(std::move(log)) : damaged("own row", index);
     }
 
     // All of it is in the store.
@@ -1642,6 +2271,10 @@ struct Shard::Impl {
         for (const auto& [shard, number]: std::exchange(links_now, {})) {
             links[shard] = number;
         }
+        for (const uint64_t n: std::exchange(callers_now, {})) {
+            callers.at(n).over = callers.at(n).last;
+        }
+        callers_gone.clear();
         actors_written = last_actor;
         new_told.clear();
         old_told.clear();
@@ -1731,53 +2364,85 @@ Expected<std::unique_ptr<Shard>> Shard::start(std::unique_ptr<Impl> impl, const 
         impl->store->set_async(!impl->settings.durable);
         impl->store_loss = impl->store->dropped_point().to_std_string();
     }));
-    const replication::Group::Settings group{1, impl->settings.log_cache_mb};
+    replication::Group::Settings group{.cache_mb = impl->settings.log_cache_mb};
+    if (const auto& others = impl->settings.others) {
+        group.id = others->self;
+        group.voters = others->servers;
+        group.joins = others->joins;
+        group.send = others->send;
+        group.keep = others->keep;
+        group.keep_bytes = others->keep_bytes;
+        group.message_bytes = others->message_bytes;
+        group.states = &impl->states;
+        group.chance = others->chance;
+    }
     LOGOS_TRY(const auto names, catch_as_error([&] { return impl->store->open()->container_names(); }));
     if (names.empty()) {                // new, or its maker stopped before the first commit
-        LOGOS_TRY_VOID(impl->store->write([&](auto& txn) {
+        LOGOS_TRY_VOID(impl->change([&](auto& txn) {
             txn.set_consistency_point(ConsistencyPoint::YES);
             for (uint64_t i = 0; i < CONTAINERS; i++) {
-                const auto ctr = memoria::create<Values>(txn, Values(), id_of(i));
+                const auto ctr = memoria::create<Values>(txn, Values(), id_of(i, 0));
                 if (i == ACTORS) {
                     Impl::put(*ctr, key(SELF, 0), Impl::own_row(FIRST_ACTOR - 1, std::numeric_limits<int64_t>::min(), 0, 0,
                         impl->settings.log ? std::optional(Impl::LogState{replication::Group::first_state(group), false}) : std::nullopt));
+                    if (group.joins) {
+                        Impl::put(*ctr, key(SELF, USELESS), std::span(reinterpret_cast<const uint8_t*>(NEW.data()), NEW.size()));
+                    }
                 }
             }
         }));
     }
-    else if (names.size() != CONTAINERS || std::ranges::find(names, id_of(ACTORS)) == names.end()) {
+    else if (!std::ranges::all_of(names, [](const CtrID& name) { return side_of(name).has_value(); })) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} is a Memoria store with something else in it, not a shard of actors", path);
     }
+    else {
+        LOGOS_TRY_VOID(impl->find_side(names));
+    }
     auto st = [&]() -> Expected<void> {
-        LOGOS_TRY(const auto has, impl->log_state());
+        LOGOS_TRY_VOID(impl->read(ACTORS));
+        LOGOS_TRY(const auto has, Impl::log_state(*impl->last_commit));
         if (!has) {
             return impl->start(true);
         }
         // The log is durable before the commit that says so begins. Where the store left that commit the log is there, and may have turns.
+        impl->stored = has->state.index;
         const bool make_log = !has->made && (names.empty() || impl->store_loss.empty());
         LOGOS_TRY(auto device, log(make_log));
         if (!device) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "the shard has a log, and is opened without it");
         }
         impl->had = impl->last = has->state.index;
+        group.taken = has->taken;
         LOGOS_TRY(impl->log, replication::Group::open(std::move(device), make_log, has->state, group));
         if (!has->made) {
             // From here on a log that is not there is an error.
-            LOGOS_TRY_VOID(impl->store->write([&](auto& txn) {
+            LOGOS_TRY_VOID(impl->change([&](auto& txn) {
                 txn.set_consistency_point(ConsistencyPoint::YES);
-                const auto actors = find<Values>(txn, id_of(ACTORS));
+                const auto actors = find<Values>(txn, id_of(ACTORS, impl->side));
                 Impl::put(*actors, key(SELF, 0), Impl::own_row(FIRST_ACTOR - 1, std::numeric_limits<int64_t>::min(), 0, 0, Impl::LogState{has->state, true}));
             }));
             impl->last_commit.reset();
         }
+        // The only voter leads at once, unless its log lost its end: then the last one that had a vote beside it is asked.
+        if (!impl->log->only_voter() || !impl->log->leads()) {
+            impl->leading = false;                          // it asks the others first: progress()
+            LOGOS_TRY_VOID(impl->each(ACTORS, SELF, USELESS, [&](uint64_t, std::span<const uint8_t> v) -> Expected<bool> {
+                impl->useless.assign(v.begin(), v.end());
+                return false;
+            }));
+            if (!impl->useless.empty()) {
+                impl->log->want_state(true);
+                return {};
+            }
+            auto good = impl->start(false);
+            return good || impl->log->only_voter() || error_code(good.error()) != ErrorCode::CORRUPT_DATA ? std::move(good) : impl->is_useless(to_string(good.error()));
+        }
         LOGOS_TRY(const auto more, impl->log->peek());
         if (more) {
             LOGOS_TRY_VOID(impl->start(false));
-            LOGOS_TRY_VOID(impl->run_again());
+            LOGOS_TRY_VOID(impl->run_log(true));
         }
-        LOGOS_TRY_VOID(impl->start(true));
-        impl->calls.add({turn_log::Is::OPENED});            // it goes with the next turn that has something to do
-        return {};
+        return impl->begin_to_lead();
     }();
     if (!st) {
         return make_error(error_code(st.error()), "{}: {}", path, st.error().message());
@@ -1840,7 +2505,7 @@ Expected<void> Shard::send(uint64_t actor, Bytes message, bool in_any_case)
 {
     Impl& s = *impl_;
     LOGOS_TRY_VOID(s.whole());
-    LOGOS_TRY(Live* const a, shard_of(actor) == s.settings.index ? s.actor(number_of(actor)) : Expected<Live*>(nullptr));
+    LOGOS_TRY(Live* const a, s.asked_for(actor));
     if (!a) {
         return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
     }
@@ -1856,7 +2521,7 @@ Expected<void> Shard::send(uint64_t actor, Bytes message, bool in_any_case)
 Expected<uint64_t> Shard::room(uint64_t actor)
 {
     Impl& s = *impl_;
-    LOGOS_TRY(const Live* const a, shard_of(actor) == s.settings.index ? s.actor(number_of(actor)) : Expected<Live*>(nullptr));
+    LOGOS_TRY(const Live* const a, s.asked_for(actor));
     if (!a) {
         return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
     }
@@ -1866,7 +2531,7 @@ Expected<uint64_t> Shard::room(uint64_t actor)
 
 Expected<std::string> Shard::type(uint64_t actor)
 {
-    LOGOS_TRY(const Live* const a, shard_of(actor) == impl_->settings.index ? impl_->actor(number_of(actor)) : Expected<Live*>(nullptr));
+    LOGOS_TRY(const Live* const a, impl_->asked_for(actor));
     if (!a) {
         return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
     }
@@ -1881,7 +2546,7 @@ void Shard::follow(std::string_view type)
 
 Expected<void> Shard::bring(uint64_t actor)
 {
-    LOGOS_TRY(Live* const a, shard_of(actor) == impl_->settings.index ? impl_->actor(number_of(actor)) : Expected<Live*>(nullptr));
+    LOGOS_TRY(Live* const a, impl_->asked_for(actor));
     if (a) {
         const uint64_t last = a->last();
         impl_->bring(*a);
@@ -1907,9 +2572,15 @@ std::map<std::string, std::string, std::less<>> Shard::told() const
 
 uint64_t Shard::received(uint64_t shard) const noexcept
 {
-    const auto it = impl_->links.find(shard);
-    return it == impl_->links.end() ? 0 : it->second;
+    for (const auto* const l: {&impl_->links_now, &impl_->links}) {
+        if (const auto it = l->find(shard); it != l->end()) {
+            return it->second;
+        }
+    }
+    return 0;
 }
+
+uint64_t Shard::let_go() const noexcept { return impl_->out.done; }
 
 uint64_t Shard::forward(uint64_t actor, Bytes message, std::string_view type)
 {
@@ -1958,6 +2629,141 @@ Expected<size_t> Shard::turn(int64_t now)
     return n ? std::move(n) : impl_->undone(std::move(n.error()));
 }
 
+Expected<Shard::Went> Shard::hear(const replication::Message& message)
+{
+    LOGOS_TRY_VOID(impl_->sound());
+    if (!impl_->log) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "a message for a shard that has no log");
+    }
+    return impl_->went(impl_->log->hear(message));
+}
+
+Expected<Shard::Went> Shard::tick()
+{
+    LOGOS_TRY_VOID(impl_->sound());
+    impl_->remove_leftover();
+    return impl_->log ? impl_->went(impl_->log->tick()) : Went{};
+}
+
+bool Shard::leads() const noexcept { return impl_->leading; }
+uint64_t Shard::leader() const noexcept { return !impl_->log ? 0 : impl_->log->leader(); }
+uint64_t Shard::done() const noexcept { return impl_->log ? impl_->log->index() : 0; }
+const std::string& Shard::useless() const noexcept { return impl_->useless; }
+void Shard::ask_for_state(bool ask) noexcept
+{
+    if (!impl_->useless.empty()) {
+        impl_->log->want_state(ask);
+    }
+}
+bool Shard::under_way() const noexcept { return impl_->waits != Impl::Waits::NOTHING; }
+
+Shard::Fate Shard::fate() const noexcept
+{
+    using enum replication::Group::Fate;
+    const auto fate = impl_->log && impl_->asked.index ? impl_->log->fate(impl_->asked) : THERE;
+    return fate == OPEN ? Fate::OPEN : fate == THERE ? Fate::THERE : Fate::GONE;
+}
+
+Expected<void> Shard::hand_over(uint64_t to)
+{
+    LOGOS_TRY_VOID(impl_->whole());
+    if (!impl_->log) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the shard {} has no log, and no other server has it", impl_->settings.index);
+    }
+    return impl_->log->hand_over(to);           // it writes nothing
+}
+uint64_t Shard::hands_to() const noexcept { return impl_->log ? impl_->log->hands_to() : 0; }
+std::optional<uint64_t> Shard::lacks(uint64_t server, bool soon) { return impl_->log ? impl_->log->lacks(server, soon) : std::nullopt; }
+std::vector<uint64_t> Shard::voters() const { return impl_->log ? impl_->log->members().voters : std::vector<uint64_t>(); }
+std::vector<uint64_t> Shard::learners() const { return impl_->log ? impl_->log->members().learners : std::vector<uint64_t>(); }
+bool Shard::out() const noexcept
+{
+    return impl_->log && impl_->settings.others && !impl_->log->members().voters.empty() && !impl_->log->members().has(impl_->settings.others->self);
+}
+bool Shard::changed() const noexcept { return !impl_->log || impl_->log->changed(); }
+
+Expected<void> Shard::change(replication::Change what, uint64_t server)
+{
+    LOGOS_TRY_VOID(impl_->whole());
+    if (!impl_->log || !impl_->settings.others) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "no other server can have the shard {}", impl_->settings.index);
+    }
+    const replication::Members before = impl_->log->members();
+    auto st = impl_->log->change(what, server);
+    if (!st && impl_->log->members() != before) {           // else nothing was done
+        return impl_->undone(std::move(st.error()));
+    }
+    return st;
+}
+
+Expected<Shard::Round> Shard::ask_round()
+{
+    LOGOS_TRY_VOID(impl_->sound());
+    if (!impl_->leading) {
+        return make_error(ErrorCode::REFUSED, "this server does not lead the shard {}, {} does", impl_->settings.index, leader());
+    }
+    if (!impl_->log) {
+        return Round{};
+    }
+    auto r = impl_->log->ask_round();
+    if (r) {
+        return Round{r->number, r->term};
+    }
+    return error_code(r.error()) == ErrorCode::REFUSED ? std::unexpected(std::move(r.error())) : impl_->undone(std::move(r.error()));
+}
+bool Shard::is_there(const Round& round) const noexcept { return !impl_->log || impl_->log->is_there({round.number, round.term}); }
+
+uint64_t Shard::new_caller() noexcept
+{
+    const uint64_t number = number_of(reserve(1));      // never given again
+    impl_->new_caller(number);
+    impl_->note({.is = turn_log::Is::CALLER, .actor = number});
+    return number;
+}
+
+Shard::Call Shard::call(uint64_t caller, uint64_t number) const noexcept
+{
+    const auto it = impl_->callers.find(caller);
+    if (it == impl_->callers.end()) {
+        return Call::UNKNOWN;
+    }
+    const Caller& c = it->second;
+    return number > c.last + 1 ? Call::EARLY : number > c.last ? Call::NEXT : number > c.over ? Call::WAITS : Call::DONE;
+}
+
+void Shard::called(uint64_t caller, uint64_t number, uint64_t has, Bytes answer)
+{
+    PackWriter w;
+    w.number(std::min(has, number - 1));
+    put_rest(w, answer);
+    if (impl_->call_done(caller, number, w.out)) {         // else it was not the NEXT one
+        impl_->note({.is = turn_log::Is::CALLED, .actor = caller, .number = number, .bytes = w.out});
+    }
+}
+
+Bytes Shard::answer(uint64_t caller, uint64_t number) const
+{
+    const auto c = impl_->callers.find(caller);
+    if (c == impl_->callers.end()) {
+        return {};
+    }
+    const auto a = c->second.answers.find(number);
+    return a == c->second.answers.end() ? Bytes() : a->second;
+}
+
+std::vector<std::string> Shard::callers() const
+{
+    std::vector<std::string> all;
+    for (const auto& [n, c]: impl_->callers) {
+        std::string line = std::format("{}: {} {} {}", n, c.last, c.has, c.time);
+        for (const auto& [number, a]: c.answers) {
+            line += std::format(" {}={}", number, std::string(a.begin(), a.end()));
+        }
+        all.push_back(std::move(line));
+    }
+    return all;
+}
+
 const std::string& Shard::broken() const noexcept { return impl_->broken; }
 
 uint64_t Shard::tried() const noexcept { return impl_->tried; }
@@ -1985,8 +2791,11 @@ std::optional<int64_t> Shard::wake() const noexcept
 
 Expected<void> Shard::keep()
 {
-    LOGOS_TRY_VOID(impl_->whole());
-    if (impl_->called) {
+    LOGOS_TRY_VOID(impl_->sound());
+    if (!useless().empty()) {
+        return {};
+    }
+    if (impl_->called || under_way()) {
         return make_error(ErrorCode::CONFLICT, "the shard was given something since its last turn, and has to have one before its actors are kept");
     }
     auto st = impl_->commit(true);
@@ -1996,7 +2805,10 @@ Expected<void> Shard::keep()
 Expected<void> Shard::look(uint64_t actor, const std::function<void(Body&)>& fn)
 {
     Impl& s = *impl_;
-    LOGOS_TRY(Live* const a, shard_of(actor) == s.settings.index ? s.actor(number_of(actor)) : Expected<Live*>(nullptr));
+    if (!useless().empty()) {
+        return make_error(ErrorCode::REFUSED, "the state of the shard {} is of no use on this server: {}", s.settings.index, useless());
+    }
+    LOGOS_TRY(Live* const a, s.asked_for(actor));
     if (!a) {
         return make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor);
     }
@@ -2011,7 +2823,7 @@ Expected<void> Shard::look(uint64_t actor, const std::function<void(Body&)>& fn)
         return {};
     }();
     if (!st) {
-        return s.log ? std::unexpected(std::move(st.error())) : s.undone(std::move(st.error()));      // a look is no turn
+        return s.log ? s.or_elsewhere(std::move(st)) : s.undone(std::move(st.error()));      // a look is no turn
     }
     if (!a->body) {
         return make_error(ErrorCode::CORRUPT_DATA, "the actor {} cannot be read: {}", actor, a->stuck.empty() ? a->unread : a->stuck);
@@ -2106,6 +2918,7 @@ Shard::Stats Shard::stats() const noexcept
     Stats st = impl_->stats;
     st.loaded = impl_->live.size();
     st.bytes = impl_->held;
+    st.leftover = impl_->leftover.size();
     if (impl_->log) {
         st.logged = impl_->log->end() - impl_->log->begin();
     }

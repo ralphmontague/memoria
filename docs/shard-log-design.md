@@ -33,6 +33,8 @@ A call that is refused at once (no such actor, too many messages wait) is not in
 
 **Another version of a turn's code** may do something else with the same entry. A program that finds entries of another version after the state's says UNSUPPORTED and leaves them. A shard that was closed has a point at its end, so there are none.
 
+**Version 2** of an entry (RP4) also has a checksum of what the turn before it made: what went out, what was refused, the timers. A run that gives something else stops the shard, and is not stored if the next turn is in the log ([shard-copies-design.md](shard-copies-design.md), 3 and SC-d). Directories with logs are not made by default, and one that was closed has no entries to run, so nothing has to be converted.
+
 **That the shard was opened** is a call like the others, and the first of its entry. Whoever runs it makes its memory anew from the rows, as the one that was opened did. An entry of its own for it is not needed: it waits for the next one.
 
 **`keep()`** writes the states of all actors, which nobody sees, so it has no entry. Its commit is a point. If something was made or sent since the last turn it says CONFLICT: its commit would have what no entry has.
@@ -117,11 +119,11 @@ The store says whether it has a log: its own row has the last entry, that entry'
 
 ## 8. The code
 
-`replication::Group` is the driver: a core, its log, and in RP4 the network. For the shard it is:
+`replication::Group` is the driver: a core and its log, and what it says to other servers ([shard-copies-design.md](shard-copies-design.md)). For a shard alone it is:
 
 - `open(device, fresh, State)`: the log is read, the server elects itself;
 - `next()`: the entries after the state, one after another, until there are no more; `peek()`: the one that comes then;
-- `add(kind, bytes)`: an entry; it is confirmed when it returns. It is refused while the state lacks entries. After an error the group is opened again with the state's last point, and the entry may be there or not;
+- `propose(kind, bytes)`: an entry; without others it is confirmed when it returns, and `has()` says that the state has it. `add()` is both. It is refused while the state lacks entries. After an error the group is opened again with the state's last point, and the entry may be there or not;
 - `state()`: what the store writes into its commit; `point(State)`: a point has it, and what is before the last point but one goes in the same commit as the next entry.
 
 After each commit the driver compares where the log begins with what the core says, and terminates if they differ.
@@ -149,6 +151,8 @@ SL1, SL2 and SL4 are checked by `tests/actors/shard_log_test.cpp`:
 - "what a shard with a log has told stays": states of actors can't be read now and then. What others have seen is compared with each later run, and with copies of the disks that are opened with another memory.
 
 3,000 histories went through on 2026-12-28. The tests find each of 42 rules changed one at a time: what is in the entry, what is in the rows, which settings another run has, what is said of a turn. They found two mistakes in this design (the last turn, the actors that stop) and one in the code (what is to be forgotten depended on the settings at the open).
+
+One more mistake was found by reading, in RP4: a turn that had no entry, and whose thread was held up for more than 100 ms, wrote an outcome all the same. The shard did not open again after that. No test does this, since it takes a thread that stands still at one place.
 
 `tests/actors/shards_test.cpp` has the directory's part, and runs its older tests with logs and without:
 

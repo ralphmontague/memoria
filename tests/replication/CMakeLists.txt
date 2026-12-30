@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # The laws of a group's core (docs/raft-core-design.md, 6): label `replication`.
-add_executable(memoria_replication_tests core_test.cpp log_test.cpp group_test.cpp)
+add_executable(memoria_replication_tests core_test.cpp log_test.cpp group_test.cpp group_states_test.cpp)
 target_include_directories(memoria_replication_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests/circuit ${CMAKE_SOURCE_DIR}/tests/unit)     # seeds.hpp, power_cut_disk.hpp
 target_link_libraries(memoria_replication_tests PRIVATE MemoriaReplication IntrospectStore Catch2::Catch2WithMain)
 include(Catch)

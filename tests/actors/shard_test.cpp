@@ -1107,3 +1107,130 @@ TEST_CASE("a shard of format 2 goes on", "[shard]")
     }
     CHECK(waited > 20);
 }
+
+// Whoever numbers its calls: one that comes twice is known, and its answer, whatever happens to the shard in between.
+TEST_CASE("calls by numbers", "[shard]")
+{
+    using Call = Shard::Call;
+    const Dir dir("numbers");
+    for (const bool log: {false, true}) {
+        INFO("log " << log);
+        World world;
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.log = log;
+        settings.callers_kept = std::chrono::milliseconds(100);
+        const std::string path = dir / std::format("shard{}", log);
+        auto s = must(Shard::open(path, settings, ledgers(world)));
+        const auto again = [&] {
+            s.reset();
+            s = must(Shard::open(path, settings, ledgers(world)));
+        };
+        CHECK(s->call(1, 1) == Call::UNKNOWN);
+        const uint64_t one = s->new_caller(), two = s->new_caller();
+        CHECK(one != two);
+        CHECK(s->call(one, 1) == Call::NEXT);
+        CHECK(s->call(one, 2) == Call::EARLY);
+        CHECK(s->busy());
+        must(s->turn(1000));
+        again();
+        CHECK(s->callers().size() == 2);
+        s->called(one, 1, 0, {'a'});
+        s->called(one, 2, 0, {});
+        s->called(one, 3, 0, {'c'});
+        s->called(one, 5, 0, {'x'});            // not the next one: nothing
+        s->called(two + 1000, 1, 0, {'x'});
+        CHECK(s->call(one, 3) == Call::WAITS);
+        CHECK(s->call(one, 4) == Call::NEXT);
+        CHECK(s->call(two, 1) == Call::NEXT);
+        const auto text = [&](uint64_t caller, uint64_t number) {
+            const auto a = s->answer(caller, number);
+            return std::string(a.begin(), a.end());
+        };
+        must(s->turn(1010));
+        for (int i = 0; i < 2; i++) {
+            CHECK(s->call(one, 1) == Call::DONE);
+            CHECK(s->call(one, 3) == Call::DONE);
+            CHECK(s->call(one, 4) == Call::NEXT);
+            CHECK(text(one, 1) + "," + text(one, 2) + "," + text(one, 3) + "," + text(one, 4) + "," + text(two, 1) == "a,,c,,");
+            again();
+        }
+        s->called(one, 4, 1, {'d'});            // it has the first one
+        must(s->turn(1100));
+        again();
+        CHECK(text(one, 1) + "," + text(one, 3) + "," + text(one, 4) == ",c,d");
+        CHECK(s->call(one, 1) == Call::DONE);
+        s->called(one, 5, 99, {'e'});           // more than there are
+        s->called(one, 6, 2, {});               // less than it said before
+        must(s->turn(1100));
+        CHECK(text(one, 4) + "," + text(one, 5) == ",e");
+        CHECK(s->callers() == std::vector<std::string>{std::format("{}: 6 4 1100 5=e", one), std::format("{}: 0 0 1000", two)});
+        // The second one was silent for longer than it may. The time alone makes no turn.
+        CHECK_FALSE(s->busy());
+        must(s->turn(1101));
+        CHECK(s->call(two, 1) == Call::NEXT);
+        CHECK(s->callers().size() == 2);
+        s->called(one, 7, 6, {});
+        must(s->turn(1101));
+        CHECK(s->call(two, 1) == Call::UNKNOWN);
+        again();
+        CHECK(s->callers() == std::vector<std::string>{std::format("{}: 7 6 1101", one)});
+        const uint64_t three = s->new_caller();
+        CHECK(three > two);
+        // One that is not in a turn is not there.
+        again();
+        CHECK(s->call(three, 1) == Call::UNKNOWN);
+    }
+}
+
+// Format 3 is the one before callers.
+TEST_CASE("a shard of format 3 goes on, and one of a later format does not", "[shard]")
+{
+    const Dir dir("three");
+    for (const bool log: {false, true}) {
+        INFO("log " << log);
+        World world;
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.log = log;
+        const std::string path = dir / std::format("shard{}", log);
+        auto s = must(Shard::open(path, settings, ledgers(world)));
+        const uint64_t a = must(s->make("ledger"));
+        must(s->send(a, note(OUTSIDE, 1, 0, SEND)));
+        must(s->turn(1000));
+        must(s->keep());
+        s.reset();
+        const auto set_format = [&](uint8_t from, uint8_t to) {
+            using Values = Multimap<UUID, UTinyInt>;
+            const auto store = open_oltp_store(U8String(path), SWMRParams());
+            must(store->write([&](auto& txn) {
+                txn.set_consistency_point(ConsistencyPoint::YES);
+                ApiProfileCtrID<CoreApiProfile> id(1, 0x4d41, 0x4143, 1);
+                id.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
+                const auto rows = find<Values>(txn, id);
+                actors::Bytes buf, own;
+                {
+                    const auto cur = ctr::lower_bound(*rows, UUID::make(2, 0));
+                    REQUIRE(cur);
+                    const auto bytes = machine::entry_bytes(cur, buf);
+                    own.assign(bytes.begin(), bytes.end());
+                }
+                REQUIRE(own[0] == from);
+                own[0] = to;
+                rows->upsert(UUID::make(2, 0), Span<const uint8_t>(own.data(), own.size()));
+            }));
+            store->close();
+        };
+        set_format(4, 3);
+        s = must(Shard::open(path, settings, ledgers(world)));
+        CHECK(s->callers().empty());
+        CHECK(s->logged() == log);
+        CHECK(must(s->type(a)) == "ledger");
+        (void)s->new_caller();
+        must(s->turn(1001));
+        must(s->keep());
+        s.reset();
+        set_format(4, 5);
+        CHECK_THAT(message_of(Shard::open(path, settings, ledgers(world))), ContainsSubstring("was written in format 5, and this version of the program knows 4"));
+    }
+}

@@ -21,11 +21,14 @@
 #include <memoria/introspect/store/registry.hpp>
 
 #include "power_cut_disk.hpp"
+#include "message_limit.hpp"
 #include "seeds.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <deque>
+#include <map>
 #include <optional>
 #include <random>
 #include <set>
@@ -548,6 +551,7 @@ struct Group {
     std::mt19937_64 rnd;
     std::vector<Server> servers;
     std::vector<Message> network;
+    test::MessageLimit limit{100'000};
     std::vector<Item> truth{{}};
     std::map<uint64_t, ServerID> leaders;
     size_t cuts{}, losses{}, sent_states{};
@@ -595,12 +599,13 @@ struct Group {
                 if (m.kind == Message::Kind::ENTRIES && m.count) {
                     m.data = value_or_throw(s.log->read(m.index + 1, m.index + m.count + 1, out.writes));
                 }
+                limit.sent();
                 network.push_back(std::move(m));
             }
             for (ServerID to: out.states) {
                 Message m = value_or_throw(s.core->state_message(to, s.applied));
                 network.push_back(m);
-                s.core->state_sent(to, true);
+                s.core->state_sent(to, s.applied);
                 sent_states++;
             }
             // A state that came is the store's before the log begins anew after it.
@@ -712,6 +717,57 @@ struct Group {
     }
 };
 
+}
+
+// The answer of a log that saw all its changes is that of one opened just now.
+TEST_CASE("log: the last bytes of it", "[replication]")
+{
+    for (uint64_t seed = 1; seed <= 6; seed++) {
+        std::mt19937_64 rnd(seed);
+        const size_t size = seed <= 3 ? 3'000 : 600'000;
+        const uint64_t bytes = std::array<uint64_t, 3>{0, 20, 4}[seed % 3] * size;
+        Disk disk(Raw((seed <= 3 ? 8 : 64) * MB, 0));
+        const LogP log = open(disk, true);
+        CHECK(log->last(bytes) == 1);
+        std::map<uint64_t, size_t> sizes;
+        std::set<uint64_t> answers;
+        for (int step = 0; step < 100; step++) {
+            INFO("seed " << seed << ", step " << step);
+            Write w;
+            w.first = log->end();
+            if (rnd() % 6 == 0 && log->end() > log->begin() + 8) {
+                w.first = w.cut_from = log->end() - rnd() % 8;
+                sizes.erase(sizes.lower_bound(w.cut_from), sizes.end());
+            }
+            w.count = 1 + rnd() % 3;
+            w.terms = {{w.first, 1}};
+            const auto data = entries(rnd, w.count, size);
+            w.data = data;
+            for (uint64_t i = 0; i < w.count; i++) sizes[w.first + i] = data->list[i].bytes.size();
+            uint64_t before = rnd() % 4 == 0 ? log->last(bytes) : 0;
+            if (before > log->begin()) before -= rnd() % (before - log->begin());       // also in the middle of a block
+            if (rnd() % 10 == 0) before = log->begin() + rnd() % (std::min<uint64_t>(log->end() - log->begin(), 4) + 1);    // for another reason
+            value_or_throw(log->perform(std::span(&w, 1), before > log->begin() && !w.cut_from ? before : 0));
+            if (rnd() % 3) continue;                    // it looks at several blocks at once then
+            const uint64_t last = log->last(bytes);
+            answers.insert(last);
+            REQUIRE(last >= log->begin());
+            REQUIRE(last <= log->end());
+            size_t all = 0;
+            for (auto it = sizes.lower_bound(last); it != sizes.end(); ++it) all += it->second;
+            REQUIRE(all <= bytes + MB);                 // no block is larger
+            Disk same(disk.durable);
+            REQUIRE(open(same, false, {log->begin() - 1, log->begin() > 1, NEW.members})->last(bytes) == last);
+            if (last > log->begin()) {
+                // The entry before belongs to a block that was not needed.
+                size_t with = 0;
+                for (auto it = sizes.lower_bound(last); it != sizes.end(); ++it) with += it->second + 64;
+                CHECK(with + 2 * size + MB / 4 >= bytes / 2);
+            }
+        }
+        CAPTURE(seed);
+        CHECK(answers.size() > 15);
+    }
 }
 
 TEST_CASE("log: three servers and power cuts", "[replication]")

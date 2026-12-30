@@ -21,7 +21,7 @@ using circuit::PackWriter;
 
 namespace {
 
-constexpr size_t HEAD = 1 + 5 * sizeof(uint64_t);
+constexpr size_t HEAD = 1 + 6 * sizeof(uint64_t);
 
 void put(PackWriter& w, const std::vector<Step>& steps)
 {
@@ -60,7 +60,7 @@ std::span<const uint8_t> Calls::with(const Head& h)
 {
     PackWriter head;
     head.byte(VERSION);
-    for (const uint64_t v: {uint64_t(h.now), h.turn, h.follow, h.refused_kept, h.shards}) {
+    for (const uint64_t v: {uint64_t(h.now), h.turn, h.follow, h.refused_kept, h.shards, h.before}) {
         head.fixed(v);
     }
     std::ranges::copy(head.out, w_.out.begin());
@@ -73,7 +73,7 @@ Expected<Turn> Turn::of(std::span<const uint8_t> bytes)
         return make_error(ErrorCode::CORRUPT_DATA, "{} bytes are no turn", bytes.size());
     }
     PackReader r(bytes);
-    if (const uint8_t version = r.byte(); version != VERSION) {
+    if (const uint8_t version = r.byte(); version != VERSION && version != VERSION_BEFORE) {
         return make_error(ErrorCode::UNSUPPORTED, "a turn was written by a program whose turns are of version {}, and this one has {}: it is to be opened by that one, and closed",
                           version, VERSION);
     }
@@ -83,6 +83,7 @@ Expected<Turn> Turn::of(std::span<const uint8_t> bytes)
     h.follow = r.fixed();
     h.refused_kept = r.fixed();
     h.shards = r.fixed();
+    h.before = r.fixed();
     Turn t(r);
     t.head = h;
     return t;
@@ -99,7 +100,7 @@ bool Turn::next(Call& c)
     c.text = r_.text();
     const std::string_view bytes = r_.text();
     c.bytes = {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()};
-    r_.ok = r_.ok && c.is >= Is::OPENED && c.is <= Is::FORGET;
+    r_.ok = r_.ok && c.is >= Is::OPENED && c.is <= Is::CALLER_GONE;
     return r_.ok;
 }
 

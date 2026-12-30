@@ -19,6 +19,7 @@
 #include <memoria/core/error_adapters.hpp>
 #include <memoria/introspect/store/registry.hpp>
 
+#include "message_limit.hpp"
 #include "power_cut_disk.hpp"
 #include "seeds.hpp"
 
@@ -26,6 +27,7 @@
 
 #include <cstdlib>
 #include <map>
+#include <algorithm>
 #include <random>
 #include <vector>
 
@@ -233,4 +235,215 @@ TEST_CASE("group: what the log keeps", "[replication]")
     CHECK(g->begin() == keeps_after(1));
     turn(*g);
     CHECK(g->begin() == keeps_after(1));
+}
+
+namespace {
+
+struct Three {
+    std::vector<std::unique_ptr<Disk>> disks;
+    std::vector<std::unique_ptr<Group>> groups;
+    std::vector<Message> net;
+    test::MessageLimit limit{100'000};
+    ServerID deaf{};
+    size_t largest{}, messages{};       // of entries: bytes, and how many had any
+
+    explicit Three(uint64_t message_bytes)
+    {
+        introspect::store::init_memoria();
+        for (ServerID id = 1; id <= 3; id++) {
+            disks.push_back(std::make_unique<Disk>(Raw(4 * MB, 0)));
+            Group::Settings set{.id = id, .cache_mb = 8, .voters = {1, 2, 3}, .send = [this](Message m) { limit.sent(); net.push_back(std::move(m)); }, .message_bytes = message_bytes, .chance = id};
+            groups.push_back(value_or_throw(Group::open(std::make_unique<DiskDevice>(*disks.back()), true, Group::first_state(set), set)));
+        }
+    }
+    void deliver()
+    {
+        while (!net.empty()) {
+            Message m = std::move(net.front());
+            net.erase(net.begin());
+            if (m.to == deaf || m.from == deaf) continue;
+            if (m.kind == Message::Kind::ENTRIES && m.count) {
+                const auto& list = static_cast<const Entries*>(m.data.get())->list;
+                REQUIRE(list.size() == m.count);
+                size_t bytes = 0;
+                for (const auto& e: list) bytes += e.bytes.size();
+                messages++;
+                if (m.count > 1) largest = std::max(largest, bytes);
+            }
+            value_or_throw(groups[m.to - 1]->hear(m));
+        }
+    }
+    void tick(int n)
+    {
+        for (; n; n--) {
+            for (auto& g: groups) value_or_throw(g->tick());
+            deliver();
+        }
+    }
+    Group* leader()
+    {
+        Group* last = nullptr;
+        for (auto& g: groups) if (g->leads() && (!last || g->term() > last->term())) last = g.get();
+        return last;
+    }
+    std::vector<Octets> all(Group& g)
+    {
+        std::vector<Octets> r;
+        while (const auto e = value_or_throw(g.next())) r.emplace_back(e->bytes.begin(), e->bytes.end());
+        return r;
+    }
+};
+
+}
+
+// Whose entries are sent is not asked: those that wait in memory, those that were read from the disk, and those that are a message each.
+TEST_CASE("group: three servers, one of them behind", "[replication]")
+{
+    constexpr uint64_t MOST = 10'000;
+    Three t(MOST);
+    while (!t.leader()) t.tick(1);
+    Group* l = t.leader();
+    const ServerID leads = l->leader();
+    CHECK_FALSE(value_or_throw(l->peek()));
+    std::vector<Octets> made;
+    std::mt19937_64 rnd(1);
+    const auto add = [&](size_t n) {
+        for (; n; n--) {
+            Octets one(rnd() % 20 ? rnd() % 1500 : MOST + rnd() % 5000);
+            for (auto& b: one) b = uint8_t(rnd());
+            const auto p = value_or_throw(l->propose(1, one));
+            CHECK(l->fate(p) == Group::Fate::OPEN);
+            one.swap(made.emplace_back());                  // what was proposed is not the caller's any more
+            t.deliver();
+            CHECK(l->fate(p) == Group::Fate::THERE);
+            l->has(p);
+        }
+    };
+    add(30);
+    t.deaf = leads % 3 + 1;
+    add(200);
+    CHECK(has_error_code(t.groups[t.deaf - 1]->propose(1, made[0]).error(), ErrorCode::REFUSED));
+    // The leader is opened again, so that it reads what the other one lacks.
+    const State state = l->state();
+    Group::Settings set{.id = leads, .cache_mb = 8, .send = [&](Message m) { t.limit.sent(); t.net.push_back(std::move(m)); }, .message_bytes = MOST, .chance = 77};
+    t.groups[leads - 1].reset();
+    t.groups[leads - 1] = value_or_throw(Group::open(std::make_unique<DiskDevice>(*t.disks[leads - 1]), false, state, set));
+    CHECK_FALSE(t.groups[leads - 1]->leads());
+    t.deaf = 0;
+    const size_t before = t.messages;
+    t.tick(100);
+    REQUIRE((l = t.leader()));
+    CHECK(t.messages - before > 10);
+    CHECK(t.largest <= MOST);
+    CHECK(t.largest > MOST / 2);
+    CHECK(l->confirmed() >= state.index);
+    // The one that was deaf has them all.
+    std::vector<Octets> has = t.all(*t.groups[leads % 3]);
+    CHECK(has.size() == made.size());
+    CHECK((has == made));
+    // It leads now, or another one; a turn of an older term does not come back.
+    l = t.leader();
+    while (value_or_throw(l->next())) {}
+    add(3);
+}
+
+// A leader that nobody hears makes entries that will never be. It knows that from the first entry of the next one, though its own ones were more.
+TEST_CASE("group: what becomes of the entries of a leader that was left alone", "[replication]")
+{
+    Three t(1 << 20);
+    while (!t.leader()) t.tick(1);
+    Group* const old = t.leader();
+    const Octets one{1, 2, 3};
+    const auto sure = value_or_throw(old->propose(1, one));
+    t.deliver();
+    CHECK(old->fate(sure) == Group::Fate::THERE);
+    old->has(sure);
+    t.deaf = old->leader();
+    std::vector<Group::Proposed> alone;
+    for (int i = 0; i < 5; i++) alone.push_back(value_or_throw(old->propose(1, one)));
+    t.net.clear();
+    Group* now = nullptr;
+    while (true) {
+        t.tick(1);
+        now = t.leader();
+        if (now && now != old) break;
+    }
+    // It looks for its majority every 10 ticks, so it may take itself for the leader a while longer. Nothing is confirmed by it meanwhile.
+    for (int i = 0; i < 20 && old->leads(); i++) {
+        for (const auto& p: alone) CHECK(old->fate(p) == Group::Fate::OPEN);
+        t.tick(1);
+    }
+    CHECK_FALSE(old->leads());
+    for (const auto& p: alone) CHECK(old->fate(p) == Group::Fate::OPEN);
+    CHECK(now->end() <= alone.back().index);
+    t.deaf = 0;
+    for (int i = 0; i < 100 && old->fate(alone.back()) == Group::Fate::OPEN; i++) t.tick(1);
+    for (const auto& p: alone) CHECK(old->fate(p) == Group::Fate::GONE);
+    CHECK(old->fate(sure) == Group::Fate::THERE);
+    CHECK(old->confirmed() < alone.back().index);
+}
+
+// A question of a lead that was lost has no answer, though the same server leads again and is sure of that.
+TEST_CASE("group: a round of an older lead", "[replication]")
+{
+    Three t(1 << 20);
+    while (!t.leader()) t.tick(1);
+    Group* const g = t.leader();
+    const ServerID id = g->leader();
+    const auto first = value_or_throw(g->ask_round());
+    CHECK_FALSE(g->is_there(first));
+    t.deliver();
+    CHECK(g->is_there(first));
+    const auto lost = value_or_throw(g->ask_round());
+    t.net.clear();
+    t.deaf = id;
+    for (int i = 0; i < 1000 && (g->leads() || !t.leader()); i++) t.tick(1);
+    REQUIRE((!g->leads() && t.leader()));
+    CHECK(has_error_code(g->ask_round().error(), ErrorCode::REFUSED));
+    t.deaf = 0;
+    for (int i = 0; i < 10'000 && !(g->leads() && t.leader() == g); i++) {
+        Group* const l = t.leader();
+        t.deaf = i % 100 < 50 && l ? l->leader() : 0;       // whoever leads is cut off, till it is this one's turn
+        t.tick(1);
+    }
+    t.deaf = 0;
+    REQUIRE((g->leads() && t.leader() == g));
+    Group::Round now = value_or_throw(g->ask_round());
+    for (int i = 0; i < 100 && !g->is_there(now); i++) t.tick(1);
+    CHECK(g->is_there(now));
+    CHECK(now.term > lost.term);
+    CHECK_FALSE(g->is_there(lost));
+}
+
+// The last entries stay for the others, also when this server's state has them.
+TEST_CASE("group: what the log keeps for others", "[replication]")
+{
+    for (const uint64_t keep: {4, 1000})
+    {
+        Disk disk(Raw(4 * MB, 0)), second(Raw(4 * MB, 0));
+        std::vector<Message> net;
+        test::MessageLimit limit{100'000};
+        std::vector<std::unique_ptr<Group>> g;
+        for (ServerID id = 1; id <= 2; id++) {
+            Group::Settings set{.id = id, .cache_mb = 8, .voters = {1, 2}, .send = [&](Message m) { limit.sent(); net.push_back(std::move(m)); }, .keep = keep, .chance = id};
+            introspect::store::init_memoria();
+            g.push_back(value_or_throw(Group::open(std::make_unique<DiskDevice>(id == 1 ? disk : second), true, Group::first_state(set), set)));
+        }
+        const auto deliver = [&] { while (!net.empty()) { Message m = std::move(net.front()); net.erase(net.begin()); value_or_throw(g[m.to - 1]->hear(m)); } };
+        while (!g[0]->leads() && !g[1]->leads()) for (auto& one: g) { value_or_throw(one->tick()); deliver(); }
+        Group& l = g[0]->leads() ? *g[0] : *g[1];
+        Group& f = g[0]->leads() ? *g[1] : *g[0];
+        for (int i = 0; i < 30; i++) {
+            const auto p = value_or_throw(l.propose(1, Octets{1}));
+            deliver();
+            l.has(p);
+            l.point(l.state());
+            while (value_or_throw(f.next())) {}
+            f.point(f.state());
+        }
+        for (const Group* one: {&l, &f}) {
+            CHECK(one->end() - one->begin() >= std::min<uint64_t>(keep, one->end() - 1));
+            CHECK(one->end() - one->begin() <= keep + 2);
+        }
+    }
 }

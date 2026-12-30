@@ -80,6 +80,12 @@ public:
     virtual size_t bytes() const { return 0; }
     // Whether it wants an entry after the shard is opened again: it waits for something that the end of the process may have taken.
     virtual bool asks() const { return false; }
+    // A question from outside, which changes nothing (Shards::ask()); in bytes, since it may come from another server.
+    virtual Expected<Bytes> answer(std::span<const uint8_t> question)
+    {
+        (void)question;
+        return make_error(ErrorCode::UNSUPPORTED, "actors of this type answer no questions");
+    }
     // Its state as it is now, in the transaction that is about to be, and how that ended.
     virtual Expected<void> write(circuit::Shelf& shelf) = 0;
     virtual void done(bool committed) noexcept = 0;

@@ -286,7 +286,7 @@ Expected<void> Log::find(const Start& start)
         if (table_.end <= state.index) {
             // The state has them, and it had them from here.
             repair = Repair::RESTART;
-            if (loss_.empty()) {
+            if (loss_.empty() && !start.taken) {
                 loss_ = fmt::format("the log ends with entry {}, the state has entry {}", table_.end - 1, state.index);
             }
         }
@@ -345,6 +345,38 @@ Expected<void> Log::find(const Start& start)
     return st;
 }
 
+namespace {
+
+// An OLTP store's block has its size in its ID.
+uint64_t size_of(const LogTable::Row& row) noexcept {
+    return uint64_t(4096) << std::bit_cast<UID64>(row.block).metadata();
+}
+
+}
+
+uint64_t Log::last(uint64_t bytes) noexcept
+{
+    if (table_.empty()) {
+        return table_.begin;
+    }
+    Last& l = last_;
+    const uint64_t newest = table_.newest_number();
+    if (l.from < table_.begin_number) {
+        l = {table_.begin_number, table_.begin_number, 0};
+    }
+    for (; l.to < newest; l.to++) {
+        l.bytes += size_of(table_.row(l.to));
+    }
+    for (const uint64_t more = size_of(table_.newest()); l.from < newest; l.from++) {
+        const uint64_t size = size_of(table_.row(l.from));
+        if (l.bytes - size + more < bytes) {
+            break;
+        }
+        l.bytes -= size;
+    }
+    return std::max(table_.row(l.from).first, table_.begin);
+}
+
 Expected<void> Log::perform(std::span<const Write> writes, uint64_t drop_before)
 {
     if (writes.empty()) {
@@ -359,6 +391,9 @@ Expected<void> Log::perform(std::span<const Write> writes, uint64_t drop_before)
         const Kept* kept = nullptr;
         for (const Write& w: writes)
         {
+            if (w.restart || w.cut_from) {
+                last_ = {};
+            }
             if (w.restart) {
                 LOGOS_TRY_VOID(log->restart(w.state_index + 1, w.state_term));
             }

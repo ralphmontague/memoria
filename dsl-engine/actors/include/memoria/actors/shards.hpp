@@ -19,12 +19,15 @@
 
 #pragma once
 
+#include <memoria/actors/links.hpp>
 #include <memoria/actors/shard.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +38,29 @@ std::vector<int> usable_cpus();
 
 class Shards {
 public:
+    // The servers that have a copy of the directory each (docs/shard-copies-design.md). Each shard is led by one of them. Any server takes a call and passes it on to
+    // that one; only look() and inside(), which have a function in them, are REFUSED where the shard is not led. A call that others got is done once, whatever is
+    // lost on the way. REFUSED: nothing was done, and it may be asked again. CLOSED: nobody knows; once a later call to that shard is answered, this one has been
+    // done or never will be.
+    struct Others {
+        std::string group;              // a name that all of them have; it stays with the directory, as `self` does
+        uint64_t self{};                // from 1 on
+        std::vector<uint64_t> servers;  // all of them, for a new directory
+        bool joins{};                   // a new directory of a server that the others are to be told of after it is opened (set_servers()); it has as many shards as theirs
+        std::shared_ptr<Links> links;
+        uint64_t keep{1 << 20};         // Shard::Others::keep
+        uint64_t keep_bytes{1 << 30};   // Shard::Others::keep_bytes, for each shard
+        std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
+        // Whoever waits is told after that: CLOSED if the call may have been done, REFUSED if it never went to a leader.
+        std::chrono::milliseconds unknown{10'000};
+        std::chrono::milliseconds quiet{std::chrono::hours(1)};     // after that without a call this server asks a shard for a new number for its calls. Much less than Shard::Settings::callers_kept
+        // A shard here that did something else than on its leader gets the leader's state. If it does that again sooner than so, the program or the machine
+        // is the cause: the shard stays out, says so in Stats::useless, and asks for a state when that time is over.
+        std::chrono::milliseconds state_again{std::chrono::hours(1)};
+        // The servers lead about as many shards each: a shard goes to the one whose turn it is, by its number, when that one has been fit to lead for so
+        // long. If it does not lead then, or not for long, the next try is after ten times that, and then twice as long each time. 0: each stays where it is.
+        std::chrono::milliseconds settled{3000};
+    };
     struct Settings {
         // How many shards a new directory gets; 0: `per_cpu` for each CPU. One that is there keeps its number.
         size_t shards{};
@@ -46,7 +72,8 @@ public:
         // The first of the CPU heaps that the threads bind to, one each (memory::start_heaps(), which is the program's to call); -1: they allocate from the
         // global heap, whose counters all threads share, and many shards are no faster than a few.
         int heaps{-1};
-        Shard::Settings shard{};        // of each; `index` and `shards` are given to them, and `log` is for a new directory
+        Shard::Settings shard{};        // of each; `index`, `shards` and `others` are given to them, and `log` is for a new directory
+        std::optional<Others> others;   // the shards have logs then
         size_t memory{};                // what the actors of all of them may take together (Shard::Settings::memory, together); 0: as `shard` says
         std::function<int64_t()> clock; // none: the system's, in milliseconds
         // In each of the threads when its shards are closed and no body is left: what the maker keeps for a thread goes here. Its thread_local
@@ -73,7 +100,7 @@ public:
     void room(uint64_t actor, std::function<void(Expected<uint64_t>)> then);
 
     // All of it or nothing, durable when `then` is called: with a type the actor is made. The first one's shard writes it, and hands on what is for
-    // others; `then` waits for those too, but if the shards are closed meanwhile they are handed on after the next open.
+    // others; `then` waits for those too, but if the shards are closed or led elsewhere meanwhile they are handed on after that.
     struct Given {
         uint64_t actor;
         Bytes message;
@@ -81,7 +108,8 @@ public:
     };
     void give(std::vector<Given> all, std::function<void(Expected<void>)> then);
     // From a store that keeps what it gives until `then` is called, and gives it again if that never is: what came before is passed over. Numbers
-    // grow, and are given here in their order.
+    // grow, and are given here in their order. With others `then` is not called if the shard is led elsewhere; whoever gives again begins with the first one
+    // that was not taken, since a later one is passed over without those before it.
     void carry(uint64_t number, Given what, std::function<void()> then);
     // The last number that a shard had from carry() when they were opened.
     uint64_t carried() const noexcept;
@@ -106,6 +134,9 @@ public:
     void reserve(uint64_t n, std::function<void(Expected<uint64_t>)> then);
     void make(std::string_view type, uint64_t actor, Bytes first, std::function<void(Expected<void>)> then);
 
+    // What an actor's body says to that (Body::answer()), after what it took; wherever it is led.
+    void ask(uint64_t actor, Bytes question, std::function<void(Expected<Bytes>)> then);
+    Expected<Bytes> ask(uint64_t actor, Bytes question);
     // An actor's body, in its thread, after what it took; the call waits for it. What the same thread sent before is an entry then, and one that it
     // has taken unless very many wait.
     Expected<void> look(uint64_t actor, std::function<void(Body&)> fn);
@@ -114,11 +145,21 @@ public:
     void inside(uint64_t shard, std::function<void(Shard&)> fn, std::function<void(Expected<void>)> then, bool followed = false);
     // Waits till nobody has anything to do but wait for the time.
     void rest();
-    // All states written, and the threads ended. What comes after is told CLOSED.
+    // All states written, and the threads ended. What comes after is told CLOSED. With others the shards that are led here go to other servers first, for
+    // which it waits a second at most.
     Expected<void> stop();
+
+    // These servers are to have the shards, those of them that are new and those that have them now. `then` when it is so for each shard. That takes as long as
+    // the new ones need for the states. A new one is opened before with Others::joins and a number that no server had, and all have to have a way to it. Then those
+    // that are not in the list go; they can be closed after that. Asked again, here or on another server, it goes on from where it is. CONFLICT: another list
+    // came later. REFUSED, CLOSED: no shard's leader answered for Others::unknown; after CLOSED it may go on all the same. Stats::waits says what it waits for.
+    void set_servers(std::vector<uint64_t> servers, std::function<void(Expected<void>)> then);
+    Expected<void> set_servers(std::vector<uint64_t> servers);
 
     size_t size() const noexcept;
     size_t threads() const noexcept;
+    // The server that leads a shard, as far as this one knows; 0: none, or there are no others.
+    uint64_t leader(uint64_t shard) const noexcept;
     // How often commits waited for a flush of the disk, once each (Shard::Settings::two_flushes; a large one twice), and how many flushes were made for them.
     struct Flushes {
         uint64_t asked{}, made{};
@@ -129,7 +170,13 @@ public:
         uint64_t failed{};              // turns that were undone, and opens that failed after one of a shard with a log
         std::string why;                // the last of them
         uint64_t opened_again{};        // after a turn that failed (docs/shard-log-design.md, 7)
+        uint64_t replaced{};            // states that came from the leader (docs/shard-copies-design.md, "SC-d in detail")
+        uint64_t handed{};              // how often this server told another one to lead, whether that one did or not
+        std::string useless;            // Shard::useless(), now: the server is out of this shard's group till it has a new state
         std::string loss;               // Shard::loss(), the last one that there was. Not that of a write which failed here, and whose callers were told
+        std::vector<uint64_t> servers, learners;    // Shard::voters(), learners()
+        bool out{};                     // the shard has servers, and this one is not among them: it was removed
+        std::string waits;              // where the shard is led, while it is given other servers: what for
     };
     std::vector<Stats> stats();
 

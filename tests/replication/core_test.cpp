@@ -18,8 +18,10 @@
 #include <memoria/core/error_adapters.hpp>
 #include <memoria/replication/core.hpp>
 
+#include "message_limit.hpp"
 #include "seeds.hpp"
 
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -142,6 +144,7 @@ struct Server {
     std::optional<Core> core;
     uint64_t applied{};
     bool lost{};                        // entries were lost, and nothing was written since: an open finds it again
+    bool yields{};
     bool hurt{};                        // it lost what it had confirmed
     std::map<uint64_t, uint64_t> reads; // by ticket: what was confirmed when it was asked for
     uint64_t reads_term{};
@@ -160,6 +163,8 @@ struct Settings {
     int wild{};                 // of 100 steps: more crashes, cuts and changes
     int steps{4000};
     bool crashes{true}, torn{true}, damage{true}, cuts{true}, changes{true}, drops{true};
+    int hands{};                // of 100 times that something is proposed: the lead goes to another one instead
+    bool yields{};              // some servers would rather not lead, till they are opened again
 };
 
 class World {
@@ -168,12 +173,14 @@ public:
     Settings set;
     std::map<ServerID, Server> servers;
     std::vector<Packet> network;
+    test::MessageLimit limit{100'000};
     std::set<std::pair<ServerID, ServerID>> cut;        // from, to
 
     std::vector<Entry> truth{{}};                       // what is confirmed, by index
     std::map<uint64_t, ServerID> leaders;
     uint64_t next_id{2}, openings{};
-    uint64_t elections{}, damaged{}, torn{}, states{}, members_changed{}, reads_answered{}, cuts_back{};
+    uint64_t elections{}, damaged{}, torn{}, states{}, members_changed{}, reads_answered{}, cuts_back{}, yields{}, handed{}, led_after{};
+    std::map<uint64_t, ServerID> hands;                 // who was asked to lead after a term
 
     World(uint64_t seed, Settings s): rnd(seed), set(std::move(s))
     {
@@ -189,6 +196,7 @@ public:
     {
         Server& s = servers[id];
         s.id = id;
+        s.lost = members.voters.empty();        // as Group::open() says of one that joins
         s.disk.kept.members = {{0, std::move(members)}};
         open(s);
     }
@@ -211,6 +219,7 @@ public:
         o.number = ++openings * 1000 + s.id;
         o.seed = rnd();
         s.core.emplace(std::move(o), set.params);
+        s.yields = false;
         s.memory.kept = s.core->kept();         // without what is before the log's beginning
         after(s);
     }
@@ -244,6 +253,8 @@ public:
             need(it->second == s.id, "RC1: ", it->second, " and ", s.id, " lead in term ", core.term());
             if (fresh) {
                 elections++;
+                const auto was = hands.find(core.term() - 1);
+                led_after += was != hands.end() && was->second == s.id;
                 trace(s.id, ": leads in term ", core.term(), ", its log ends at ", core.end() - 1);
                 need(core.end() >= truth.size(), "RC3: leader ", s.id, " has entries up to ", core.end() - 1, ", ",
                      truth.size() - 1, " are confirmed");
@@ -278,14 +289,16 @@ public:
             send(s, std::move(m));
         }
         for (ServerID to: out.states) {
+            std::optional<uint64_t> sent;               // it may be lost on its way all the same
             if (chance(80)) {
                 const uint64_t at = s.memory.begin - 1 + up_to(s.applied + 1 - s.memory.begin);
                 Message m = value_or_throw(core.state_message(to, at));
                 need(at == 0 || (at < truth.size() && truth[at].term == m.index_term), "a state of the wrong term");
                 send(s, std::move(m));
                 states++;
+                if (chance(80)) sent = at;
             }
-            core.state_sent(to, true);
+            core.state_sent(to, sent);
         }
     }
 
@@ -308,6 +321,7 @@ public:
 
     void send(Server& s, Message m)
     {
+        limit.sent();
         if (m.kind == Kind::ENTRIES && m.count) {
             auto data = std::make_shared<Batch>();
             for (uint64_t i = m.index + 1; i <= m.index + m.count; i++) data->push_back(s.memory.at(i));
@@ -414,6 +428,19 @@ public:
         after(s);
     }
 
+    void hand_over(Server& s)
+    {
+        const ServerID to = any().id;
+        const bool could = s.core->lacks(to).has_value();
+        const auto st = s.core->hand_over(to);
+        need(bool(st) == could, "handing over to ", to);
+        if (!st) return;
+        need(!s.core->propose(1, {}), "an entry of one that hands over");
+        handed++;
+        hands[s.core->term()] = to;
+        after(s);
+    }
+
     void point(Server& s)
     {
         // The state's point: what it applied is on the log's disk.
@@ -460,7 +487,11 @@ public:
             for (uint64_t n = 1 + up_to(2); n && s.up() && !s.writing.empty(); n--) finish_write(s, true);
         }
         else if (what < 860) {
-            if (Server* s = a_leader()) propose(*s, 1 + up_to(3));
+            Server* const s = a_leader();
+            if (s && !s->core->hands_to()) {
+                if (chance(set.hands)) hand_over(*s);
+                else propose(*s, 1 + up_to(3));
+            }
         }
         else if (what < 890) {
             if (Server* s = a_leader()) {
@@ -489,7 +520,13 @@ public:
         }
         else if (what < 960) {
             Server& s = any();
-            if (set.crashes) {
+            if (set.yields && s.up() && chance(60)) {
+                s.core->yield();
+                s.yields = true;
+                yields++;
+                after(s);
+            }
+            else if (set.crashes) {
                 if (s.up()) crash(s);
                 else open(s);
             }
@@ -551,6 +588,11 @@ public:
         cut.clear();
         set.lose = set.twice = 0;
         set.crashes = false;
+        for (auto& [id, s]: servers) {
+            if (!s.yields || !s.up()) continue;
+            crash(s);                                   // maybe all of them: nobody would lead
+            open(s);
+        }
         uint64_t target = 0;
         // One that is far behind may get an entry a round.
         uint64_t longest = 0;
@@ -559,7 +601,7 @@ public:
         {
             round();
             Server* leader = agreed_leader();
-            if (!leader) continue;
+            if (!leader || leader->core->hands_to()) continue;
             if (!target) {
                 propose(*leader, 1);
                 target = next_id - 1;
@@ -606,6 +648,8 @@ Settings settings(uint64_t seed)
     s.drops = rnd() % 3;
     s.wild = rnd() % 3 ? 0 : int(rnd() % 30);
     s.steps = 500 + int(rnd() % 4000);
+    s.yields = rnd() % 4 == 0;
+    s.hands = rnd() % 2 ? 20 + int(rnd() % 60) : 0;
     return s;
 }
 
@@ -613,7 +657,7 @@ Settings settings(uint64_t seed)
 
 TEST_CASE("core: random schedules", "[replication]")
 {
-    uint64_t elections = 0, damaged = 0, torn = 0, states = 0, changed = 0, reads = 0, confirmed = 0, cuts = 0;
+    uint64_t elections = 0, damaged = 0, torn = 0, states = 0, changed = 0, reads = 0, confirmed = 0, cuts = 0, yields = 0, handed = 0, led_after = 0;
     for (uint64_t seed: seeds(2500))
     {
         INFO("seed " << seed);
@@ -630,6 +674,9 @@ TEST_CASE("core: random schedules", "[replication]")
             reads += w.reads_answered;
             confirmed += w.truth.size();
             cuts += w.cuts_back;
+            yields += w.yields;
+            handed += w.handed;
+            led_after += w.led_after;
         }
         catch (const std::exception& e) {
             error = e.what();
@@ -638,7 +685,10 @@ TEST_CASE("core: random schedules", "[replication]")
     }
     if (std::getenv("MEMORIA_TEST_SEED")) return;
     // The schedules do what they are for.
-    CAPTURE(elections, damaged, torn, states, changed, reads, confirmed, cuts);
+    CAPTURE(elections, damaged, torn, states, changed, reads, confirmed, cuts, yields, handed, led_after);
+    CHECK(handed > 1000);
+    CHECK(led_after > 300);
+    CHECK(yields > 5000);
     CHECK(elections > 5000);
     CHECK(damaged > 1000);
     CHECK(torn > 500);
@@ -744,6 +794,204 @@ TEST_CASE("core: a server that was cut off", "[replication]")
     }
 }
 
+// The other one leads at once, with everything, and nobody is asked before.
+TEST_CASE("core: a leader hands over", "[replication]")
+{
+    for (uint64_t seed: seeds(20))
+    {
+        INFO("seed " << seed);
+        World w(seed, calm(3));
+        Server& leader = leader_of(w);
+        const ServerID to = leader.id % 3 + 1;
+        const uint64_t term = leader.core->term();
+        for (auto& [id, s]: w.servers) CHECK(s.core->lacks(id % 3 + 1).has_value() == (id == leader.id));
+        CHECK(fails(w.servers[to].core->hand_over(leader.id), ErrorCode::REFUSED, "does not lead the group"));
+        CHECK(fails(leader.core->hand_over(leader.id), ErrorCode::INVALID_ARGUMENT, "is no voter that could lead"));
+        CHECK(fails(leader.core->hand_over(4), ErrorCode::INVALID_ARGUMENT, "is no voter that could lead"));
+
+        w.propose(leader, 3);
+        CHECK(leader.core->lacks(to) == 3);
+        const uint64_t last = leader.core->end() - 1;
+        value_or_throw(leader.core->hand_over(to));
+        w.after(leader);
+        CHECK(leader.core->hands_to() == to);
+        CHECK(fails(leader.core->propose(1, {}), ErrorCode::CONFLICT, "hands the group over to server"));
+        CHECK(fails(leader.core->change(Change::REMOVE, to), ErrorCode::CONFLICT, "hands the group over to server"));
+        CHECK(fails(leader.core->hand_over(to % 3 + 1), ErrorCode::CONFLICT, "hands the group over to server"));
+        w.round();
+        w.round();
+        Server& next = w.servers[to];
+        CHECK(next.core->role() == Role::LEADER);
+        CHECK(next.core->term() == term + 1);
+        CHECK(next.core->confirmed() == last + 1);
+        CHECK(leader.core->hands_to() == 0);
+        CHECK(leader.core->leader() == to);
+        CHECK(w.elections == 2);
+        // And back.
+        w.round();
+        value_or_throw(next.core->hand_over(leader.id));
+        w.after(next);
+        for (int n = 0; n < 2; n++) w.round();
+        CHECK(leader.core->role() == Role::LEADER);
+        CHECK(leader.core->hands_to() == 0);
+        CHECK(leader.core->propose(1, {}).has_value());
+        CHECK(w.elections == 3);
+    }
+}
+
+TEST_CASE("core: a leader hands over to one that does not lead then", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    const ServerID to = leader.id % 3 + 1;
+    Server& next = w.servers[to];
+
+    // It hears nothing.
+    w.cut.insert({leader.id, to});
+    w.propose(leader, 1);
+    value_or_throw(leader.core->hand_over(to));
+    for (const Message& m: leader.core->take().messages) CHECK(m.kind != Kind::LEAD_NOW);       // it lacks an entry
+    for (int n = 0; n < 9; n++) w.round();
+    CHECK(leader.core->hands_to() == to);
+    w.round();
+    CHECK(leader.core->hands_to() == 0);
+    CHECK(leader.core->role() == Role::LEADER);
+    CHECK(w.elections == 1);
+    w.propose(leader, 1);
+
+    // The first LEAD_NOW is lost, and it has everything.
+    w.cut.clear();
+    for (int n = 0; n < 5; n++) w.round();
+    REQUIRE(leader.core->lacks(to) == 0);
+    value_or_throw(leader.core->hand_over(to));
+    std::vector<Message> lost;
+    for (const Message& m: leader.core->take().messages) {
+        CHECK(m.kind == Kind::LEAD_NOW);
+        CHECK(m.to == to);
+        lost.push_back(m);
+    }
+    REQUIRE(lost.size() == 1);
+    for (int n = 0; n < 3; n++) w.round();
+    CHECK(next.core->role() == Role::LEADER);
+    CHECK(w.elections == 2);
+
+    // It comes when all that is over, and when there are more entries.
+    value_or_throw(next.core->step(lost[0]));
+    w.after(next);
+    CHECK(next.core->role() == Role::LEADER);
+    value_or_throw(next.core->hand_over(leader.id));
+    Message late;
+    for (const Message& m: next.core->take().messages) late = m;
+    REQUIRE(late.kind == Kind::LEAD_NOW);
+    w.cut.insert({to, leader.id});
+    for (int n = 0; n < 10; n++) w.round();
+    REQUIRE(next.core->hands_to() == 0);
+    w.cut.clear();
+    w.propose(next, 1);
+    for (int n = 0; n < 5; n++) w.round();
+    REQUIRE(leader.core->end() == next.core->end());
+    value_or_throw(leader.core->step(late));
+    w.after(leader);
+    for (int n = 0; n < 5; n++) w.round();
+    CHECK(next.core->role() == Role::LEADER);
+    CHECK(w.elections == 2);
+
+    // One that can do nothing as the leader says so, and does not ask for votes when it is told to.
+    leader.core->yield();
+    for (int n = 0; n < 2; n++) w.round();
+    CHECK_FALSE(next.core->lacks(leader.id).has_value());
+    CHECK(fails(next.core->hand_over(leader.id), ErrorCode::INVALID_ARGUMENT, "is no voter that could lead"));
+    late.index = next.core->end() - 1;
+    value_or_throw(leader.core->step(late));
+    w.after(leader);
+    for (int n = 0; n < 5; n++) w.round();
+    CHECK(next.core->role() == Role::LEADER);
+    CHECK(w.elections == 2);
+}
+
+// Two are told to lead, one after the other, and ask for votes in the same term. The one that loses follows the other.
+TEST_CASE("core: a leader hands over to one server, and then to another one", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    const uint64_t term = leader.core->term();
+    std::vector<Message> told;
+    for (const ServerID to: {leader.id % 3 + 1, (leader.id + 1) % 3 + 1}) {
+        value_or_throw(leader.core->hand_over(to));
+        for (const Message& m: leader.core->take().messages) told.push_back(m);
+        for (int n = 0; n < 10; n++) {
+            leader.core->tick();
+            (void)leader.core->take();
+        }
+        REQUIRE(leader.core->hands_to() == 0);
+    }
+    REQUIRE(told.size() == 2);
+    for (const Message& m: told) {
+        REQUIRE(m.kind == Kind::LEAD_NOW);
+        value_or_throw(w.servers[m.to].core->step(m));
+        CHECK(w.servers[m.to].core->role() == Role::CANDIDATE);
+        CHECK(w.servers[m.to].core->term() == term + 1);
+        CHECK(w.servers[m.to].core->leader() == 0);
+    }
+    for (const Message& m: told) w.after(w.servers[m.to]);
+    for (int n = 0; n < 40; n++) w.round();
+    CHECK(w.agreed_leader());
+}
+
+// It may lack what it had confirmed, and would need the votes of all.
+TEST_CASE("core: a leader does not hand over to a server that lost entries", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    const ServerID to = leader.id % 3 + 1;
+    Server& hurt = w.servers[to];
+    w.propose(leader, 3);
+    for (int n = 0; n < 5; n++) w.round();
+    REQUIRE(leader.core->lacks(to) == 0);
+    hurt.core.reset();
+    hurt.disk.log.resize(hurt.disk.log.size() - 2);
+    hurt.hurt = hurt.lost = true;
+    w.open(hurt);
+    w.write_of(hurt);                                           // an answer waits for that
+    REQUIRE_FALSE(hurt.core->whole());
+    for (int n = 0; n < 20 && leader.core->lacks(to) == 0; n++) {
+        leader.core->tick();
+        for (const Message& m: leader.core->take().messages) {
+            if (m.to != to) continue;
+            value_or_throw(hurt.core->step(m));
+            for (const Message& a: hurt.core->take().messages) value_or_throw(leader.core->step(a));
+        }
+    }
+    REQUIRE(leader.core->role() == Role::LEADER);
+    CHECK_FALSE(leader.core->lacks(to).has_value());
+    CHECK(fails(leader.core->hand_over(to), ErrorCode::INVALID_ARGUMENT, "is no voter that could lead"));
+}
+
+// It has no vote, and is told to lead all the same.
+TEST_CASE("core: a learner is not to lead", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    w.add_server(4, {});
+    value_or_throw(leader.core->change(Change::ADD_LEARNER, 4));
+    w.after(leader);
+    for (int n = 0; n < 5; n++) w.round();
+    CHECK_FALSE(leader.core->lacks(4).has_value());
+    CHECK(fails(leader.core->hand_over(4), ErrorCode::INVALID_ARGUMENT, "is no voter that could lead"));
+    Server& learner = w.servers[4];
+    REQUIRE(learner.core->end() == leader.core->end());
+    Message m;
+    m.kind = Kind::LEAD_NOW;
+    m.from = leader.id;
+    m.to = 4;
+    m.term = leader.core->term();
+    m.index = leader.core->end() - 1;
+    value_or_throw(learner.core->step(m));
+    w.after(learner);
+    CHECK(learner.core->role() == Role::FOLLOWER);
+    CHECK(learner.core->term() == leader.core->term());
+}
+
 TEST_CASE("core: a group of one", "[replication]")
 {
     World w(1, calm(1));
@@ -788,7 +1036,7 @@ TEST_CASE("core: members come and go", "[replication]")
     w.after(one);
     w.finish_write(one, true);      // confirmed without the learner
     CHECK(one.core->confirmed() == 22);
-    CHECK(fails(one.core->change(Change::MAKE_VOTER, 2), ErrorCode::CONFLICT, "has the entries up to 0, confirmed are 22"));
+    CHECK(fails(one.core->change(Change::MAKE_VOTER, 2), ErrorCode::CONFLICT, "could not lead yet"));
     // It needs a state first, and has the members from it.
     w.point(one);
     one.core->dropped(23);
@@ -827,6 +1075,201 @@ TEST_CASE("core: members come and go", "[replication]")
     w.propose(two, 1);
     w.round();
     CHECK(two.core->confirmed() == two.core->end() - 1);
+}
+
+// The log has all from the first entry on, and what is before a state is of no use to it. If there is none to be given it gets the entries.
+TEST_CASE("core: a new server gets a state first", "[replication]")
+{
+    const bool given = GENERATE(true, false);
+    CAPTURE(given);
+    World w(1, calm(1));
+    Server& one = leader_of(w);
+    w.propose(one, 5);
+    w.round();
+    w.add_server(2, {});
+    CHECK_FALSE(w.servers[2].core->whole());
+    value_or_throw(one.core->change(Change::ADD_LEARNER, 2));
+    size_t asked = 0, early = 0;
+    // As World::after(), and what the leader sends goes there at once.
+    const auto go = [&] {
+        while (true) {
+            for (Server* const s: {&one, &w.servers[2]}) {
+                Output out = s->core->take();
+                for (Write& x: out.writes) { s->memory.perform(x); s->writing.push_back(std::move(x)); }
+                for (const ServerID to: out.states) {
+                    asked++;
+                    REQUIRE(to == 2);
+                    // Its answer says that it is there.
+                    if (given) w.network.push_back({value_or_throw(one.core->state_message(2, one.applied))});
+                    else one.core->state_sent(2, {});
+                }
+                for (Message& m: out.messages) {
+                    early += m.kind == Kind::ENTRIES && m.count && m.index == 0;
+                    if (m.kind == Kind::ENTRIES && m.count) {
+                        auto data = std::make_shared<Batch>();
+                        for (uint64_t i = m.index + 1; i <= m.index + m.count; i++) data->push_back(s->memory.at(i));
+                        m.data = std::move(data);
+                    }
+                    w.network.push_back({std::move(m)});
+                }
+                while (!s->writing.empty()) {
+                    const Write x = std::move(s->writing.front());
+                    s->writing.pop_front();
+                    s->disk.perform(x);
+                    s->core->written(x.number);
+                }
+            }
+            if (w.network.empty()) return;
+            const Message m = std::move(w.network.front().message);
+            w.network.erase(w.network.begin());
+            value_or_throw(w.servers[m.to].core->step(m));
+        }
+    };
+    go();
+    for (int n = 0; n < 10; n++) {
+        one.core->tick();
+        go();
+    }
+    CHECK(asked == 1);
+    CHECK((early == 0) == given);
+    CHECK(w.servers[2].core->end() == one.core->end());
+    CHECK(w.servers[2].core->whole());
+    value_or_throw(one.core->change(Change::MAKE_VOTER, 2));
+}
+
+// One that has had a vote since the group was made, and nothing else yet, has the state from before the first entry.
+TEST_CASE("core: a server that never heard anything gets the entries", "[replication]")
+{
+    World w(1, calm(3));
+    cut_off(w, 3);
+    Server& first = leader_of(w);
+    w.propose(first, 5);
+    w.round();
+    Server& next = w.servers[3 - first.id];
+    value_or_throw(first.core->hand_over(next.id));     // this one does not know what the third server has
+    w.after(first);
+    for (int n = 0; n < 3; n++) w.round();
+    REQUIRE(next.core->role() == Role::LEADER);
+    CHECK(w.servers[3].core->end() == 1);
+    w.cut.clear();
+    for (int n = 0; n < 20; n++) w.round();
+    CHECK(w.servers[3].core->end() == w.agreed_leader()->core->end());
+    CHECK(w.states == 0);
+}
+
+// The leader has not heard yet what a server has when it removes it. It goes on with it till it has that entry, or is silent.
+TEST_CASE("core: a server that goes hears of it", "[replication]")
+{
+    const bool there = GENERATE(true, false);
+    CAPTURE(there);
+    World w(1, calm(4));
+    Server& first = leader_of(w);
+    const ServerID to = first.id % 4 + 1, goes = to % 4 + 1;
+    Server& next = w.servers[to];
+    Server& gone = w.servers[goes];
+    w.propose(first, 3);
+    w.round();
+    w.cut.insert({goes, to});                           // what it answers is lost
+    value_or_throw(first.core->hand_over(to));
+    w.after(first);
+    for (int n = 0; n < 4; n++) w.round();
+    REQUIRE(next.core->role() == Role::LEADER);
+    w.propose(next, 3);
+    for (int n = 0; n < 2; n++) w.round();
+    CHECK(gone.core->end() < next.core->end());
+    value_or_throw(next.core->change(Change::REMOVE, goes));
+    w.after(next);
+    for (int n = 0; n < 2; n++) w.round();
+    REQUIRE(next.core->confirmed() == next.core->end() - 1);
+    CHECK(next.core->members().voters.size() == 3);
+    CHECK(gone.core->members().voters.size() == 4);
+    if (!there) for (int n = 0; n < 30; n++) w.round();
+    w.cut.clear();
+    for (int n = 0; n < 10; n++) w.round();
+    CHECK(gone.core->members().has(goes) != there);
+    // Then it is left alone.
+    for (int n = 0; n < 50; n++) w.round();
+    CHECK(gone.core->leader() == 0);
+    CHECK(next.core->role() == Role::LEADER);
+    CHECK(w.states == 0);
+}
+
+// A state would be much for one that goes.
+// It could lead when it went. What it has now nobody knows.
+TEST_CASE("core: a server that goes and comes at once", "[replication]")
+{
+    World w(1, calm(4));
+    Server& leader = leader_of(w);
+    const ServerID goes = leader.id % 4 + 1;
+    w.propose(leader, 3);
+    w.round();
+    REQUIRE(leader.core->lacks(goes));
+    w.cut.insert({goes, leader.id});
+    w.cut.insert({leader.id, goes});
+    value_or_throw(leader.core->change(Change::REMOVE, goes));
+    w.after(leader);
+    w.round();
+    REQUIRE(leader.core->confirmed() == leader.core->end() - 1);
+    value_or_throw(leader.core->change(Change::ADD_LEARNER, goes));
+    w.after(leader);
+    w.round();
+    REQUIRE(leader.core->confirmed() == leader.core->end() - 1);
+    CHECK_FALSE(leader.core->change(Change::MAKE_VOTER, goes));
+    w.cut.clear();
+    for (int n = 0; n < 30; n++) w.round();
+    value_or_throw(leader.core->change(Change::MAKE_VOTER, goes));
+}
+
+TEST_CASE("core: a server that goes gets no state", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    const ServerID goes = leader.id % 3 + 1;
+    w.cut.insert({goes, leader.id});
+    w.cut.insert({leader.id, goes});
+    for (int i = 0; i < 3; i++) {
+        w.propose(leader, 5);
+        w.round();
+    }
+    w.point(leader);
+    const uint64_t begin = leader.core->confirmed() + 1;
+    leader.core->dropped(begin);
+    leader.disk.drop_before(begin);
+    leader.memory.drop_before(begin);
+    leader.memory.kept = leader.core->kept();
+    value_or_throw(leader.core->change(Change::REMOVE, goes));
+    w.after(leader);
+    w.cut.clear();
+    for (int n = 0; n < 60; n++) w.round();
+    CHECK(w.states == 0);
+    CHECK(w.servers[goes].core->members().has(goes));
+    CHECK(w.servers[goes].core->leader() == 0);
+    // It comes back, and gets what any other new one gets.
+    value_or_throw(leader.core->change(Change::ADD_LEARNER, goes));
+    w.after(leader);
+    for (int n = 0; n < 60; n++) w.round();
+    CHECK(w.states > 0);
+    CHECK(w.servers[goes].core->end() == leader.core->end());
+}
+
+// A learner that has all entries, and could not lead: its state is of no use yet.
+TEST_CASE("core: a vote for a server that could not lead", "[replication]")
+{
+    World w(1, calm(1));
+    Server& one = leader_of(w);
+    w.add_server(2, {});
+    value_or_throw(one.core->change(Change::ADD_LEARNER, 2));
+    w.servers[2].core->yield();
+    for (int n = 0; n < 10; n++) w.round();
+    CHECK(w.servers[2].core->end() == one.core->end());
+    CHECK(fails(one.core->change(Change::MAKE_VOTER, 2), ErrorCode::CONFLICT, "server 2 could not lead yet"));
+    w.crash(w.servers[2]);
+    w.open(w.servers[2]);
+    for (int n = 0; n < 5; n++) w.round();
+    value_or_throw(one.core->change(Change::MAKE_VOTER, 2));
+    w.after(one);
+    for (int n = 0; n < 5; n++) w.round();
+    CHECK(one.core->confirmed() == one.core->end() - 1);
 }
 
 // The whole group loses its power, and each its last batch.

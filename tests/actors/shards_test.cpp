@@ -21,6 +21,8 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "full_disk.hpp"
+
 #include <atomic>
 #include <filesystem>
 #include <format>
@@ -290,28 +292,6 @@ TEST_CASE("what was under way between shards at a stop comes after the next open
         s->rest();                              // of closed ones too
     }
     CHECK(broken == 0);
-}
-
-namespace {
-
-// No file of this process is written past `bytes`, as if the disk were full, or had a place that takes no writes.
-struct Full {
-    rlimit was{};
-    Full()
-    {
-        std::signal(SIGXFSZ, SIG_IGN);
-        REQUIRE(::getrlimit(RLIMIT_FSIZE, &was) == 0);
-    }
-    ~Full() { room(); }
-    void at(uint64_t bytes) const { set(bytes); }
-    void room() const { set(was.rlim_cur); }
-    void set(rlim_t n) const
-    {
-        const rlimit to{n, was.rlim_max};
-        (void)::setrlimit(RLIMIT_FSIZE, &to);
-    }
-};
-
 }
 
 // docs/shard-log-design.md, 7: a shard with a log whose turn fails is opened again. Whoever sent something for that turn is told whether it is there:

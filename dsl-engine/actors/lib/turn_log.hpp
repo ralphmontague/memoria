@@ -31,12 +31,14 @@ namespace memoria::actors::turn_log {
 constexpr uint8_t TURN = 1, OUTCOME = 2;
 
 // Raised by hand when a turn does something else with the same entry.
-constexpr uint8_t VERSION = 1;
+// Those of version 2 have no callers, and are read too.
+constexpr uint8_t VERSION = 3, VERSION_BEFORE = 2;
 
 // All that a turn depends on besides the shard's rows and the calls.
 struct Head {
     int64_t now{};
     uint64_t turn{}, follow{}, refused_kept{}, shards{};
+    uint64_t before{};                  // a checksum of what the turn before it made, 0: not known. Another run of that one has the same
 };
 
 // The calls as they were made, in their order. Numbers of actors are those in the shard, but for LOSE and FORWARD.
@@ -52,7 +54,10 @@ enum class Is: uint8_t {
     FORWARD,            // actor, text: the type or empty, bytes
     LOSE,               // actor, number: the time, text: why, bytes
     TAKEN,              // number
-    FORGET              // number
+    FORGET,             // number
+    CALLER,             // actor: the number of a new caller
+    CALLED,             // actor: the caller, number: the call's; bytes: up to where it has the answers, and this one's
+    CALLER_GONE         // actor: the caller
 };
 
 struct Call {

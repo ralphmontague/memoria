@@ -1,0 +1,1169 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+// Shards on several servers that are connected by HRPC (docs/shard-copies-design.md, SC-b).
+
+#include <memoria/actors/hrpc_links.hpp>
+#include <memoria/actors/shards.hpp>
+
+#include "../../dsl-engine/actors/links/wire.hpp"
+
+#include <memoria/core/error_adapters.hpp>
+#include <memoria/reactor/application.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <mutex>
+#include <random>
+#include <set>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <csignal>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace memoria;
+using namespace memoria::actors;
+using namespace std::chrono_literals;
+using Catch::Matchers::ContainsSubstring;
+using circuit::PackReader;
+using circuit::PackWriter;
+using replication::Entries;
+using Kind = replication::Message::Kind;
+namespace fs = std::filesystem;
+
+#ifdef __SANITIZE_ADDRESS__
+// A reactor's thread keeps one for all its TCP sessions, as long as it lives (runtimes/reactor/reactor/hrpc/tcp.cpp, ReadWatches).
+extern "C" const char* __lsan_default_suppressions();
+extern "C" const char* __lsan_default_suppressions() { return "leak:TCPMessageProviderBase::start_watch\n"; }
+#endif
+
+namespace {
+
+template <typename T>
+T must(Expected<T> v)
+{
+    INFO((v ? std::string() : std::string(v.error().message())));
+    REQUIRE(v);
+    return std::move(*v);
+}
+void must(Expected<void> v)
+{
+    INFO((v ? std::string() : std::string(v.error().message())));
+    REQUIRE(v);
+}
+
+// The process's reactor, whose two threads have the connections.
+void reactor_runs()
+{
+    static const auto app = [] {
+        std::signal(SIGPIPE, SIG_IGN);
+        reactor::Application::Settings s;
+        s.threads = 2;
+        auto a = std::make_unique<reactor::Application>(s);
+        a->start_engines(true);
+        return a;
+    }();
+    static struct Stops { ~Stops() { app->stop(); } } stops;
+}
+
+bool in(std::chrono::milliseconds time, auto&& what)
+{
+    const auto till = std::chrono::steady_clock::now() + time;
+    while (!what()) {
+        if (std::chrono::steady_clock::now() > till) return false;
+        std::this_thread::sleep_for(1ms);
+    }
+    return true;
+}
+
+// Ports that nobody has now. The system gives those from 32768 on to whoever connects, also between this and the open of a server here. These are below, and other
+// processes of the tests begin elsewhere.
+std::vector<uint16_t> ports(size_t n)
+{
+    static uint32_t next = uint32_t(::getpid()) % 750 * 16;
+    std::vector<int> all;
+    std::vector<uint16_t> ports;
+    for (int tries = 0; ports.size() < n; tries++) {
+        REQUIRE(tries < 1000);
+        const uint16_t port = uint16_t(20'000 + next++ % 12'000);
+        const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = htons(port);
+        all.push_back(fd);
+        if (::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0) ports.push_back(port);
+    }
+    for (const int fd: all) ::close(fd);
+    return ports;
+}
+
+HrpcLinks::Settings settings(uint64_t self, const std::vector<uint16_t>& ports)
+{
+    HrpcLinks::Settings s;
+    s.group = "a test";
+    s.self = self;
+    s.shards = 4;
+    for (size_t i = 0; i < ports.size(); i++) s.servers[i + 1] = {"127.0.0.1", ports[i]};
+    s.plain = true;
+    s.build = "this one";
+    s.pause = 20ms;
+    s.longest = 100ms;
+    return s;
+}
+
+std::shared_ptr<Entries> entries(std::mt19937_64& dice, size_t n, size_t most)
+{
+    auto all = std::make_shared<Entries>();
+    std::vector<size_t> sizes;
+    for (size_t i = 0; i < n; i++) {
+        sizes.push_back(dice() % 8 ? dice() % 200 : dice() % (most + 1));
+        for (size_t k = 0; k < sizes.back(); k++) all->owned.push_back(uint8_t(dice()));
+    }
+    size_t at = 0;
+    for (const size_t size: sizes) {
+        Entries::One e;
+        e.kind = uint8_t(dice());
+        e.flags = uint8_t(dice());
+        e.txn = dice() >> (dice() % 64);
+        e.bytes = std::span(all->owned).subspan(at, size);
+        at += size;
+        all->list.push_back(e);
+    }
+    return all;
+}
+
+replication::Message any(std::mt19937_64& dice, size_t most = 5000)
+{
+    replication::Message m;
+    m.kind = Kind(dice() % (uint64_t(Kind::PIECE_ANSWER) + 1));
+    for (uint64_t* const n: {&m.term, &m.index, &m.index_term, &m.confirmed, &m.last, &m.round, &m.opening}) *n = dice() % 4 ? dice() >> (dice() % 64) : 0;
+    m.yes = dice() % 2;
+    m.whole = dice() % 2;
+    for (size_t n = dice() % 4; n; n--) m.terms.push_back({dice() >> (dice() % 64), dice()});
+    for (size_t n = dice() % 3; n; n--) {
+        replication::MembersAt at;
+        at.index = dice() % 1000;
+        for (size_t k = dice() % 5; k; k--) at.members.voters.push_back(dice() % 100);
+        for (size_t k = dice() % 3; k; k--) at.members.learners.push_back(dice());
+        m.members.push_back(at);
+    }
+    if (m.kind == Kind::STATE || m.kind == Kind::PIECE || (m.kind == Kind::ENTRIES && dice() % 2)) {
+        const auto all = entries(dice, 1 + dice() % 6, most);
+        if (m.kind == Kind::ENTRIES) m.count = all->list.size();
+        m.data = all;
+    }
+    return m;
+}
+
+std::string text(const replication::Message& m)
+{
+    std::string s = std::format("{} {} {} {} {} {} {} {} {} {} {}", int(m.kind), m.term, m.index, m.index_term, m.count, m.confirmed, m.last, m.round, m.opening, m.yes, m.whole);
+    for (const auto& t: m.terms) s += std::format(" t{}:{}", t.index, t.term);
+    for (const auto& at: m.members) {
+        s += std::format(" m{}", at.index);
+        for (const uint64_t v: at.members.voters) s += std::format(" v{}", v);
+        for (const uint64_t v: at.members.learners) s += std::format(" l{}", v);
+    }
+    if (m.data) for (const auto& e: static_cast<const Entries*>(m.data.get())->list) {
+        s += std::format(" e{} {} {} {} ", e.kind, e.flags, e.txn, e.bytes.size());
+        s.append(e.bytes.begin(), e.bytes.end());
+    }
+    return s;
+}
+
+// What comes to a server.
+struct Got {
+    std::mutex lock;
+    std::vector<std::pair<uint64_t, replication::Message>> all;
+    Links::Take take()
+    {
+        return [this](uint64_t shard, replication::Message m) {
+            const std::lock_guard guard(lock);
+            all.emplace_back(shard, std::move(m));
+        };
+    }
+    std::vector<std::tuple<uint64_t, uint64_t, actors::Bytes>> notes;     // from whom, for which shard
+    Links::Hear hear()
+    {
+        return [this](uint64_t from, uint64_t shard, actors::Bytes note) {
+            const std::lock_guard guard(lock);
+            notes.emplace_back(from, shard, std::move(note));
+        };
+    }
+    size_t size()
+    {
+        const std::lock_guard guard(lock);
+        return all.size();
+    }
+    size_t heard()
+    {
+        const std::lock_guard guard(lock);
+        return notes.size();
+    }
+};
+
+}
+
+TEST_CASE("messages of groups in a batch, and damaged ones", "[links]")
+{
+    std::mt19937_64 dice(17);
+    for (int round = 0; round < 300; round++) {
+        PackWriter w;
+        std::vector<std::string> sent, got;
+        size_t size = 0;
+        for (size_t n = dice() % 6; n; n--) {
+            const uint64_t shard = dice() % 100;
+            if (dice() % 4 == 0) {
+                actors::Bytes note(dice() % 50);
+                for (uint8_t& b: note) b = uint8_t(dice());
+                wire::pack_note(w, shard, note);
+                size += note.size() + 16;
+                sent.push_back(std::format("{}: {}", shard, std::string(note.begin(), note.end())));
+                continue;
+            }
+            const auto m = any(dice);
+            wire::pack(w, shard, m);
+            size += wire::size_of(m);
+            sent.push_back(std::format("{} {}", shard, text(m)));
+        }
+        const auto give = [&](uint64_t shard, replication::Message&& m) { got.push_back(std::format("{} {}", shard, text(m))); };
+        const auto tell = [&](uint64_t shard, actors::Bytes&& note) { got.push_back(std::format("{}: {}", shard, std::string(note.begin(), note.end()))); };
+        REQUIRE(wire::unpack(w.out, give, tell));
+        REQUIRE(got == sent);
+        CHECK(w.out.size() <= size + 200);
+        // Whatever comes instead: what is given is whole, and nothing is read that is not there.
+        for (int k = 0; k < 20 && !w.out.empty(); k++) {
+            std::vector<uint8_t> bad(w.out.begin(), w.out.begin() + ptrdiff_t(dice() % w.out.size()));
+            bad.shrink_to_fit();
+            for (size_t n = dice() % 4; n && !bad.empty(); n--) bad[dice() % bad.size()] = uint8_t(dice());
+            (void)wire::unpack(bad, [&](uint64_t, replication::Message&& m) {
+                const size_t n = m.data ? static_cast<const Entries*>(m.data.get())->list.size() : 0;
+                if (m.kind == Kind::ENTRIES) REQUIRE(n == m.count);
+                (void)text(m);
+            }, [](uint64_t, actors::Bytes&&) {});
+        }
+        if (!sent.empty()) {
+            got.clear();
+            CHECK_FALSE(wire::unpack(std::span(w.out).first(w.out.size() - 1), give, tell));
+            CHECK(got == std::vector(sent.begin(), sent.end() - 1));
+        }
+    }
+    // A kind that there is not, a flag.
+    for (const auto& [at, byte]: {std::pair<size_t, uint8_t>(1, uint8_t(Kind::PIECE_ANSWER) + 1), {1, 200}, {2, 8}, {2, 128}}) {
+        PackWriter w;
+        wire::pack(w, 1, replication::Message());
+        CHECK(wire::unpack(w.out, [](uint64_t, replication::Message&&) {}, [](uint64_t, actors::Bytes&&) {}));
+        w.out[at] = byte;
+        CHECK_FALSE(wire::unpack(w.out, [](uint64_t, replication::Message&&) { FAIL("it was given"); }, [](uint64_t, actors::Bytes&&) { FAIL("it was given"); }));
+    }
+    // A hello.
+    wire::Hello h{3, "a group", 1, 2, 24, "a build"};
+    const auto bytes = h.bytes();
+    const auto back = wire::Hello::of(bytes, 3);
+    REQUIRE(back);
+    CHECK(std::tuple(back->version, back->group, back->from, back->to, back->shards, back->build) == std::tuple(3, "a group", 1, 2, 24, "a build"));
+    CHECK(wire::Hello::of(bytes, 4)->version == 3);
+    for (size_t n = 0; n < bytes.size(); n++) CHECK_FALSE(wire::Hello::of(std::span(bytes).first(n), 3));
+}
+
+TEST_CASE("servers that are not of one group", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(2);
+    Got got;
+    const auto one = must(HrpcLinks::make(settings(1, at)));
+    must(one->start(got.take(), got.hear()));
+    const auto refused = [&](auto&& other) {
+        auto s = settings(2, at);
+        other(s);
+        const auto two = must(HrpcLinks::make(s));
+        const uint64_t before = one->stats().refused;
+        must(two->start(got.take(), got.hear()));
+        REQUIRE(in(10s, [&] { return two->stats().refused >= 1 && one->stats().refused > before; }));
+        CHECK(in(5s, [&] { return !two->connected(1); }));
+        two->send(0, [] { replication::Message m; m.from = 2; m.to = 1; return m; }());
+        const std::string why = two->stats().why;
+        two->stop();
+        return why;
+    };
+    CHECK_THAT(refused([](auto& s) { s.group = "another"; }), ContainsSubstring("\"a test\"") && ContainsSubstring("\"another\""));
+    CHECK_THAT(refused([](auto& s) { s.shards = 5; }), ContainsSubstring("shards"));
+    CHECK_THAT(refused([](auto& s) { s.build = "that one"; }), ContainsSubstring("different builds") && ContainsSubstring("that one") && ContainsSubstring("this one"));
+    CHECK_THAT(refused([](auto& s) {
+        s.self = 3;
+        s.servers[3] = s.servers[2];
+        s.servers.erase(2);
+    }), ContainsSubstring("the server 3 is not one of the group") || ContainsSubstring("the server 2 is called, and this is the server 3"));
+    CHECK(got.size() == 0);
+    // Tried again and again, it is said once on each side.
+    const fs::path file = fs::temp_directory_path() / std::format("memoria-links-said-{}", ::getpid());
+    std::fflush(stderr);
+    const int out = ::dup(2), to = ::open(file.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0600);
+    ::dup2(to, 2);
+    {
+        auto s = settings(2, at);
+        s.group = "one more";
+        const auto two = must(HrpcLinks::make(s));
+        must(two->start(got.take(), got.hear()));
+        const bool often = in(10s, [&] { return two->stats().refused >= 4 && one->stats().refused >= 8; });
+        two->stop();
+        std::fflush(stderr);
+        ::dup2(out, 2);
+        CHECK(often);
+    }
+    std::string said(size_t(::lseek(to, 0, SEEK_END)), ' ');
+    REQUIRE(::pread(to, said.data(), said.size(), 0) == ssize_t(said.size()));
+    ::close(to);
+    ::close(out);
+    fs::remove(file);
+    INFO(said);
+    CHECK_THAT(said, ContainsSubstring("one more"));
+    CHECK(std::ranges::count(said, '\n') <= 4);              // each tells what it hears as the one that calls, and as the one that is called
+    // The right one comes in the end.
+    const auto two = must(HrpcLinks::make(settings(2, at)));
+    must(two->start(got.take(), got.hear()));
+    CHECK(in(10s, [&] { return two->connected(1) && one->connected(2); }));
+
+    const auto bad = [&](auto&& other) {
+        auto s = settings(1, at);
+        other(s);
+        const auto l = HrpcLinks::make(s);
+        return l ? std::string("no error") : std::string(l.error().message());
+    };
+    CHECK_THAT(bad([](auto& s) { s.plain = false; }), ContainsSubstring("are not protected"));
+    CHECK_THAT(bad([](auto& s) { s.self = 7; }), ContainsSubstring("all addresses"));
+    CHECK_THAT(bad([](auto& s) { s.group = ""; }), ContainsSubstring("group's name"));
+    CHECK_THAT(bad([](auto& s) { s.servers[2].host = "a.b"; }), ContainsSubstring("no IPv4 address"));
+    // A port that somebody has.
+    const auto again = must(HrpcLinks::make(settings(1, at)));
+    CHECK_FALSE(again->start(got.take(), got.hear()));
+    CHECK_THAT(build_of_this_program(), ContainsSubstring("program ") && ContainsSubstring("a turn of version") && ContainsSubstring("glibc") && !ContainsSubstring("unknown"));
+}
+
+TEST_CASE("what is sent comes in its order, over a connection that is there", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(3);
+    std::array<Got, 3> got;
+    std::array<std::shared_ptr<HrpcLinks>, 3> links;
+    const auto open = [&](size_t i, size_t waiting = 64 << 20) {
+        auto s = settings(i + 1, at);
+        s.waiting = waiting;
+        links[i] = must(HrpcLinks::make(s));
+        must(links[i]->start(got[i].take(), got[i].hear()));
+    };
+    for (size_t i = 0; i < 3; i++) open(i);
+    const auto all = [&] { for (uint64_t i = 0; i < 3; i++) for (uint64_t k = 1; k <= 3; k++) if (k != i + 1 && !links[i]->connected(k)) return false; return true; };
+    REQUIRE(in(10s, all));
+
+    // From many threads, each its own order.
+    std::vector<std::thread> threads;
+    constexpr uint64_t EACH = 3000;
+    std::array<std::vector<std::string>, 4> sent;
+    for (uint64_t shard = 0; shard < 4; shard++) threads.emplace_back([&, shard] {
+        std::mt19937_64 dice(shard);
+        for (uint64_t n = 0; n < EACH; n++) {
+            auto m = any(dice, n % 500 ? 3000 : 3 << 20);
+            sent[shard].push_back(text(m));
+            m.from = 1;
+            m.to = 2;
+            links[0]->send(shard, std::move(m));
+            if (n % 100 == 0) std::this_thread::sleep_for(1ms);
+        }
+    });
+    for (auto& t: threads) t.join();
+    REQUIRE(in(30s, [&] { return got[1].size() == 4 * EACH; }));
+    CHECK(got[2].size() == 0);
+    std::array<std::vector<std::string>, 4> came;
+    for (const auto& [shard, m]: got[1].all) {
+        REQUIRE((m.from == 1 && m.to == 2));
+        came[shard].push_back(text(m));
+    }
+    CHECK(came == sent);
+    const auto stats = links[0]->stats();
+    CHECK(stats.lost == 0);
+    CHECK(stats.messages == 4 * EACH);
+    CHECK(stats.batches < stats.messages);
+    CHECK(links[1]->stats().came == 4 * EACH);
+
+    // To nobody, to a shard that is not there.
+    replication::Message m;
+    m.from = 1;
+    m.to = 9;
+    links[0]->send(0, m);
+    CHECK(links[0]->stats().lost == 1);
+    m.to = 3;
+    links[0]->send(4, m);
+    links[0]->send(3, m);
+    CHECK(in(5s, [&] { return got[2].size() == 1; }));
+    std::this_thread::sleep_for(20ms);
+    CHECK(got[2].size() == 1);
+
+    // Notes, among messages, and of any size.
+    std::vector<std::tuple<uint64_t, uint64_t, actors::Bytes>> told;
+    {
+        std::mt19937_64 dice(5);
+        const uint64_t before = links[0]->stats().lost;
+        for (int n = 0; n < 500; n++) {
+            actors::Bytes note(n % 100 ? dice() % 3000 : 3 << 20);
+            for (uint8_t& b: note) b = uint8_t(dice());
+            told.emplace_back(1, dice() % 4, note);
+            links[0]->tell(3, std::get<1>(told.back()), std::move(note));
+            if (n % 3 == 0) links[0]->send(1, m);
+        }
+        links[0]->tell(3, 4, actors::Bytes(1));         // there is no such shard
+        links[0]->tell(9, 0, actors::Bytes(1));         // nor server
+        CHECK(links[0]->stats().lost == before + 1);
+        REQUIRE(in(10s, [&] { return got[2].heard() == told.size(); }));
+        std::this_thread::sleep_for(20ms);
+        const std::lock_guard guard(got[2].lock);
+        CHECK(got[2].notes == told);
+    }
+
+    // One goes and comes back.
+    for (int round = 0; round < 12; round++) {
+        links[2]->stop();
+        REQUIRE(in(10s, [&] { return !links[0]->connected(3); }));
+        const uint64_t lost = links[0]->stats().lost;
+        links[0]->send(0, m);
+        CHECK(links[0]->stats().lost == lost + 1);
+        if (round % 2) open(2);
+        else must(links[2]->start(got[2].take(), got[2].hear()));
+        REQUIRE(in(10s, all));
+        const size_t had = got[2].size();
+        links[0]->send(1, m);
+        CHECK(in(5s, [&] { return got[2].size() == had + 1; }));
+    }
+    for (auto& l: links) l->stop();
+    links[1]->send(0, m);                       // nobody hears it
+    links[1]->stop();
+}
+
+// A server that takes nothing: what waits for it has a bound.
+TEST_CASE("what waits for a server that is slow", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(2);
+    std::atomic<bool> holds{};
+    std::atomic<size_t> came{}, votes{};
+    std::atomic<bool> stands{};
+    auto s = settings(1, at);
+    s.waiting = 1 << 20;
+    const auto one = must(HrpcLinks::make(s));
+    // Both have the same thread: while the second one takes nothing, the first one sends nothing.
+    const auto two = must(HrpcLinks::make(settings(2, at)));
+    must(one->start([](uint64_t, replication::Message) {}, [](uint64_t, uint64_t, actors::Bytes) {}));
+    std::atomic<size_t> notes{};
+    must(two->start([&](uint64_t, replication::Message m) {
+        for (; holds; std::this_thread::sleep_for(1ms)) stands = true;
+        came++;
+        votes += m.kind == Kind::VOTE;
+    }, [&](uint64_t, uint64_t, actors::Bytes) { notes++; }));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    holds = true;
+    std::mt19937_64 dice(1);
+    replication::Message m, vote;
+    vote.kind = Kind::VOTE;
+    vote.from = m.from = 1;
+    vote.to = m.to = 2;
+    m.kind = Kind::ENTRIES;
+    m.count = 1;
+    auto e = std::make_shared<Entries>();
+    e->owned.assign(100'000, 7);
+    e->list.push_back({});
+    e->list[0].bytes = e->owned;
+    m.data = e;
+    one->send(0, m);
+    REQUIRE(in(10s, [&] { return stands.load(); }));
+    for (int i = 0; i < 99; i++) one->send(0, m);
+    const uint64_t lost = one->stats().lost;
+    CHECK(lost > 60);
+    CHECK(lost < 100);
+    for (int i = 0; i < 2000; i++) one->send(0, vote);
+    CHECK(one->stats().lost == lost);           // entries are lost first
+    one->tell(2, 0, actors::Bytes(100'000));
+    CHECK(one->stats().lost == lost + 1);       // and notes
+    for (int i = 0; i < 60'000; i++) one->send(0, vote);
+    const uint64_t more = one->stats().lost - lost - 1;
+    CHECK(more > 20'000);                       // but not all else is kept
+    CHECK(more < 60'000);
+    holds = false;
+    CHECK(in(10s, [&] { return came == 62'100 - lost - more; }));
+    CHECK(votes == 62'000 - more);
+    CHECK(notes == 0);
+    one->tell(2, 0, actors::Bytes(100'000));
+    CHECK(in(10s, [&] { return notes == 1; }));
+}
+
+TEST_CASE("what waits is not for the next connection, and goes in parts", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(2);
+    std::atomic<bool> holds{};
+    std::atomic<size_t> came{};
+    auto s = settings(1, at);
+    s.waiting = 256 << 20;
+    const auto one = must(HrpcLinks::make(s));
+    auto other = settings(2, at);
+    other.cpu = 1;
+    const auto two = must(HrpcLinks::make(other));
+    must(one->start([](uint64_t, replication::Message) {}, [](uint64_t, uint64_t, actors::Bytes) {}));
+    must(two->start([&](uint64_t, replication::Message) {
+        while (holds) std::this_thread::sleep_for(1ms);
+        came++;
+    }, [](uint64_t, uint64_t, actors::Bytes) {}));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    replication::Message m;
+    m.from = 1;
+    m.to = 2;
+    m.kind = Kind::ENTRIES;
+    m.count = 1;
+    auto e = std::make_shared<Entries>();
+    e->owned.assign(100'000, 7);
+    e->list.push_back({});
+    e->list[0].bytes = e->owned;
+    m.data = e;
+    constexpr uint64_t MANY = 600;              // 60 MB, and a connection has 16 under way
+    const auto before = one->stats();
+    for (uint64_t i = 0; i < MANY; i++) one->send(0, m);
+    CHECK(in(20s, [&] { return came == MANY; }));
+    const auto after = one->stats();
+    CHECK(after.batches - before.batches >= 57);        // a batch is no more than 1 MiB
+    CHECK(after.bytes - before.bytes > MANY * 100'000);
+
+    holds = true;
+    for (uint64_t i = 0; i < MANY; i++) one->send(0, m);
+    std::this_thread::sleep_for(200ms);
+    const auto began = std::chrono::steady_clock::now();
+    CHECK(one->stats().connections == 2);
+    auto servers = s.servers;
+    servers.erase(2);
+    must(one->set_servers(servers));            // it does not wait for a server that stands still, and the connection to it is over
+    CHECK(in(3s, [&] { return one->stats().connections == 1; }));
+    CHECK_FALSE(in(300ms, [&] { return one->stats().connections > 1; }));      // and there is no other one
+    must(one->set_servers(s.servers));
+    one->stop();                                // it does not wait either
+    CHECK(std::chrono::steady_clock::now() - began < 3s);
+    CHECK(one->stats().connections == 0);
+    must(one->start([](uint64_t, replication::Message) {}, [](uint64_t, uint64_t, actors::Bytes) {}));
+    holds = false;
+    CHECK(in(10s, [&] { return one->connected(2); }));
+    CHECK(one->stats().lost > MANY / 4);
+    const size_t had = came;
+    m.kind = Kind::VOTE;
+    m.count = 0;
+    m.data = nullptr;
+    one->send(0, m);
+    CHECK(in(10s, [&] { return came > had; }));
+    std::this_thread::sleep_for(300ms);
+    CHECK(came < MANY + MANY * 3 / 4);
+}
+
+// Other addresses while the connections are there (docs/shard-copies-design.md, SC-e2).
+TEST_CASE("addresses that change", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(4);
+    std::array<Got, 3> got;
+    std::array<std::shared_ptr<HrpcLinks>, 3> links;
+    const auto servers = [&](std::initializer_list<uint64_t> ids) {
+        std::map<uint64_t, HrpcLinks::Address> all;
+        for (const uint64_t id: ids) all[id] = {"127.0.0.1", at[id - 1]};
+        return all;
+    };
+    const auto open = [&](size_t i, std::map<uint64_t, HrpcLinks::Address> all, bool starts = true) {
+        auto s = settings(i + 1, at);
+        s.servers = std::move(all);
+        links[i] = must(HrpcLinks::make(s));
+        if (starts) must(links[i]->start(got[i].take(), got[i].hear()));
+    };
+    const auto connected = [&](size_t a, size_t b) { return links[a]->connected(b + 1) && links[b]->connected(a + 1); };
+    const auto send = [&](size_t from, size_t to) {
+        replication::Message m;
+        m.from = from + 1;
+        m.to = to + 1;
+        links[from]->send(0, std::move(m));
+    };
+    const auto comes = [&](size_t from, size_t to) {
+        const size_t had = got[to].size();
+        send(from, to);
+        return in(5s, [&] { return got[to].size() > had; });
+    };
+    open(0, servers({1}));
+    open(1, servers({1, 2}), false);
+    CHECK_FALSE(links[0]->connected(2));
+    must(links[0]->set_servers(servers({1, 2})));
+    must(links[1]->start(got[1].take(), got[1].hear()));
+    REQUIRE(in(10s, [&] { return connected(0, 1); }));
+
+    // Another one is refused till it is one of them, and what goes between the others is not held up by it.
+    open(2, servers({1, 2, 3}));
+    REQUIRE(in(10s, [&] { return links[2]->stats().refused > 1; }));
+    CHECK_THAT(links[2]->stats().why, ContainsSubstring("the server 3 is not one of the group"));
+    const size_t had = got[1].size(), lost = links[0]->stats().lost;
+    std::thread sends([&] {
+        for (int i = 0; i < 2000; i++) {
+            send(0, 1);
+            if (i % 10 == 0) std::this_thread::sleep_for(100us);
+        }
+    });
+    for (const size_t i: {0, 1}) must(links[i]->set_servers(servers({1, 2, 3})));
+    sends.join();
+    CHECK(in(10s, [&] { return got[1].size() == had + 2000; }));
+    CHECK(links[0]->stats().lost == lost);
+    REQUIRE(in(10s, [&] { return connected(0, 2) && connected(1, 2) && connected(0, 1); }));
+    CHECK(comes(0, 2));
+    CHECK(comes(2, 1));
+
+    // One goes. The others hear nothing more of it, and it is told.
+    must(links[0]->set_servers(servers({1, 3})));
+    CHECK_FALSE(links[0]->connected(2));
+    const size_t others = links[0]->stats().lost, mine = got[0].size(), refused = links[1]->stats().refused;
+    send(0, 1);
+    CHECK(links[0]->stats().lost == others + 1);
+    if (links[1]->connected(1)) send(1, 0);
+    CHECK(in(10s, [&] { return links[1]->stats().refused > refused; }));
+    CHECK_THAT(links[1]->stats().why, ContainsSubstring("the server 2 is not one of the group"));
+    CHECK(in(5s, [&] { return !links[1]->connected(1); }));
+    CHECK(got[0].size() == mine);
+    CHECK(comes(1, 2));
+    CHECK(comes(0, 2));
+
+    // One is elsewhere.
+    links[2]->stop();
+    auto moved = servers({1, 2, 3});
+    moved[3].port = at[3];
+    open(2, moved);
+    CHECK(in(5s, [&] { return !links[0]->connected(3); }));
+    CHECK_FALSE(in(200ms, [&] { return links[0]->connected(3); }));
+    for (const size_t i: {0, 1}) must(links[i]->set_servers(moved));
+    CHECK(in(10s, [&] { return connected(0, 1) && connected(0, 2) && connected(1, 2); }));
+    CHECK(comes(0, 2));
+    CHECK(comes(1, 0));
+
+    // What can't be.
+    const auto bad = [&](auto&& other) {
+        auto all = moved;
+        other(all);
+        const auto st = links[0]->set_servers(all);
+        return st ? std::string("no error") : std::string(st.error().message());
+    };
+    CHECK_THAT(bad([](auto& a) { a.erase(1); }), ContainsSubstring("the server 1 is to be among the addresses, with its own one"));
+    CHECK_THAT(bad([](auto& a) { a[1].port++; }), ContainsSubstring("the server 1 is to be among the addresses, with its own one"));
+    CHECK_THAT(bad([](auto& a) { a[2].host = "a.b"; }), ContainsSubstring("the server 2 is at \"a.b\", which is no IPv4 address"));
+    CHECK(links[0]->connected(2));
+    CHECK(comes(0, 1));
+    for (const auto& l: links) l->stop();
+    // Stopped, it takes them all the same.
+    must(links[0]->set_servers(servers({1, 2})));
+    must(links[1]->set_servers(servers({1, 2})));
+    for (const size_t i: {0, 1}) must(links[i]->start(got[i].take(), got[i].hear()));
+    CHECK(in(10s, [&] { return connected(0, 1); }));
+    CHECK(comes(0, 1));
+    for (const size_t i: {0, 1}) links[i]->stop();
+}
+
+// One that goes while a connection to it is being made, or between two tries.
+TEST_CASE("a server that goes before it is connected", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(2);
+    auto s = settings(1, at);
+    s.pause = s.longest = 30s;
+    auto alone = s.servers;
+    alone.erase(2);
+    const auto start = [](HrpcLinks& l) { must(l.start([](uint64_t, replication::Message) {}, [](uint64_t, uint64_t, actors::Bytes) {})); };
+    {
+        const auto one = must(HrpcLinks::make(s));
+        start(*one);
+        std::this_thread::sleep_for(100ms);     // nobody is there, and the next try is far away
+        must(one->set_servers(alone));
+        const auto began = std::chrono::steady_clock::now();
+        one->stop();
+        CHECK(std::chrono::steady_clock::now() - began < 3s);
+    }
+    // A program that accepts nobody, and has as many that wait as the system lets it. The next one is let in with its second or third try.
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(at[1]);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int on = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    REQUIRE(::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0);
+    REQUIRE(::listen(fd, 0) == 0);
+    std::vector<int> others;
+    for (int i = 0; i < 3; i++) {
+        others.push_back(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        (void)::connect(others.back(), reinterpret_cast<const sockaddr*>(&a), sizeof(a));
+    }
+    const auto one = must(HrpcLinks::make(s));
+    start(*one);
+    std::this_thread::sleep_for(100ms);
+    CHECK(one->stats().connections == 0);
+    must(one->set_servers(alone));
+    for (const int o: others) ::close(o);
+    std::atomic<bool> ends{};
+    std::atomic<size_t> let_in{};
+    std::thread accepts([&] {
+        while (!ends) {
+            if (const int c = ::accept4(fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK); c >= 0) {
+                let_in++;
+                others.push_back(c);
+            }
+        }
+    });
+    CHECK_FALSE(in(3500ms, [&] { return one->stats().connections > 0; }));
+    ends = true;
+    ::shutdown(fd, SHUT_RDWR);
+    accepts.join();
+    CHECK(let_in > 0);
+    for (const int o: others) ::close(o);
+    ::close(fd);
+    one->stop();
+}
+
+// ---- Servers that are processes
+
+namespace {
+
+// Counts what it gets for each sender, and sends it to the outside.
+struct Echo final: Body {
+    uint64_t n{};
+    Expected<bool> open(circuit::Shelf& shelf) override
+    {
+        bool there = false;
+        LOGOS_TRY_VOID(shelf.each(0, 1, [&](int64_t, std::span<const uint8_t> v) -> Expected<bool> {
+            n = PackReader(v).number();
+            return there = true;
+        }));
+        return there;
+    }
+    Expected<void> take(const Entry& e, std::vector<Message>& out) override
+    {
+        n++;
+        PackWriter w;
+        w.number(PackReader(e.bytes).number());
+        w.number(n);
+        out.push_back({OUTSIDE, std::move(w.out)});
+        return {};
+    }
+    std::optional<int64_t> wake() const override { return std::nullopt; }
+    size_t bytes() const override { return 100; }
+    Expected<void> write(circuit::Shelf& shelf) override
+    {
+        PackWriter w;
+        w.number(n);
+        return shelf.put(0, w.out);
+    }
+    void done(bool) noexcept override {}
+};
+
+}
+
+// A new server takes the place of the first one, while messages go in (SC-e2).
+TEST_CASE("another server over connections", "[links][copies]")
+{
+    reactor_runs();
+    const auto at = ports(4);
+    const fs::path path = fs::temp_directory_path() / std::format("memoria-links-comes-{}", ::getpid());
+    fs::remove_all(path);
+    fs::create_directories(path);
+    std::mutex lock;
+    std::map<uint64_t, std::set<std::pair<uint64_t, uint64_t>>> out;
+    std::array<std::shared_ptr<HrpcLinks>, 4> links;
+    std::array<std::unique_ptr<Shards>, 4> all;
+    const auto addresses = [&](std::initializer_list<uint64_t> ids) {
+        std::map<uint64_t, HrpcLinks::Address> servers;
+        for (const uint64_t id: ids) servers[id] = {"127.0.0.1", at[id - 1]};
+        return servers;
+    };
+    const auto open = [&](size_t i, std::map<uint64_t, HrpcLinks::Address> servers) {
+        auto s = settings(i + 1, at);
+        s.servers = std::move(servers);
+        links[i] = must(HrpcLinks::make(s));
+        Shards::Settings of;
+        of.shards = 4;
+        of.threads = 2;
+        of.pin = false;
+        of.shard.cache_mb = 8;
+        of.others = Shards::Others{.group = "a test", .self = i + 1, .servers = {1, 2, 3}, .joins = i == 3, .links = links[i], .tick = 20ms, .unknown = 5000ms};
+        all[i] = must(Shards::open((path / std::to_string(i + 1)).string(), of, [](std::string_view, uint64_t) -> Expected<std::unique_ptr<Body>> { return std::make_unique<Echo>(); },
+            [&](uint64_t shard, const Shard::Out& o) {
+                const std::lock_guard guard(lock);
+                out[PackReader(o.bytes).number()].emplace(shard, o.number);
+                return true;
+            }));
+    };
+    for (size_t i = 0; i < 3; i++) open(i, addresses({1, 2, 3}));
+    std::vector<uint64_t> actors;
+    REQUIRE(in(30s, [&] {
+        const auto a = all[1]->make("echo@1");
+        if (a) actors.push_back(*a);
+        return actors.size() == 8;
+    }));
+    std::atomic<bool> stops{};
+    std::atomic<uint64_t> done{};
+    std::thread client([&] {
+        for (uint64_t n = 1; !stops; n++) {
+            PackWriter w;
+            w.number(n);
+            if (!all[1]->send(actors[n % 8], std::move(w.out))) break;      // nobody that it needs is lost
+            done = n;
+        }
+    });
+    CHECK(in(10s, [&] { return done > 100; }));
+    open(3, addresses({1, 2, 3, 4}));
+    for (const size_t i: {0, 1, 2}) must(links[i]->set_servers(addresses({1, 2, 3, 4})));
+    must(all[2]->set_servers({2, 3, 4}));
+    const auto has = [&](size_t i) { return std::ranges::all_of(all[i]->stats(), [](const auto& x) { return x.servers == std::vector<uint64_t>{2, 3, 4} && x.useless.empty(); }); };
+    for (const size_t i: {1, 2, 3}) CHECK(in(10s, [&] { return has(i); }));
+    all[0].reset();
+    links[0]->stop();
+    for (const size_t i: {1, 2, 3}) must(links[i]->set_servers(addresses({2, 3, 4})));
+    const uint64_t before = done;
+    CHECK(in(20s, [&] { return done > before + 100; }));
+    stops = true;
+    client.join();
+    CHECK(in(10s, [&] { const std::lock_guard guard(lock); return out.size() == done; }));
+    {
+        const std::lock_guard guard(lock);
+        for (const auto& [n, where]: out) CHECK(where.size() == 1);
+    }
+    for (auto& s: all) s.reset();
+    for (const auto& l: links) l->stop();
+    fs::remove_all(path);
+}
+
+namespace {
+
+// What a server and the test say to each other, a line each: to it "make SHARD ID", "send ACTOR ATTEMPT", "stop"; from it "ready", "made ID ACTOR",
+// "done ATTEMPT", "refused ATTEMPT", "unknown ATTEMPT", "out SHARD NUMBER ATTEMPT N", "leads SHARD LEADER", "stopped".
+int serve(uint64_t self, const std::string& dir, const std::vector<uint16_t>& at, int from, int to)
+{
+    reactor_runs();
+    std::mutex lock;
+    const auto say = [&](std::string line) {
+        line += '\n';
+        const std::lock_guard guard(lock);
+        for (std::string_view left = line; !left.empty();) {
+            const ssize_t n = ::write(to, left.data(), left.size());
+            if (n <= 0) return;
+            left.remove_prefix(size_t(n));
+        }
+    };
+    auto links = HrpcLinks::make(settings(self, at));      // with a build that is named: this program is a gigabyte, and its digest takes a second
+    if (!links) return 2;
+    Shards::Settings of;
+    of.shards = 4;
+    of.threads = 2;
+    of.pin = false;
+    of.shard.cache_mb = 8;
+    of.shard.point_bytes = 50'000;
+    of.others = Shards::Others{.group = "a test", .self = self, .servers = {1, 2, 3}, .links = *links, .keep = 50, .tick = 20ms, .unknown = 1000ms};
+    auto shards = Shards::open(dir, of, [](std::string_view, uint64_t) -> Expected<std::unique_ptr<Body>> { return std::make_unique<Echo>(); },
+        [&](uint64_t shard, const Shard::Out& o) {
+            PackReader r(o.bytes);
+            const uint64_t attempt = r.number(), n = r.number();
+            say(std::format("out {} {} {} {}", shard, o.number, attempt, n));
+            return true;
+        });
+    if (!shards) {
+        std::fprintf(stderr, "server %llu: %s\n", static_cast<unsigned long long>(self), std::string(shards.error().message()).c_str());
+        return 3;
+    }
+    say("ready");
+    std::atomic<bool> ends{};
+    std::thread leaders([&] {
+        std::array<uint64_t, 4> was{99, 99, 99, 99};
+        while (!ends) {
+            for (uint64_t i = 0; i < 4; i++) if (const uint64_t l = (*shards)->leader(i); std::exchange(was[i], l) != l) say(std::format("leads {} {}", i, l));
+            std::this_thread::sleep_for(1ms);
+        }
+    });
+    std::string text;
+    char buffer[4096];
+    int code = 0;
+    for (bool more = true; more;) {
+        const ssize_t n = ::read(from, buffer, sizeof(buffer));
+        if (n <= 0) break;
+        text.append(buffer, size_t(n));
+        for (size_t end; more && (end = text.find('\n')) != std::string::npos; text.erase(0, end + 1)) {
+            const std::string line = text.substr(0, end);
+            unsigned long long a = 0, b = 0;
+            if (std::sscanf(line.c_str(), "make %llu", &a) == 1) {
+                (*shards)->make("echo@1", [&say, a](Expected<uint64_t> actor) { if (actor) say(std::format("made {} {}", a, *actor)); });
+            }
+            else if (std::sscanf(line.c_str(), "send %llu %llu", &a, &b) == 2) {
+                PackWriter w;
+                w.number(b);
+                (*shards)->send(a, std::move(w.out), [&say, b](Expected<void> st) {
+                    say(std::format("{} {}", st ? "done" : error_code(st.error()) == ErrorCode::REFUSED ? "refused" : "unknown", b));
+                });
+            }
+            else if (line == "stop") {
+                more = false;
+                if (!(*shards)->stop()) code = 4;
+            }
+        }
+    }
+    ends = true;
+    leaders.join();
+    shards->reset();
+    (*links)->stop();
+    say("stopped");
+    return code;
+}
+
+struct Process {
+    pid_t pid{-1};
+    int to{-1}, from{-1};
+    std::thread reads;
+    std::atomic<bool> ready{};
+};
+
+}
+
+// Not a test: what the next one starts.
+TEST_CASE("a server of the next test", "[.server]")
+{
+    const char* const what = std::getenv("MEMORIA_LINKS_SERVER");
+    if (!what) return;
+    unsigned self = 0, a = 0, b = 0, c = 0;
+    int from = 0, to = 0, at = 0;
+    REQUIRE(std::sscanf(what, "%u %u %u %u %d %d %n", &self, &a, &b, &c, &from, &to, &at) == 6);
+    const int code = serve(self, what + at, {uint16_t(a), uint16_t(b), uint16_t(c)}, from, to);
+    std::fflush(nullptr);
+    ::_exit(code);
+}
+
+// SC1, SC5 with processes that are killed and stopped at random, on real files and connections.
+TEST_CASE("three servers that are killed and stopped (SC1, SC5)", "[links][copies]")
+{
+    const char* const given = std::getenv("MEMORIA_TEST_SEED");
+    const uint64_t seed = given ? std::strtoull(given, nullptr, 10) : std::random_device{}();
+    INFO("seed " << seed);
+    std::signal(SIGPIPE, SIG_IGN);
+    const auto at = ports(3);
+    const fs::path path = fs::temp_directory_path() / std::format("memoria-links-{}", ::getpid());
+    fs::remove_all(path);
+    fs::create_directories(path);
+
+    std::mutex lock;
+    std::condition_variable tells;
+    std::array<Process, 3> servers;
+    std::map<uint64_t, uint64_t> actors;                        // by shard
+    std::map<uint64_t, char> state;                             // by attempt: ' ' asked, 'd', 'r', 'u'
+    std::map<uint64_t, size_t> asked;                           // whom
+    std::map<uint64_t, std::set<std::pair<uint64_t, uint64_t>>> out;
+    std::map<std::pair<uint64_t, uint64_t>, std::string> said;
+    std::array<uint64_t, 4> leader{};
+    size_t differs = 0, again = 0;
+    const auto heard = [&](size_t i, const std::string& line) {
+        const std::lock_guard guard(lock);
+        unsigned long long a = 0, b = 0, c = 0, d = 0;
+        if (line == "ready") servers[i].ready = true;
+        else if (std::sscanf(line.c_str(), "made %llu %llu", &a, &b) == 2) actors.emplace(shard_of(b), b);
+        else if (std::sscanf(line.c_str(), "done %llu", &a) == 1) state[a] = 'd';
+        else if (std::sscanf(line.c_str(), "refused %llu", &a) == 1) state[a] = 'r';
+        else if (std::sscanf(line.c_str(), "unknown %llu", &a) == 1) state[a] = 'u';
+        else if (std::sscanf(line.c_str(), "leads %llu %llu", &a, &b) == 2 && b) leader[a] = b;
+        else if (std::sscanf(line.c_str(), "out %llu %llu %llu %llu", &a, &b, &c, &d) == 4) {
+            out[c].emplace(a, b);
+            const auto all = std::format("{} {}", c, d);
+            const auto [it, is_new] = said.emplace(std::pair(a, b), all);
+            again += !is_new;
+            differs += it->second != all;
+        }
+        tells.notify_all();
+    };
+    const auto start = [&](size_t i) {
+        int to[2], from[2];
+        REQUIRE(::pipe2(to, O_CLOEXEC) == 0);
+        REQUIRE(::pipe2(from, O_CLOEXEC) == 0);
+        Process& p = servers[i];
+        p.ready = false;
+        const auto env = std::format("MEMORIA_LINKS_SERVER={} {} {} {} 3 4 {}", i + 1, at[0], at[1], at[2], (path / std::to_string(i + 1)).string());
+        std::vector<char*> all{const_cast<char*>(env.c_str())};
+        for (char** e = environ; *e; e++) all.push_back(*e);
+        all.push_back(nullptr);
+        const char* const args[] = {"/proc/self/exe", "a server of the next test", nullptr};
+        const pid_t parent = ::getpid();
+        p.pid = ::fork();
+        if (p.pid == 0) {
+            ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (::getppid() != parent) ::_exit(9);
+            const int a = ::fcntl(to[0], F_DUPFD, 10), b = ::fcntl(from[1], F_DUPFD, 10);
+            ::dup2(a, 3);
+            ::dup2(b, 4);
+            ::close_range(5, ~0u, 0);
+            ::execve(args[0], const_cast<char* const*>(args), all.data());
+            ::_exit(8);
+        }
+        ::close(to[0]);
+        ::close(from[1]);
+        {
+            const std::lock_guard guard(lock);
+            p.to = to[1];
+        }
+        p.from = from[0];
+        p.reads = std::thread([&heard, i, fd = p.from] {
+            std::string text;
+            char buffer[65536];
+            for (ssize_t n; (n = ::read(fd, buffer, sizeof(buffer))) > 0;) {
+                text.append(buffer, size_t(n));
+                size_t at = 0;
+                for (size_t end; (end = text.find('\n', at)) != std::string::npos; at = end + 1) heard(i, text.substr(at, end - at));
+                text.erase(0, at);
+            }
+        });
+    };
+    // What it was asked and did not say is not known.
+    const auto end = [&](size_t i, bool kills) {
+        Process& p = servers[i];
+        int to;
+        {
+            const std::lock_guard guard(lock);
+            to = std::exchange(p.to, -1);
+        }
+        if (kills) ::kill(p.pid, SIGKILL);
+        else (void)!::write(to, "stop\n", 5);
+        int status = 0;
+        const bool ended = in(20s, [&] { return ::waitpid(p.pid, &status, WNOHANG) == p.pid; });
+        if (!ended) {
+            ::kill(p.pid, SIGKILL);
+            ::waitpid(p.pid, &status, 0);
+        }
+        p.reads.join();
+        ::close(to);
+        ::close(p.from);
+        const std::lock_guard guard(lock);
+        for (const auto& [attempt, whom]: asked) if (whom == i && state[attempt] == ' ') state[attempt] = 'u';
+        std::erase_if(asked, [&](const auto& x) { return x.second == i; });
+        tells.notify_all();
+        return ended && (kills ? WIFSIGNALED(status) : WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    };
+    const auto tell = [&](size_t i, const std::string& line) {  // under the lock
+        return servers[i].to >= 0 && ::write(servers[i].to, line.data(), line.size()) == ssize_t(line.size());
+    };
+    for (size_t i = 0; i < 3; i++) start(i);
+    REQUIRE(in(30s, [&] { return std::ranges::all_of(servers, [](const auto& p) { return p.ready.load(); }); }));
+    REQUIRE(in(30s, [&] {
+        const std::lock_guard guard(lock);
+        for (size_t i = 0; i < 3 && actors.size() < 4; i++) tell(i, "make 1\n");
+        return actors.size() == 4;
+    }));
+
+    std::atomic<bool> stops{};
+    uint64_t attempts = 0;
+    std::atomic<uint64_t> longest{};
+    std::vector<std::thread> clients;
+    // Each waits till one is done or not known.
+    const auto once = [&](uint64_t shard, std::mt19937_64& dice, std::chrono::seconds most) -> char {
+        const auto till = std::chrono::steady_clock::now() + most;
+        while (std::chrono::steady_clock::now() < till) {
+            uint64_t attempt = 0;
+            {
+                std::unique_lock guard(lock);
+                const size_t whom = leader[shard] && dice() % 2 ? leader[shard] - 1 : dice() % 3;
+                attempt = ++attempts;
+                state[attempt] = ' ';
+                asked[attempt] = whom;
+                if (!tell(whom, std::format("send {} {}\n", actors[shard], attempt))) {
+                    state[attempt] = 'r';
+                    asked.erase(attempt);
+                }
+                else {
+                    tells.wait_until(guard, till, [&] { return state[attempt] != ' '; });
+                    asked.erase(attempt);
+                }
+                if (const char s = state[attempt]; s != 'r') return s;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        return 'r';
+    };
+    for (int k = 0; k < 8; k++) clients.emplace_back([&, k] {
+        std::mt19937_64 dice(seed + uint64_t(k));
+        while (!stops) {
+            const auto began = std::chrono::steady_clock::now();
+            (void)once(dice() % 4, dice, 30s);
+            const uint64_t took = uint64_t((std::chrono::steady_clock::now() - began) / 1ms);
+            for (uint64_t was = longest; was < took && !longest.compare_exchange_weak(was, took);) {}
+        }
+    });
+    std::mt19937_64 dice(seed * 7);
+    size_t killed = 0, stopped = 0, badly = 0;
+    const auto till = std::chrono::steady_clock::now() + 12s;
+    while (std::chrono::steady_clock::now() < till) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300 + dice() % 900));
+        const size_t one = dice() % 3;
+        const bool kills = dice() % 3;
+        badly += !end(one, kills);
+        (kills ? killed : stopped)++;
+        std::this_thread::sleep_for(std::chrono::milliseconds(dice() % 700));
+        start(one);
+        in(20s, [&] { return servers[one].ready.load(); });
+    }
+    stops = true;
+    for (auto& t: clients) t.join();
+    // A leader has handed on all when one more has gone out.
+    std::array<uint64_t, 4> last{};
+    for (uint64_t shard = 0; shard < 4; shard++) {
+        CHECK(once(shard, dice, 30s) == 'd');
+        last[shard] = attempts;
+    }
+    CHECK(in(10s, [&] {
+        const std::lock_guard guard(lock);
+        return std::ranges::all_of(last, [&](uint64_t a) { return out.contains(a); });
+    }));
+    for (size_t i = 0; i < 3; i++) badly += !end(i, false);
+    fs::remove_all(path);
+    const std::lock_guard guard(lock);
+    size_t done = 0, refused = 0, unknown = 0, missing = 0, ghosts = 0, twice = 0, unanswered = 0;
+    for (const auto& [a, s]: state) {
+        done += s == 'd';
+        refused += s == 'r';
+        unknown += s == 'u';
+        unanswered += s == ' ';
+        missing += s == 'd' && !out.contains(a);
+        ghosts += s == 'r' && out.contains(a);
+    }
+    for (const auto& [a, where]: out) twice += where.size() != 1;
+    CAPTURE(attempts, done, refused, unknown, killed, stopped, longest, again);
+    CHECK(badly == 0);
+    CHECK(unanswered == 0);
+    CHECK(missing == 0);
+    CHECK(ghosts == 0);
+    CHECK(twice == 0);
+    CHECK(differs == 0);
+    CHECK(done > 500);
+    CHECK(killed + stopped > 4);
+    CHECK(longest < 10'000);
+}

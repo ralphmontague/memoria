@@ -33,10 +33,27 @@
 #include <string>
 #include <vector>
 
+namespace memoria::replication {
+struct Message;
+enum class Change: uint8_t;
+}
+
 namespace memoria::actors {
 
 class Shard {
 public:
+    // The servers that have a copy of the shard each (docs/shard-copies-design.md).
+    struct Others {
+        uint64_t self{};
+        std::vector<uint64_t> servers;  // all of them, for a new shard: it is made on each. One that is there knows them
+        bool joins{};                   // a new shard of a server that the others are to be told of (change()): it knows nobody, and useless() says NEW
+        // To the shard's copy on the server Message::to, for its hear(). It may be lost, come late or twice.
+        std::function<void(replication::Message)> send;
+        uint64_t keep{1 << 20};         // so many of the log's last entries stay for a server that lacks them
+        uint64_t keep_bytes{1 << 30};   // and no more than so many bytes of them. Past that such a server gets the state
+        uint64_t chance{};              // replication::Group::Settings::chance
+        uint64_t message_bytes{1 << 20};    // of the entries in one message, and of the state
+    };
     // What the actors of several shards may take together.
     struct Memory {
         size_t most{};
@@ -66,6 +83,8 @@ public:
         bool log{};
         uint64_t log_cache_mb{8};
         uint64_t point_bytes{16 << 20}; // of the log, after which the store's commit is on the disk
+        std::optional<Others> others;   // with `log`
+        std::chrono::milliseconds callers_kept{std::chrono::hours(24)};     // a caller that said nothing for so long is forgotten (new_caller())
         std::chrono::milliseconds point_time{10'000};   // or so long after the last one. The shards of a directory make theirs at different times
     };
 
@@ -104,7 +123,7 @@ public:
     // The same for a message that another shard sent, the `number`-th entry of what goes out of it. False: it was taken before. One that cannot be
     // taken is among the refused ones. With a type the actor is made first.
     Expected<bool> receive(uint64_t shard, uint64_t number, uint64_t actor, Bytes message, std::string_view type = {});
-    // The last number that receive() had from there, as the last turn left it.
+    // The last number that receive() had from there, with what the next turn takes.
     uint64_t received(uint64_t shard) const noexcept;
     // Not for an actor here: it goes out as if one had sent it; its number among what goes out, if the next turn does not fail.
     uint64_t forward(uint64_t actor, Bytes message, std::string_view type = {});
@@ -117,6 +136,74 @@ public:
     // the shard does nothing more: CONFLICT.
     Expected<size_t> turn(int64_t now);
     const std::string& broken() const noexcept;     // empty: it is not
+
+    // ---- With others
+    //
+    // One of the servers leads, and gives the shard its turns: whatever changes something is for it alone, REFUSED elsewhere, and what goes out is
+    // handed on there. The others do the same turns after it. No call that changes something comes while a turn is under way: it may
+    // wait for the others' disks when turn() returns, which says 0 then. The next hear() or tick() that ends it says so.
+    struct Went {
+        bool turned{};                  // the turn that was under way is done, and is on a majority of the disks
+        bool lost{};                    // this server leads no more. What it was given after the last turn is gone, and fate() says what becomes of that one
+        bool replaced{};                // the leader's state has come, and is in the store: the shard is to be opened again, and does nothing before
+    };
+    Expected<Went> hear(const replication::Message& message);
+    Expected<Went> tick();              // for each 100 ms: one that hears of no leader for 10 to 20 of them asks to be one
+    bool leads() const noexcept;        // without others: always
+    uint64_t leader() const noexcept;   // 0: none that this server knows of
+    bool under_way() const noexcept;
+    // Why the state here is of no use; empty: it is not so. A turn did something else than on the leader, or a row can't be read. That is kept
+    // in the store. Such a shard hears who leads, and waits for the leader's state. It asks for that unless it is told not to.
+    const std::string& useless() const noexcept;
+    static constexpr std::string_view NEW = "it is new here, and has no state yet";
+    void ask_for_state(bool ask) noexcept;
+    // The shard is as the turns up to this entry of the log left it. It may go back when this server leads no more.
+    uint64_t done() const noexcept;
+    enum class Fate: uint8_t { OPEN, THERE, GONE };     // of the last turn that was begun here: not known yet, done by all, never to be
+    Fate fate() const noexcept;
+
+    // Another server is to lead (replication::Core::hand_over()): the shard takes nothing till then, or till hands_to() is 0 again since that did not
+    // work. CONFLICT: a turn is under way. What was given after the last turn is gone when the lead is lost.
+    Expected<void> hand_over(uint64_t to);
+    uint64_t hands_to() const noexcept;
+    // replication::Group::lacks().
+    std::optional<uint64_t> lacks(uint64_t server, bool soon);
+    // The servers that have the shard, as this one knows, in the order of their numbers. Learners get all turns and have no vote.
+    std::vector<uint64_t> voters() const;
+    std::vector<uint64_t> learners() const;
+    bool out() const noexcept;                      // there are some, and this one is not among them
+    // replication::Group::change(), on the server that leads. CONFLICT also while a turn is under way. changed(): the last one is confirmed.
+    Expected<void> change(replication::Change what, uint64_t server);
+    bool changed() const noexcept;
+
+    // Whether this server still leads: a question to the others, and is_there() when a majority has said yes. What the shard has then is not older than what
+    // any other server had told somebody when this was called. REFUSED: it does not lead. Alone it is there at once.
+    struct Round {
+        uint64_t number{}, term{};
+    };
+    Expected<Round> ask_round();
+    bool is_there(const Round& round) const noexcept;
+
+    // ---- Calls that may come twice (docs/shard-copies-design.md, "SC-c in detail")
+    //
+    // Whoever makes them has a number from here, and numbers them from 1 on. What was done is kept with its answer, by the turn that did it.
+    uint64_t new_caller() noexcept;     // with the next turn
+    enum class Call: uint8_t {
+        NEXT,                           // to be done now
+        EARLY,                          // one before it did not come
+        WAITS,                          // it was done since the last turn, or that is not over
+        DONE,                           // answer() has what was said
+        UNKNOWN                         // there is no such caller, or it was silent for too long
+    };
+    Call call(uint64_t caller, uint64_t number) const noexcept;
+    // The NEXT one of the caller was done, by the calls just now, or can't be. The caller has the answers up to `has`; the others are kept. An
+    // empty one costs nothing.
+    void called(uint64_t caller, uint64_t number, uint64_t has, Bytes answer);
+    // Empty also if it is not kept.
+    Bytes answer(uint64_t caller, uint64_t number) const;
+    // For whoever compares two copies: a line for each caller, all that is kept of it.
+    std::vector<std::string> callers() const;
+
     // The entry of the turn that broke it, and whether the shard, opened again, has that turn: then all that was sent for it is there, and none else.
     uint64_t tried() const noexcept;
     bool has(uint64_t entry) const noexcept;
@@ -146,6 +233,8 @@ public:
     };
     Expected<void> outgoing(uint64_t after, const std::function<bool(const Out&)>& fn);
     void taken(uint64_t up_to) noexcept;
+    // Up to here it was taken, as the last turn left it.
+    uint64_t let_go() const noexcept;
 
     // Entries that failed, and messages to nobody, with the reason; those that were forgotten come again only after a crash.
     struct Refused {
@@ -168,6 +257,7 @@ public:
         uint64_t run_again{};           // turns of the log, when the shard was opened
         // Of a shard with a log: turns of which it says what came of them; commits that are on the disk; the entries that the log has now.
         uint64_t outcomes{}, points{}, logged{};
+        uint64_t leftover{};            // containers of a former state, or of one that did not come to its end. They go in parts, with the ticks
         size_t loaded{};
         size_t bytes{};                 // of the bodies, as they tell it
     };

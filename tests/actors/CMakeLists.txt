@@ -14,8 +14,13 @@
 
 
 # The laws of a shard of actors (docs/actors-shard-design.md, 9): label `actors`.
-add_executable(memoria_actors_tests shard_test.cpp shard_log_test.cpp machine_body_test.cpp shards_test.cpp shard_damage_test.cpp)
+add_executable(memoria_actors_tests shard_test.cpp shard_log_test.cpp shard_copies_test.cpp shards_copies_test.cpp machine_body_test.cpp shards_test.cpp shard_damage_test.cpp)
 target_include_directories(memoria_actors_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests/circuit ${CMAKE_SOURCE_DIR}/tests/unit)     # seeds.hpp, power_cut_disk.hpp, last_point.hpp
 target_link_libraries(memoria_actors_tests PRIVATE MemoriaActors MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(memoria_actors_tests TEST_PREFIX "actors." PROPERTIES LABELS "actors" TIMEOUT 120)
+
+# Shards on several servers over HRPC (docs/shard-copies-design.md, SC-b): processes on real ports.
+add_executable(memoria_actors_links_tests links_test.cpp)
+target_link_libraries(memoria_actors_links_tests PRIVATE MemoriaActorsLinks Catch2::Catch2WithMain)
+catch_discover_tests(memoria_actors_links_tests TEST_PREFIX "actors.links." PROPERTIES LABELS "actors" TIMEOUT 120)

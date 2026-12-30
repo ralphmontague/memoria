@@ -542,9 +542,7 @@ private:
     Expected<void> free_blocks(uint64_t from, uint64_t to)
     {
         for (uint64_t n = from; n < to; n++) {
-            const BlockID id = id_of(table_.row(n).block);
-            store_->content_moved_from(id);
-            LOGOS_TRY_VOID(store_->unref_block(id));
+            LOGOS_TRY_VOID(store_->unref_end_block(id_of(table_.row(n).block)));
         }
         return {};
     }

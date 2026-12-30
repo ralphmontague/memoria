@@ -280,10 +280,19 @@ bool Core::may_lead() const noexcept
     return all_voters().contains(id_);
 }
 
+void Core::yield() noexcept
+{
+    yields_ = true;
+    if (role_ == Role::LEADER) {
+        follow(kept_.term, 0);
+    }
+    new_timeout();
+}
+
 void Core::new_timeout()
 {
     elapsed_ = 0;
-    timeout_ = params_.election_ticks + uint32_t(random_() % params_.election_ticks);
+    timeout_ = params_.election_ticks * (yields_ ? 4 : 1) + uint32_t(random_() % params_.election_ticks);
 }
 
 void Core::follow(uint64_t term, ServerID leader)
@@ -299,6 +308,7 @@ void Core::follow(uint64_t term, ServerID leader)
         peers_.clear();
         reads_.clear();
         yes_.clear();
+        hands_to_ = 0;
         out_.states.clear();
         new_timeout();
     }
@@ -314,13 +324,20 @@ void Core::tick()
         {
             elapsed_ = 0;
             std::set<ServerID> active{id_};
-            for (auto& [id, peer]: peers_) {
-                if (std::exchange(peer.active, false)) active.insert(id);
-            }
+            std::erase_if(peers_, [&](auto& x) {
+                if (std::exchange(x.second.active, false)) {
+                    active.insert(x.first);
+                    return false;
+                }
+                return removed(x.first);        // it is not there, and will not hear of it
+            });
             if (!enough(active)) {
                 follow(kept_.term, 0);
                 return;
             }
+        }
+        if (hands_to_ && ++hands_for_ >= params_.election_ticks) {
+            hands_to_ = 0;
         }
         if (++beat_ >= params_.heartbeat_ticks) {
             heartbeat();
@@ -361,6 +378,7 @@ void Core::ask()
 void Core::campaign()
 {
     role_ = Role::CANDIDATE;
+    leader_ = 0;            // of the term before, if that one said to lead
     yes_.clear();           // its own vote counts when it is on the disk
     kept_.term++;
     kept_.vote = id_;
@@ -501,6 +519,9 @@ Expected<void> Core::step(const Message& m)
             return on_entries(m);
         case Kind::STATE:
             return on_state(m);
+        case Kind::LEAD_NOW:
+            on_lead_now(m);
+            break;
         case Kind::ENTRIES_ANSWER:
             if (role_ == Role::LEADER) {
                 return on_answer(m);
@@ -519,6 +540,7 @@ void Core::answer(const Message& to, bool yes, uint64_t index, uint64_t hint, ui
     m.index_term = hint_term;
     m.round = to.round;
     m.opening = opening_;
+    m.whole = kept_.whole && !yields_;
     send(std::move(m));
 }
 
@@ -639,6 +661,15 @@ Expected<void> Core::on_state(const Message& m)
     return {};
 }
 
+// No question before: the leader is there, and those who hear it would say no. It was sent when this server had all entries. A late one is of an entry
+// that others came after.
+void Core::on_lead_now(const Message& m)
+{
+    if (m.index == last_ && !yields_ && members().votes(id_)) {
+        campaign();
+    }
+}
+
 // Confirming ---------------------------------------------------------------
 
 void Core::confirm(uint64_t index)
@@ -654,16 +685,29 @@ void Core::confirm(uint64_t index)
     {
         const Members& now = members();
         const bool leaves = !now.votes(id_);
-        for (auto it = peers_.begin(); it != peers_.end();) {
-            const bool gone = !now.has(it->first);
-            // Those that go hear that they do.
-            if (gone || leaves) send_entries(it->first, it->second, true);
-            it = gone ? peers_.erase(it) : std::next(it);
-        }
+        std::erase_if(peers_, [&](auto& x) {
+            if (leaves || !now.has(x.first)) send_entries(x.first, x.second, true);
+            return knows(x.first, x.second);
+        });
         if (leaves) {
             follow(kept_.term, 0);
+            return;
         }
     }
+    if (yields_) {              // others have all that it had
+        follow(kept_.term, 0);
+    }
+}
+
+bool Core::removed(ServerID server) const noexcept
+{
+    return !members().has(server) && kept_.members.back().index <= confirmed_;
+}
+
+// Those that go stay among the peers till they have the entry that says so. One that needs a state gets none.
+bool Core::knows(ServerID server, const Peer& peer) const noexcept
+{
+    return removed(server) && (peer.mode == Mode::STATE || peer.match >= kept_.members.back().index);
 }
 
 // The last entry that a majority has on the disk, if it is of this term.
@@ -705,6 +749,48 @@ void Core::find_reads()
 
 // The leader ---------------------------------------------------------------
 
+Expected<void> Core::takes() const
+{
+    if (hands_to_) {
+        return make_error(ErrorCode::CONFLICT, "server {} hands the group over to server {}", id_, hands_to_);
+    }
+    return {};
+}
+
+std::optional<uint64_t> Core::lacks(ServerID server) const noexcept
+{
+    const auto it = peers_.find(server);
+    if (role_ != Role::LEADER || it == peers_.end() || !it->second.can || !members().votes(server)) {
+        return std::nullopt;
+    }
+    return last_ - it->second.match;
+}
+
+Expected<void> Core::hand_over(ServerID to)
+{
+    if (role_ != Role::LEADER) {
+        return make_error(ErrorCode::REFUSED, "server {} does not lead the group, {} does", id_, leader_);
+    }
+    LOGOS_TRY_VOID(takes());
+    if (!lacks(to)) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "server {} is no voter that could lead", to);
+    }
+    hands_to_ = to;
+    hands_for_ = 0;
+    tell_to_lead();
+    return {};
+}
+
+// Also after each answer: the last one may be lost.
+void Core::tell_to_lead()
+{
+    if (hands_to_ && peers_.at(hands_to_).match == last_) {
+        Message m = message(Message::Kind::LEAD_NOW, hands_to_);
+        m.index = last_;
+        out_.messages.push_back(std::move(m));
+    }
+}
+
 Expected<uint64_t> Core::propose(uint64_t count, Data data)
 {
     if (role_ != Role::LEADER) {
@@ -713,6 +799,7 @@ Expected<uint64_t> Core::propose(uint64_t count, Data data)
     if (count == 0) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "no entries");
     }
+    LOGOS_TRY_VOID(takes());
     return add_own(Write::Own::NONE, count, std::move(data));
 }
 
@@ -739,6 +826,7 @@ Expected<uint64_t> Core::change(Change what, ServerID server)
     if (role_ != Role::LEADER) {
         return make_error(ErrorCode::REFUSED, "server {} does not lead the group, {} does", id_, leader_);
     }
+    LOGOS_TRY_VOID(takes());
     if (confirmed_ < own_first_) {
         return make_error(ErrorCode::CONFLICT, "server {} leads since a moment, and nothing of its term is confirmed yet", id_);
     }
@@ -754,10 +842,14 @@ Expected<uint64_t> Core::change(Change what, ServerID server)
                 return make_error(ErrorCode::INVALID_ARGUMENT, "server {} is a member already", server);
             }
             add(now.learners, server);
+            peers_.erase(server);               // it was here before, and may have nothing of that
             break;
         case Change::MAKE_VOTER: {
             if (!among(now.learners, server)) {
                 return make_error(ErrorCode::INVALID_ARGUMENT, "server {} is not a learner", server);
+            }
+            if (!peers_.at(server).can) {
+                return make_error(ErrorCode::CONFLICT, "server {} could not lead yet", server);
             }
             const uint64_t match = peers_.at(server).match;
             if (match + params_.near < confirmed_ || match == 0) {
@@ -785,7 +877,6 @@ Expected<uint64_t> Core::change(Change what, ServerID server)
     return add_own(Write::Own::MEMBERS, 1, {});
 }
 
-// Those that go stay here until it is confirmed.
 void Core::set_peers()
 {
     const auto put = [&](ServerID id) {
@@ -818,12 +909,19 @@ void Core::heartbeat()
     }
 }
 
+void Core::needs_state(ServerID server, Peer& peer)
+{
+    peer.mode = Mode::STATE;
+    peer.sent.clear();
+    if (members().has(server)) {
+        out_.states.push_back(server);
+    }
+}
+
 void Core::send_entries(ServerID to, Peer& peer, bool heartbeat)
 {
     if (peer.mode != Mode::STATE && peer.next <= base_) {
-        peer.mode = Mode::STATE;
-        peer.sent.clear();
-        out_.states.push_back(to);
+        needs_state(to, peer);
     }
     bool sent = false;
     if (peer.mode == Mode::STREAM) {
@@ -877,6 +975,7 @@ Expected<void> Core::on_answer(const Message& m)
     }
     Peer& peer = it->second;
     peer.active = true;
+    peer.can = m.whole;
     peer.round = std::max(peer.round, m.round);
     if (m.opening != peer.opening)
     {
@@ -913,24 +1012,35 @@ Expected<void> Core::on_answer(const Message& m)
         peer.mode = Mode::PROBE;
         peer.waiting = false;
         peer.sent.clear();
+        // A new server, that has no state either: the entries before one are of no use to it. If it can't be given one it gets them.
+        if (m.last == 0 && !m.whole) {
+            needs_state(m.from, peer);
+        }
     }
     if (role_ == Role::LEADER) {
         find_reads();
         if (auto now = peers_.find(m.from); now != peers_.end()) {
-            send_entries(m.from, now->second, false);
+            if (knows(m.from, now->second)) {
+                peers_.erase(now);
+            }
+            else {
+                send_entries(m.from, now->second, false);
+            }
         }
+        tell_to_lead();
     }
     return {};
 }
 
-void Core::state_sent(ServerID to, bool)
+void Core::state_sent(ServerID to, std::optional<uint64_t> index)
 {
     auto it = peers_.find(to);
     if (it != peers_.end() && it->second.mode == Mode::STATE) {
         // The next heartbeat's answer says what it has.
         it->second.mode = Mode::PROBE;
         it->second.waiting = true;
-        it->second.next = std::max(it->second.next, base_ + 1);
+        // Not from the beginning of the log if it has more: that goes on meanwhile, and the server would lack entries once more.
+        it->second.next = std::max(it->second.next, std::max(base_, index.value_or(0)) + 1);
     }
 }
 

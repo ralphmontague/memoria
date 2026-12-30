@@ -178,6 +178,11 @@ target_link_libraries(actors_bench PRIVATE MemoriaSql MemoriaActors)
 target_sources(actors_bench PRIVATE actors_bench.cpp)
 set_target_properties(actors_bench PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
 
+add_executable(copies_bench)
+target_link_libraries(copies_bench PRIVATE MemoriaActorsLinks)
+target_sources(copies_bench PRIVATE copies_bench.cpp)
+set_target_properties(copies_bench PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
+
 add_executable(reeve_actor_bench)
 target_link_libraries(reeve_actor_bench PRIVATE MemoriaSql MemoriaActors)
 target_sources(reeve_actor_bench PRIVATE reeve_actor_bench.cpp)

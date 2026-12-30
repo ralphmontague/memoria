@@ -31,6 +31,7 @@ struct Teller final: actors::Body {
     struct Machine {
         std::function<Expected<void>(uint64_t actor, const actors::Entry&)> step;
         std::function<Expected<void>(uint64_t actor)> load;
+        std::function<bool(const actors::Entry&)> wrong;        // it says something else than on other servers
     };
     const std::vector<uint64_t>& all;
     const uint64_t self;
@@ -67,6 +68,7 @@ struct Teller final: actors::Body {
     {
         if (machine && machine->step) { LOGOS_TRY_VOID(machine->step(self, e)); }
         tell(e, out);
+        if (machine && machine->wrong && machine->wrong(e)) out.back().bytes.back() ^= 1;
         if (e.opened) return {};
         if (e.tick) {
             if (alarm && *alarm <= e.time) alarm.reset();
