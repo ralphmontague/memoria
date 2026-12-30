@@ -416,6 +416,7 @@ TEST_CASE("follower: incremental views go on with a new leader", "[sql][follower
     // Its circuit from before, of a transaction of its own, is not used.
     p.follower.reset();
     exec(*p.b, "begin; insert into t values (1, 1, 1); rollback");
+    storage(*p.b).tell(nullptr);    // with MEMORIA_SQL_MIRROR it has got a mirror, which would not hear of what the follower does
     p.follower.emplace(storage(*p.b));
     exec(*p.a, "insert into n values (1, 'one'), (2, 'two'); insert into t select i, i % 4, i * 3 from generate_series(1, 40) i");
     exec(*p.a, "delete from t where g = 3; update n set name = 'uno' where g = 1; begin; update t set v = v + 1 where id < 9; savepoint x;"
