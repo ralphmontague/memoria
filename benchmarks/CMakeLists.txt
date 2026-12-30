@@ -151,6 +151,11 @@ add_executable(changes_bench)
 target_link_libraries(changes_bench PRIVATE MemoriaSql)
 target_sources(changes_bench PRIVATE changes_bench.cpp)
 
+# A database's transactions as commands: what telling them costs, and following (docs/replication-ddl-design.md, 3, 4).
+add_executable(commands_bench)
+target_link_libraries(commands_bench PRIVATE MemoriaSql)
+target_sources(commands_bench PRIVATE commands_bench.cpp)
+
 add_executable(datalog_bench)
 target_link_libraries(datalog_bench PRIVATE MemoriaSql)
 target_sources(datalog_bench PRIVATE datalog_bench.cpp)
