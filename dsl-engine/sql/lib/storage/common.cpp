@@ -185,6 +185,13 @@ Unexpected role_dropped(uint64_t rid)
                             std::format("A role this transaction refers to (RID {}) was dropped by another session.", rid));
 }
 
+Expected<void> role_name_free(const Catalog& c, std::string_view name, uint64_t rid)
+{
+    const auto it = c.roles.find(name);
+    if (it == c.roles.end() || it->second->oid == rid) return {};
+    return sql_error("42710", std::format("role \"{}\" already exists", name));
+}
+
 }   // namespace storage_impl
 
 std::string_view ts_kind_name(char kind)

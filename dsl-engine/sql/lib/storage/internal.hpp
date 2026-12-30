@@ -262,6 +262,9 @@ Unexpected sql_error_detail_hint(std::string_view state, std::string message, st
 namespace storage_impl {
 
 Unexpected role_dropped(uint64_t rid);
+// The name is free for the role `rid` (0: a new one), in the catalog that is written: a
+// statement looked in its snapshot, and another session may have taken the name since.
+Expected<void> role_name_free(const Catalog& c, std::string_view name, uint64_t rid);
 }   // namespace storage_impl
 
 std::string sqlstate(const Error& e);

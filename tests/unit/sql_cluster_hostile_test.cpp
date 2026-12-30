@@ -367,6 +367,33 @@ TEST_CASE("H-R12: new references to a role dropped meanwhile, of every kind", "[
     exec(b, "DROP ROLE kept");
 }
 
+TEST_CASE("cluster: a role's name taken meanwhile by another database's session", "[sql][cluster][catalog-keys]")
+{
+    TempDir dir("twins");
+    auto cluster = open_cluster(dir / "catalog.mdb");
+    auto a = open_joined(dir / "a.mdb", cluster);
+    auto b = open_joined(dir / "b.mdb", cluster);
+    const std::string twins = "SELECT count(*) FROM pg_roles WHERE rolname = 'twin'";
+    exec(a, "CREATE ROLE other");
+    for (const std::string take: {"CREATE ROLE twin", "ALTER ROLE other RENAME TO twin"}) {
+        INFO(take);
+        // Free in a's snapshot, taken in the cluster.
+        exec(a, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+        CHECK(column(a, twins) == std::vector<std::string>{"0"});
+        exec(b, "CREATE ROLE twin");
+        CHECK(state_of(a, take) == "42710");
+        exec(a, "ROLLBACK");
+        CHECK(column(a, twins) == std::vector<std::string>{"1"});
+        exec(a, "DROP ROLE twin");
+        CHECK(column(b, twins) == std::vector<std::string>{"0"});
+    }
+    // Its own name, as another statement of a role writes it, is free.
+    exec(a, "ALTER ROLE other CREATEDB");
+    exec(a, "ALTER ROLE other RENAME TO twin");
+    CHECK(column(b, twins) == std::vector<std::string>{"1"});
+    exec(b, "DROP ROLE twin");
+}
+
 TEST_CASE("H-R15: files whose memberships make a cycle together", "[sql][cluster][hr15]")
 {
     TempDir dir("cycle");

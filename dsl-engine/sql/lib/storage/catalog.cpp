@@ -673,6 +673,7 @@ Expected<uint64_t> Storage::create_role(Role r)
     }
     auto& m = *impl_;
     LOGOS_TRY_VOID(m.write_on(false));
+    LOGOS_TRY_VOID(storage_impl::role_name_free(m.cat(), r.name, 0));
     for (auto& x: r.members) {
         if (!x.pg_oid) { LOGOS_TRY(x.pg_oid, m.alloc_pg_oid()); }
     }
@@ -725,6 +726,7 @@ Expected<void> Storage::replace_role(Role r)
     auto old = catalog().role_by_rid(r.oid);
     if (!old) return make_error(ErrorCode::INVALID_ARGUMENT, "no role of RID {}", r.oid);
     LOGOS_TRY_VOID(m.write_on(false));
+    LOGOS_TRY_VOID(storage_impl::role_name_free(m.cat(), r.name, r.oid));
     for (auto& x: r.members) {
         if (!x.pg_oid) { LOGOS_TRY(x.pg_oid, m.alloc_pg_oid()); }
     }
