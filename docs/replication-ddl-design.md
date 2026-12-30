@@ -1,6 +1,6 @@
 # DDL on several servers
 
-Status: 2026-12-29, draft. The first part of RP6 of [replication-design.md](replication-design.md); it answers Q4 there: what each DDL statement of msqld writes, and which commands carry it to the other servers.
+Status: 2026-12-29, approved; the questions of section 11 are decided. The first part of RP6 of [replication-design.md](replication-design.md); it answers Q4 there: what each DDL statement of msqld writes, and which commands carry it to the other servers.
 
 Decided before **(user)**: an entry of msqld's log has the changes of one transaction, rows as deltas and commands far below SQL, mixed; what is not deterministic is computed once, on the leader; all databases of a msqld are one group.
 
@@ -57,7 +57,7 @@ Outside of the store there are the files of the databases, the directories of th
 | a constant | ADD COLUMN with a DEFAULT that has one value for the statement |
 | a column of values, in the order of the rows | a DEFAULT with `random()`, another type, a generated column, changed values of an enum or a composite type |
 
-An expression as a fourth source would save the values of an ALTER COLUMN TYPE. It would need rule 3 of replication-design.md and the answer to Q5, so it comes later, if at all.
+An expression as a fourth source would save the values of an ALTER COLUMN TYPE. It would need rule 3 of replication-design.md and the answer to Q5. So there is none, and the values are sent **(user, QD2)**.
 
 **A command of a higher level silences those below it.** `rebuild` drops the old containers, makes new ones and writes the rows. All of this is one command, and the operations inside do not record.
 
@@ -76,7 +76,11 @@ A follower applies the pieces in one write transaction, and commits it with the 
 
 **`Names` and `Depends` follow from the document**: the name with its schema and kind, the references and what the trees name. The follower takes out what the old document had and puts in what the new one has.
 
-*To be corrected first.* `save()` brings `Depends` up to date for the names in the trees, and not for the references. ATTACH and DETACH PARTITION change a reference, the partition's parent. After an ATTACH `Depends` lacks the new parent, and after a DETACH it keeps the old one, also when that was dropped (seen in a store's file). DROP TABLE and DROP SCHEMA CASCADE of the old parent leave the detached table alone, since partitions are found another way. But the containers of two servers would differ, and law RD2 fails.
+*Built (RD-a).* `Storage::Impl::put_derived` takes an object's old document and its new one and writes the difference to `Names` and `Depends`. Nothing else writes to them. `save()` reads the old document from the store itself, so it does not matter how the new one was made. A follower calls the same function.
+
+Before that `save()` brought `Depends` up to date for the names in the trees only, and each statement that changed a name or a reference wrote the keys itself. ATTACH and DETACH PARTITION did not. After an ATTACH `Depends` lacked the new parent, and after a DETACH it kept the old one.
+
+A store written before RD-a may still have such keys. A change of the document does not heal them, since only the difference is written. A database that enters a group gets both containers written anew from its documents (RD-c).
 
 **Containers have the leader's numbers.** They are in the documents. A server that becomes the leader counts on from the largest number in its catalog, as after an open.
 
@@ -109,7 +113,7 @@ A follower that takes entries as they come reads the catalog once for several of
 | CREATE, ALTER, DROP of VIEW, FUNCTION, PROCEDURE, MODULE, TRIGGER, POLICY, COLLATION, EXTENSION, TEXT SEARCH .., SERVER, USER MAPPING, DOMAIN | its own; a VIEW with INSTEAD OF triggers theirs too |
 | CREATE, DROP SCHEMA | its own; with elements or CASCADE those of the statements inside |
 | CREATE TYPE, DROP TYPE, ALTER TYPE .. ADD VALUE | its own |
-| ALTER .. RENAME; SET SCHEMA, where msqld has it (collations, text search) | its own, and of all whose text names it: views, function bodies, indexes, policies, WHEN |
+| ALTER .. RENAME; SET SCHEMA, where msqld has it (functions, collations, text search, extensions) | its own, and of all whose text names it: views, function bodies, indexes, policies, WHEN |
 | ALTER .. OWNER, GRANT, REVOKE, COMMENT ON, ALTER DEFAULT PRIVILEGES | the object's; the database's for the defaults |
 | CREATE, ALTER, DROP ROLE, GRANT role, ALTER DATABASE .. SET, OWNER | in the system database |
 | REASSIGN OWNED, DROP OWNED | of all that the role has in this database, and in the system database |
@@ -137,7 +141,7 @@ With a new primary key of one integer column the table becomes a tree by that ke
 
 LOCK TABLE, VACUUM, ANALYZE, REINDEX, CHECKPOINT, SET, DISCARD, PREPARE, LISTEN: they write nothing in the store, or belong to the session. PREPARE TRANSACTION never prepares.
 
-NOTIFY reaches the sessions of its own server. PostgreSQL does the same: a standby refuses LISTEN. *Recommended:* a follower refuses it as well, since a session there would wait for ever.
+NOTIFY reaches the sessions of its own server. PostgreSQL does the same: a standby refuses LISTEN. A follower refuses it as well **(user, QD4)**, since a session there would wait for ever.
 
 DO, CALL and functions are the statements inside them.
 
@@ -170,7 +174,7 @@ Appending the rows takes a follower as long as computing them anew. So "write ta
 
 A leader of msqld commits first and gets the confirmation after. For CREATE, DROP and ALTER DATABASE .. RENAME that is wrong: a leader that is deposed has made or removed a file, and its store can't take that back. For DROP the data would be gone.
 
-**These statements are confirmed first and done after, on every server, the leader too.** They can't run in a transaction block, so nothing else is in their transaction.
+**These statements are confirmed first and done after, on every server, the leader too (user, QD1).** They can't run in a transaction block, so nothing else is in their transaction.
 
 | Command | What it has | What a server does |
 |---|---|---|
@@ -188,9 +192,9 @@ A leader of msqld commits first and gets the confirmation after. For CREATE, DRO
 
 ## 7. A follower besides the store
 
-- **A transaction of two databases**, the system database and another one, is one entry. Today it commits in two phases, and the database's document keeps the mark. With the log that is not needed: each store keeps the index of its last entry, and what one of them lacks after a crash comes from the log. *Recommended:* a store in a group commits without the two phases. The mark is of one server and is left out of the document that is sent.
+- **A transaction of two databases**, the system database and another one, is one entry. Today it commits in two phases, and the database's document keeps the mark. With the log that is not needed: each store keeps the index of its last entry, and what one of them lacks after a crash comes from the log. A store in a group commits without the two phases **(user, QD5)**. The mark is of one server and is left out of the document that is sent.
 - **The index of the last entry** has to go with each commit of the store. *Recommended:* in the superblock, which each commit writes. A document would cost a leaf and the path to it, for each commit. The superblock has a field for the mark of a prepared commit, 16 bytes, and a store in a group does not use it; the index and the term take that much. Whether the field can be used or a new one is needed is decided when it is built.
-- **Incremental views.** Their rows come as rows, and `tick()` runs on the leader only. The state of the circuit is not sent. It would not be accepted: it has marks of the tables' root blocks, which are other blocks on each server. The first write after a change of the leader fills the circuit from the tables. For the views in [sql-datalog-views-design.md](sql-datalog-views-design.md), section 17, with 100,000 rows that is 140 M to 730 M instructions, for the largest 13,600 M. A mark of the contents would avoid it. That is a step of its own.
+- **Incremental views.** Their rows come as rows, and `tick()` runs on the leader only. The state of the circuit is not sent. It would not be accepted: it has marks of the tables' root blocks, which are other blocks on each server. The first write after a change of the leader fills the circuit from the tables **(user, QD3)**. For the views in [sql-datalog-views-design.md](sql-datalog-views-design.md), section 17, with 100,000 rows that is 140 M to 730 M instructions, for the largest 13,600 M. A mark of the contents would avoid it. That is a step of its own.
 - **Plans** are bound to the version of the catalog and are made again after it changes, as today.
 - **`changes_of`** on a follower could be told by the same rows. Not in RP6.
 - **The kind of store.** Databases with `--store swmr` or `memory` can't be in a group; msqld refuses to start.
@@ -204,7 +208,7 @@ Catalog documents and rows are the same bytes for the same build of msqld. Two l
 ## 9. Laws
 
 - **RD1. All of it.** After each transaction the contents of the follower's containers are equal to the leader's: documents (without the mark of two phases), names, dependencies, rows with their RIDs, large values, indexes, sequences, the outbox, the heaps' counters. This is RL3 for msqld. The circuit's state is not compared.
-- **RD2. Names and dependencies follow from the documents**, on the leader too.
+- **RD2. Names and dependencies follow from the documents**, on the leader too, and a document refers to objects that are there. Builds with assertions check it before each commit that changed the catalog and end the process where it is broken (`derived_diff`; a catalog of more than 500 objects not each time). So all SQL tests check it.
 - **RD3. Another way, the same contents.** "Write table anew" and append rows leave the same. This is RL11 for DDL.
 - **RD4. Nothing goes past the recorder.** A write to a container of the database outside of a recorded operation ends the process in builds with assertions.
 - **RD5. A new leader goes on.** After a change of the leader each statement of the SQL tests gives what it gives on one server: OIDs, RIDs and containers' numbers do not come twice.
@@ -214,19 +218,21 @@ RD1, RD2 and RD4 are checked by running all of msqld's SQL tests with a recorder
 
 ## 10. Steps
 
-1. **RD-a.** `save()` corrects `Depends` for references. The check of RD2 after each SQL test.
+1. **RD-a.** *Built.* `Names` and `Depends` are written in one place, and RD2 is checked (`tests/unit/sql_catalog_keys_test.cpp`). The check also found that DROP SCHEMA left the collations of the schema in the catalog; they go with it now.
 2. **RD-b.** The recorder, all commands but "write table anew" and those of databases, their bytes; applying them to a second store in the same process. RD1, RD4, RD5. `load()` for the catalog.
-3. **RD-c.** The log and the group in msqld with one follower: the leader ahead of the confirmation (RP5), pieces, the index of the last entry, databases side by side (RL12), a follower's sessions read only.
+3. **RD-c.** `Names` and `Depends` written anew when a database enters a group. The log and the group in msqld with one follower: the leader ahead of the confirmation (RP5), pieces, the index of the last entry, databases side by side (RL12), a follower's sessions read only.
 4. **RD-d.** Statements on databases, the system database, a state for another server. RD6.
 5. **RD-e.** "Write table anew". RD3. Then the command for UPDATE and DELETE of many rows.
 6. **RD-f.** Single objects of the catalog read again in place of `load()`.
 
 To measure: a commit of one row with and without the recorder, in instructions; the bytes of an entry against those of its rows; a migration of 200 statements on 1,000 tables, on the leader and until the follower has it.
 
-## 11. Questions
+## 11. Decided
 
-- **QD1. Statements on databases confirmed first, then done?** *Recommended: yes* (section 6).
-- **QD2. An expression as a source of a column?** *Recommended: no, values are sent* (section 3). The price is the bytes of the changed columns in an ALTER COLUMN TYPE.
-- **QD3. The circuit's state of incremental views?** *Recommended: not sent; a new leader fills it* (section 7). The price is a slow first write after a change of the leader.
-- **QD4. LISTEN on a follower?** *Recommended: refused, as in PostgreSQL.*
-- **QD5. Two phases in a group?** *Recommended: no, the log takes their place* (section 7).
+All on 2026-12-29 **(user)**.
+
+- **QD1. Statements on databases are confirmed first and done after**, on every server (section 6).
+- **QD2. An expression is not a source of a column; values are sent** (section 3). The price is the bytes of the changed columns in an ALTER COLUMN TYPE.
+- **QD3. The state of the incremental views' circuit is not sent; a new leader fills it** (section 7). The price is a slow first write after a change of the leader.
+- **QD4. LISTEN on a follower is refused**, as in PostgreSQL (section 5).
+- **QD5. A database and the system database do not commit in two phases in a group; the log takes their place** (section 7).

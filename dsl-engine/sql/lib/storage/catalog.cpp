@@ -215,24 +215,9 @@ Expected<void> Storage::move_collation(uint64_t rid, std::string_view name, uint
     if (it == cs.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no collation {}", rid);
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY(auto o, m.object(rid));
-    LOGOS_TRY(auto c, m.wobjs(rid));
-    LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
-    LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(old_key.view()); }));
-    for (uint64_t ref: o.refs) {
-        LOGOS_TRY(auto k, m.dep_key(ref, rid));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
-    }
     o.name = std::string(name);
     o.schema = schema;
     o.refs = {schema};
-    LOGOS_TRY(auto nd, m.name_doc(rid, o.kind));
-    LOGOS_TRY(auto img, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
-    LOGOS_TRY(auto r, writ_upsert(*c.names, img.view(), nd));
-    (void)r;
-    for (uint64_t ref: o.refs) {
-        LOGOS_TRY(auto k, m.dep_key(ref, rid));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
-    }
     LOGOS_TRY_VOID(m.save(rid, o));
     auto uc = std::make_shared<UserCollation>(*it->second);
     CollationDesc d = collation_desc(uc->id);
@@ -312,30 +297,15 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
         x->oid = catalog().pg_oid(x->rid);
     }
     else {
-        // Written anew: its name's key and its references replaced.
+        // Written anew.
         const uint64_t rid = x->rid;
         LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
         LOGOS_TRY(auto o, m.object(rid));
-        LOGOS_TRY(auto c, m.wobjs(rid));
-        LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(old_key.view()); }));
-        for (uint64_t r: o.refs) {
-            LOGOS_TRY(auto k, m.dep_key(r, rid));
-            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
-        }
         o.name = d.name;
         o.schema = d.schema;
         o.refs = d.refs;
         o.trig = d.trig;
         o.sql = d.sql;
-        LOGOS_TRY(auto nd, m.name_doc(rid, o.kind));
-        LOGOS_TRY(auto img, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
-        LOGOS_TRY(auto r, writ_upsert(*c.names, img.view(), nd));
-        (void)r;
-        for (uint64_t rf: o.refs) {
-            LOGOS_TRY(auto k, m.dep_key(rf, rid));
-            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
-        }
         LOGOS_TRY_VOID(m.save(rid, o));
         x->oid = catalog().pg_oid(rid);
     }
@@ -379,17 +349,8 @@ Expected<void> Storage::update_extension(uint64_t rid, std::string version, uint
     if (it == xs.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no extension {}", rid);
     LOGOS_TRY_VOID(m.write_on(false));
     LOGOS_TRY(auto o, m.object(rid));
-    LOGOS_TRY(auto c, m.wobjs(rid));
-    for (uint64_t ref: o.refs) {
-        LOGOS_TRY(auto k, m.dep_key(ref, rid));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
-    }
     o.refs = {schema};
     o.sql = version;
-    for (uint64_t ref: o.refs) {
-        LOGOS_TRY(auto k, m.dep_key(ref, rid));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
-    }
     LOGOS_TRY_VOID(m.save(rid, o));
     auto x = std::make_shared<Extension>(*it->second);
     x->version = std::move(version);
@@ -433,7 +394,7 @@ Expected<void> Storage::replace_server(std::shared_ptr<ForeignServer> s)
     if (!old) return make_error(ErrorCode::INVALID_ARGUMENT, "no foreign server {}", s->oid);
     LOGOS_TRY_VOID(m.write_on(false));
     LOGOS_TRY(auto o, m.object(s->oid));
-    if (old->name != s->name) { LOGOS_TRY_VOID(m.name_object(s->oid, o, s->name)); }
+    o.name = s->name;
     o.sql = service_options_text(Impl::options_of_server(*s));
     LOGOS_TRY_VOID(m.save(s->oid, o));
     m.wcat().servers.erase(old->name);
@@ -542,36 +503,12 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     std::optional<storage_impl::DefsBefore> before;
     if (renamed) before = storage_impl::defs_before(m.cat());
     LOGOS_TRY(auto o, m.object(f->oid));
-    const auto identity = function_identity(*f);
-    std::vector<uint64_t> refs{f->schema};
-    for (uint64_t t: f->rowtypes()) refs.push_back(t);
+    o.name = function_identity(*f);
+    o.schema = f->schema;
+    o.refs = {f->schema};
+    for (uint64_t t: f->rowtypes()) o.refs.push_back(t);
     for (uint64_t t: f->refs) {
-        if (std::ranges::find(refs, t) == refs.end()) refs.push_back(t);
-    }
-    if (o.name != identity || o.schema != f->schema || o.refs != refs) {
-        // A rename, a schema's change: its name's entry moved.
-        LOGOS_TRY(auto c, m.wobjs(f->oid));
-        LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, 'p', o.name)));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(old_key.view()); }));
-        for (uint64_t ref: o.refs) {
-            LOGOS_TRY(auto k, m.dep_key(ref, f->oid));
-            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
-        }
-        o.name = identity;
-        o.schema = f->schema;
-        o.refs = {f->schema};
-        for (uint64_t t: f->rowtypes()) o.refs.push_back(t);
-        for (uint64_t t: f->refs) {
-            if (std::ranges::find(o.refs, t) == o.refs.end()) o.refs.push_back(t);
-        }
-        LOGOS_TRY(auto nd, m.name_doc(f->oid, o.kind));
-        LOGOS_TRY(auto img, Impl::key(name_key(o.schema, 'p', o.name)));
-        LOGOS_TRY(auto r, writ_upsert(*c.names, img.view(), nd));
-        (void)r;
-        for (uint64_t ref: o.refs) {
-            LOGOS_TRY(auto k, m.dep_key(ref, f->oid));
-            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
-        }
+        if (std::ranges::find(o.refs, t) == o.refs.end()) o.refs.push_back(t);
     }
     o.sql = f->sql;
     o.def = {};   // M3 Q5: a rename's copy keeps its tree; a new body has none (set_function_def's)
@@ -752,15 +689,6 @@ Expected<void> Storage::replace_role(Role r)
         return {};
     }
     LOGOS_TRY(auto o, m.object(r.oid));
-    LOGOS_TRY(auto oc, m.wobjs(r.oid));
-    if (old->name != r.name) {
-        LOGOS_TRY(auto old_key, Impl::key(name_key(0, 'a', old->name)));
-        LOGOS_TRY_VOID(catch_as_error([&]{ oc.names->remove_key(old_key.view()); }));
-        LOGOS_TRY(auto nd, m.name_doc(r.oid, "role"));
-        LOGOS_TRY(auto new_key, Impl::key(name_key(0, 'a', r.name)));
-        LOGOS_TRY(auto ur, writ_upsert(*oc.names, new_key.view(), nd));
-        (void)ur;
-    }
     ObjDoc d = Impl::role_doc(r);
     d.pg_oid = o.pg_oid;
     LOGOS_TRY_VOID(m.save(r.oid, d));

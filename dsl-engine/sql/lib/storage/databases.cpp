@@ -1822,7 +1822,7 @@ Expected<void> Storage::replace_fkey(std::string_view key, std::string_view name
     if (f == t->fkeys.end()) return make_error(ErrorCode::NOT_FOUND, "no foreign key {} of {}", name, key);
     fk.oid = f->oid;
     LOGOS_TRY(auto o, m.object(fk.oid));
-    if (fk.name != f->name) { LOGOS_TRY_VOID(m.name_object(fk.oid, o, std::format("{}:{}", t->oid, fk.name))); }
+    o.name = std::format("{}:{}", t->oid, fk.name);
     o.sql = fk.sql;
     o.fk = Impl::fk_ints(fk);
     o.fkparent = fk.parent_fk;
@@ -2063,6 +2063,69 @@ Expected<std::vector<uint64_t>> Storage::depending(uint64_t oid) const
         refs.insert(refs.end(), more.begin(), more.end());
     }
     return std::vector<uint64_t>(refs.begin(), refs.end());
+}
+
+Expected<std::string> Storage::Impl::derived_diff(bool tmp)
+{
+    LOGOS_TRY(auto c, objs(tmp ? TempBase : 0));
+    LOGOS_TRY(const uint64_t n, catch_as_error([&]{ return uint64_t(c.objects->size()); }));
+    derived_due[tmp] += DerivedChecked;
+    if (derived_due[tmp] < n) return std::string();
+    derived_due[tmp] = 0;
+
+    std::string diff;
+    std::set<std::string> want;
+    std::set<uint64_t> there;
+    std::map<uint64_t, uint64_t> referred;   // an object: one that refers to it
+    Expected<void> bad = {};
+    auto one = [&](uint64_t rid, std::span<const uint8_t> row) -> Expected<void> {
+        const uint64_t oid = tmp ? rid + TempBase : rid;
+        LOGOS_TRY(const auto o, decode(row));
+        there.insert(oid);
+        for (const auto* refs: {&o.refs, &o.names}) {
+            for (uint64_t r: *refs) {
+                referred.emplace(r, oid);
+                LOGOS_TRY(const auto k, dep_key(r, oid));
+                want.emplace(bytes_of(k));
+            }
+        }
+        const auto name = name_key(o.schema, name_class(o.kind), o.name);
+        LOGOS_TRY(const auto k, key(name));
+        LOGOS_TRY(const auto d, writ_find(*c.names, k.view()));
+        const uint64_t at = d ? uint64_t(lw::Object(d->root_object().as_map().get("oid"), nullptr).as_i64().value_or(0)) : 0;
+        if (at != oid) diff = std::format("RD2: the name of {} {} \"{}\" leads to {}", o.kind, oid, o.name, at);
+        return {};
+    };
+    LOGOS_TRY_VOID(catch_as_error([&]{
+        c.objects->scan(1, [&](uint64_t rid, std::span<const uint8_t> row) {
+            bad = one(rid, row);
+            return bad && diff.empty();
+        });
+    }));
+    LOGOS_TRY_VOID(std::move(bad));
+    if (!diff.empty()) return diff;
+    LOGOS_TRY(const uint64_t names_n, catch_as_error([&]{ return uint64_t(c.names->size()); }));
+    if (names_n != n) return std::format("RD2: {} names of {} objects", names_n, n);
+    for (const auto& [r, by]: referred) {
+        if (temp_id(r) == tmp && !there.contains(r)) return std::format("RD2: {} refers to {}, which is not there", by, r);
+    }
+
+    std::set<std::string> have;
+    LOGOS_TRY_VOID(catch_as_error([&]{
+        for (auto cur = ctr::cursor(*c.depends, 0); cur; cur.advance()) have.emplace(bytes_of(cur.key()));
+    }));
+    auto shown = [](const std::string& k) {
+        const auto on = dense::key_int(k, 0);
+        const auto by = dense::key_rid(k, dense::key_column_size(k, 0));
+        return std::format("of {} on {}", by.value_or(0), on.value_or(0));
+    };
+    for (const auto& k: want) {
+        if (!have.contains(k)) return std::format("RD2: Depends lacks the key {}", shown(k));
+    }
+    for (const auto& k: have) {
+        if (!want.contains(k)) return std::format("RD2: Depends keeps the key {}", shown(k));
+    }
+    return std::string();
 }
 namespace storage_impl {
 
@@ -2347,7 +2410,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     // Its document and its name.
     LOGOS_TRY(auto o, m.object(oid));
     const std::string from = o.name;
-    LOGOS_TRY_VOID(m.name_object(oid, o, dest));
+    o.name = dest;
     LOGOS_TRY_VOID(m.save(oid, o));
 
     // The engine's catalog.
@@ -2475,11 +2538,6 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     const uint64_t oid = it->second.oid;
     LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
     LOGOS_TRY(auto o, m.object(oid));
-    LOGOS_TRY(auto oc, m.wobjs(oid));
-    for (uint64_t ref: o.refs) {
-        LOGOS_TRY(auto k, m.dep_key(ref, oid));
-        LOGOS_TRY_VOID(catch_as_error([&]{ oc.depends->remove(k); }));
-    }
     o.refs = {v.schema};
     // M3 Q8: as create_view's.
     if (!v.def) return sql_error("XX000", std::format("view {}: no tree of its query", v.name));
@@ -2491,10 +2549,6 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     o.sql = sql;
     LOGOS_TRY(o.def, storage_impl::copy_def(*v.def));   // M3 Q3
     LOGOS_TRY_VOID(m.save(oid, o));
-    for (uint64_t ref: o.refs) {
-        LOGOS_TRY(auto k, m.dep_key(ref, oid));
-        LOGOS_TRY_VOID(catch_as_error([&]{ oc.depends->upsert(k); }));
-    }
     View& w = it->second;
     w.cols = std::move(v.cols);
     w.sql = sql;

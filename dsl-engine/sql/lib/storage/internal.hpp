@@ -3816,39 +3816,60 @@ struct Storage::Impl {
         return r;
     }
 
-    // An object's document written, the reverse entries of what its trees name with it.
-    // The object `oid` (its document `o`, saved by the caller) named `to`.
-    Expected<void> name_object(uint64_t oid, ObjDoc& o, std::string to)
+    // The objects a document leads to in `Depends`: its references and what its trees name.
+    static std::vector<uint64_t> referred_by(const ObjDoc& o)
     {
-        LOGOS_TRY(auto oc, wobjs(oid));
-        LOGOS_TRY(auto old_key, key(name_key(o.schema, name_class(o.kind), o.name)));
-        LOGOS_TRY_VOID(catch_as_error([&]{ oc.names->remove_key(old_key.view()); }));
-        o.name = std::move(to);
-        LOGOS_TRY(auto nd, name_doc(oid, o.kind));
-        LOGOS_TRY(auto new_key, key(name_key(o.schema, name_class(o.kind), o.name)));
-        LOGOS_TRY(auto r, writ_upsert(*oc.names, new_key.view(), nd));
-        (void)r;
-        return {};
+        std::vector<uint64_t> r = o.refs;
+        r.insert(r.end(), o.names.begin(), o.names.end());
+        std::ranges::sort(r);
+        r.erase(std::unique(r.begin(), r.end()), r.end());
+        return r;
     }
 
-    Expected<void> save(uint64_t oid, ObjDoc& o)
+    // `Names` and `Depends` follow from the documents (docs/replication-ddl-design.md, RD2):
+    // here they are brought from an object's document `was` (null: the object is made) to
+    // `is` (null: it goes). Nothing else writes to them.
+    Expected<void> put_derived(uint64_t oid, const ObjDoc* was, const ObjDoc* is)
     {
-        const auto before = std::exchange(o.names, names_of(o));
-        std::erase(o.names, oid);
-        LOGOS_TRY(auto bytes, encode(o));
-        LOGOS_TRY_VOID(obj_update(oid, bytes));
-        if (before.empty() && o.names.empty()) return {};
         LOGOS_TRY(auto c, wobjs(oid));
+        auto name_of = [](const ObjDoc* o) { return o ? name_key(o->schema, name_class(o->kind), o->name) : std::string(); };
+        if (const auto before = name_of(was), after = name_of(is); before != after) {
+            if (was) {
+                LOGOS_TRY(auto k, key(before));
+                LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(k.view()); }));
+            }
+            if (is) {
+                LOGOS_TRY(auto nd, name_doc(oid, is->kind));
+                LOGOS_TRY(auto k, key(after));
+                LOGOS_TRY(auto r, writ_upsert(*c.names, k.view(), nd));
+                (void)r;
+            }
+        }
+        const auto before = was ? referred_by(*was) : std::vector<uint64_t>();
+        const auto after = is ? referred_by(*is) : std::vector<uint64_t>();
         for (uint64_t r: before) {
-            if (std::ranges::binary_search(o.names, r) || std::ranges::find(o.refs, r) != o.refs.end()) continue;
+            if (std::ranges::binary_search(after, r)) continue;
             LOGOS_TRY(auto k, dep_key(r, oid));
             LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
         }
-        for (uint64_t r: o.names) {
+        for (uint64_t r: after) {
+            if (std::ranges::binary_search(before, r)) continue;
             LOGOS_TRY(auto k, dep_key(r, oid));
             LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
         }
         return {};
+    }
+
+    // An object's document written anew, whatever of it has changed: its name, its schema,
+    // its references too.
+    Expected<void> save(uint64_t oid, ObjDoc& o)
+    {
+        o.names = names_of(o);
+        std::erase(o.names, oid);
+        LOGOS_TRY(const auto was, object(oid));
+        LOGOS_TRY(auto bytes, encode(o));
+        LOGOS_TRY_VOID(obj_update(oid, bytes));
+        return put_derived(oid, &was, &o);
     }
 
     // SV1: a foreign server's document has its TYPE and VERSION among its options, as
@@ -3915,16 +3936,7 @@ struct Storage::Impl {
         if (o.rolowner && o.kind != "dbattr") wcat().owners[oid] = o.rolowner;
         if (auto a = o.kind == "dbattr" ? nullptr : acl_of_doc(o)) wcat().acls[oid] = std::move(a);
         if (!o.comments.empty()) wcat().comments[oid] = std::make_shared<const ObjectComments>(comments_of_text(o.comments));
-        LOGOS_TRY(auto nd, name_doc(oid, o.kind));
-        LOGOS_TRY(auto img, key(name_key(o.schema, name_class(o.kind), o.name)));
-        LOGOS_TRY(auto r, writ_upsert(*c.names, img.view(), nd));
-        (void)r;
-        for (const auto* refs: {&o.refs, &o.names}) {
-            for (uint64_t ref: *refs) {
-                LOGOS_TRY(auto k, dep_key(ref, oid));
-                LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
-            }
-        }
+        LOGOS_TRY_VOID(put_derived(oid, nullptr, &o));
         return oid;
     }
 
@@ -4243,15 +4255,7 @@ struct Storage::Impl {
     {
         LOGOS_TRY(auto o, object(oid));
         LOGOS_TRY(auto c, wobjs(oid));
-        for (uint64_t r: o.names) {
-            if (std::ranges::find(o.refs, r) == o.refs.end()) o.refs.push_back(r);
-        }
-        for (uint64_t ref: o.refs) {
-            LOGOS_TRY(auto k, dep_key(ref, oid));
-            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
-        }
-        LOGOS_TRY(auto img, key(name_key(o.schema, name_class(o.kind), o.name)));
-        LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(img.view()); }));
+        LOGOS_TRY_VOID(put_derived(oid, &o, nullptr));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.objects->remove(c.rid); }));
         wcat().owners.erase(oid);
         wcat().acls.erase(oid);
@@ -4399,8 +4403,23 @@ struct Storage::Impl {
             LOGOS_TRY_VOID(catch_as_error([&]{ objects->update(1, bytes); }));
             c.written_next_pg = c.next_pg;
         }
+#ifndef NDEBUG
+        for (const bool tmp: {false, true}) {
+            if (!(tmp ? twriting() : writing())) continue;
+            LOGOS_TRY(const auto diff, derived_diff(tmp));
+            if (!diff.empty()) terminate(diff.c_str());
+        }
+#endif
         return {};
     }
+
+    // RD2 (docs/replication-ddl-design.md): what `Names` and `Depends` have that the
+    // objects' documents do not give, or lack; empty: they follow from the documents.
+    // The database's, or the session store's (`tmp`). Of a large catalog not each time:
+    // DerivedChecked objects are looked at for each call, on average.
+    static constexpr uint64_t DerivedChecked = 500;
+    uint64_t derived_due[2]{};
+    Expected<std::string> derived_diff(bool tmp);
 
     Expected<uint32_t> alloc_pg_oid(bool tmp = false)
     {
