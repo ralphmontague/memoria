@@ -95,6 +95,35 @@ std::vector<std::pair<uint64_t, std::string>> collation_dependents(Storage& st, 
     return out;
 }
 
+// CASCADE: the tables' columns that use a user collation dropped, with what depends on
+// them (their texts to `dropped`). What else uses it is refused.
+Expected<void> drop_collation_users(Prepared& p, Ctx& ctx, const UserCollation& c, std::vector<std::string>& dropped)
+{
+    auto& st = *p.engine->st;
+    // The next one: a partition's column is its parent's.
+    const auto next = [&]() -> std::optional<std::pair<std::string, std::string>> {
+        for (const auto& t: st.catalog().contents().tables) {
+            if (t->part_parent) continue;
+            for (const auto& col: t->cols) {
+                if (col.type.coll == c.id) return std::pair(sql_ident(st.catalog().schema_name(t->schema)) + "." + sql_ident(t->name), col.name);
+            }
+        }
+        return std::nullopt;
+    };
+    while (const auto at = next()) {
+        const auto& [table, col] = *at;
+        LOGOS_TRY_VOID(run_own(&p, &ctx, std::format("ALTER TABLE {} DROP COLUMN {} CASCADE", table, sql_ident(col))));
+        dropped.push_back(std::format("column {} of table {}", sql_ident(col), table));
+    }
+    if (const auto deps = collation_dependents(st, c); !deps.empty()) {
+        std::string detail;
+        for (const auto& [r, l]: deps) detail += (detail.empty() ? "" : "\n") + l;
+        return sql_error_detail("0A000", std::format("DROP ... CASCADE of the collation {} that a type, a view or an index uses is not supported yet",
+                                                     sql_ident(c.name)), detail);
+    }
+    return {};
+}
+
 // A string's SQL literal.
 std::string coll_literal(std::string_view v)
 {
@@ -684,7 +713,7 @@ Expected<void> run_extension(Prepared& p)
     return st.set_comment(made->oid, 'o', {}, std::string(b->comment));
 }
 
-Expected<void> run_collation(Prepared& p)
+Expected<void> run_collation(Prepared& p, Ctx& ctx)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
@@ -728,7 +757,9 @@ Expected<void> run_collation(Prepared& p)
                     return sql_error_detail_hint("2BP01", std::format("cannot drop collation {} because other objects depend on it", sql_ident(c->name)),
                                                  detail, "Use DROP ... CASCADE to drop the dependent objects too.");
                 }
-                return sql_error_detail("0A000", "DROP COLLATION ... CASCADE of a collation that other objects use is not supported yet", detail);
+                std::vector<std::string> dropped;
+                LOGOS_TRY_VOID(drop_collation_users(p, ctx, *c, dropped));
+                cascade_notice(p, dropped);
             }
             LOGOS_TRY_VOID(st.drop_collation(c->oid));
         }

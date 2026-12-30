@@ -1865,6 +1865,8 @@ Expected<void> engine_release(Engine& e, std::string_view name, bool internal);
 
 Expected<void> must_own(Engine& e, uint64_t rid, std::string_view what, std::string_view name);
 Expected<std::shared_ptr<const tsearch::Object>> ts_named(Storage& st, char kind, const std::string& schema, const std::string& name);
+Expected<void> run_own(Prepared* p, Ctx* ctx, const std::string& text);
+Expected<void> drop_collation_users(Prepared& p, Ctx& ctx, const UserCollation& c, std::vector<std::string>& dropped);
 std::vector<std::shared_ptr<const tsearch::Object>> ts_users(Storage& st, const tsearch::Object& o);
 std::vector<std::pair<uint64_t, std::string>> ts_literal_dependents(Storage& st, const tsearch::Object& o);
 std::string ts_desc(Storage& st, const tsearch::Object& o);
@@ -1929,7 +1931,7 @@ std::string view_option_text(const std::pair<std::string, std::string>& o);
 Expected<void> alter_view_options(Prepared& p);
 Expected<void> run_policy(Prepared& p);
 Expected<void> run_extension(Prepared& p);
-Expected<void> run_collation(Prepared& p);
+Expected<void> run_collation(Prepared& p, Ctx& ctx);
 // ---- servers.cpp (SV1, docs/reeve-services-design.md)
 Expected<void> ask_services(Prepared& p);   // SV2: Prepared::asks_services, no transaction being held
 

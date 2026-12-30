@@ -318,3 +318,45 @@ TEST_CASE("G15: user collations and the columns of them survive a reopen", "[sql
         }
     }
 }
+
+TEST_CASE("G15: DROP SCHEMA of a schema with collations", "[sql][collation]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE SCHEMA s; CREATE COLLATION s.sv (provider = icu, locale = 'sv-SE'); CREATE COLLATION s.de (provider = icu, locale = 'de')");
+    const auto left = [&] { return column(*db, "SELECT collname FROM pg_collation WHERE collname IN ('sv', 'de', 'ci') ORDER BY 1"); };
+    const auto r = db->exec("DROP SCHEMA s");
+    REQUIRE_FALSE(r);
+    CHECK(sqlstate(r.error()) == "2BP01");
+    CHECK(to_string(r.error()).contains("collation s.sv depends on schema s"));
+    CHECK(to_string(r.error()).contains("collation s.de depends on schema s"));
+    CHECK(left() == std::vector<std::string>{"de", "sv"});
+
+    // One that a domain of another schema uses: refused, nothing of it done.
+    exec(*db, "CREATE DOMAIN d AS text COLLATE s.sv; CREATE TABLE s.u (x text COLLATE s.de)");
+    CHECK(state_of(*db, "DROP SCHEMA s CASCADE") == "0A000");
+    CHECK(state_of(*db, "DROP COLLATION s.sv CASCADE") == "0A000");
+    CHECK(left() == std::vector<std::string>{"de", "sv"});
+    CHECK(column(*db, "SELECT count(*) FROM s.u")[0] == "0");
+    exec(*db, "DROP DOMAIN d");
+
+    // Used in the schema itself: they go together. Tables of another schema lose the columns that use one, with what
+    // reads them, partitions too; another schema's collation stays.
+    exec(*db, CaseInsensitive);
+    exec(*db, "CREATE TABLE t (a int, x text COLLATE s.sv, y text COLLATE ci, z text COLLATE s.de, l text[] COLLATE s.sv); CREATE INDEX t_x ON t(x)");
+    exec(*db, "CREATE VIEW v AS SELECT x FROM t; CREATE VIEW w AS SELECT a, y FROM t");
+    exec(*db, "CREATE TABLE p (a int, x text COLLATE s.sv) PARTITION BY LIST (a); CREATE TABLE a1 PARTITION OF p FOR VALUES IN (1)");
+    exec(*db, "INSERT INTO t VALUES (1, 'x', 'y', 'z', '{a}'); INSERT INTO p VALUES (1, 'x')");
+    exec(*db, "DROP SCHEMA s CASCADE");
+    CHECK(left() == std::vector<std::string>{"ci"});
+    CHECK(rows(*db, "SELECT * FROM t") == std::vector<std::vector<std::string>>{{"1", "y"}});
+    CHECK(rows(*db, "SELECT * FROM a1") == std::vector<std::vector<std::string>>{{"1"}});
+    CHECK(rows(*db, "SELECT * FROM w") == std::vector<std::vector<std::string>>{{"1", "y"}});
+    CHECK(state_of(*db, "SELECT * FROM v") == "42P01");
+    CHECK(state_of(*db, "DROP COLLATION ci") == "2BP01");
+    exec(*db, "DROP COLLATION ci CASCADE");
+    CHECK(rows(*db, "SELECT * FROM t") == std::vector<std::vector<std::string>>{{"1"}});
+    CHECK(left().empty());
+    // Their names are free again.
+    exec(*db, "CREATE SCHEMA s; CREATE COLLATION s.sv (provider = icu, locale = 'sv-SE'); DROP COLLATION s.sv; DROP SCHEMA s");
+}

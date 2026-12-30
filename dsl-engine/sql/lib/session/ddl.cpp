@@ -1398,8 +1398,29 @@ Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 cascade_notice(p, gone);
             }
         }
+        // G15: its collations. They go after what uses them in it.
+        std::vector<std::shared_ptr<const UserCollation>> colls;
+        for (auto& c: st.catalog().user_collations()) {
+            if (c->schema == *oid) colls.push_back(std::move(c));
+        }
+        const auto described_coll = [&](const UserCollation& c) {
+            const auto& path = st.catalog().search_path();
+            const bool visible = std::ranges::find(path, name) != path.end();
+            return "collation " + (visible ? std::string() : sql_ident(name) + ".") + sql_ident(c.name);
+        };
+        if (!colls.empty() && !s.cascade()) {
+            std::string detail;
+            for (const auto& c: colls) detail += std::format("{}{} depends on schema {}", detail.empty() ? "" : "\n", described_coll(*c), name);
+            return sql_error_detail_hint("2BP01", std::format("cannot drop schema {} because other objects depend on it", name), detail,
+                                         "Use DROP ... CASCADE to drop the dependent objects too.");
+        }
         std::vector<std::string> dropped;
         LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {DepObject{DepObject::K::schema, *oid, {}}}, s.cascade(), &dropped));
+        for (const auto& c: colls) {
+            LOGOS_TRY_VOID(drop_collation_users(p, ctx, *c, dropped));
+            dropped.push_back(described_coll(*c));
+            LOGOS_TRY_VOID(st.drop_collation(c->oid));
+        }
         cascade_notice(p, dropped);
     }
     return {};

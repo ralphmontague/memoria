@@ -131,7 +131,7 @@ constexpr Handlers make_handlers()
     set({SK::grant_priv, SK::revoke_priv}, {.run = no_ctx<run_grant>});   // G7b
     set({SK::alter_default_privs}, {.run = no_ctx<run_default_privs>});
     set({SK::comment_on}, {.run = no_ctx<run_comment>});
-    set({SK::collation}, {.run = no_ctx<run_collation>});
+    set({SK::collation}, {.run = run_collation});
     set({SK::text_search}, {.run = no_ctx<run_text_search>});   // FTS3
     set({SK::extension}, {.run = no_ctx<run_extension>});
     set({SK::server}, {.run = no_ctx<run_server>});   // SV1

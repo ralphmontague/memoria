@@ -622,6 +622,8 @@ private:
     std::vector<DepObject> order_;
 };
 
+}   // namespace
+
 // A statement of a DROP's own, run in its place, its notices not the statement's.
 Expected<void> run_own(Prepared* p, Ctx* ctx, const std::string& text)
 {
@@ -634,6 +636,8 @@ Expected<void> run_own(Prepared* p, Ctx* ctx, const std::string& text)
     p->stmt = whole;
     return r;
 }
+
+namespace {
 
 std::string qualified(Storage& st, uint64_t schema, const std::string& name)
 {
