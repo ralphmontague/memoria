@@ -38,7 +38,8 @@ Core::Core(Opening o, Params params):
     id_(o.id), params_(std::move(params)), kept_(std::move(o.kept)),
     said_term_(kept_.term), said_vote_(kept_.vote), said_members_(kept_.members.back()),
     base_(o.begin - 1), base_term_(o.begin_term), last_(o.end - 1), durable_(last_),
-    confirmed_(o.applied), applied_(o.applied), opening_(o.number), random_(o.seed)
+    confirmed_(o.applied), applied_(o.applied), opening_(o.number), random_(o.seed),
+    now_(o.now), heard_(o.now)
 {
     if (!params_.fit) {
         params_.fit = [](uint64_t from, uint64_t to) { return std::min(to, from + 1024); };
@@ -302,11 +303,14 @@ void Core::follow(uint64_t term, ServerID leader)
         kept_.vote = 0;
         changed_ = true;
         whole_at_ = NEVER;
+        seen_ = 0;
     }
     if (role_ != Role::FOLLOWER) {
         role_ = Role::FOLLOWER;
         peers_.clear();
         reads_.clear();
+        beats_.clear();
+        proved_ = 0;
         yes_.clear();
         hands_to_ = 0;
         out_.states.clear();
@@ -344,13 +348,20 @@ void Core::tick()
         }
         return;
     }
-    if (elapsed_ >= timeout_)
+    // Its own vote waits as long as the others' do: of the ticks the first one may have come at once.
+    if (elapsed_ >= timeout_ && !is_led())
     {
         leader_ = 0;
         if (may_lead()) {
             ask();
         }
     }
+}
+
+// By a server that may count on it (leads_until()).
+bool Core::is_led() const noexcept
+{
+    return now_ - heard_ < params_.patience;
 }
 
 // Could this server win?
@@ -375,11 +386,13 @@ void Core::ask()
     }
 }
 
-void Core::campaign()
+// `told`: by the leader, that has no lease then.
+void Core::campaign(bool told)
 {
     role_ = Role::CANDIDATE;
     leader_ = 0;            // of the term before, if that one said to lead
     yes_.clear();           // its own vote counts when it is on the disk
+    seen_ = 0;
     kept_.term++;
     kept_.vote = id_;
     changed_ = true;
@@ -388,6 +401,7 @@ void Core::campaign()
     for (ServerID to: all_voters()) {
         if (to != id_) {
             Message m = message(Message::Kind::VOTE, to);
+            m.yes = told;
             m.index = last_;
             m.index_term = term_of(last_);
             send(std::move(m));
@@ -402,6 +416,8 @@ void Core::lead()
     elapsed_ = beat_ = 0;
     round_ = 0;
     reads_.clear();
+    beats_.clear();
+    proved_ = 0;
     peers_.clear();
     own_first_ = last_ + 1;
     if (!kept_.whole) {
@@ -411,7 +427,9 @@ void Core::lead()
         add_members(last_ + 1, NEVER, {});
     }
     set_peers();
+    beats_.push_back({++round_, now_});             // its first entry goes with it, so there is a proof when that is confirmed
     add_own(Write::Own::BEGIN, 1, {});
+    find_reads();
 }
 
 bool Core::has_all_of(const Message& m) const noexcept
@@ -496,6 +514,11 @@ Expected<void> Core::step(const Message& m)
         }
         return {};
     }
+    // Its term is not taken either: a leader that is heard would have to go for it.
+    if ((m.kind == Kind::VOTE || m.kind == Kind::PRE_VOTE) && !m.yes && is_led()) {
+        vote_answer(m, false);
+        return {};
+    }
     if (m.term > kept_.term && m.kind != Kind::PRE_VOTE && !(m.kind == Kind::PRE_VOTE_ANSWER && m.yes)) {
         follow(m.term, of_leader ? m.from : 0);
     }
@@ -507,6 +530,8 @@ Expected<void> Core::step(const Message& m)
         }
         follow(m.term, m.from);
         elapsed_ = 0;
+        heard_ = now_;
+        seen_ = std::max(seen_, m.round);
     }
 
     switch (m.kind)
@@ -542,7 +567,8 @@ void Core::answer(const Message& to, bool yes, uint64_t index, uint64_t hint, ui
     m.index = index;
     m.last = hint;
     m.index_term = hint_term;
-    m.round = to.round;
+    // Rounds are counted in each term anew. This goes with the term of now, to a server that may lead in it once more.
+    m.round = to.term == kept_.term ? to.round : 0;
     m.opening = opening_;
     m.whole = kept_.whole && !yields_;
     send(std::move(m));
@@ -668,10 +694,11 @@ Expected<void> Core::on_state(const Message& m)
 
 // No question before: the leader is there, and those who hear it would say no. It was sent when this server had all entries. A late one is of an entry
 // that others came after.
+// Not an old one: the leader has a lease again when this server has answered a later round, and the server may have been opened anew since.
 void Core::on_lead_now(const Message& m)
 {
-    if (m.index == last_ && !yields_ && members().votes(id_)) {
-        campaign();
+    if (m.index == last_ && m.opening == opening_ && m.round >= seen_ && !yields_ && members().votes(id_)) {
+        campaign(true);
     }
 }
 
@@ -736,20 +763,39 @@ void Core::find_confirmed()
     }
 }
 
+bool Core::answered(uint64_t round) const
+{
+    std::set<ServerID> yes{id_};
+    for (const auto& [id, peer]: peers_) {
+        if (peer.round >= round) yes.insert(id);
+    }
+    return enough(yes);
+}
+
 void Core::find_reads()
 {
-    while (!reads_.empty())
+    while (!beats_.empty() && answered(beats_.front().round))
     {
-        std::set<ServerID> yes{id_};
-        for (const auto& [id, peer]: peers_) {
-            if (peer.round >= reads_.front().ticket) yes.insert(id);
+        const Beat last = beats_.front();
+        beats_.pop_front();
+        proved_ = last.at;
+        while (!reads_.empty() && reads_.front().ticket <= last.round) {
+            out_.reads.push_back(reads_.front());
+            reads_.pop_front();
         }
-        if (!enough(yes)) {
-            return;
-        }
-        out_.reads.push_back(reads_.front());
-        reads_.pop_front();
     }
+}
+
+uint64_t Core::leads_until() const noexcept
+{
+    if (!proved_ || !reads_well() || !members().votes(id_)) {
+        return 0;
+    }
+    // One that was told to lead does so whatever the others heard.
+    if (std::ranges::any_of(peers_, [](const auto& p) { return p.second.told && p.second.round <= p.second.told; })) {
+        return 0;
+    }
+    return proved_ + params_.patience / 10 * LEASE;
 }
 
 // The leader ---------------------------------------------------------------
@@ -790,8 +836,11 @@ Expected<void> Core::hand_over(ServerID to)
 void Core::tell_to_lead()
 {
     if (hands_to_ && peers_.at(hands_to_).match == last_) {
+        Peer& peer = peers_.at(hands_to_);
         Message m = message(Message::Kind::LEAD_NOW, hands_to_);
         m.index = last_;
+        m.round = peer.told = round_;
+        m.opening = peer.opening;
         out_.messages.push_back(std::move(m));
     }
 }
@@ -898,20 +947,22 @@ Expected<uint64_t> Core::read()
     if (role_ != Role::LEADER) {
         return make_error(ErrorCode::REFUSED, "server {} does not lead the group, {} does", id_, leader_);
     }
-    const uint64_t ticket = ++round_;
+    const uint64_t ticket = round_ + 1;
     // What leaders before it confirmed is before its first entry.
     reads_.push_back({ticket, std::max(confirmed_, own_first_)});
     heartbeat();
-    find_reads();
     return ticket;
 }
 
+// Each is a round: what a majority has answered proves that this server led when it went.
 void Core::heartbeat()
 {
     beat_ = 0;
+    beats_.push_back({++round_, now_});
     for (auto& [id, peer]: peers_) {
         send_entries(id, peer, true);
     }
+    find_reads();                       // it may be the only voter
 }
 
 void Core::needs_state(ServerID server, Peer& peer)
@@ -981,6 +1032,7 @@ Expected<void> Core::on_answer(const Message& m)
     Peer& peer = it->second;
     peer.active = true;
     peer.can = m.whole;
+    const bool later = m.round > peer.round;
     peer.round = std::max(peer.round, m.round);
     if (m.opening != peer.opening)
     {
@@ -1023,7 +1075,9 @@ Expected<void> Core::on_answer(const Message& m)
         }
     }
     if (role_ == Role::LEADER) {
-        find_reads();
+        if (later) {
+            find_reads();
+        }
         if (auto now = peers_.find(m.from); now != peers_.end()) {
             if (knows(m.from, now->second)) {
                 peers_.erase(now);

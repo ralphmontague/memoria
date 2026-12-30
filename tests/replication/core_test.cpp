@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The laws RC1 to RC8 of a group's core (docs/raft-core-design.md): random
-// schedules over a network and disks that are made here.
+// The laws RC1 to RC8 of a group's core (docs/raft-core-design.md), and RL13 of
+// its leases (docs/replica-reads-design.md): random schedules over a network and disks that are made here.
 
 #include <memoria/core/error_adapters.hpp>
 #include <memoria/replication/core.hpp>
@@ -148,6 +148,8 @@ struct Server {
     bool hurt{};                        // it lost what it had confirmed
     std::map<uint64_t, uint64_t> reads; // by ticket: what was confirmed when it was asked for
     uint64_t reads_term{};
+    uint64_t opening{};
+    uint64_t rate{1000}, zero{};        // its clock: of 1000 units of time it counts so many
 
     bool up() const { return core.has_value(); }
 };
@@ -165,7 +167,9 @@ struct Settings {
     bool crashes{true}, torn{true}, damage{true}, cuts{true}, changes{true}, drops{true};
     int hands{};                // of 100 times that something is proposed: the lead goes to another one instead
     bool yields{};              // some servers would rather not lead, till they are opened again
+    bool clocks{};              // that run up to a tenth apart
 };
+constexpr uint64_t TICK = 1000;         // units of time, more or less
 
 class World {
 public:
@@ -177,10 +181,13 @@ public:
     std::set<std::pair<ServerID, ServerID>> cut;        // from, to
 
     std::vector<Entry> truth{{}};                       // what is confirmed, by index
+    std::vector<uint64_t> known_in{0};                  // the term of who knew that first
     std::map<uint64_t, ServerID> leaders;
     uint64_t next_id{2}, openings{};
     uint64_t elections{}, damaged{}, torn{}, states{}, members_changed{}, reads_answered{}, cuts_back{}, yields{}, handed{}, led_after{};
     std::map<uint64_t, ServerID> hands;                 // who was asked to lead after a term
+    uint64_t time{}, leases{};
+    std::map<uint64_t, uint64_t> led_from;              // by term: when it had a leader first
 
     World(uint64_t seed, Settings s): rnd(seed), set(std::move(s))
     {
@@ -196,9 +203,34 @@ public:
     {
         Server& s = servers[id];
         s.id = id;
+        if (set.clocks) s.rate = 950 + up_to(100);
+        s.zero = up_to(1'000'000) + 1;
         s.lost = members.voters.empty();        // as Group::open() says of one that joins
         s.disk.kept.members = {{0, std::move(members)}};
         open(s);
+    }
+
+    static uint64_t clock(const Server& s, uint64_t at) { return s.zero + at * s.rate / 1000; }
+    void advance(uint64_t by)
+    {
+        time += by;
+        for (auto& [id, s]: servers) {
+            if (s.up()) s.core->clock(clock(s, time));
+        }
+        // RL13. The last term that had a leader is the one to ask of.
+        for (auto& [id, s]: servers) {
+            if (!s.up()) continue;
+            const uint64_t term = s.core->term();
+            if (s.core->leads_until() > clock(s, time)) {
+                leases++;
+                const auto before = uint64_t(std::ranges::lower_bound(known_in, term) - known_in.begin());
+                need(s.core->confirmed() + 1 >= before, "RL13: server ", s.id, " has a lease, and does not know that ", before - 1, " is confirmed");
+                need(led_from.rbegin()->first == term, "RL13: server ", s.id, " has a lease of term ", term, ", term ", led_from.rbegin()->first, " has a leader");
+            }
+            if (const auto next = led_from.upper_bound(term); s.core->proved() && next != led_from.end()) {
+                need(s.core->proved() <= clock(s, next->second), "RL13: server ", s.id, " led in term ", term, " when term ", next->first, " had a leader");
+            }
+        }
     }
 
     void open(Server& s)
@@ -216,8 +248,9 @@ public:
         o.end = d.end();
         o.applied = d.state;
         o.lost = s.lost;
-        o.number = ++openings * 1000 + s.id;
+        o.number = s.opening = ++openings * 1000 + s.id;
         o.seed = rnd();
+        o.now = clock(s, time);
         s.core.emplace(std::move(o), set.params);
         s.yields = false;
         s.memory.kept = s.core->kept();         // without what is before the log's beginning
@@ -253,12 +286,15 @@ public:
             need(it->second == s.id, "RC1: ", it->second, " and ", s.id, " lead in term ", core.term());
             if (fresh) {
                 elections++;
+                led_from[core.term()] = time;
                 const auto was = hands.find(core.term() - 1);
                 led_after += was != hands.end() && was->second == s.id;
                 trace(s.id, ": leads in term ", core.term(), ", its log ends at ", core.end() - 1);
-                need(core.end() >= truth.size(), "RC3: leader ", s.id, " has entries up to ", core.end() - 1, ", ",
-                     truth.size() - 1, " are confirmed");
-                for (uint64_t i = core.begin(); i < truth.size(); i++) {
+                // Votes may come late, for a term that is over. Such a leader need not know what a later one has confirmed.
+                const auto sure = uint64_t(std::ranges::lower_bound(known_in, core.term()) - known_in.begin());
+                need(core.end() >= sure, "RC3: leader ", s.id, " has entries up to ", core.end() - 1, ", ",
+                     sure - 1, " are confirmed");
+                for (uint64_t i = core.begin(); i < sure; i++) {
                     need(s.memory.at(i) == truth[i], "RC3: leader ", s.id, " has another entry ", i);
                 }
             }
@@ -266,6 +302,7 @@ public:
         for (uint64_t i = s.memory.begin; i <= core.confirmed(); i++) {
             if (i == truth.size()) {
                 truth.push_back(s.memory.at(i));
+                known_in.push_back(std::max(known_in.back(), core.term()));
                 trace(s.id, ": confirmed ", i);
             }
             need(i < truth.size() && s.memory.at(i) == truth[i], "RC2: server ", s.id, " has another entry ", i);
@@ -339,7 +376,7 @@ public:
         auto it = servers.find(m.to);
         if (it == servers.end() || !it->second.up() || cut.contains({m.from, m.to})) return;
         trace(m.from, " -> ", m.to, ": kind ", int(m.kind), " term ", m.term, " index ", m.index, "/", m.index_term, " +", m.count,
-              " yes ", m.yes, " whole ", m.whole);
+              " yes ", m.yes, " whole ", m.whole, " round ", m.round, " opening ", m.opening, " at ", time);
         value_or_throw(it->second.core->step(m));
         after(it->second);
     }
@@ -471,6 +508,8 @@ public:
 
     void random_step()
     {
+        // A server's thread may stand still while time goes on.
+        advance(rnd() % 500 ? up_to(320 / servers.size()) : up_to(12 * TICK));
         const uint64_t what = chance(set.wild) ? 930 + rnd() % 70 : rnd() % 1000;
         if (what < 400) {
             if (!network.empty()) deliver(rnd() % std::min<size_t>(network.size(), 12));
@@ -555,6 +594,7 @@ public:
     // All is well from now on, and time passes.
     void round()
     {
+        advance(TICK);
         for (auto& [id, s]: servers) {
             if (!s.up()) open(s);
             s.core->tick();
@@ -650,6 +690,8 @@ Settings settings(uint64_t seed)
     s.steps = 500 + int(rnd() % 4000);
     s.yields = rnd() % 4 == 0;
     s.hands = rnd() % 2 ? 20 + int(rnd() % 60) : 0;
+    s.clocks = rnd() % 4;
+    s.params.patience = s.params.election_ticks * TICK;
     return s;
 }
 
@@ -657,7 +699,7 @@ Settings settings(uint64_t seed)
 
 TEST_CASE("core: random schedules", "[replication]")
 {
-    uint64_t elections = 0, damaged = 0, torn = 0, states = 0, changed = 0, reads = 0, confirmed = 0, cuts = 0, yields = 0, handed = 0, led_after = 0;
+    uint64_t elections = 0, damaged = 0, torn = 0, states = 0, changed = 0, reads = 0, confirmed = 0, cuts = 0, yields = 0, handed = 0, led_after = 0, leases = 0;
     for (uint64_t seed: seeds(2500))
     {
         INFO("seed " << seed);
@@ -677,6 +719,7 @@ TEST_CASE("core: random schedules", "[replication]")
             yields += w.yields;
             handed += w.handed;
             led_after += w.led_after;
+            leases += w.leases;
         }
         catch (const std::exception& e) {
             error = e.what();
@@ -685,7 +728,8 @@ TEST_CASE("core: random schedules", "[replication]")
     }
     if (std::getenv("MEMORIA_TEST_SEED")) return;
     // The schedules do what they are for.
-    CAPTURE(elections, damaged, torn, states, changed, reads, confirmed, cuts, yields, handed, led_after);
+    CAPTURE(elections, damaged, torn, states, changed, reads, confirmed, cuts, yields, handed, led_after, leases);
+    CHECK(leases > 500'000);
     CHECK(handed > 1000);
     CHECK(led_after > 300);
     CHECK(yields > 5000);
@@ -706,6 +750,7 @@ Settings calm(size_t servers)
     Settings s;
     s.servers = servers;
     s.lose = s.twice = 0;
+    s.params.patience = s.params.election_ticks * TICK;
     return s;
 }
 
@@ -737,6 +782,279 @@ bool fails(const Expected<T>& r, ErrorCode code, const char* text)
     return has_error_code(r.error(), code);
 }
 
+// Servers whose drivers have a clock: a tick comes when it is time, messages take a while, threads stand still, and whoever leads is cut off from some
+// of the others again and again. Chance alone hardly ever makes two servers lead at nearly the same time.
+class Timed {
+public:
+    World w;
+    explicit Timed(uint64_t seed): w(seed, how(seed)) {}
+
+    void run(uint64_t until)
+    {
+        while (w.time < until)
+        {
+            w.advance(1 + w.up_to(150));
+            if (w.time >= calm_at) {
+                w.cut.clear();
+                calm_at = NEVER;
+            }
+            for (auto& [id, s]: w.servers) {
+                if (sleeps(id)) continue;
+                if (!s.up()) {
+                    w.open(s);
+                    ticks[id] = 0;
+                }
+                if (w.chance(60)) w.write_of(s);
+                if (uint64_t& at = ticks[id]; World::clock(s, w.time) >= at) {
+                    at = World::clock(s, w.time) + TICK;
+                    s.core->tick();
+                    w.after(s);
+                }
+            }
+            for (size_t n = 0; n < way.size(); ) {
+                if (way[n].at > w.time || sleeps(way[n].message.to)) {
+                    n++;
+                    continue;
+                }
+                w.network.assign(1, {std::move(way[n].message)});
+                way.erase(way.begin() + std::ptrdiff_t(n));
+                w.deliver(0);
+                send();
+            }
+            if (w.chance(8)) event();
+            send();
+        }
+    }
+
+private:
+    static constexpr uint64_t NEVER = ~uint64_t{0};
+    struct Sent {
+        uint64_t at;
+        Message message;
+    };
+    std::vector<Sent> way;
+    std::map<ServerID, uint64_t> ticks, wakes;
+    uint64_t calm_at{NEVER};
+
+    static Settings how(uint64_t seed)
+    {
+        Settings s = settings(seed);
+        s.servers = 3 + seed % 3;
+        s.lose = int(seed % 4);
+        s.twice = int(seed % 5);
+        s.clocks = s.changes = true;
+        s.damage = s.torn = false;
+        return s;
+    }
+    bool sleeps(ServerID id) { return wakes[id] > w.time; }
+    void send()
+    {
+        for (Packet& p: w.network) {
+            // Now and then one is late.
+            const uint64_t most = w.chance(4) ? 15 * TICK : w.chance(20) ? TICK : TICK / 10;
+            way.push_back({w.time + 1 + w.up_to(most), std::move(p.message)});
+        }
+        w.network.clear();
+    }
+    void event()
+    {
+        Server* const l = w.a_leader();
+        const uint64_t what = w.up_to(99);
+        if (what < 50) {
+            if (l && !l->core->hands_to()) w.propose(*l, 1);
+        }
+        else if (what < 60) {
+            Server& s = l && w.chance(50) ? *l : w.any();
+            wakes[s.id] = w.time + w.up_to(14 * TICK);
+        }
+        else if (what < 78) {
+            // From some of the others or from all.
+            if (!l || calm_at != NEVER) return;
+            for (auto& [id, s]: w.servers) {
+                if (id == l->id || w.chance(35)) continue;
+                w.cut.insert({l->id, id});
+                if (w.chance(75)) w.cut.insert({id, l->id});
+            }
+            calm_at = w.time + w.up_to(40 * TICK);
+        }
+        else if (what < 90) {
+            Server& s = w.any();
+            if (!s.up()) return;
+            w.crash(s);
+            wakes[s.id] = w.time + (w.chance(70) ? w.up_to(TICK) : w.up_to(15 * TICK));
+        }
+        else if (what < 96) {
+            if (l && !l->core->hands_to()) w.hand_over(*l);
+        }
+        else if (l && w.servers.size() < 6) {
+            w.change(*l);
+        }
+    }
+};
+
+}
+
+// RL13.
+TEST_CASE("core: leases", "[replication]")
+{
+    uint64_t elections = 0, leases = 0, handed = 0, confirmed = 0;
+    for (uint64_t seed: seeds(1200))
+    {
+        INFO("seed " << seed);
+        std::string error;
+        try {
+            Timed t(seed);
+            t.run(1500 * TICK);
+            elections += t.w.elections;
+            leases += t.w.leases;
+            handed += t.w.led_after;
+            confirmed += t.w.truth.size();
+        }
+        catch (const std::exception& e) {
+            error = e.what();
+        }
+        REQUIRE(error == "");
+    }
+    if (std::getenv("MEMORIA_TEST_SEED")) return;
+    CAPTURE(elections, leases, handed, confirmed);
+    CHECK(elections > 15'000);
+    CHECK(leases > 3'000'000);
+    CHECK(handed > 300);
+    CHECK(confirmed > 150'000);
+}
+
+// An answer to what a server said when it led before is no answer to what it says now.
+TEST_CASE("core: a round of an older term", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    Server& other = w.servers[leader.id % 3 + 1];
+    for (int n = 0; n < 50; n++) w.round();
+    w.advance(TICK);
+    leader.core->tick();
+    Message old;
+    for (Message& m: leader.core->take().messages) {
+        if (m.to == other.id) old = std::move(m);
+    }
+    REQUIRE(old.kind == Kind::ENTRIES);
+    REQUIRE(old.round > 50);
+    value_or_throw(leader.core->hand_over(other.id));
+    w.after(leader);
+    for (int n = 0; n < 3; n++) w.round();
+    value_or_throw(other.core->hand_over(leader.id));
+    w.after(other);
+    for (int n = 0; n < 3; n++) w.round();
+    REQUIRE(leader.core->role() == Role::LEADER);
+    REQUIRE(leader.core->term() == old.term + 2);
+
+    value_or_throw(other.core->step(old));
+    std::vector<Message> said = other.core->take().messages;
+    REQUIRE(said.size() == 1);
+    value_or_throw(leader.core->step(said[0]));
+    w.after(leader);
+    cut_off(w, leader.id);
+    w.network.clear();
+    const uint64_t ticket = value_or_throw(leader.core->read());
+    CHECK(ticket < old.round);
+    CHECK(leader.core->take().reads.empty());
+}
+
+// Each of its rules alone.
+TEST_CASE("core: what a lease stands on", "[replication]")
+{
+    World w(1, calm(3));
+    Server& leader = leader_of(w);
+    Server& a = w.servers[leader.id % 3 + 1];
+    Server& b = w.servers[a.id % 3 + 1];
+    for (int n = 0; n < 50; n++) w.round();
+    const auto now = [&] { return World::clock(leader, w.time); };
+    CHECK(leader.core->proved() == now());
+    CHECK(leader.core->leads_until() == now() + 9 * TICK);
+    CHECK(a.core->proved() == 0);
+    CHECK(a.core->leads_until() == 0);
+
+    // Nobody helps another one while it hears the leader, nor when it was opened a moment ago.
+    const uint64_t term = leader.core->term();
+    const auto asked = [&](Kind kind) {
+        Message m;
+        m.kind = kind;
+        m.from = b.id;
+        m.to = a.id;
+        m.term = term + 1;
+        m.index = b.core->end() - 1;
+        m.index_term = term;
+        value_or_throw(a.core->step(m));
+        Output out = a.core->take();
+        if (kind == Kind::VOTE && a.core->term() == term + 1) return true;      // it waits for its disk
+        REQUIRE(out.messages.size() == 1);
+        return out.messages[0].yes;
+    };
+    CHECK_FALSE(asked(Kind::PRE_VOTE));
+    CHECK_FALSE(asked(Kind::VOTE));
+    w.write_of(a);
+    a.core.reset();
+    w.open(a);
+    w.write_of(a);
+    CHECK_FALSE(asked(Kind::PRE_VOTE));
+    CHECK_FALSE(asked(Kind::VOTE));
+    w.advance(10 * TICK - 1);
+    CHECK_FALSE(asked(Kind::PRE_VOTE));
+    CHECK_FALSE(asked(Kind::VOTE));
+    CHECK(a.core->term() == term);
+    w.advance(1);
+    CHECK(asked(Kind::PRE_VOTE));
+    // Nor itself, however many ticks there were.
+    for (int n = 0; n < 5; n++) w.round();
+    for (int n = 0; n < 50; n++) b.core->tick();
+    CHECK(b.core->take().messages.empty());
+    CHECK(b.core->role() == Role::FOLLOWER);
+    w.advance(10 * TICK);
+    b.core->tick();
+    CHECK(b.core->role() == Role::PRE_CANDIDATE);
+    CHECK(leader.core->leads_until() < now());
+    CHECK(leader.core->proved() > 0);
+    for (int n = 0; n < 3; n++) w.round();
+    CHECK(leader.core->leads_until() > now());
+
+    // One was told to lead, and has not heard of it.
+    const auto tell = [&] {
+        value_or_throw(leader.core->hand_over(a.id));
+        std::vector<Message> told = leader.core->take().messages;
+        REQUIRE(told.size() == 1);
+        REQUIRE(told[0].kind == Kind::LEAD_NOW);
+        CHECK(leader.core->leads_until() == 0);
+        CHECK(leader.core->proved() > 0);
+        w.cut.insert({leader.id, a.id});
+        for (int n = 0; n < 10; n++) w.round();
+        CHECK(leader.core->hands_to() == 0);
+        CHECK(leader.core->role() == Role::LEADER);
+        CHECK(leader.core->leads_until() == 0);         // it may hear of it now
+        w.cut.clear();
+        for (int n = 0; n < 2; n++) w.round();
+        CHECK(leader.core->leads_until() > now());      // and now it does not listen any more
+        return told[0];
+    };
+    value_or_throw(a.core->step(tell()));
+    CHECK(a.core->role() == Role::FOLLOWER);
+    Message late = tell();
+    w.write_of(a);
+    a.core.reset();
+    w.open(a);
+    value_or_throw(a.core->step(late));
+    CHECK(a.core->role() == Role::FOLLOWER);
+    for (int n = 0; n < 3; n++) w.round();
+
+    // Rounds are of their term: a server that heard many listens to the next leader, who had few.
+    value_or_throw(leader.core->hand_over(a.id));
+    w.after(leader);
+    for (int n = 0; n < 2; n++) w.round();
+    REQUIRE(a.core->role() == Role::LEADER);
+    CHECK(leader.core->leads_until() == 0);
+    CHECK(leader.core->proved() == 0);
+    value_or_throw(a.core->hand_over(b.id));
+    w.after(a);
+    for (int n = 0; n < 2; n++) w.round();
+    CHECK(b.core->role() == Role::LEADER);
 }
 
 // RC7, and a leader that nobody hears gives up.
@@ -902,6 +1220,7 @@ TEST_CASE("core: a leader hands over to one that does not lead then", "[replicat
     CHECK_FALSE(next.core->lacks(leader.id).has_value());
     CHECK(fails(next.core->hand_over(leader.id), ErrorCode::INVALID_ARGUMENT, "is no voter that could lead"));
     late.index = next.core->end() - 1;
+    late.round = 1'000'000;
     value_or_throw(leader.core->step(late));
     w.after(leader);
     for (int n = 0; n < 5; n++) w.round();
@@ -986,6 +1305,8 @@ TEST_CASE("core: a learner is not to lead", "[replication]")
     m.to = 4;
     m.term = leader.core->term();
     m.index = leader.core->end() - 1;
+    m.opening = learner.opening;
+    m.round = 1'000'000;
     value_or_throw(learner.core->step(m));
     w.after(learner);
     CHECK(learner.core->role() == Role::FOLLOWER);
@@ -1292,6 +1613,7 @@ TEST_CASE("core: a power failure of all", "[replication]")
         // A majority of them is not enough, and no one is asked for less.
         for (ServerID id = 1; id <= (all ? 3 : 2); id++) w.open(w.servers[id]);
         for (int n = 0; n < 100; n++) {
+            w.advance(TICK);
             for (auto& [id, s]: w.servers) {
                 if (!s.up()) continue;
                 s.core->tick();
@@ -1408,6 +1730,7 @@ Server& elect(World& w, ServerID id, const std::set<ServerID>& ids)
     only(w, ids);
     Server& s = w.servers[id];
     for (int n = 0; n < 200 && s.core->role() != Role::LEADER; n++) {
+        w.advance(TICK);
         s.core->tick();
         w.after(s);
         for (write_all(w); !w.network.empty() && s.core->role() != Role::LEADER; write_all(w)) w.deliver(0);
@@ -1428,6 +1751,7 @@ Settings one_by_one(size_t servers)
 
 void beat(World& w, Server& s)
 {
+    w.advance(TICK);
     s.core->tick();
     w.after(s);
 }

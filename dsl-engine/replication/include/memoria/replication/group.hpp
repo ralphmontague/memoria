@@ -19,7 +19,9 @@
 // that opened it, and waits for the disk only.
 
 #include <memoria/replication/log.hpp>
+#include <memoria/replication/proof.hpp>
 
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <map>
@@ -76,6 +78,9 @@ public:
         States* states{};                   // none: it can neither give nor take one
         bool taken{};                       // the state came from another server, and the log may end before it
         uint64_t chance{};                  // another one at each open, for tests that are run again; 0: the system's
+        // Between two calls of tick(), the same on all servers. 0: they come as they like, and no server that leads has a lease.
+        std::chrono::nanoseconds tick{};
+        std::shared_ptr<Proof> proof{};     // none: one of its own
     };
     struct Entry {
         uint64_t index{};
@@ -139,6 +144,8 @@ public:
         uint64_t number{}, term{};
     };
     Expected<Round> ask_round();
+    // The same without a question, as a rule: Proof::holds() with the term in which it leads(), for any thread.
+    const Proof& proof() const noexcept { return *proof_; }
     bool is_there(const Round& round) const noexcept { return round.term == there_.term && round.number <= there_.number; }
     // Asked till it is known: once the log has dropped the entry it is taken for GONE.
     Fate fate(const Proposed& entry) const noexcept;
@@ -178,6 +185,8 @@ public:
 private:
     Group() = default;
     Expected<void> work();
+    Core& core() noexcept;                  // and it knows what time it is
+    void prove() noexcept;
     Expected<const Entries::One*> at(uint64_t index);
     Expected<std::optional<Entry>> after(uint64_t& index);
     uint64_t fit(uint64_t from, uint64_t to);
@@ -197,6 +206,7 @@ private:
     Settings settings_;
     std::unique_ptr<Log> log_;
     std::optional<Core> core_;
+    std::shared_ptr<Proof> proof_;
     uint64_t confirmed_{}, has_{};          // has_: the state, with what it was given
     uint64_t point_{}, drop_{};             // the last point; the entry the log may begin with, 0: no new one
     uint64_t dropped_{};                    // that the core was told

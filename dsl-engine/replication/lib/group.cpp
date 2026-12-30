@@ -40,7 +40,28 @@ State Group::first_state(const Settings& settings)
     return {0, 0, {0, {settings.joins ? std::vector<ServerID>() : settings.voters.empty() ? std::vector{settings.id} : settings.voters, {}}}};
 }
 
-Group::~Group() noexcept = default;
+Group::~Group() noexcept
+{
+    if (proof_) {
+        proof_->set(0, 0, 0);
+    }
+}
+
+Core& Group::core() noexcept
+{
+    core_->clock(proof_->now());
+    return *core_;
+}
+
+void Group::prove() noexcept
+{
+    if (replaced_) {
+        proof_->set(0, 0, 0);
+    }
+    else {
+        proof_->set(core_->term(), core_->proved(), core_->leads_until());
+    }
+}
 
 bool Group::alone() const noexcept
 {
@@ -74,7 +95,10 @@ Expected<std::unique_ptr<Group>> Group::open(store::BlockDevicePtr device, bool 
     g->random_.seed(o.number + 1);
     g->has_ = g->confirmed_ = g->point_ = state.index;
     g->sizes_from_ = o.end;
+    g->proof_ = settings.proof ? settings.proof : std::make_shared<Proof>();
+    o.now = g->proof_->now();
     Params params;
+    params.patience = uint64_t(settings.tick.count()) * params.election_ticks;
     params.fit = [g = g.get()](uint64_t from, uint64_t to) { return g->fit(from, to); };
     g->core_.emplace(std::move(o), std::move(params));
     LOGOS_TRY_VOID(g->work());
@@ -143,6 +167,7 @@ Expected<void> Group::work()
     while (true)
     {
         Output out = core_->take();
+        prove();                        // before the messages: one may tell another server to lead
         confirmed_ = std::max(confirmed_, out.apply);
         if (!out.reads.empty()) {
             there_ = {out.reads.back().ticket, core_->term()};
@@ -213,7 +238,7 @@ Expected<void> Group::hear(const Message& message)
     if (message.kind == Message::Kind::ENTRIES && message.count) {
         drop();
     }
-    LOGOS_TRY_VOID(core_->step(message));
+    LOGOS_TRY_VOID(core().step(message));
     return work();
 }
 
@@ -224,7 +249,7 @@ Expected<void> Group::tick()
     }
     ticks_++;
     tick_states();
-    core_->tick();
+    core().tick();
     return work();
 }
 
@@ -311,7 +336,7 @@ Expected<Group::Proposed> Group::propose(uint8_t kind, std::span<const uint8_t> 
     w.count = 1;
     w.data = data;
     sized(core_->end(), w);
-    LOGOS_TRY(const uint64_t index, core_->propose(1, std::move(data)));
+    LOGOS_TRY(const uint64_t index, core().propose(1, std::move(data)));
     const Proposed made{index, core_->term()};
     LOGOS_TRY_VOID(work());
     return made;
@@ -319,7 +344,7 @@ Expected<Group::Proposed> Group::propose(uint8_t kind, std::span<const uint8_t> 
 
 Expected<void> Group::hand_over(ServerID to)
 {
-    LOGOS_TRY_VOID(core_->hand_over(to));
+    LOGOS_TRY_VOID(core().hand_over(to));
     return work();
 }
 
@@ -355,7 +380,7 @@ Expected<void> Group::change(Change what, ServerID server)
             return make_error(ErrorCode::CONFLICT, "of the {} servers that would vote then, {} answer", after.voters.size(), here);
         }
     }
-    LOGOS_TRY_VOID(core_->change(what, server));
+    LOGOS_TRY_VOID(core().change(what, server));
     if (what == Change::REMOVE) {
         giving_.erase(server);
     }
@@ -367,7 +392,7 @@ Expected<Group::Round> Group::ask_round()
     if (!leads()) {
         return make_error(ErrorCode::REFUSED, "server {} does not lead the group, {} does", core_->id(), core_->leader());
     }
-    LOGOS_TRY(const uint64_t number, core_->read());
+    LOGOS_TRY(const uint64_t number, core().read());
     const Round round{number, core_->term()};
     LOGOS_TRY_VOID(work());
     return round;

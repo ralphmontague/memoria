@@ -105,9 +105,9 @@ struct Message {
     std::vector<MembersAt> members;     // among these; STATE: at its last entry
     uint64_t confirmed{};
     uint64_t last{};                    // ENTRIES: the leader's last entry
-    uint64_t round{};                   // returned by the answer
-    uint64_t opening{};                 // ENTRIES_ANSWER: the sender's; ENTRIES: the receiver's, as it last said
-    bool yes{};
+    uint64_t round{};                   // ENTRIES: the leader's last round of heartbeats, returned by the answer; LEAD_NOW: the same
+    uint64_t opening{};                 // ENTRIES_ANSWER: the sender's; ENTRIES: the receiver's, as it last said; LEAD_NOW: too
+    bool yes{};                         // VOTE: the leader told the sender to lead
     bool whole{};                       // VOTE_ANSWER, PRE_VOTE_ANSWER: the sender has all it ever confirmed; ENTRIES_ANSWER: and it could lead
 
     Data data;                          // ENTRIES, STATE: the driver's
@@ -151,6 +151,10 @@ struct Params {
     uint32_t heartbeat_ticks{1};
     size_t   window{64};                // messages under way to one server
     uint64_t near{1024};                // a learner may be so many entries behind to become a voter
+    // Of the server's clock (Core::clock()): a server that heard a leader helps no other one to lead for so long. The same on all servers, and no longer
+    // than election_ticks take. A leader that a majority has answered leads for LEASE tenths of it, by its own clock: the clocks may run a tenth apart
+    // (docs/replica-reads-design.md, 3). 0: nobody has a clock, and there are no leases.
+    uint64_t patience{};
     // The end of what goes into one message of the entries from .. to - 1.
     std::function<uint64_t(uint64_t from, uint64_t to)> fit;
 };
@@ -167,6 +171,7 @@ struct Opening {
     bool lost{};                        // entries at the end are gone that may have been on the disk
     uint64_t number{};                  // another one at each opening: by chance
     uint64_t seed{};
+    uint64_t now{};                     // Core::clock()
 };
 
 enum class Role: uint8_t { FOLLOWER, PRE_CANDIDATE, CANDIDATE, LEADER };
@@ -176,6 +181,8 @@ class Core {
 public:
     Core(Opening opening, Params params);
 
+    // The server's own clock, which never goes back; before each of the calls that follow. It need not show the time of others.
+    void clock(uint64_t now) noexcept { now_ = std::max(now_, now); }
     // An error: the message can't be of a sound group. Nothing goes on then.
     Expected<void> step(const Message& message);
     void tick();
@@ -197,6 +204,11 @@ public:
     std::optional<uint64_t> lacks(ServerID server) const noexcept;
     // A ticket. When the lead is lost its reads are never given out.
     Expected<uint64_t> read();
+
+    // By its own clock: at this moment the server surely led, and nobody else after it. 0: it does not lead, or nothing of its term is confirmed.
+    uint64_t proved() const noexcept { return reads_well() ? proved_ : 0; }
+    // Before this moment nobody else leads, as long as this says so: it is asked again after each call, and before the messages go. 0: it is not known.
+    uint64_t leads_until() const noexcept;
 
     // Of the state with the entries up to `index`, begin - 1 <= index <= applied.
     Expected<State> state_at(uint64_t index) const;
@@ -237,6 +249,7 @@ private:
         std::deque<uint64_t> sent;      // STREAM: the last entries of the messages under way
         uint64_t round{};
         uint64_t opening{};
+        uint64_t told{};                // in this round it was told to lead, last
     };
 
     struct Pending {                    // a write that is not on the disk yet
@@ -268,12 +281,20 @@ private:
     std::map<ServerID, bool> yes_;      // to its last question, and whether they are whole
     uint64_t vote_write_{};             // CANDIDATE: its own vote is on the disk with this one
     std::mt19937_64 random_;
+    uint64_t now_{};
+    uint64_t heard_{};                  // when it heard a leader last, or was opened: it may have before
+    uint64_t seen_{};                   // the last round of the leader of its term
 
     // LEADER
     std::map<ServerID, Peer> peers_;
     uint64_t own_first_{};              // the first entry of its term
     uint64_t round_{};
     std::deque<Read> reads_;            // a ticket is its round
+    struct Beat {
+        uint64_t round, at;
+    };
+    std::deque<Beat> beats_;            // that no majority has answered
+    uint64_t proved_{};                 // when the last one went that was
     ServerID hands_to_{};
     uint32_t hands_for_{};              // ticks
 
@@ -283,6 +304,7 @@ private:
     Output out_;
 
     static constexpr uint64_t NEVER = ~uint64_t{0};
+    static constexpr uint64_t LEASE = 9;
 
     uint64_t run_first(uint64_t index) const noexcept;
     uint64_t agree(uint64_t index, uint64_t term) const noexcept;
@@ -296,12 +318,14 @@ private:
     void follow(uint64_t term, ServerID leader);
     void new_timeout();
     void ask();
-    void campaign();
+    void campaign(bool told = false);
     void lead();
     bool enough(const std::set<ServerID>& ids) const noexcept;
     std::set<ServerID> all_voters() const;
     bool elected() const noexcept;
     bool may_lead() const noexcept;
+    bool is_led() const noexcept;
+    bool reads_well() const noexcept { return role_ == Role::LEADER && confirmed_ >= own_first_; }
 
     void add_terms(const std::vector<TermStart>& terms);
     void add_members(uint64_t from, uint64_t end, const std::vector<MembersAt>& changes);
@@ -309,6 +333,7 @@ private:
     void confirm(uint64_t index);
     void find_confirmed();
     void find_reads();
+    bool answered(uint64_t round) const;
 
     void send_entries(ServerID to, Peer& peer, bool heartbeat);
     void needs_state(ServerID server, Peer& peer);

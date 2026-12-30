@@ -415,6 +415,125 @@ TEST_CASE("group: a round of an older lead", "[replication]")
     CHECK_FALSE(g->is_there(lost));
 }
 
+// What other threads are told of the lead (memoria/replication/proof.hpp).
+TEST_CASE("group: what a server that leads can prove", "[replication]")
+{
+    using namespace std::chrono_literals;
+    constexpr uint64_t MS = 1'000'000;
+    introspect::store::init_memoria();
+    for (const bool lease: {true, false})
+    {
+        CAPTURE(lease);
+        uint64_t time = 5'000 * MS;
+        std::vector<Message> net;
+        test::MessageLimit limit{100'000};
+        std::vector<std::unique_ptr<Disk>> disks;
+        std::vector<std::shared_ptr<Proof>> proofs;
+        std::vector<std::unique_ptr<Group>> groups;
+        ServerID deaf = 0;
+        size_t told = 0;
+        const auto settings = [&](ServerID id) {
+            Group::Settings set{.id = id, .cache_mb = 8, .voters = {1, 2, 3}, .chance = id};
+            set.send = [&, id](Message m) {
+                limit.sent();
+                if (m.kind == Message::Kind::LEAD_NOW) {
+                    // From this moment on another one may lead.
+                    told++;
+                    CHECK_FALSE(proofs[id - 1]->holds(m.term, time + 1));
+                }
+                net.push_back(std::move(m));
+            };
+            if (lease) set.tick = 100ms;
+            set.proof = proofs[id - 1];
+            return set;
+        };
+        for (ServerID id = 1; id <= 3; id++) {
+            disks.push_back(std::make_unique<Disk>(Raw(4 * MB, 0)));
+            proofs.push_back(std::make_shared<Proof>([&time] { return time; }));
+            groups.push_back(value_or_throw(Group::open(std::make_unique<DiskDevice>(*disks.back()), true, Group::first_state(settings(id)), settings(id))));
+        }
+        const auto deliver = [&] {
+            while (!net.empty()) {
+                const Message m = std::move(net.front());
+                net.erase(net.begin());
+                if (m.to != deaf && m.from != deaf) value_or_throw(groups[m.to - 1]->hear(m));
+            }
+        };
+        const auto tick = [&](int n) {
+            for (; n; n--) {
+                time += 100 * MS;
+                for (auto& g: groups) value_or_throw(g->tick());
+                deliver();
+            }
+        };
+        const auto leader = [&]() -> ServerID {
+            for (int n = 0; n < 200; n++) {
+                for (ServerID id = 1; id <= 3; id++) if (id != deaf && groups[id - 1]->leads()) return id;
+                tick(1);
+            }
+            FAIL("no leader");
+            return 0;
+        };
+        const ServerID one = leader();
+        tick(1);
+        Group& l = *groups[one - 1];
+        const Proof& p = l.proof();
+        CHECK(&p == proofs[one - 1].get());
+        const uint64_t term = l.term();
+        CHECK(p.holds(term, time));
+        CHECK(p.holds(term, time - 300 * MS));
+        CHECK_FALSE(p.holds(term - 1, time));
+        CHECK_FALSE(p.holds(term + 1, time));
+        CHECK_FALSE(proofs[one % 3]->holds(term, 1));
+        // What began since the last heartbeat waits for the next one, or not.
+        time += 50 * MS;
+        CHECK(p.holds(term, time) == lease);
+        const uint64_t before = time;
+        time += 849 * MS;
+        CHECK(p.holds(term, time) == lease);
+        time += 1 * MS;
+        CHECK_FALSE(p.holds(term, time));
+        CHECK(p.holds(term, before) == lease);          // it was good then
+        value_or_throw(l.ask_round());
+        CHECK_FALSE(p.holds(term, time));
+        deliver();
+        CHECK(p.holds(term, before));
+        CHECK(p.holds(term, time));
+
+        // Nobody hears it.
+        deaf = one;
+        const uint64_t alone = time;
+        const ServerID next = leader();
+        CHECK(next != one);
+        CHECK(proofs[next - 1]->holds(groups[next - 1]->term(), alone));
+        CHECK_FALSE(p.holds(term, time));
+        CHECK_FALSE(p.holds(term, alone + 900 * MS));
+        while (l.leads()) tick(1);
+        CHECK_FALSE(p.holds(term, 1));
+        deaf = 0;
+        tick(20);
+
+        // The lead is handed over.
+        const ServerID now = leader(), to = now % 3 + 1;
+        const uint64_t last = groups[now - 1]->term();
+        CHECK(proofs[now - 1]->holds(last, time));
+        for (int n = 0; n < 50 && !groups[now - 1]->lacks(to, true); n++) tick(1);
+        value_or_throw(groups[now - 1]->hand_over(to));
+        CHECK(told > 0);
+        CHECK_FALSE(proofs[now - 1]->holds(last, time + 1));
+        tick(3);
+        CHECK(groups[to - 1]->leads());
+        CHECK(proofs[to - 1]->holds(last + 1, time));
+        CHECK_FALSE(proofs[now - 1]->holds(last, 1));
+
+        // Its state is wrong, or the group is closed.
+        const bool closes = lease;
+        if (closes) groups[to - 1].reset();
+        else groups[to - 1]->want_state(false);
+        CHECK_FALSE(proofs[to - 1]->holds(last + 1, 1));
+    }
+}
+
 // The last entries stay for the others, also when this server's state has them.
 TEST_CASE("group: what the log keeps for others", "[replication]")
 {

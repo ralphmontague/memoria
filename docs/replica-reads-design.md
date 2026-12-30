@@ -1,0 +1,170 @@
+# Reading in a replicated group
+
+Status: 2026-12-30, draft; RR-a, RR-b and RR-c are built (section 11). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+
+## 1. What was found
+
+1. **msqld's leader may show what is old, and nobody says so.** Section 9 of replication-design.md asks for a proof before each read that the server still leads. Shards of actors have it (`Shards::look()`, by `Group::ask_round()`). msqld does not: `lib/copies` never asks. A leader that is cut off steps down when it has heard from no majority for 10 to 20 ticks, 1 to 2 s, and the others may have a leader and new commits before that. A SELECT there shows the database without them, though the server says that it leads.
+2. **A round for each read is what actors pay.** All that wait share one, but each waits for the network.
+3. **A client that writes on the leader and reads on a follower may not find what it wrote**, and has no way to wait for it.
+4. **A follower that is cut off shows what is old for as long as that lasts.** Nothing says how old.
+5. **A lease on the core as it was would be wrong**, for the reasons in section 3.
+
+## 2. What a read is promised
+
+| Where | What it sees |
+|---|---|
+| the leader | every COMMIT that anybody was told of before the statement began, whichever server told it. Always; there is no switch |
+| a follower | a state of the database that was confirmed, whole, and maybe old. A session does not go back in time on one server |
+| a follower, after `WAIT FOR LSN` | that, and at least all up to the place that was named |
+| a follower, with `follower_reads = fresh` | what a read on the leader is promised |
+
+"The statement" is the one that takes the snapshot: in REPEATABLE READ the transaction's first.
+
+A statement that writes asks for the proof too. It needs none, since its COMMIT would fail, but so it is refused before it did anything (40001), and not with an outcome that is not known (40003).
+
+## 3. The lease
+
+**The rule.** A server that heard the leader helps nobody else to lead for `patience`: as long as `election_ticks` take, 1 s. The leader sends a heartbeat with each tick. If a majority has answered one that went out at the time T, nobody else leads before T + `patience`. The leader counts on nine tenths of that, 900 ms, by its own clock. The rest is the room for clocks that run at different speeds: they may differ by a tenth.
+
+So the clocks have to run at about the same speed. They need not show the same time. The clock is `CLOCK_BOOTTIME`, which goes on while a machine sleeps.
+
+**Time and not ticks.** The core counts ticks for its elections, and the first draft of this counted them here too. A thread that was held up, by a point of 160 ms for example, may tick right after it took a message, so ten ticks can be much less than ten of their periods. So the driver tells the core the time before each call (`Core::clock()`).
+
+**What the core needs besides**, each a reason of its own:
+
+1. **A VOTE is refused like a PRE_VOTE** by a server that hears a leader, without taking its term. Before, only PRE_VOTE was, and a server could say yes to that, hear the leader again, and then get the VOTE.
+2. **A server that was started helps nobody for `patience`**, since it may have heard a leader before. A group of one voter waits for nobody.
+3. **A server votes for itself no sooner than for others.** Its own timeout is in ticks, and those may be short.
+4. **A server that was told to lead (LEAD_NOW) says so in its VOTE**, and that one is not refused for a leader. So the leader has no lease from the moment on in which it hands over.
+5. **A hand-over that came to nothing** may still arrive. LEAD_NOW has the number of the leader's round and of the receiver's opening, and is obeyed only if no later round was seen since that opening. The leader has a lease again when that server has answered a later round.
+6. **A leader that takes itself out of the group** has no lease from then on: a majority of the others is enough without it.
+7. **Each heartbeat is a round**, and the first entry of a term is the first one, so a new leader has its lease with the first thing that it confirms. Any entry that a majority answers renews it as well.
+
+**A leader that steps down** gives up the lease before any message leaves it. The lease is of a term: a server that lost the lead and got it again may have a database that lacks what came in between.
+
+**Who sees it.** `Group` publishes the core's word in a `Proof` (`memoria/replication/proof.hpp`), three numbers that any thread may read: the term, the time `proved` at which this server surely led, and the time `until` which nobody else can.
+
+A read takes its snapshot first. Then it notes the time `at` and looks:
+
+- `at` < `until`: it is good;
+- `at` <= `proved`: it is good, without any trust in clocks;
+- else it waits for one of the two, or for the end of the lead.
+
+**The other order would be wrong**: a thread may stand still between the look and the snapshot for longer than the lease.
+
+**What it does not cover**: a virtual machine that is stopped and goes on with a clock that stood still too. The others may have a leader by then, and the lease looks good until the next message or tick, at most 900 ms. Whoever moves machines like that has to let the guest's clock go on.
+
+*Not taken: LeaseGuard* (MongoDB, 2025; [arXiv 2512.15659](https://arxiv.org/html/2512.15659v2)), which replication-design.md named as the model. There the log is the lease: whoever leads next waits before it confirms anything until the last entry of the one before is old enough, and elections stay as they are. That moves the wait to the writes after each change of leaders, needs entries while nobody writes, and clocks whose times can be compared. Its gain is a new leader that reads at once. Here the new leader has its first proof with the first entry of its term, which it needs anyway.
+
+*Not taken: a setting that turns the lease off* for those who trust no clock. `election_ticks` and the tick are settings of the group already, and a bound of a tenth is far from what clocks do. A machine whose clock is broken by more than that is a fault like a disk that lies.
+
+## 4. msqld's leader
+
+`Storage::Impl::open_view()` is where a statement gets its snapshot, on the home thread and on others. After it, if the database was led here just before: the look of section 3, with the database's term. The storage knows an interface, `LeadProof`, and nothing of groups.
+
+**While there is no proof the statement waits**, a fiber as in any other wait: it can be cancelled and has the statement's timeout. In a sound group it never happens. If the server is cut off the wait ends after 2 s at most, when it steps down. If the disk of the group's log stands still, so does the group's thread, and the statement waits as long as that.
+
+**If the lead is lost** the statement ends with 40001, once: "this server does not lead the group any more". The next statement is one of a follower. *Not taken: to go on as a follower without a word.* The client was promised the leader's view. *Not taken: 57P01, as for those who write.* A session that only reads need not go.
+
+Heartbeats go out with each tick, so there is no round on demand. Without a lease, as after a hand-over that came to nothing, a read waits for the next one, up to 100 ms.
+
+**Not covered:** the roles that a session's rights are checked by come from the system database as this server last had it. A right that was taken away on another leader may hold for 2 s here, if the server is cut off. The rows are not old, or there are none.
+
+## 5. Actors
+
+`Shards::look()` has the same two ways: with a lease it looks at once, without one it asks a round as today. The shard's thread has the state and the lease, so nothing else changes.
+
+*Put off:* questions that a follower answers from its own state. It would be the state before the last turn or two. Nobody has asked for it.
+
+## 6. A place to wait for
+
+**The number is the group's entry.** A COMMIT returns when its entry is confirmed, so the leader's last confirmed entry is a place that has it. It is one number for all databases of the group, as PostgreSQL's LSN is one for a cluster, and also covers roles and statements on databases. It never goes back.
+
+*Not taken: the number of the database's last transaction* (section 2 of [msqld-copies-design.md](msqld-copies-design.md)). It would be a number for each database, and two for whoever makes a role.
+
+It is shown as PostgreSQL's type `pg_lsn`, so the pools and libraries that know that way work here too:
+
+| | |
+|---|---|
+| `pg_current_wal_lsn()` | on the leader: the last confirmed entry. On a follower 55000, as in PostgreSQL |
+| `pg_last_wal_replay_lsn()` | on a follower: up to which entry this session's database shows all |
+| `pg_wal_lsn_diff(a, b)` | how many entries lie between: not bytes |
+| `WAIT FOR LSN '0/1A2B' [WITH (TIMEOUT '1s', NO_THROW, MODE 'standby_replay')]` | PostgreSQL 19's. It waits until this session's database and the system database show all up to there |
+
+Of the modes only `standby_replay` is there. The others tell of files that a client can't read from, and are refused with that explanation. The command runs outside of a transaction block, since a snapshot that is there would not change.
+
+**On the leader it returns at once**, where PostgreSQL has an error. A client that waits need not know whether the server that it is connected to has become the leader meanwhile.
+
+**Without a group** the functions and the command are errors, 55000: there is no place.
+
+**How a follower knows.** The group's thread gives a database its entries in order (`Feed`). After the last one that is confirmed it gives a mark, "up to entry N", if somebody waits. The database's part shows what it has applied, as ever, and then says that it has reached N. Who does not wait costs nothing.
+
+## 7. A follower that is as fresh as the leader
+
+`SET follower_reads = fresh` (or in the connection's options); `old` is the default. Before a snapshot the follower asks the leader for its last confirmed entry, and waits until its own database shows that one.
+
+- The question goes to the leader over the group's connections, a new kind of message. It answers when it has a proof that it led after the question came: at once with a lease.
+- All statements that come while a question is under way share the next one.
+- If nobody answers within the statement's timeout it ends with 57014; if there is no leader known for 2 s, with 57P03, "no server leads the group".
+
+It costs a way there and back, and the time that the follower is behind. It takes the work of reading from the leader, not the waiting.
+
+*Not taken: a lease for followers.* The leader would have to wait with each COMMIT until all that have one confirm it or have lost it, so one slow server would hold up all writes.
+
+**How old a follower's view is.** Each heartbeat says what is confirmed. When the database shows that entry its view is as young as that message. `msql_copies` gets two columns: `entry`, up to which it shows all, and `behind`, how long ago that was all there was, in milliseconds; empty on the leader.
+
+## 8. Laws
+
+They go on from RL12 of replication-design.md.
+
+- **RL13. One leader reads.** At no moment has a server a valid lease while another one has confirmed an entry of a later term. With clocks that run up to a tenth apart, threads and machines that stand still, servers that stop and start, hand-overs that are late, messages that are lost, doubled and delayed.
+- **RL14. The leader's reads are not old.** A statement on the leader sees each COMMIT that ended, on any server, before it began.
+- **RL15. What was waited for is there.** After `WAIT FOR LSN` returned, and with `follower_reads = fresh`, a statement sees each COMMIT that ended before the place was asked for.
+- **RL16. A session on one server does not go back**, also over a change of leaders, of the state, or of the catalog.
+
+RL13 is checked in the simulation of the core, where each server gets a clock of its own speed. Each rule of section 3 is taken out once, and a test has to find it. RL14 to RL16 are checked by the random test of `[copies]`: writers note when a COMMIT returned, readers note when they began and what they saw.
+
+## 9. Questions
+
+- **Q1. Leases by default?** *Recommended: yes*, without a switch (section 3).
+- **Q2. What becomes of a read whose server has lost the lead?** *Recommended: 40001, once* (section 4).
+- **Q3. PostgreSQL's names for the place?** *Recommended: yes*, `pg_lsn` and `WAIT FOR LSN`, though the number counts entries and not bytes.
+- **Q4. A COMMIT that returns before its point is on the disk** (put off in section 4 of msqld-copies-design.md). The log is durable, so it could. But readers of other threads see points only, so either they wait then or the promise of section 2 is gone. *Recommended: measure on a disk first how long a COMMIT waits for the point alone, then decide.*
+
+## 10. Steps
+
+1. **RR-a. The lease in the core** (built): the rules, the clocks in the simulation, `Proof`. RL13.
+2. **RR-b. msqld's leader** (built): first a test that shows section 1.1, then the look in `open_view()`. RL14, RL16. The instructions of a SELECT of one row before and after.
+3. **RR-c. Actors** (built) read by the lease. `benchmarks/copies_bench` before and after.
+4. **RR-d. The place**: `pg_lsn`, the functions, `WAIT FOR LSN`, `msql_copies.entry` and `behind`. RL15.
+5. **RR-e. `follower_reads = fresh`.** RL15.
+6. **RR-f.** Q4: measured, then decided.
+
+## 11. What was built and found
+
+**The simulation** of the core gave time to nobody, and its random schedules hardly ever have two servers that lead at nearly the same moment: with them 13 of 16 broken rules went unseen. `core: leases` is another one. Its servers tick by clocks of their own that run up to a tenth apart, their threads stand still, messages are late, and whoever leads is cut off from some of the others again and again. It found:
+
+- the own vote (rule 3), which was not in the draft: once in some thousand schedules;
+- **an old error in the core.** A server answers a leader of an earlier term with "no", its own term, and the number of the round it was asked in. If the same server led again in the newer term, it took that for an answer to a round that was still to come. So `Core::read()`, by which actors were read, could be answered without anybody having been asked, and a leader that was cut off could show what was old. The answer has no round now if the terms differ;
+- RC3 was asked for too much: votes that come late can make a leader of a term that is over, and that one does not know what a later one confirmed. The test says "later leaders" now, as the law does.
+
+After that 76,800 schedules went through, and each of 18 broken rules is found by a test.
+
+**msqld.** Before RR-b a leader that was cut off showed the old number of rows in five of five tries, after another server had confirmed a new one (`copies: a leader that is cut off shows nothing old`). The random test of `[copies]` got readers that look for RL14 and RL16. It did not see the error at first, since all its writers waited for the server that was cut off and nobody committed at the next one; with a commit there it saw it in 7 of 9 runs. `msqld.copies` stops a leader by SIGSTOP and lets it wake up when another one has written.
+
+**Left for RR-d.** A server that does a statement on databases says that it is done before the database is on its list again (`Server::run_statements()`). For some milliseconds, as after a start, `pg_database` lacks a database that was renamed, though a role that was made later is there. It is from RP6 and was seen once in 12 runs of `msqld.copies`. A place that was waited for has to cover it.
+
+**Costs**, 2026-12-30:
+
+| | before | after |
+|---|---|---|
+| a row by its key, `commands_bench read 5000`, instructions | 43,540 | 43,660 |
+| questions to actors, 3 servers, 3 shards, 64 clients, `copies_bench`, answers a second | 360,000 | 1,130,000 |
+| the same, one waits | 0.17 ms | 0.05 ms |
+| half questions and half calls, answers a second | 107,000 | 103,000 |
+| calls only | 68,700 | 72,500 |
+
+The last two are the same within what two runs differ by.
+
+**What it costs an election.** A server that was started a moment ago has no vote for others for 1 s. If a leader is lost just then, the group is without one for that much longer. `msqld.copies` kills a server about every half a second and counts the statements on databases that are done meanwhile. On a disk it was 22, 34 and 34 with leases, 21, 24 and 24 without.

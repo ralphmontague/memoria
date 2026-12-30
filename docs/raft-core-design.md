@@ -164,7 +164,7 @@ What these tests found:
 
 ## 9. Not in it
 
-- Leases and reading from followers (RP7).
+- Reading from followers. Leases came with RP7: [replica-reads-design.md](replica-reads-design.md).
 - Handing the lead over to a named server. A leader that stops is replaced after a timeout.
 - Changing several members at once.
 - One message of heartbeats for many groups. That is the driver's work.

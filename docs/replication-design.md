@@ -302,7 +302,7 @@ At first only the leader answers. Before it does, it makes sure that it still is
 
 Later, each a step of its own:
 
-- a lease, so that the leader reads without the round. It needs clocks with a known error. LeaseGuard (MongoDB, 2025) is the model;
+- a lease, so that the leader reads without the round. It needs clocks that run at about the same speed (built: [replica-reads-design.md](replica-reads-design.md), which also says why LeaseGuard was not taken);
 - reading from followers, with a state that may be old, for those who ask for it.
 
 ## 10. What the stores need
@@ -350,6 +350,6 @@ RL1, RL2, RL4 and RL9 are checked by random schedules over the core with a simul
 4. **RP4. Shards on several servers** (built, without QUIC: [shard-copies-design.md](shard-copies-design.md)), over HRPC: batches, states for others, the table of clients. RL3, RL6, RL9.
 5. **RP5. The stores** (built: [confirmed-points-design.md](confirmed-points-design.md)): publishing apart, going back. RL7, RL8.
 6. **RP6. msqld** (built, over TCP and without actors: [replication-ddl-design.md](replication-ddl-design.md), [msqld-copies-design.md](msqld-copies-design.md)): deltas from the storage's recorder, the documents of the catalog, the leader ahead of the confirmation, followers that apply databases side by side; then the commands, one kind after another. RL11, RL12.
-7. **RP7. Reading** by leases and from followers.
+7. **RP7. Reading** by leases and from followers (begun: [replica-reads-design.md](replica-reads-design.md); the leader reads by a lease).
 
 **To measure.** In RP3: answers a second and their p99 from 1 and 24 shards with 64 and 512 clients, against today's (`benchmarks/actors_bench`), with points being written beside the log. In RP4: the same with 3 servers; the time without a leader after one is lost. In RP6: a COMMIT of one row and of 10,000 with 3 servers; the bytes of an entry against the bytes of the rows; a COMMIT in one database while another writes a transaction of a million rows, for the size of a piece.

@@ -174,7 +174,8 @@ void Group::want_state(bool ask) noexcept
 {
     if (!wants_) {
         wants_ = true;
-        core_->yield();
+        core().yield();
+        prove();
         taking_.silent = AGAIN;
     }
     asks_ = ask;
@@ -244,6 +245,7 @@ Expected<void> Group::piece_came(const Message& m)
         if (m.whole) {
             LOGOS_TRY_VOID(settings_.states->end());
             replaced_ = true;
+            prove();
         }
     }
     answer_piece(m.from, m.opening, taking_.had, replaced_);
