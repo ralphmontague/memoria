@@ -181,7 +181,7 @@ struct Circuit::Impl {
         std::ranges::sort(rules);
         for (const auto& [number, head]: rules) {
             auto steps = steps_of(number);
-            const auto bare = [&](const PlanStep& s) { return s.pattern.kind == Pattern::absent && !rels[s.pattern.relation].asks; };
+            const auto bare = [&](const PlanStep& s) { return s.pattern.kind == Pattern::absent && !rels[s.pattern.relation].cut; };
             if (std::ranges::none_of(steps, bare)) {
                 continue;
             }
@@ -236,39 +236,69 @@ struct Circuit::Impl {
         }
     }
 
+    // The nodes that a node which is in `to` leads to, by all that reads it. What was decided is read as finished.
+    template <typename On>
+    void lead(std::vector<size_t> from, std::set<size_t>& to, On&& on) const
+    {
+        while (!from.empty()) {
+            const size_t n = from.back();
+            from.pop_back();
+            if (decided.contains(n) || !on(n)) {
+                continue;
+            }
+            for (const auto& [by, times]: ranks.read_by(n)) {
+                if (to.insert(by).second) {
+                    from.push_back(by);
+                }
+            }
+        }
+    }
+
+    // What rests on a recursion that was cut and has lost something since it was finished: rows of it may go yet.
+    const std::set<size_t>& shaky() const
+    {
+        const auto look = [&] {
+            std::vector<size_t> from;
+            for (const size_t l: tails) {
+                if (std::ranges::any_of(groups[rels[l].group].members, [&](size_t m) { return lost.contains(m); })) {
+                    from.push_back(rels[l].node);
+                }
+            }
+            std::set<size_t> nodes(from.begin(), from.end());
+            lead(std::move(from), nodes, [](size_t) { return true; });
+            return nodes;
+        };
+        if (!shaky_) {
+            shaky_ = look();
+        }
+#ifndef NDEBUG
+        else if (*shaky_ != look()) {
+            panic("a circuit: what may lose rows is not what it was, and nobody has said so");
+        }
+#endif
+        return *shaky_;
+    }
+
     // What the cut recursions leave unfinished, and what waits for it; the changes put off are looked at again.
     void mark()
     {
         open.clear();
         waits.clear();
+        shaky_.reset();
         std::vector<size_t> todo, asking;
         for (const size_t l: tails) {
             if (open.insert(rels[l].node).second) {
                 todo.push_back(rels[l].node);
             }
         }
-        while (!todo.empty()) {
-            const size_t n = todo.back();
-            todo.pop_back();
-            if (asking_nodes.contains(n)) {
+        lead(std::move(todo), open, [&](size_t n) {
+            const bool asks = asking_nodes.contains(n);
+            if (asks) {
                 asking.push_back(n);
-                continue;
             }
-            for (const auto& [by, times]: ranks.read_by(n)) {
-                if (open.insert(by).second) {
-                    todo.push_back(by);
-                }
-            }
-        }
-        while (!asking.empty()) {
-            const size_t n = asking.back();
-            asking.pop_back();
-            for (const auto& [by, times]: ranks.read_by(n)) {
-                if (waits.insert(by).second) {
-                    asking.push_back(by);
-                }
-            }
-        }
+            return !asks;
+        });
+        lead(std::move(asking), waits, [](size_t) { return true; });
         for (const size_t r: std::exchange(put_off, {})) {
             wake(r);
         }
@@ -513,6 +543,7 @@ struct Circuit::Impl {
         on(kids_.emplace(table(2)), *b.kids_);
         on(with_node, b.with_node);
         on(asking_nodes, b.asking_nodes);
+        on(decided, b.decided);
         on(keys, b.keys);
         last_b = b.last_b;
         free_nodes = b.free_nodes;
@@ -702,7 +733,10 @@ struct Circuit::Impl {
     bool budgets{};                                 // somebody has asked for one
     std::set<size_t> tails;                         // relations with levels whose recursion was cut
     std::vector<size_t> budgeted, limited;          // groups with levels counted
+    std::set<size_t> lost;                          // relations with levels that a derivation went from since they were last finished
     std::set<size_t> open, waits;                   // nodes: unfinished, and resting on what asks them
+    mutable std::optional<std::set<size_t>> shaky_; // of `open`, once asked for
+    OverHashSet<size_t> decided;                    // nodes of relations that are finished for whoever reads them
     OverHashSet<size_t> asking_nodes;               // of the relations with `asks`
     std::set<size_t> put_off;                       // relations whose changes wait for what they read; one may have more turns than one
     // Reflection.
@@ -784,7 +818,7 @@ struct Circuit::Impl {
         std::vector<std::pair<size_t, Rows>> deltas;
         std::vector<size_t> queued, new_edges;
         std::set<size_t> put_off;
-        std::set<size_t> tails, open, waits;
+        std::set<size_t> tails, lost, open, waits;
         StepStats stats;
         bool begun{};                               // `deltas` are here, and not in their places
         bool began{};
@@ -907,6 +941,7 @@ struct Circuit::Impl {
             pack(k.rows, At{At::new_kids, uint32_t(p)}, pat_has[p].new_kids);
         }
         k.tails = tails;
+        k.lost = lost;
         k.open = open;
         k.waits = waits;
         for (const size_t l: tails) {
@@ -1004,6 +1039,7 @@ struct Circuit::Impl {
         for (const size_t l: std::exchange(tails, {})) {
             has.change(l).agenda.clear();
         }
+        lost.clear();
     }
 
     // All as it was before begin(), wherever the step is.
@@ -1081,6 +1117,8 @@ struct Circuit::Impl {
         }
         new_edges = std::move(k.new_edges);
         tails = std::move(k.tails);
+        lost = std::move(k.lost);
+        shaky_.reset();
         open = std::move(k.open);
         waits = std::move(k.waits);
         put_off = std::move(k.put_off);
@@ -1214,7 +1252,7 @@ struct Circuit::Impl {
                 text = "levels " + relation(*x.plain).to_string();
             }
             else if (x.cut) {
-                text = "cut " + Pattern{.relation = x.cut->relation, .columns = x.cut->columns}.text(names_);
+                text = (x.cut->at_once ? "cut now " : "cut ") + Pattern{.relation = x.cut->relation, .columns = x.cut->columns}.text(names_);
             }
             else {
                 const size_t a = x.found_for ? *x.found_for : x.values_of ? *x.values_of : x.asked_by.at(0);
@@ -1522,6 +1560,9 @@ struct Circuit::Impl {
                 rows(StateWaiting::agenda, l, flow::int_of_word(level), waits);
             }
         }
+        for (const size_t l: lost) {
+            out.push_back({names.relation(l), StateWaiting::lost});
+        }
         for (const size_t r: put_off) {
             out.push_back({names.relation(r), StateWaiting::put_off});
             rows(StateWaiting::put_off, r, 0, has[r].change);
@@ -1554,7 +1595,7 @@ struct Circuit::Impl {
                 return make_error(ErrorCode::INVALID_ARGUMENT, "a recursion was cut at a relation that is in none");
             }
             else {
-                tails.insert(r);
+                (w.is == StateWaiting::lost ? lost : tails).insert(r);
             }
             if (w.rows == 0) {
                 continue;
@@ -2208,7 +2249,7 @@ struct Circuit::Impl {
 
     // The relation an absence asks, and the rule that keeps it, changed as often as those that ask.
     // It reads one relation, so with the first stage its turn is right after that one's.
-    bool whole(const Cut& c) const noexcept { return c.whole() && !budgets; }
+    bool whole(const Cut& c) const noexcept { return c.whole() && !budgets && !c.at_once; }
     Expected<size_t> cut(const Cut& c, int weight)
     {
         if (whole(c)) {
@@ -2225,7 +2266,10 @@ struct Circuit::Impl {
                     r.kinds.push_back(rels[c.relation].is.kinds[i]);
                 }
             }
-            asks(add_relation(std::move(r)));
+            add_relation(std::move(r));
+            if (!c.at_once) {
+                asks(id);
+            }
             rels.change(id).cut = c;
         }
         PlanStep read, head;
@@ -2753,6 +2797,22 @@ struct Circuit::Impl {
         return open.contains(r.node) || waits.contains(r.node) || (r.recursive && open.contains(rels[*r.leveled].node));
     }
 
+    // It asks for one row of the relation, which is not there.
+    bool in_vain(Why& w, const PlanStep& s, size_t relation) const
+    {
+        if (s.pattern.kind != Pattern::match || rels[s.pattern.relation].id != relation) {
+            return false;
+        }
+        Cells row;
+        for (const Column& c: s.pattern.columns) {
+            if (c.kind != Column::constant) {
+                return false;
+            }
+            row.push_back(s.consts[c.at]);
+        }
+        return rows_like(w, s.pattern.relation, row, 1).empty();
+    }
+
     Expected<Explanation> why_not(size_t relation, const Cells& cells, const WhyLimits& limits)
     {
         LOGOS_TRY(const bool some, trusted ? Expected<bool>(false) : something_waits());
@@ -2777,6 +2837,9 @@ struct Circuit::Impl {
                 continue;
             }
             auto steps = steps_of(rule);
+            if (limits.unless && std::ranges::any_of(steps, [&](const PlanStep& s) { return in_vain(w, s, *limits.unless); })) {
+                continue;
+            }
             Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
             LOGOS_TRY(auto miss, search.miss(cells));
             w.out.looked += search.looked();
@@ -4594,11 +4657,28 @@ struct Circuit::Impl {
                 LOGOS_TRY(const auto change, run.sort(std::exchange(l.change, Rows(n + 1))));
                 LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(m)}, change));
                 std::vector<Word> row(n + 1);
+                // A row that has as many derivations as it had up to each of the levels stays, or comes earlier.
+                std::vector<Word> before;
+                int64_t more = 0;
+                bool less = !budgets || lost.contains(m);
                 for (const auto& f: change.frames()) {
                     const BatchView v = f.view();
                     for (size_t i = 0; i < v.rows(); i++) {
                         for (size_t c = 0; c <= n; c++) {
                             row[c] = v.column(c)[i];
+                        }
+                        if (!less) {
+                            if (before.empty() || !std::equal(row.begin(), row.end() - 1, before.begin())) {
+                                before = row;
+                                more = 0;
+                            }
+                            more += v.weights()[i];
+                            if (more < 0) {
+                                less = true;
+                                if (lost.insert(m).second) {
+                                    shaky_.reset();     // an earlier phase may have asked
+                                }
+                            }
                         }
                         LOGOS_TRY_VOID(look_at(l, std::span(row).first(n), row[n]));
                     }
@@ -5075,6 +5155,8 @@ struct Circuit::Impl {
     {
         LOGOS_TRY_VOID(run_stage(LAST));
         LOGOS_TRY_VOID(run.told());
+        // What a recursion that has ended lost is gone. Not before the step's end: a turn of it may be followed by more.
+        std::erase_if(lost, [&](size_t l) { return std::ranges::none_of(tails, [&](size_t t) { return rels[t].group == rels[l].group; }); });
         LOGOS_TRY_VOID(fit());
         stats.rows = run.rows;
         run.most = std::numeric_limits<uint64_t>::max();
@@ -5220,6 +5302,16 @@ void Circuit::unfinished(const std::function<void(size_t, bool)>& fn) const
     }
 }
 bool Circuit::finished() const noexcept { return impl_->tails.empty(); }
+bool Circuit::certain(size_t relation) const
+{
+    const auto& c = *impl_;
+    const auto& r = c.rels[c.outside[relation]];
+    const auto either = [&](const std::set<size_t>& nodes) {
+        return nodes.contains(r.node) || (r.recursive && nodes.contains(c.rels[*r.leveled].node));
+    };
+    return c.tails.empty() || (!either(c.waits) && !either(c.shaky()));
+}
+void Circuit::set_decided(size_t relation) { impl_->decided.insert(impl_->rels[impl_->outside[relation]].node); }
 void Circuit::watch(bool on) noexcept { impl_->watch_next = on; }
 
 Expected<void> Circuit::watched(size_t stage, const StageWatch& fn)

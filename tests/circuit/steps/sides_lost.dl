@@ -1,0 +1,20 @@
+// A recursion that stays cut loses rows after an earlier phase asked what is certain: its rows are not certain any more, and no action rests on them.
+.decl e(x: number, y: number) input
+.decl g(x: number, y: number) input
+.decl p(x: number, y: number)
+.decl q(x: number, y: number)
+.decl ask(n: number) event
+.decl one(x: number, y: number) action
+.decl two(x: number, y: number) action
+.phase first
+p(x, y) :- e(x, y).
+p(x, z) :- p(x, y), e(y, z).
+.budget p 2
+one(x, y) :- ask(_), p(x, y).
+.phase second
+q(x, y) :- g(x, y).
+q(x, z) :- q(x, y), g(y, z).
+.budget q 2
+two(x, y) :- ask(_), q(x, y).
+e(1, 2). e(2, 3). e(3, 4). e(4, 5). e(5, 6). e(6, 7).
+g(1, 2). g(2, 3). g(3, 4). g(4, 5). g(5, 6). g(6, 7).

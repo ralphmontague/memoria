@@ -95,6 +95,9 @@ It is honest about three more reasons: the relation has no rules (`"no rules"`);
 (section 6 of the events' design, `"unfinished"`); the search met its limit (`Explanation::whole`), or more rules than are shown
 (`WhyLimits::rules`, 8, the nearest first).
 
+A rule that acts waits for a recursion that was cut ([deem-sides-design.md](deem-sides-design.md), 2): the node is `cut`, "'path' is not finished", in the
+way of the rule, or what `may` and `gap` were met by.
+
 And "why" of one: a row whose reason went, in a recursion that was cut before it came to the row. No rule gives it, and it is there: the node is `left`.
 
 ## 5. The checker (L6)

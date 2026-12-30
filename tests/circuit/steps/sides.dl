@@ -1,0 +1,29 @@
+// What a rule may do while a recursion is not finished (docs/deem-sides-design.md, 2).
+.decl road(x: number, y: number) state
+.decl reach(x: number, y: number)
+.decl far(x: number, y: number)
+.decl asked(x: number, y: number)
+.decl ask(x: number, y: number) event
+.decl closed(x: number) state
+.decl say(text: symbol, x: number, y: number) action
+.decl count_of(n: number) action
+
+.budget reach 2
+.phase find
+reach(x, y) :- road(x, y).
+reach(x, z) :- reach(x, y), road(y, z).
+far(x, y) :- may reach(x, y), y - x > 2.
+
+.phase tell
+say("there", x, y) :- ask(x, y), reach(x, y).
+say("not there", x, y) :- ask(x, y), !reach(x, y).
+say("maybe", x, y) :- ask(x, y), may reach(x, y).
+say("not known", x, y) :- ask(x, y), gap reach(x, y).
+say("far", x, y) :- ask(x, y), far(x, y).
+count_of(n) :- ask(_, _), n = count : reach(_, _).
++closed(x) :- ask(x, y), reach(x, y).
+
+.phase after
+// What was decided is certain, whatever is not finished.
+say("closed", x, 0) :- ask(x, _), closed(x).
+say("open", x, 0) :- ask(x, _), !closed(x).

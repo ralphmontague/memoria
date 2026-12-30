@@ -1,6 +1,6 @@
 # Deem: the logic and the language
 
-**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Nothing of it is built, but for what section 2 lists. What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
+**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Built are what section 2 lists and the sides of a cut (DL1a, [deem-sides-design.md](deem-sides-design.md)). What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
 
 Deem is Memoria's dialect of Datalog with what is around it: events, states, actions, phases, actors **(user)**. Logos has a facility of the same name. The dialect moves to Logos later and gets a somewhat different specialization there **(user)**; section 11.
 
@@ -102,14 +102,16 @@ look(q)   :- ask(q), gap danger(q).      // not excluded and not certain
 **Open relations.** Datalog takes for absent what it was not told. An open relation has three answers:
 
 ```
-.decl consent(c: symbol, v: symbol) state open case(c), answer(v)
+.decl consent(c: symbol, v: symbol) state open
+
+may consent(c, v) :- case(c), answer(v).
 
 +consent(c, v)  :- said(c, v).        // it is so
 +!consent(c, v) :- denied(c, v).      // it is not so
 -consent(c, v)  :- withdrawn(c, v).   // it is not known again
 ```
 
-After `open` stand the conditions that bound it: `may consent` is their rows without those known to be otherwise. Without a bound `may` would be infinite, so the bound is required. A row given both ways is a conflict.
+Rules with the head `may consent(..)` bound it: what is possible is their rows without those known to be otherwise. They come and go as any rules, so a model can add what it holds for possible. What no rule names is not possible, and so `may` is finite. A row given both ways is a conflict.
 
 **Declared sides.** Datalog with a fixed program and without computed values ends in polynomial time, so many tasks can only be approximated in it **(user: the formalism's limits are a finite budget too)**. The engine does not see this boundary: it reaches its fixpoint and has nothing left to do. Only the author can say it:
 
@@ -347,7 +349,7 @@ The name was to come later (D14 of [datalog-reasoning-design.md](datalog-reasoni
 These are rules that are given twice. Keeping `must` and the gap, instead of `must` and `may`, should be cheaper where gaps are small. This has not been tried.
 
 **Risks:**
-- **Two sides spread.** One open fact makes everything above it two-sided. `sys_sides` shows it. An author stops it with a wish into a state: a decision, taken from `must`.
+- **Two sides spread.** One open fact makes everything above it two-sided. `Machine::has_sides` tells it. An author stops it with a wish into a state: a decision, taken from `must`.
 - **Programs with budgets change their meaning.** A negation over a cut recursion gave the old answer and now gives none until it is finished. It follows from Q2, decided, and is what the first design said. The tests of K5c have to be looked through.
 - **Circles kept up to date by steps.** A round of the alternation would be a second level beside the recursion's. Whether the circuit bears it is not known. Evaluating the circle again at each change is the way out.
 

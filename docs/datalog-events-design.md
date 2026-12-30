@@ -165,7 +165,9 @@ recursion have one budget, the least. Without one the bound on levels stays an e
 - **Waiting**: those that read an unfinished one through a negation or an aggregate, and all that read these. A negation and an
   aggregate over something unfinished ask what it was *when it was last finished*. So nothing is taken for absent
   because it was not found yet, once it had been there; but something new may be.
-- An author who does not want an action to rest on that asks: `!sys_unfinished(_, "lonely", _)`.
+- **Rules that act wait** (since [deem-sides-design.md](deem-sides-design.md), 2): an action, an event, a timer or a wish does not follow from
+  `!r(..)` or an aggregate while `r` is unfinished or waiting, nor from a row of `r` that may go. `may r(..)` and `gap r(..)` ask for what is
+  possible. A state holds what was decided, so a later phase reads it as finished.
 
 | Relation | Its rows |
 |---|---|

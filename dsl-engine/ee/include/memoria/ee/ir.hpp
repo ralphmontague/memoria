@@ -105,13 +105,30 @@ struct Expr {
 
 struct Atom {
     // `+` or `-`: in a head a wish that the row be there, or not; in a body, that it came or went.
+    // `m` or `g`, in a body: `may` and `gap`, the row is possible, and possible and not certain (docs/deem-sides-design.md);
+    // `^`, which a machine writes for them: it is among those that are there or may be.
     char change{};
     std::string rel;
     std::vector<ExprPtr> args;
     Loc loc;
     int rel_id{-1};
     bool first{};              // to be met before the rule's other conditions: what a question asks
+    bool last{};               // a negation: to be met after them
+    bool at_once{};            // of a negation: no such row is there now, whether the relation is finished or not
 };
+
+// As it is written before the relation's name.
+constexpr std::string_view sign_text(char change) noexcept
+{
+    switch (change) {
+        case '+': return "+";
+        case '-': return "-";
+        case '^':
+        case 'm': return "may ";
+        case 'g': return "gap ";
+        default: return "";
+    }
+}
 
 enum class LitKind: uint8_t {
     atom,

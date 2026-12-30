@@ -1,0 +1,8 @@
+// Where `may` and `gap` cannot be, and what is said then (docs/deem-sides-design.md).
+.decl e(x: number) event
+.decl s(x: number) state
+.decl r(x: number)
+.decl d(x: number) demand
+.decl a(x: number) action
+r(x) :- s(x).
+d(x) :- s(x).

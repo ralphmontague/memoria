@@ -91,6 +91,7 @@ struct Cut {
     size_t relation;
     std::vector<Column> columns;          // of the rule's literal: fresh, same or any
     size_t width;                         // the cut's columns
+    bool at_once{};                       // asked of the rows that are there, whether they are all or not
     bool whole() const noexcept { return width == columns.size(); }
     std::string text() const;
 };

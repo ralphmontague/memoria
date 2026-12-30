@@ -32,7 +32,8 @@ using flow::Word;
 namespace {
 
 // Raised by hand when the values are others: such a state is refused.
-constexpr uint64_t FORMAT = 2;
+constexpr uint64_t FORMAT = 3;
+// 2: rules that act had no conditions for recursions that were cut.
 // 1: a machine of a type could not be kept, and all that the type may have is told without its numbers.
 constexpr uint64_t OLDEST = 1;
 // Raised by hand when the tables' rows mean something else, and the names of patterns do not say so: they are derived again.
@@ -139,7 +140,7 @@ struct MachineState::Of {
     void read(PackReader& r)
     {
         format = r.number();
-        if (format == OLDEST || format != FORMAT) {
+        if (format <= OLDEST || format > FORMAT) {
             return;
         }
         if (r.byte()) {
@@ -712,6 +713,12 @@ struct MachineState::Saving {
         }
         if (!r.ok || r.more() || !fits || m.known_.size() != user) {
             return false;
+        }
+        if (const int cuts = m.program_.declared().find_rel(Machine::CUT); cuts >= 0) {
+            m.cuts_ = size_t(cuts);
+            for (const auto& [n, of]: m.wish_of_) {
+                m.program_.circuit().set_decided(n);
+            }
         }
         if (!m.type_) {
             m.special_ = {};
@@ -1314,6 +1321,16 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
         m.log_->need_image();
     }
     m.texts_ = std::move(later);
+    if (!m.cuts_ && of.format < FORMAT) {
+        bool budget = false;
+        for (size_t i = 0; i < m.program_.declared().rels.size(); i++) {
+            budget |= c.budget(i).has_value();
+        }
+        if (budget) {
+            LOGOS_TRY_VOID(m.guard());
+            m.log_->need_image();
+        }
+    }
     return true;
 }
 

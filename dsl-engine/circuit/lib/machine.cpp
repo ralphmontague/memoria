@@ -39,6 +39,7 @@ using ee::RelKind;
 
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
+constexpr size_t MOST_SIDES = 4;    // `may` and `gap` in a rule: each makes up to three of one
 
 std::string place_at(const std::string& file, ee::Loc loc) { return std::format("{}:{}:{}", file, loc.line, loc.column); }
 
@@ -65,6 +66,15 @@ void atoms(const std::vector<Literal>& body, bool own, const std::function<void(
             atoms(*a, fn);
         }
     }
+}
+
+// `may r(..)` or `gap r(..)`.
+bool is_side(const ee::Atom& a) noexcept { return a.change == 'm' || a.change == 'g'; }
+
+// It has one that is not written out yet (by_sides).
+bool sided(const ee::Rule& rule)
+{
+    return std::ranges::any_of(rule.body, [](const Literal& l) { return l.kind == LitKind::atom && is_side(l.atom); });
 }
 
 const char* word_for(RelKind k) noexcept
@@ -153,6 +163,7 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     on(wish_of_, b.wish_of_);
     on(named_, b.named_);
     on(user_of_, b.user_of_);
+    cuts_ = b.cuts_;
     on(forms_, b.forms_);
     on(spare_, b.spare_);
     on(form_of_, b.form_of_);
@@ -365,6 +376,9 @@ Expected<void> Machine::declare(const ee::Program& more)
     for (const auto& b: more.budgets) {
         LOGOS_TRY_VOID(program_.circuit().set_budget(known_[size_t(user_.find_rel(b.rel))].base, b.levels));
     }
+    if (!more.budgets.empty()) {
+        LOGOS_TRY_VOID(guard());
+    }
     for (const auto& p: more.phases) {
         if (std::ranges::find(phases_, p) != phases_.end()) {
             continue;
@@ -512,6 +526,12 @@ Expected<Machine::Wish> Machine::wished(size_t relation, size_t phase)
         LOGOS_TRY(w.out, hidden("-" + is, attrs, phase));
         wish_of_.emplace(*w.out, std::pair{phase, relation});
         named_.emplace(*w.out, Named{relation, '-'});
+    }
+    if (cuts_) {
+        program_.circuit().set_decided(w.in);
+        if (w.out) {
+            program_.circuit().set_decided(*w.out);
+        }
     }
     for (const uint64_t id: later) {
         LOGOS_TRY_VOID(put(id, -1));
@@ -782,8 +802,15 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
         }
         return {};
     };
+    if (sided(rule)) {
+        for (const auto& r: by_sides(rule)) {
+            LOGOS_TRY_VOID(enter(r, phase, file, id, weight, only, first, in, moves));
+        }
+        return {};
+    }
+    const bool acting = acts(rule);
     if (!rewritten(rule)) {
-        LOGOS_TRY(auto is, translated(rule, phase));
+        LOGOS_TRY(auto is, translated(rule, phase, acting));
         return one(std::move(is), false);
     }
     const size_t head = size_t(user_.find_rel(rule.head.rel));
@@ -806,10 +833,10 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
         if (!is) {
             return std::unexpected(std::move(is.error()));
         }
-        LOGOS_TRY(auto main, translated(is->rule, phase));
+        LOGOS_TRY(auto main, translated(is->rule, phase, acting));
         LOGOS_TRY_VOID(one(std::move(main), false));
         for (const auto& a: is->asks) {
-            LOGOS_TRY(auto asks, translated(a, phase));
+            LOGOS_TRY(auto asks, translated(a, phase, false));
             LOGOS_TRY_VOID(one(std::move(asks), true));
         }
     }
@@ -993,14 +1020,27 @@ void Machine::unmake()
 
 Expected<void> Machine::answers(const ee::Rule& rule, size_t phase, const std::string& file, std::optional<size_t> only, int weight)
 {
+    if (sided(rule)) {
+        std::vector<ee::Rule> copies = by_sides(rule);
+        for (size_t i = 0; i < copies.size(); i++) {
+            if (auto st = answers(copies[i], phase, file, only, weight); !st) {
+                while (weight > 0 && i-- > 0) {
+                    LOGOS_TRY_VOID(answers(copies[i], phase, file, only, -1));
+                }
+                return st;
+            }
+        }
+        return {};
+    }
     std::vector<ee::Rule> done;
     if (on_demand(size_t(user_.find_rel(rule.head.rel)))) {
         return {};                              // a question takes no event
     }
+    const bool acting = acts(rule);             // one that a cut keeps back has not matched
     std::optional<ee::Rule> written;            // with the forms it reads, once it is wanted
     for (size_t i = 0; i < rule.body.size(); i++) {
-        if (rule.body[i].kind != LitKind::atom) {
-            continue;
+        if (rule.body[i].kind != LitKind::atom || user_.find_rel(rule.body[i].atom.rel) < 0) {
+            continue;                           // the last: what by_sides() put there
         }
         const auto r = size_t(user_.find_rel(rule.body[i].atom.rel));
         const auto to = known_[r].answered.find(phase);
@@ -1027,7 +1067,7 @@ Expected<void> Machine::answers(const ee::Rule& rule, size_t phase, const std::s
         }
         // Any relation of the user's will do till the body is translated.
         a.head.rel = a.body[i].atom.rel;
-        LOGOS_TRY(a, translated(a, phase));
+        LOGOS_TRY(a, translated(a, phase, acting));
         a.head.rel = inner_name(to->second);
         if (weight < 0) {
             LOGOS_TRY_VOID(into().remove(std::move(a), file));
@@ -1269,7 +1309,7 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
                 LOGOS_TRY_VOID(program_.circuit().change(is, row, 1));
             }
         }
-        if (const char sign = std::exchange(l.atom.change, 0)) {
+        if (const char sign = std::exchange(l.atom.change, 0); sign && sign != '^') {
             LOGOS_TRY(const Watch w, watched(is));
             is = sign == '+' ? w.came : w.went;
         }
@@ -1279,10 +1319,26 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
 }
 
 // The rule for the circuit, on the relations that its phase reads and writes.
-Expected<ee::Rule> Machine::translated(const ee::Rule& rule, size_t phase)
+Expected<ee::Rule> Machine::translated(const ee::Rule& rule, size_t phase, bool acts)
 {
     ee::Rule r = copy_of(rule);
     r.phase.clear();
+    if (acts && cuts_) {
+        std::map<std::string, bool> reads;                  // whether more than its rows is asked: that these are all
+        atoms(rule.body, true, [&](const ee::Atom& a, bool own) {
+            if (a.at_once || a.change == '^') {
+                return;
+            }
+            const int of = user_.find_rel(a.rel);
+            const int inner = of >= 0 ? -1 : program_.declared().find_rel(a.rel);
+            if (of >= 0 ? kind(size_t(of)) == RelKind::plain && known_[size_t(of)].sys == Sys::none : inner >= 0 && form_of_.contains(size_t(inner))) {
+                reads[a.rel] |= !own;
+            }
+        });
+        for (const auto& [relation, all]: reads) {
+            r.body.push_back(side_cut(relation, all, false));
+        }
+    }
     LOGOS_TRY_VOID(translate(r.body, phase));
     for (auto& a: r.head.args) {
         LOGOS_TRY_VOID(translate(*a, phase));
@@ -1299,6 +1355,175 @@ Expected<ee::Rule> Machine::translated(const ee::Rule& rule, size_t phase)
         r.head.rel = inner_name(w.in);
     }
     return r;
+}
+
+// ---- Two sides of a relation (docs/deem-sides-design.md)
+
+// What follows from it is done, and is not taken back when more is found.
+bool Machine::acts(const ee::Rule& rule) const
+{
+    const int head = user_.find_rel(rule.head.rel);
+    return head >= 0 && kind(size_t(head)) != RelKind::plain;
+}
+
+// The first budget, `may` or `gap`: rules that act get their conditions.
+Expected<void> Machine::guard()
+{
+    if (cuts_) {
+        return {};
+    }
+    const Operation operation(*this);
+    std::vector<uint64_t> acting;
+    for (const size_t r: special_) {
+        acting.insert(acting.end(), known_[r].filled_by.begin(), known_[r].filled_by.end());
+    }
+    LOGOS_TRY_VOID(ready(acting));
+    for (const uint64_t id: acting) {
+        LOGOS_TRY_VOID(put(id, -1));
+    }
+    LOGOS_TRY(cuts_, hidden(CUT, {{"relation", ee::Kind::symbol, "symbol", ""}, {"side", ee::Kind::symbol, "symbol", ""}}));
+    for (const auto& [inner, of]: wish_of_) {
+        program_.circuit().set_decided(inner);
+    }
+    for (const uint64_t id: acting) {
+        LOGOS_TRY_VOID(put(id, 1));
+    }
+    return {};
+}
+
+// That a side of a relation of the circuit cannot be used now, or that it can.
+Literal Machine::side_cut(const std::string& relation, bool may, bool is)
+{
+    Literal l;
+    l.kind = is ? LitKind::atom : LitKind::negation;
+    l.atom.rel = CUT;
+    l.atom.last = !is;
+    for (const std::string& text: {relation, std::string(may ? "may" : "must")}) {
+        auto e = std::make_shared<Expr>();
+        e->op = ExprOp::constant;
+        e->text = text;
+        e->literal_string = true;
+        l.atom.args.push_back(std::move(e));
+    }
+    return l;
+}
+
+// A rule with `may` or `gap` as rules without, of which no two match by the same rows. The first is there always. `unbound`: whether some would
+// have a variable that nothing binds, and are left out.
+std::vector<ee::Rule> Machine::by_sides(const ee::Rule& rule, bool* unbound) const
+{
+    struct Line {
+        ee::Rule rule;
+        std::vector<Literal> cuts;
+    };
+    std::vector<Line> lines;
+    lines.push_back({copy_of(rule), {}});
+    const bool acting = acts(rule);
+    for (size_t i = 0; i < rule.body.size(); i++) {
+        const Literal& l = rule.body[i];
+        if (l.kind != LitKind::atom || !is_side(l.atom)) {
+            continue;
+        }
+        const std::string& relation = l.atom.rel;
+        const bool gap = l.atom.change == 'g';
+        std::vector<Line> next;
+        for (const Line& of: lines) {
+            const auto with = [&](bool there, bool not_there, std::optional<bool> may) {
+                Line& to = next.emplace_back(copy_of(of.rule), of.cuts);
+                Literal& at = to.rule.body[i];
+                Literal no = copy_of(std::vector<Literal>{at})[0];
+                no.kind = LitKind::negation;
+                no.atom.change = 0;
+                no.atom.at_once = true;
+                at.atom.change = '^';
+                if (!there) {
+                    at = std::move(no);
+                }
+                else if (not_there) {
+                    to.rule.body.push_back(std::move(no));
+                }
+                if (may) {
+                    to.cuts.push_back(side_cut(relation, *may, true));
+                }
+            };
+            // The rows that there are; the others, all of them possible; those that are there and may go.
+            with(true, gap, {});
+            if (acting) {
+                with(false, true, true);
+                if (gap) {
+                    with(true, false, false);
+                }
+            }
+        }
+        lines = std::move(next);
+    }
+    std::vector<ee::Rule> out;
+    for (Line& of: lines) {
+        ee::Rule r = copy_of(of.rule);
+        if (!ee::check_rule(user_, r, "")) {
+            if (unbound) {
+                *unbound = true;
+            }
+            continue;
+        }
+        // Another rule than one without `may`, which may be there too.
+        of.cuts.push_back(side_cut("", true, false));
+        of.rule.body.insert(of.rule.body.end(), std::make_move_iterator(of.cuts.begin()), std::make_move_iterator(of.cuts.end()));
+        out.push_back(std::move(of.rule));
+    }
+    return out;
+}
+
+// What of the phase, which has run, is not finished, for its rules that act and for those of later ones. Whether that is another than it was.
+Expected<bool> Machine::cut(size_t phase)
+{
+    Circuit& c = program_.circuit();
+    if (!cuts_ || (c.finished() && c.size(*cuts_) == 0)) {
+        return false;
+    }
+    std::map<Row, int> rows;                    // 1: to come, -1: to go
+    c.rows(*cuts_, [&](std::span<const Word> row) {
+        const int is = program_.declared().find_rel(std::string(symbols().text(row[0])));
+        if (is >= 0 && c.stage(size_t(is)) == phase) {
+            rows.emplace(Row(row.begin(), row.end()), -1);
+        }
+    });
+    const auto now = [&](size_t inner, const char* side) {
+        const auto [it, fresh] = rows.try_emplace(Row{symbols().intern(inner_name(inner)), symbols().intern(side)}, 1);
+        it->second = fresh || it->second > 0;
+    };
+    c.unfinished([&](size_t inner, bool) {
+        if (c.stage(inner) != phase || (!user_of_.contains(inner) && !form_of_.contains(inner))) {
+            return;
+        }
+        now(inner, "may");
+        if (!c.certain(inner)) {
+            now(inner, "must");
+        }
+    });
+    bool other = false;
+    for (const auto& [row, by]: rows) {
+        if (by) {
+            LOGOS_TRY_VOID(c.change(*cuts_, row, by));
+            other = true;
+        }
+    }
+    return other;
+}
+
+// A condition on `cut` as the user has it.
+bool Machine::is_cut(Reason& r) const
+{
+    if (!cuts_ || r.relation != cuts_ || (r.kind != Reason::against && r.kind != Reason::holds && r.kind != Reason::given && r.kind != Reason::deeper) || !r.cells[0]) {
+        return false;
+    }
+    const auto inner = program_.declared().find_rel(std::string(program_.circuit().symbols().text(*r.cells[0])));
+    const Named* const n = inner >= 0 ? named_.get(size_t(inner)) : nullptr;
+    if (!n) {
+        return false;
+    }
+    r = Reason{.kind = Reason::cut, .parent = r.parent, .relation = n->relation, .cells = {}, .equal = {}, .what = {}, .kinds = {}, .more = r.kind == Reason::against};
+    return true;
 }
 
 // ---- What may be
@@ -1362,6 +1587,7 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
     // The body.
     std::map<size_t, Kept::Read> reads;
     std::optional<std::pair<ee::Loc, std::string>> wrong;
+    size_t sides = 0;
     atoms(rule.body, true, [&](const ee::Atom& a, bool own) {
         const size_t r = size_t(a.rel_id);
         if (wrong) {
@@ -1372,6 +1598,19 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
         }
         else if (kind(r) == RelKind::action) {
             wrong.emplace(a.loc, std::format("'{}' is an action: it is handed out, and no rule reads it", name(r)));
+        }
+        else if (is_side(a) && !own) {
+            wrong.emplace(a.loc, std::format("`{}{}` is a condition of the rule itself, and not of an aggregate", ee::sign_text(a.change), name(r)));
+        }
+        else if (is_side(a) && (kind(r) != RelKind::plain || known_[r].sys != Sys::none)) {
+            wrong.emplace(a.loc, std::format("'{}' is {}, and what it has is certain: `{}` is for a relation that rules derive", name(r),
+                                             known_[r].sys != Sys::none ? "the machine's own" : word_for(kind(r)), ee::sign_text(a.change).substr(0, 3)));
+        }
+        else if (is_side(a) && on_demand(r)) {
+            wrong.emplace(a.loc, std::format("'{}' is on demand: `{}` cannot ask for it yet", name(r), ee::sign_text(a.change).substr(0, 3)));
+        }
+        else if (is_side(a) && ++sides > MOST_SIDES) {
+            wrong.emplace(a.loc, std::format("more than {} of `may` and `gap` in one rule", MOST_SIDES));
         }
         else if (a.change && (kind(r) == RelKind::event || kind(r) == RelKind::timer)) {
             wrong.emplace(a.loc, std::format("'{}' is {}, there for one step: match it without `{}`", name(r), word_for(kind(r)), a.change));
@@ -1388,7 +1627,10 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
         }
         Kept::Read& read = reads.emplace(r, Kept::Read{}).first->second;
         read.relation = uint32_t(r);
-        if (own) {
+        if (own && is_side(a)) {
+            read.rests = read.rests || is == RelKind::plain;    // a rule that acts may match though no row is there
+        }
+        else if (own) {
             if (a.change || kind(r) == RelKind::event || kind(r) == RelKind::timer) {
                 k.on_event = true;
             }
@@ -1428,6 +1670,14 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
         LOGOS_TRY_VOID(may_last(k.head, std::format("{}: with this rule", out.place)));
     }
     out.product = product(user_, rule);
+    if (sides && acts(given)) {
+        bool unbound = false;
+        (void)by_sides(given, &unbound);
+        if (unbound) {
+            out.product = "`may` or `gap` has a variable that no other condition binds: while its relation is not finished, what is not found yet is not among "
+                          "the rule's matches";
+        }
+    }
     return out;
 }
 
@@ -1638,6 +1888,9 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     First first;
     const uint64_t new_id = coming_ = again_ ? *again_ : last_ + 1;
     const auto all = [&]() -> Expected<void> {
+        if (sided(rule)) {
+            LOGOS_TRY_VOID(guard());
+        }
         if (demands_) {
             marks = marks_with(k);
             LOGOS_TRY_VOID(ready(turned_by(marks)));
@@ -1806,6 +2059,9 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
     const size_t head = size_t(checked.head.rel_id);
     const bool wish = rule.head.change != 0 || kind(head) == RelKind::action;
     if (phase == phases_.size() || head == NOW || (wish && !known_[head].wishes.contains(phase))) {
+        return make_error(ErrorCode::NOT_FOUND, "{}:{}:{}: there is no such rule", file, rule.loc.line, rule.loc.column);
+    }
+    if (!cuts_ && sided(rule)) {
         return make_error(ErrorCode::NOT_FOUND, "{}:{}:{}: there is no such rule", file, rule.loc.line, rule.loc.column);
     }
     if (rule.head.change == '-' && !known_[head].wishes.at(phase).out) {
@@ -2392,12 +2648,18 @@ Expected<void> Machine::make(int64_t time)
 {
     program_.circuit().hold();
     LOGOS_TRY_VOID(feed(time));
-    if (looks_) {
+    if (looks_ || cuts_) {
         Circuit& c = program_.circuit();
         LOGOS_TRY_VOID(c.begin());
         for (size_t p = 0; p < phases_.size(); p++) {
             LOGOS_TRY_VOID(c.run(p));
-            LOGOS_TRY_VOID(reflect(p));
+            LOGOS_TRY(const bool other, cut(p));
+            if (other) {
+                LOGOS_TRY_VOID(c.run(p));
+            }
+            if (looks_) {
+                LOGOS_TRY_VOID(reflect(p));
+            }
         }
         return c.end();
     }
@@ -3402,9 +3664,12 @@ Expected<std::pair<size_t, std::vector<std::optional<Word>>>> Machine::cells_of(
     return out;
 }
 
-Expected<Explanation> Machine::why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits)
+Expected<Explanation> Machine::why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& given)
 {
     LOGOS_TRY_VOID(may_ask());
+    // `may` and `gap` make more than one rule: those that only an unfinished relation would let match say nothing.
+    WhyLimits limits = given;
+    limits.unless = cuts_;
     if (on_demand(relation)) {
         Explanation out;
         LOGOS_TRY_VOID(supposing(relation, cells, [&](size_t inner) -> Expected<void> {
@@ -3451,8 +3716,17 @@ Expected<Explanation> Machine::not_there(size_t relation, const std::vector<size
         now[0] = 0;
         for (size_t i = 1; i < e.nodes.size(); i++) {
             Reason r = e.nodes[i];
+            if (!now[r.parent]) {
+                continue;
+            }
+            if (is_cut(r)) {
+                r.parent = *now[r.parent];
+                now[i] = out.nodes.size();
+                out.nodes.push_back(std::move(r));
+                continue;
+            }
             const Named* const n = r.relation ? named_.get(*r.relation) : nullptr;
-            if (!now[r.parent] || (r.relation && !n)) {
+            if (r.relation && !n) {
                 continue;                       // what a question asks
             }
             r.parent = *now[r.parent];
@@ -3568,6 +3842,11 @@ Explanation Machine::in_terms(const Explanation& of) const
         Reason r = nodes[i];
         r.parent = todo[next].parent;
         r.rule = 0;
+        if (is_cut(r)) {
+            now[i] = out.nodes.size();
+            out.nodes.push_back(std::move(r));
+            continue;
+        }
         if (now[i]) {
             r.kind = Reason::again;
             r.same = *now[i];

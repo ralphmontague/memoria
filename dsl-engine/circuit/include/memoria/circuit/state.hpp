@@ -50,7 +50,8 @@ struct StateTable {
 // Rows of a table: the columns one after another, the weights after them; sorted, each once.
 // What waits for the next step though nothing was given: of recursions that were cut (docs/datalog-events-design.md, 6). The tables do not say it.
 struct StateWaiting {
-    enum Kind: uint8_t { tail, put_off, agenda };       // a cut recursion's relation; changes that wait for one; rows to look at, by level
+    // A cut recursion's relation; changes that wait for one; rows to look at, by level; a recursion's relation that a derivation went from.
+    enum Kind: uint8_t { tail, put_off, agenda, lost };
     Name relation;
     Kind is;
     int64_t level{};

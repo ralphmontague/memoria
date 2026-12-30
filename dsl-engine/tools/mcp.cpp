@@ -244,6 +244,7 @@ const char* word_for(Reason::Kind k)
         case Reason::against: return "against";
         case Reason::fails: return "fails";
         case Reason::near: return "near";
+        case Reason::cut: return "cut";
     }
     return "?";
 }

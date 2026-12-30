@@ -1541,6 +1541,9 @@ private:
     {
         Atom a = atom(n.value());
         a.change = n.op()[0];
+        if (const auto side = n.op(); side != "+" && side != "-" && side != "may" && side != "gap") {
+            st_.add_error(at(n), std::format("'{}' before '{}': only `may` or `gap` can be there; or a comma is missing", side, a.rel));
+        }
         a.loc = at(n);
         return a;
     }
@@ -2062,7 +2065,7 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
     std::optional<DatalogError> bad;
     auto atom = [&](const Atom& a) {
         if (bad) return;
-        if (a.change) bad = DatalogError{a.loc, std::format("'{}{}' in a view's program: a relation's change", a.change, a.rel), "0A000", machine};
+        if (a.change) bad = DatalogError{a.loc, std::format("'{}{}' in a view's program: {}", ee::sign_text(a.change), a.rel, a.change == 'm' || a.change == 'g' ? "what is possible while a recursion is not finished" : "a relation's change"), "0A000", machine};
         else if (a.rel == "now" && p.find_rel("now") < 0) bad = DatalogError{a.loc, "'now' in a view's program: the time of a step", "0A000", machine};
     };
     std::function<void(const std::vector<Literal>&)> body;

@@ -21,11 +21,12 @@
 //
 //   -last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).
 //
-//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1] [HISTORY=0|1]
+//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1] [HISTORY=0|1] [DERIVED=0|1]
 //
 // LOOKS: rules that ask what the phases did, 1 by sys_fired and sys_changed, 2 by sys_unanswered too.
 // BUDGETS 1: a recursion with one is declared, so negations keep copies of what they ask.
 // LIMITS 1: steps have limits (docs/datalog-why-design.md, 7), which they never come to.
+// DERIVED 1: the rules for actions read on(..) through a relation that a rule derives; with a budget too they ask whether it is finished.
 // HISTORY 1: the steps are kept, and at the end gone back over and made again (docs/datalog-overlays-design.md, 3, 5).
 // With two phases the rules for actions are in the second and read `last` too.
 
@@ -98,18 +99,19 @@ int main(int argc, char** argv)
     const int steps = argc > 4 ? std::atoi(argv[4]) : 2000;
     const int looks = argc > 5 ? std::atoi(argv[5]) : 0;
     const bool budgets = argc > 6 && std::atoi(argv[6]) != 0, limits = argc > 7 && std::atoi(argv[7]) != 0,
-               history = argc > 8 && std::atoi(argv[8]) != 0;
+               history = argc > 8 && std::atoi(argv[8]) != 0, derived = argc > 9 && std::atoi(argv[9]) != 0;
     if (n < 1 || phases < 1 || phases > 2 || meets < 1 || steps < 1) {
-        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1] [HISTORY=0|1]\n");
+        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1] [HISTORY=0|1] [DERIVED=0|1]\n");
         return 1;
     }
     const int names = std::max(1, n / meets);
     std::string text = ".decl seen(x: number, n: number, v: number) event\n.decl on(n: number, mode: number) state\n"
                        ".decl last(n: number, v: number) state\n.decl act(x: number, i: number) action\n.phase one\n"
                        "-last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).\n";
+    if (derived) text += ".decl is_on(n: number, mode: number)\nis_on(n, m) :- on(n, m).\n";
     if (phases == 2) text += ".phase two\n";
     for (int i = 0; i < n; i++) {
-        text += fmt::format("act(x, {}) :- seen(x, {}, v), v > {}, on({}, {}){}.\n", i, i % names, i % 2 ? 0 : 1'000'000, i % names, i % 3,
+        text += fmt::format("act(x, {}) :- seen(x, {}, v), v > {}, {}({}, {}){}.\n", i, i % names, i % 2 ? 0 : 1'000'000, derived ? "is_on" : "on", i % names, i % 3,
                             phases == 2 ? fmt::format(", last({}, v)", i % names) : "");
     }
     if (looks) {

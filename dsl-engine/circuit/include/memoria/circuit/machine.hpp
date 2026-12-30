@@ -327,6 +327,10 @@ private:
     };
     ee::OverHashMap<size_t, Named> named_;              // the relations of program_ that say something of the user's
     ee::OverHashMap<size_t, size_t> user_of_;           // by relation of program_: the one derived or given
+    // `cut(relation, side)`: the sides, "must" and "may", of relations of program_ that rules that act cannot use now
+    // (docs/deem-sides-design.md, 2). There is one from the first budget on, or the first `may` or `gap`.
+    std::optional<size_t> cuts_;
+    static constexpr const char* CUT = "what is cut";
     bool looks_{};                                      // some rule asks for what the phases did
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
@@ -454,7 +458,14 @@ private:
     Expected<void> unwished(size_t relation, size_t phase);
     Expected<void> unwished(const Wishes& wishes);
     Expected<size_t> sight(size_t relation, size_t phase);
-    Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase);
+    Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase, bool acts);
+    bool acts(const ee::Rule& rule) const;
+    // Two sides of a relation.
+    Expected<void> guard();
+    Expected<bool> cut(size_t phase);
+    static ee::Literal side_cut(const std::string& relation, bool may, bool is);
+    bool is_cut(Reason& r) const;
+    std::vector<ee::Rule> by_sides(const ee::Rule& rule, bool* unbound = nullptr) const;
     Expected<void> translate(std::vector<ee::Literal>& body, size_t phase);
     Expected<void> translate(ee::Expr& e, size_t phase);
 

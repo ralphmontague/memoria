@@ -316,6 +316,194 @@ TEST_CASE("a machine: a recursion that was cut asks for another step", "[machine
     CHECK(b.rows("path").size() == 15);
 }
 
+TEST_CASE("a machine: why an action waits for a recursion that was cut", "[machine][sides][why]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state\n.decl n(x: number)\n.decl q(x: number) event\n.decl seen(x: number) state\n"
+           ".decl yes(x: number) action\n.decl no(x: number) action\n.decl maybe(x: number) action\n.decl open(x: number) action\n.decl late(x: number) action\n"
+           ".budget n 2\n.phase one\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\n"
+           "yes(x) :- q(x), n(x).\nno(x) :- q(x), !n(x).\nmaybe(x) :- q(x), may n(x).\nopen(x) :- q(x), gap n(x).\n+seen(x) :- q(x), n(x).\n"
+           ".phase two\nlate(x) :- q(x), !seen(x).\n");
+    Machine& m = b.m;
+    const auto reasons = [&](const char* rel, int64_t x, bool there) {
+        const std::vector<std::optional<Word>> cells{flow::word_of_int(x)};
+        const size_t r = size_t(m.declared().find_rel(rel));
+        const auto e = there ? m.why(r, std::vector<Word>{*cells[0]}) : m.why_not(r, cells);
+        if (!e) FAIL(e.error().message());
+        std::string s;
+        for (const auto& n: e->nodes) {
+            if (n.kind != circuit::Reason::cut) continue;
+            s += m.declared().rels[*n.relation].name + (n.more ? " in the way of " : " met by ") + std::to_string(int(e->nodes[n.parent].kind)) + "; ";
+        }
+        return s;
+    };
+    using circuit::Reason;
+    std::string facts;
+    for (int i = 1; i < 9; i++) facts += std::format("next({}, {}). ", i, i + 1);
+    b.step(1, facts + "from(1). q(2). q(9). q(20).");
+    // What is there of a recursion that only grew stays; what is not there may come. A state is what was decided, for a later phase.
+    CHECK(b.actions() == Lines{"late: 20", "late: 9", "maybe: 2", "maybe: 20", "maybe: 9", "open: 20", "open: 9", "yes: 2"});
+    const std::string in_the_way = "n in the way of " + std::to_string(int(Reason::nearly)) + "; ", met = "n met by " + std::to_string(int(Reason::derived)) + "; ";
+    CHECK(reasons("no", 20, false) == in_the_way);
+    CHECK(reasons("yes", 2, true) == "");
+    CHECK(reasons("open", 9, true) == met);
+    CHECK(reasons("maybe", 9, true) == met);
+    CHECK(reasons("maybe", 2, true) == "");
+    // An event that did not come is all that 30 lacks, while the recursion is not finished.
+    const auto lacks_one = [&] {
+        const std::vector<std::optional<Word>> cells{flow::word_of_int(30)};
+        const auto e = m.why_not(size_t(m.declared().find_rel("open")), cells);
+        if (!e) FAIL(e.error().message());
+        return std::ranges::count_if(e->nodes, [](const Reason& r) { return r.kind == Reason::nearly && !r.more; });
+    };
+    CHECK(lacks_one() == 1);
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "q(2). q(9). q(20).");
+    CHECK(b.actions() == Lines{"late: 20", "maybe: 2", "maybe: 9", "no: 20", "yes: 2", "yes: 9"});
+    CHECK(reasons("open", 9, false) == "");
+    CHECK(lacks_one() == 0);
+    // Of the rules that `gap` makes, those that wait for something unfinished are not told of while all is finished.
+    for (const int64_t x: {9, 20}) {
+        const std::vector<std::optional<Word>> cells{flow::word_of_int(x)};
+        const auto e = m.why_not(size_t(m.declared().find_rel("open")), cells);
+        REQUIRE(e);
+        std::vector<size_t> rules;
+        for (size_t i = 0; i < e->nodes.size(); i++) {
+            if (e->nodes[i].kind == Reason::nearly) rules.push_back(i);
+        }
+        CHECK(rules.size() == 1);
+        for (const size_t i: rules) CHECK(std::ranges::count(e->nodes, i, &Reason::parent) > 0);
+    }
+    // Something goes: any of what is there may go yet.
+    b.step(21, "q(2). q(9). q(20).", "from(1).");
+    CHECK(b.actions() == Lines{"late: 20", "maybe: 2", "maybe: 20", "maybe: 9", "open: 2", "open: 20", "open: 9"});
+    CHECK(reasons("yes", 9, false) == in_the_way);
+    CHECK(reasons("open", 9, true) == met);
+    for (int i = 22; b.m.waiting(); i++) b.step(i);
+    b.step(40, "q(2). q(9).");
+    CHECK(b.actions() == Lines{"no: 2", "no: 9"});
+}
+
+// What a phase did is told as it is once its rules that wait have been kept back.
+TEST_CASE("a machine: what a phase did, with a recursion that was cut", "[machine][sides]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state\n.decl n(x: number)\n.decl q(x: number) event\n"
+           ".decl no(x: number) action\n.decl told(came: number, went: number) action\n"
+           ".budget n 1\n.phase one\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\nno(x) :- q(x), !n(x).\n"
+           ".phase two\ntold(c, w) :- sys_changed(\"one\", \"no\", c, w).\n");
+    b.step(1, "from(1). next(1, 2). next(2, 3). next(3, 4). q(20).");
+    CHECK_FALSE(b.m.circuit().finished());
+    CHECK(b.actions().empty());
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "q(20).");
+    CHECK(b.actions() == Lines{"no: 20", "told: 1 0"});
+}
+
+// An event is taken by a rule that did something with it, and not by one that waits.
+TEST_CASE("a machine: an event whose action waits for a recursion that was cut is not taken", "[machine][sides]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state\n.decl n(x: number)\n.decl q(x: number) event\n"
+           ".decl no(x: number) action\n.decl left(x: number) action\n"
+           ".budget n 1\n.phase one\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\nno(x) :- q(x), !n(x).\n"
+           ".phase two\nleft(x) :- sys_unanswered_q(x).\n");
+    b.step(1, "from(1). next(1, 2). next(2, 3). next(3, 4). q(20).");
+    CHECK_FALSE(b.m.circuit().finished());
+    CHECK(b.actions() == Lines{"left: 20"});
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "q(20).");
+    CHECK(b.actions() == Lines{"no: 20"});
+}
+
+// A relation on demand is unfinished as any other that rests on a recursion.
+TEST_CASE("a machine: an action by a relation on demand waits for a recursion that was cut", "[machine][sides]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state\n.decl m(x: number) state\n.decl n(x: number)\n.decl far(x: number) demand\n"
+           ".decl q(x: number) event\n.decl yes(x: number) action\n.decl no(x: number) action\n"
+           ".budget n 1\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\nfar(x) :- m(x), n(x).\nyes(x) :- q(x), far(x).\nno(x) :- q(x), !far(x).\n");
+    b.step(1, "from(1). next(1, 2). next(2, 3). next(3, 4). m(1). m(4). q(1). q(4). q(5).");
+    CHECK_FALSE(b.m.circuit().finished());
+    CHECK(b.actions() == Lines{"yes: 1"});
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "q(1). q(4). q(5).");
+    CHECK(b.actions() == Lines{"no: 5", "yes: 1", "yes: 4"});
+}
+
+// What a rule asks of recursions that may be cut comes after all else: rules share what they shared.
+TEST_CASE("a machine: a budget takes no sharing from the rules", "[machine][sides]")
+{
+    const auto tokens = [](const std::string& budget) {
+        std::string text = ".decl q(x: number) event\n.decl s(x: number) state\n.decl t(x: number) state\n.decl r(x: number)\n.decl a(x: number, i: number) action\n" + budget;
+        for (int i = 0; i < 20; i++) text += std::format(".decl d{0}(x: number)\nd{0}(x) :- t(x), x > {0}.\na(x, {0}) :- q(x), s(x), d{0}(x).\n", i);
+        Body b(text);
+        std::string facts;
+        for (int x = 0; x < 10; x++) facts += std::format("s({0}). q({0}). ", x);
+        b.step(1, facts);
+        return b.m.circuit().sizes().tokens;
+    };
+    CHECK(tokens(".budget r 5\n") == tokens(""));
+}
+
+// A rule with `may` is another than one without, goes when it is taken away, and may be there twice. The first brings the conditions into the rules
+// that there are; what these give does not change by that.
+TEST_CASE("a machine: rules with may and gap come and go", "[machine][sides]")
+{
+    Body b(".decl s(x: number) state\n.decl d(x: number)\n.decl q(x: number) event\n.decl a(x: number) action\n.decl w(x: number) state\n"
+           "d(x) :- s(x).\na(x) :- q(x), d(x).\n+w(x) :- q(x), !d(x).\n");
+    const std::string may = "a(x) :- q(x), may d(x).", gap = "+w(x) :- q(x), gap d(x).";
+    CHECK_THAT(b.rule(may, -1), ContainsSubstring("there is no such rule"));
+    b.step(1, "s(1). q(1). q(2).");
+    CHECK(b.actions() == Lines{"a: 1"});
+    CHECK(b.rows("w") == Lines{"2"});
+    const auto before = b.m.numbers(0);
+    CHECK(b.rule(may + " " + gap) == "");
+    CHECK(b.m.numbers(0).size() == before.size() + 2);
+    CHECK(b.rule(may) == "");
+    CHECK(b.m.numbers(0).size() == before.size() + 2);
+    b.step(2, "q(1). q(3).");
+    CHECK(b.actions() == Lines{"a: 1"});
+    CHECK(b.rows("w") == Lines{"2", "3"});
+    CHECK(b.rule(may, -1) == "");
+    CHECK(b.m.numbers(0).size() == before.size() + 2);
+    CHECK(b.rule(may + " " + gap, -1) == "");
+    CHECK(b.m.numbers(0) == before);
+    CHECK_THAT(b.rule(gap, -1), ContainsSubstring("there is no such rule"));
+    b.step(3, "q(1).");
+    CHECK(b.actions() == Lines{"a: 1"});
+}
+
+// In a rule that derives, `may d(x)` has the rows of `d(x)`. The two rules are two all the same: each has its numbers, and goes by itself.
+TEST_CASE("a machine: a rule that derives by may, beside the same without", "[machine][sides]")
+{
+    Body b(".decl s(x: number) state\n.decl d(x: number)\n.decl p(x: number)\nd(x) :- s(x).\np(x) :- s(x), d(x).\n");
+    const std::string may = "p(x) :- s(x), may d(x).";
+    b.step(1, "s(1). s(2).");
+    const auto before = b.m.numbers(0);
+    const auto why = [&] {
+        const auto e = b.m.why(size_t(b.m.declared().find_rel("p")), std::vector<Word>{flow::word_of_int(1)});
+        if (!e) return std::string(e.error().message());
+        std::string s;
+        for (const auto& n: e->nodes) s += std::to_string(int(n.kind)) + " " + std::to_string(n.rule) + "; ";
+        return s;
+    };
+    const std::string was = why();
+    REQUIRE(b.rule(may) == "");
+    CHECK(b.m.numbers(0).size() == before.size() + 1);
+    b.step(2);
+    CHECK(b.rows("p") == Lines{"1", "2"});
+    REQUIRE(b.rule(may, -1) == "");
+    b.step(3);
+    CHECK(b.m.numbers(0) == before);
+    CHECK(b.rows("p") == Lines{"1", "2"});
+    CHECK(why() == was);
+    REQUIRE(b.rule(may) == "");
+    REQUIRE(b.rule("p(x) :- s(x), d(x).", -1) == "");
+    b.step(4);
+    CHECK(b.rows("p") == Lines{"1", "2"});
+    CHECK_THAT(b.rule("p(x) :- s(x), d(x).", -1), ContainsSubstring("there is no such rule"));
+    REQUIRE(b.rule(may, -1) == "");
+    b.step(5);
+    CHECK(b.rows("p").empty());
+}
+
 TEST_CASE("a machine: why, of a recursion that was cut", "[machine][why]")
 {
     Body b(".decl next(x: number, y: number) state\n.decl from(x: number) input\n.decl n(x: number)\n.decl p(x: number)\n.decl z(x: number)\n.budget n 2\n"
@@ -2418,4 +2606,111 @@ TEST_CASE("a type of machines: what is refused", "[machine][typed]")
     const auto twice = circuit::MachineType::make(std::move(of));
     REQUIRE_FALSE(twice);
     CHECK(twice.error().message() == "a type is made of a machine that is of none itself");
+}
+
+// docs/deem-sides-design.md, 2 and 5: one machine with a budget, one without, the same facts and rules. What the first does is what the second does too,
+// and what it holds for possible takes in all that the second does (B4, B5).
+TEST_CASE("a machine: a cut recursion, what is certain and what may be (B4, B5)", "[machine][sides]")
+{
+    const auto one_of = [](std::mt19937_64& rng, std::initializer_list<const char*> of) { return std::string(std::data(of)[rng() % of.size()]); };
+    size_t cut = 0, withheld = 0, told_while_cut = 0, gaps = 0;
+    for (const uint64_t seed: seeds(150)) {
+        INFO("seed " << seed);
+        std::mt19937_64 rng(seed);
+        const std::string decls = ".decl e(x: number, y: number) state\n.decl m(x: number) state\n.decl q(x: number, y: number) event\n"
+                                  ".decl p(x: number, y: number)\n.decl o(x: number, y: number)\n.decl a(x: number, y: number)\n.decl b(x: number, y: number)\n"
+                                  ".decl n(x: number, c: number)\n.decl act(what: symbol, x: number, y: number) action\n.phase one\n.phase two\n";
+        const std::string budget = std::format(".budget p {}\n", 1 + rng() % 2) + (rng() % 2 ? ".budget o 1\n" : "");
+        // The recursion, alone or with another, linear or not, and what stands on it, in one phase or in two.
+        std::vector<std::string> rules{"p(x, y) :- e(x, y)."};
+        rules.push_back("p(x, z) :- " + one_of(rng, {"p(x, y), e(y, z).", "e(x, y), p(y, z).", "p(x, y), p(y, z).", "o(x, y), e(y, z).", "p(x, y), e(y, z), !m(z)."}));
+        rules.push_back("o(x, y) :- " + one_of(rng, {"p(x, y), m(x).", "p(y, x).", "p(x, y), x != 2."}));
+        if (rng() % 2) rules.push_back("o(x, z) :- o(x, y), e(z, y).");
+        rules.push_back("a(x, y) :- " + one_of(rng, {"m(x), m(y), !p(x, y).", "p(x, y), !o(x, y).", "p(x, y), m(y)."}));
+        rules.push_back("b(x, y) :- " + one_of(rng, {"a(x, y), p(y, _).", "m(x), m(y), !a(x, y).", "o(x, y), a(y, x)."}));
+        rules.push_back("n(x, c) :- m(x), c = count : { " + one_of(rng, {"p(x, _) }.", "b(_, x) }.", "o(x, z), p(z, _) }."}));
+        const std::string acts = one_of(rng, {".phase one\n", ".phase two\n"});
+        std::vector<std::string> asks;
+        for (const std::string r: {"p", "o", "a", "b", "n"}) {
+            asks.push_back(std::format("act(\"{0}\", x, y) :- q(x, y), {0}(x, y).", r));
+            asks.push_back(std::format("act(\"no {0}\", x, y) :- q(x, y), !{0}(x, y).", r));
+            asks.push_back(std::format("act(\"may {0}\", x, y) :- q(x, y), may {0}(x, y).", r));
+            asks.push_back(std::format("act(\"gap {0}\", x, y) :- q(x, y), gap {0}(x, y).", r));
+        }
+        asks.push_back("act(\"both\", x, y) :- q(x, y), p(x, y), !b(y, x).");
+        asks.push_back("act(\"may both\", x, y) :- q(x, y), may p(x, y), may o(y, x).");
+        asks.push_back("act(\"full may both\", x, y) :- q(x, y), p(x, y), o(y, x).");
+        asks.push_back("act(\"count\", x, c) :- q(x, _), c = count : { p(x, _) }.");
+        std::ranges::shuffle(asks, rng);
+        std::string text = ".phase one\n";
+        for (const auto& r: rules) text += r + "\n";
+        text += acts;
+        for (const auto& r: asks) text += r + "\n";
+        INFO(budget << text);
+        Body few(decls + budget + text), all(decls + text);
+        std::set<std::string> there;
+        std::string every;                      // each pair is asked about
+        for (int x = 0; x < 6; x++) {
+            for (int y = 0; y < 6; y++) every += std::format("q({}, {}). ", x, y);
+        }
+        for (int step = 0; step < 24; step++) {
+            std::string more, gone;
+            // Bursts, with steps between in which the recursion goes on.
+            for (uint64_t i = step % 6 == 0 ? 5 : rng() % 3 == 0 ? 1 : 0; i > 0; i--) {
+                const std::string f = rng() % 4 ? std::format("e({}, {}). ", rng() % 6, rng() % 6) : std::format("m({}). ", rng() % 6);
+                if (step >= 6 && !there.empty() && rng() % 2) {
+                    const auto it = std::next(there.begin(), long(rng() % there.size()));
+                    gone += *it;
+                    there.erase(it);
+                }
+                else if (!there.contains(f) && !gone.contains(f) && !more.contains(f)) {
+                    more += f;
+                    there.insert(f);
+                }
+            }
+            INFO("step " << step << ": + " << more << " - " << gone);
+            few.step(step, more + every, gone);
+            all.step(step, more + every, gone);
+            const auto of = [](Body& b) {
+                std::map<std::string, std::set<std::string>> out;
+                for (const auto& l: b.actions()) {
+                    const std::string s = l.substr(5);          // "act: "
+                    const size_t at = s.find_first_of("0123456789");
+                    out[s.substr(0, at - 1)].insert(s.substr(at));
+                }
+                return out;
+            };
+            auto got = of(few), want = of(all);
+            const bool finished = few.m.circuit().finished();
+            cut += !finished;
+            for (const std::string r: {"p", "o", "a", "b", "n"}) {
+                INFO(r);
+                CHECK(std::ranges::includes(want[r], got[r]));
+                CHECK(std::ranges::includes(want["no " + r], got["no " + r]));
+                CHECK(std::ranges::includes(got["may " + r], want[r]));
+                CHECK(std::ranges::includes(got["may " + r], got[r]));
+                // `gap` is what `may` has more, and nothing is certain that is said to be not so.
+                std::set<std::string> gap;
+                std::ranges::set_difference(got["may " + r], got[r], std::inserter(gap, gap.end()));
+                CHECK(got["gap " + r] == gap);
+                for (const auto& x: got["no " + r]) CHECK_FALSE(got["may " + r].contains(x));
+                CHECK(want["gap " + r].empty());
+                CHECK(want["may " + r] == want[r]);
+                gaps += gap.size();
+                withheld += want[r].size() - got[r].size();
+                told_while_cut += finished ? 0 : got[r].size() + got["no " + r].size();
+            }
+            CHECK(std::ranges::includes(want["both"], got["both"]));
+            CHECK(std::ranges::includes(want["count"], got["count"]));
+            CHECK(std::ranges::includes(got["may both"], want["full may both"]));
+            if (finished) {
+                for (const auto& [what, rows]: want) {
+                    INFO(what);
+                    CHECK(got[what] == rows);
+                }
+            }
+        }
+    }
+    INFO(cut << " steps with a cut, " << withheld << " held back, " << told_while_cut << " told, " << gaps << " in the gap");
+    CHECK((seeds(150).size() < 150 || (cut > 500 && withheld > 1000 && told_while_cut > 1000 && gaps > 1000)));
 }

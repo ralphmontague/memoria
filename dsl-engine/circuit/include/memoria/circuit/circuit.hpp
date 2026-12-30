@@ -209,6 +209,11 @@ public:
     // finished. One may be both.
     void unfinished(const std::function<void(size_t relation, bool old)>& fn) const;
     bool finished() const noexcept;
+    // Whether each row it has stays when the recursions are finished, if nothing else is given: it rests on no negation or aggregate over
+    // an unfinished one, and on none of a recursion that lost a derivation since it was last finished (docs/deem-sides-design.md, 2).
+    bool certain(size_t relation) const;
+    // Whatever is unfinished when the relation gets its rows, for those that read it they are all: it was decided so.
+    void set_decided(size_t relation);
     // The relations that have changes in this step or, after it, had some in the last one.
     void changed(const std::function<void(size_t relation)>& fn) const;
 

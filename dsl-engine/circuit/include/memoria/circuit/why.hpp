@@ -48,6 +48,8 @@ struct Reason {
         against,        // a row that is there and must not be
         fails,          // a test, `what`, false for these cells; "=": what is computed and what it must be; "no ..": without a value
         near,
+        // A machine's:
+        cut,            // `relation` is not finished, and a rule that acts waits for it, or `may` or `gap` is met by it; `more`: the rule waits
     };
     Kind kind{};
     size_t parent{};
@@ -108,6 +110,7 @@ struct WhyLimits {
     size_t rules{8};                                // that are nearest
     uint64_t rows{1'000'000};                       // looked at in all
     uint64_t few{16};                               // for so many no index is made for the question's time
+    std::optional<size_t> unless{};                 // a relation of the circuit: rules that ask for a row of it that is not there are not told of
 };
 
 }

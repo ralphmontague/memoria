@@ -1231,7 +1231,8 @@ std::optional<std::string> needs_steps(const Program& program)
         }
         for (const auto& l: r.body) {
             if (l.kind != LitKind::constraint && l.atom.change) {
-                return at(l.atom.loc, std::format("`{}{}(...)` asks what changed", l.atom.change, l.atom.rel));
+                const bool side = l.atom.change == 'm' || l.atom.change == 'g';
+                return at(l.atom.loc, std::format("`{}{}(...)` asks what {}", sign_text(l.atom.change), l.atom.rel, side ? "is possible" : "changed"));
             }
         }
     }

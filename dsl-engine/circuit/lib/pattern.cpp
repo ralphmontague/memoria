@@ -116,7 +116,7 @@ std::string text_by(const Aggregate& a, const Names& names)
 
 std::string Cut::text() const
 {
-    return Pattern{.relation = relation, .columns = columns}.text();
+    return Pattern{.relation = relation, .columns = columns}.text() + (at_once ? " now" : "");
 }
 
 namespace {
@@ -406,6 +406,10 @@ private:
             if (l.atom.first) {
                 return i;
             }
+            if (l.kind == LitKind::negation && l.atom.last) {
+                best = best == body_.size() ? i : best;
+                continue;
+            }
             int known = 0;
             if (l.kind != LitKind::atom) {
                 if (l.kind == LitKind::constraint ? !bound(*l.cond) && !lets(*l.cond)
@@ -482,6 +486,7 @@ private:
             cut.columns.push_back({Column::fresh, uint32_t(cut.width++)});
         }
         p.consts = s.consts.size();
+        cut.at_once = l.atom.at_once;
         s.cut = std::move(cut);
         return s;
     }

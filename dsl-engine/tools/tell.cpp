@@ -118,6 +118,7 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
                 break;
             }
             case Reason::near: s = "there is " + s; break;
+            case Reason::cut: s = std::string(r.more ? "IN THE WAY  " : "") + "'" + machine_.declared().rels[*r.relation].name + "' is not finished"; break;
         }
         out << std::string(2 * depth, ' ') << s << "\n";
         if (above || kids[i].empty()) return;

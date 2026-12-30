@@ -1,0 +1,9 @@
+a(x) :- e(x), may s(x).
+a(x) :- may e(x).
+a(x) :- e(x), gap d(x).
+a(n) :- e(_), n = count : {may r(_)}.
+a(x) :- e(x), must r(x).
+a(x) :- e(x), may r(x), may r(1), may r(2), gap r(3), gap r(4).
+a(x) :- e(_), may r(x).
+@1 s(1). s(2). e(1).
+a(x) :- e(x), !may r(x).

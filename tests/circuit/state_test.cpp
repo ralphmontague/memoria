@@ -490,7 +490,7 @@ TEST_CASE("a machine's state: what is refused, and what is not kept", "[machine]
     directory[0]++;
     REQUIRE(sealed.put(0, directory));
     Machine next;
-    CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 3, and this version of the program knows 2"));
+    CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 4, and this version of the program knows 3"));
     directory[0]--;
     directory.pop_back();
     REQUIRE(sealed.put(0, directory));
@@ -1050,7 +1050,7 @@ void did_then(Machine& m, const std::function<void()>& kept)
 // The file is one of the build before `now`: MEMORIA_TEST_WRITE_OLD=1 writes one as this build does.
 TEST_CASE("a machine that was kept in an older format is opened", "[machine][state]")
 {
-    for (const int format: {1}) {
+    for (const int format: {1, 2}) {
         INFO("format " << format);
         const auto name = std::filesystem::path(MEMORIA_CIRCUIT_STEPS) / std::format("../old/format{}.txt", format);
         Machine alone;
@@ -1079,7 +1079,8 @@ TEST_CASE("a machine that was kept in an older format is opened", "[machine][sta
         REQUIRE(k.open());
         CHECK(k.state->stats().steps == 2);
         CHECK_FALSE(k.state->stats().derived);
-        same_now(alone, *k.m, true, false);
+        // The first two had no conditions for recursions that are cut: rules that act have got them, and the rows of these come with the next step.
+        same_now(alone, *k.m, false, false);
         // It goes on as the other does, is kept as this build keeps it, and opened again.
         for (int64_t t = 5; t < 9; t++) {
             for (Machine* const m: {&alone, k.m.get()}) {

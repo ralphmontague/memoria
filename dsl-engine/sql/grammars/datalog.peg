@@ -273,7 +273,11 @@
              / BANG atom => { CODE: NEG_LIT, VALUE: $2 }
              / constraint
              / change
+             / side
              / atom
+
+    // `may` or `gap`, which are no words elsewhere: the row is possible, or possible and not certain.
+    side <- IDENT atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
 
     constraint <- expr cmp_rhs => { CODE: CMP, LHS: $1, RHS: $2 }
                 / pred_kw LPAREN expr COMMA expr RPAREN => { CODE: PRED, NAME: $1, LHS: $3, RHS: $5 }

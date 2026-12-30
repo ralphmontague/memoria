@@ -1,6 +1,6 @@
 # Deem: two sides, `must` and `may` (DL1)
 
-**Status:** draft 2026-12-30, nothing built. The first step of [deem-language-design.md](deem-language-design.md), its section 3 made precise. Decided by the user: what acts reads `must` only, and a recursion that was cut leaves everything possible. The rest is decided here, to be changed if it proves wrong.
+**Status:** 2026-12-30. DL1a, the sides of a cut, is built (`tests/circuit/machine_test.cpp`, `[sides]`; `tests/circuit/steps/sides`). DL1b, open states, is a draft. The first step of [deem-language-design.md](deem-language-design.md), its section 3 made precise. Decided by the user: what acts reads `must` only, and a recursion that was cut leaves everything possible. The rest is decided here, to be changed if it proves wrong.
 
 ## 1. Two kinds of gap
 
@@ -43,6 +43,7 @@ To wait is to have no match. An event does not come again by itself, so its acti
 
 - The conditions are there only in a machine with a budget, or with a rule that has `may` or `gap`. The first of these brings them into the rules that there are.
 - They come last, so rules go on sharing what they shared.
+- `+r(x)` and `-r(x)` in a rule that acts are read as `r(x)` is. Once a row went, nothing of its relation is certain till the end, so `-r(x)` waits: the row may come again. What came or went in a step that was cut is not told again when it is finished.
 - **What was decided is certain.** A state holds what was wished, whatever was unfinished then. So a cut is not passed on through a wish: a later phase reads the state as finished. Today it is passed on, and a negation of a state in a later phase waits for a recursion it has nothing to do with.
 
 ### `may` and `gap`
@@ -57,14 +58,17 @@ Both are conditions of the body, not to be negated and not inside an aggregate. 
 | | `may r(x)` | `gap r(x)` |
 |---|---|---|
 | the rows | `r^(x)` | `r^(x)`, and `r(x)` is not there |
-| `r` is not finished | `cut(r, may)` | `cut(r, may)`, and `r(x)` is not there |
-| nothing of it is certain | | `cut(r, must)` |
+| `r` is not finished | `cut(r, may)`, and `r(x)` is not there | the same |
+| nothing of it is certain | | `cut(r, must)`, and `r(x)` is there |
 
 `r^` is `r` itself while it has no second relation (section 3). The negation here asks what is there now, and not what was at the last finish: otherwise a row just found would be certain and in the gap at once.
 
-- **Variables.** Everything is possible while `r` is not finished, so the second and the third line name no rows: they need every variable of `r(x)` bound by another condition. If one is not, those lines are left out, the rule gives the rows that are known, and a note says so.
+- No two lines match by the same row, so a rule fires once for it.
+- **Variables.** Everything is possible while `r` is not finished, so the second line names no rows: it needs every variable of `r(x)` bound by another condition. If one is not, that line is left out, the rule gives the rows that are known, and a note says so.
 - **In a rule that derives** only the first line is there. The head is then unfinished with `r`, which says the same.
 - `may` and `gap` are words only before a relation's name. A relation can be called so.
+- At most four of them in a rule: each makes up to three rules of one.
+- Not for a relation on demand yet.
 
 ### What a program with a budget has to change
 
@@ -79,31 +83,37 @@ writes `gap path(x)` for the last two. `sys_unfinished` stays as it is, for the 
 ## 3. An open state (DL1b)
 
 ```
-.decl consent(c: symbol, v: symbol) state open case(c), answer(v)
+.decl consent(c: symbol, v: symbol) state open
 
-+consent(c, v)  :- said(c, v).
-+!consent(c, v) :- denied(c, v).
--consent(c, v)  :- withdrawn(c, v).
+may consent(c, v) :- case(c), answer(v).
++consent(c, v)    :- said(c, v).
++!consent(c, v)   :- denied(c, v).
+-consent(c, v)    :- withdrawn(c, v).
 ```
 
 ### Its rows
 
-Beside the state there is another one, `not consent`, with what is known not to be so.
+Beside the state there are two relations more, declared with it. Their names have a space, so no program can name them.
 
-| Wish | `consent` | `not consent` |
+- `not consent`, a state: what is known not to be so.
+- `may consent`, derived: **the bound**, what could be so as far as nobody has said anything. Its rules have the head `may consent(..)` and come and go as any others. Without one, what is not known is not possible.
+
+| Said | `consent` | `not consent` |
 |---|---|---|
-| `+consent` | in | out |
-| `+!consent` | out | in |
-| `-consent` | out | out |
+| `+consent` in a head; the fact `consent(..).` | in | out |
+| `+!consent` in a head; the fact `!consent(..).` | out | in |
+| `-consent` in a head; a fact that is taken away | out | out |
 
-So the later word replaces the earlier one. Both in one phase: in wins over out in either state, the row is in both, and that is a conflict.
+So the later word replaces the earlier one. The three are wishes for `consent` in the program, and three rules of the machine for each phase that wishes, over its wishes, bring the other relation after. Both said in one phase: in wins over out in either state, the row is in both, and that is a conflict.
 
 - `must consent`: in `consent` and not in `not consent`.
 - `may consent`: in `consent`, or within the bound and not in `not consent`.
 
-A row given both ways is in `may` and not in `must`: in the gap. Each phase has the two relations as it sees the states. They are rules of the machine at the place of the declaration, so `why` explains their rows as any others.
+A row said both ways is in `may` and not in `must`: in the gap. Each phase has the two sides as it sees the states. They are rules of the machine too, so `why` goes through them: a row that is only possible is there by a rule of the bound.
 
-**The bound** is conditions over the attributes, by relations that are not derived in a later phase than the first that reads the state. Each attribute has to be in one of them.
+In a body, `+consent(..)` and `-consent(..)` ask what came to be known and what is not known any more, and `+!consent(..)` that it came to be known not to be so. These are changes of states, and certain.
+
+**The bound is certain itself**: it cannot rest on an open state. It is not derived in a later phase than the first that reads the state.
 
 ### What rests on it
 
@@ -116,20 +126,26 @@ A derived relation is **two-sided** if a rule of its own reads a two-sided one, 
 
 Rules that act are there once, by the first line. All others are as they were: a program without an open state has not one row or edge more (B2).
 
-- **A relation becomes two-sided** when such a rule comes. The rules that fill it get their second form, those that negate it are put in again, and what rests on them follows. It stays two-sided when the rule goes: `r^` then has the rows of `r`.
+- **It follows from the rules that are there.** When a rule makes a relation two-sided, the rules that fill or read it are put in anew, and what rests on it follows. When the rule goes, the second side goes. So a machine is the same whatever order its rules came in.
 - **Aggregates.** In a rule that acts, an aggregate over a two-sided relation needs all of its rows to be certain: the matches are counted on both sides, and the numbers have to be equal. The side of `must` lies within that of `may`, so equal numbers mean equal sets, whatever the function. In a rule that derives it is refused: the possible values are not a set of rows. The way out is to decide first, by a wish for a state. Values as intervals (`n in lo..hi`) come later.
 - **`+r(..)` and `-r(..)`** of a two-sided relation speak of its `must`, in rules that act. In rules that derive they are refused.
-- **Relations on demand** cannot rest on an open state yet. Refused, with the reason.
+- **Relations on demand** cannot rest on an open state yet, and an aggregate within an aggregate cannot read one. Refused, with the reason.
+
+### What `must` and `may` leave out
+
+Each open fact counts by itself. `alarm(x) :- p(x). alarm(x) :- !p(x).` holds whichever way `p` turns out, and `alarm` is not in `must`. Both sides are sound: what is in `must` holds in every case, what is not in `may` in none. They are not the narrowest bounds, and to find these is a search over cases, for a service.
 
 ### With a cut
 
-A cut concerns the relations of the circuit, and `r^` is one: `!r(x)` in a rule that acts is `!r^(x), !cut("may r", "may")`. Nothing more is needed for the two to work together.
+A cut concerns the relations of the circuit, and `r^` is one: `!r(x)` in a rule that acts is `!r^(x), !cut("may r", "may")`. An open state is decided and never cut; its bound may be. Nothing more is needed for the two to work together.
 
 ## 4. What it says
 
-- `sys_gap(phase, relation, cause)`: the relations of a phase that have a gap now: `cut`, `open`. Seen as the others are.
-- `? r` in `deem --steps` shows the rows of `must`, then those of the gap with a `?` before them.
+- `Machine::rows` has the rows that are certain, and of a state those known to be so. `Machine::gap` has those that may be so and are not certain.
+- `? r` in `deem --steps` shows the first, then the others with a `?` before them. `query` in `--mcp` has them as `possible`.
+- `why` of a row in the gap tells the way on the side of `may`, down to the bound. `why not consent(..)` of what is denied tells who denied it.
 - `why not` of an action that a cut kept back says so: "'danger' is not finished", in place of a condition nobody wrote.
+- A rule finds a gap by `gap r(..)`, and an unfinished relation by `sys_unfinished`. A relation of all gaps, `sys_gap`, comes with the others that the machine gets in DL3, if generic rules turn out to need it.
 
 ## 5. Laws and tests
 
@@ -139,10 +155,9 @@ A cut concerns the relations of the circuit, and `r^` is one: `!r(x)` in a rule 
 - **B10.** A machine whose rules came in another order, one that was kept and opened again, one that went back over its steps: the same.
 - `tests/circuit/steps/budget`: the two actions that asked for "not known yet" are written with `gap`.
 
-**Costs**, by `benchmarks/machine_bench`: with a budget and nothing cut, an event may cost at most 10 % more than now. Without a budget, nothing.
+**Costs**, by `benchmarks/machine_bench`: with a budget and nothing cut, an event may cost at most 10 % more than before. Without a budget, nothing. Not measured yet.
 
 ## 6. Steps
 
 1. **DL1a.** `lost` in the circuit; `cut` and its conditions; states end a cut; `may` and `gap`; `why not`.
-2. **DL1b.** `open`, the second relations, aggregates in rules that act.
-3. `sys_gap` and what `deem` shows, with each of the two.
+2. **DL1b.** `open`, `may r(..)` in a head, the second relations, aggregates in rules that act, what `deem` shows.
