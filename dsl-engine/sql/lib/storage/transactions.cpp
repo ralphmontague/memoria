@@ -58,6 +58,8 @@ std::optional<SWMRPlace> Storage::place_before() const
     return p ? std::optional((*p)->place()) : std::nullopt;
 }
 
+bool Storage::doubt() const noexcept { return impl_->copied() && impl_->copied()->doubt; }
+
 Expected<void> Storage::settle_doubt(bool confirmed)
 {
     auto& m = *impl_;
@@ -120,6 +122,38 @@ void Storage::stop_leading()
     auto& c = copied(*impl_);
     if (c.leads()) c.sure = c.agreed_seq(impl_->sh->durable);
     c.role = CopyRole::waits;
+}
+
+void Storage::abandon()
+{
+    auto& c = copied(*impl_);
+    c.role = CopyRole::waits;
+    c.sure = impl_->sh->durable;
+    std::lock_guard lk(impl_->sh->fiber_mutex);
+    impl_->sh->fiber_cv.notify_all();
+}
+
+bool Storage::all_shown() const noexcept
+{
+    const auto* c = impl_->copied();
+    return !c || c->agreed_seq(impl_->sh->durable) == impl_->sh->durable;
+}
+
+SWMRPlace Storage::shown_place() const noexcept { return impl_->sh->durable_view ? impl_->sh->durable_view->place() : SWMRPlace{}; }
+
+bool Storage::commits_wait() const noexcept { return impl_->copied() && impl_->copied()->waits; }
+
+Expected<void> Storage::still_writes()
+{
+    auto& m = *impl_;
+    if (const auto* c = m.copied(); c && !c->leads()) {
+        return sql_error("40001", "the transaction was rolled back: this server does not lead the group any more");
+    }
+    if (m.interrupt && m.interrupt->requested()) {
+        m.interrupt->clear();
+        return sql_error("57014", "canceling statement due to user request");
+    }
+    return {};
 }
 
 void Storage::set_leader(std::string who) { copied(*impl_).leader = std::move(who); }

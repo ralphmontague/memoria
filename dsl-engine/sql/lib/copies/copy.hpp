@@ -1,0 +1,94 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A database's part (docs/msqld-copies-design.md, 12): all of it on the database's thread.
+
+#pragma once
+
+#include "../storage/follower.hpp"
+#include "../session/internal.hpp"
+#include "copies_impl.hpp"
+
+#include <memoria/fibers/condition_variable.hpp>
+#include <memoria/fibers/fiber.hpp>
+#include <memoria/sql/copies.hpp>
+
+namespace memoria::sql {
+
+struct Copy::Impl {
+    using Channel = copies_impl::Channel;
+    using Event = copies_impl::Event;
+    using Piece = copies_impl::Piece;
+
+    // Gives the group what a transaction tells.
+    struct Sink final: CommandSink {
+        Impl& of;
+        std::optional<Piece> last;      // kept until the commit
+        bool given{};                   // some piece of the transaction was
+        explicit Sink(Impl& of): of(of) {}
+        Expected<void> piece(Storage& from, std::span<const uint8_t> bytes, bool is_last) override;
+        void committed() noexcept override;
+        void dropped() noexcept override;
+        size_t piece_bytes() const noexcept override { return of.piece_bytes; }
+        SWMRPlace place;
+    };
+
+    std::shared_ptr<Channel> to;
+    Database session;
+    Hooks hooks;
+    size_t piece_bytes{};
+    std::chrono::milliseconds point_every{};
+
+    std::optional<Follower> follower;
+    std::optional<SWMRPlace> begun;     // the transaction that is being applied
+    bool dirty{};                       // applied, and not seen by who reads
+    std::chrono::steady_clock::time_point point_at{};   // the last point
+
+    std::string stopped;
+    bool ends{};
+    std::optional<SWMRPlace> told;      // what the group knows to be on the disk
+    fibers::mutex mutex;
+    fibers::condition_variable shows;   // something was agreed on
+
+    Impl(const Database& s, std::shared_ptr<Channel> to, Hooks hooks, size_t piece_bytes, std::chrono::milliseconds point_every):
+        to(std::move(to)), session(s.session()), hooks(std::move(hooks)), piece_bytes(piece_bytes), point_every(point_every) {}
+
+    Storage& st() const { return *DatabaseAccess::engine(session).st; }
+    void run();
+    // False: the events after it are old.
+    Expected<bool> take(Event& e);
+    Expected<bool> apply(Piece& p);
+    Expected<void> follows();
+    Expected<void> no_more_doubt(bool confirmed);
+    Expected<void> go_back();
+    Expected<void> leads(uint64_t term);
+    Expected<void> point();
+    void on_disk();
+    void show();
+    void stop(std::string why);
+};
+
+// The group's part makes them, and a test that is the group itself.
+struct CopyAccess {
+    static std::shared_ptr<Copy> make(const Database& session, std::shared_ptr<copies_impl::Channel> to, Copy::Hooks hooks, size_t piece_bytes,
+                                      std::chrono::milliseconds point_every)
+    {
+        std::shared_ptr<Copy> c(new Copy());
+        c->impl_ = std::make_unique<Copy::Impl>(session, std::move(to), std::move(hooks), piece_bytes, point_every);
+        return c;
+    }
+    static Copy::Impl& of(Copy& c) { return *c.impl_; }
+};
+
+}   // namespace memoria::sql

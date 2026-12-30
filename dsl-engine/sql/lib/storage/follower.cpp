@@ -48,7 +48,8 @@ Expected<void> Follower::begin()
     last_ = nullptr;
     stale_ = false;
     trace_.clear();
-    LOGOS_TRY_VOID(m_.writer());
+    // No statement is bound here: the catalog may be another one than this session has, changed while the server led.
+    LOGOS_TRY_VOID(m_.writer(&s_.catalog_->version));
     active_ = true;
     return {};
 }

@@ -1,0 +1,277 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "copy.hpp"
+
+namespace memoria::sql {
+
+using namespace std::chrono_literals;
+using copies_impl::Event;
+using copies_impl::Piece;
+
+// ---- The leader's
+
+Expected<void> Copy::Impl::Sink::piece(Storage& from, std::span<const uint8_t> bytes, bool is_last)
+{
+    place = from.next_place();
+    Piece p{place, given ? uint8_t(0) : uint8_t(Piece::FIRST), {bytes.begin(), bytes.end()}};
+    if (is_last) {
+        p.flags |= Piece::LAST;
+        last = std::move(p);
+        return {};
+    }
+    if (!of.to->send(p, true)) {
+        StackSuspend suspend;
+        do {
+            LOGOS_TRY_VOID(from.still_writes());
+            fibers::this_fiber::sleep_for(1ms);
+        } while (!of.to->send(p, true));
+    }
+    given = true;
+    return {};
+}
+
+void Copy::Impl::Sink::committed() noexcept
+{
+    of.to->send(*last, false);
+    last.reset();
+    given = false;
+}
+
+void Copy::Impl::Sink::dropped() noexcept
+{
+    last.reset();
+    if (std::exchange(given, false)) {
+        Piece p{place, Piece::GONE, {}};
+        of.to->send(p, false);
+    }
+}
+
+// Shows the commits that are agreed on when no COMMIT waits for them. It can wait for the
+// next confirmation, which comes by the other fiber.
+void Copy::Impl::show()
+{
+    std::unique_lock lk(mutex);
+    while (!ends) {
+        if (!stopped.empty() || st().all_shown()) {
+            if (stopped.empty()) on_disk();
+            shows.wait(lk);
+            continue;
+        }
+        lk.unlock();
+        auto r = st().show_agreed();
+        if (!r) stop(std::format("a commit can't be made durable: {}", to_string(r.error())));
+        else if (!st().all_shown()) fibers::this_fiber::sleep_for(1ms);
+        lk.lock();
+    }
+}
+
+void Copy::Impl::on_disk()
+{
+    const SWMRPlace place = st().shown_place();
+    if (st().copy_role() == CopyRole::waits || told == place) return;
+    told = place;
+    to->told_on_disk(place);
+}
+
+Expected<void> Copy::Impl::leads(uint64_t term)
+{
+    if (begun) follower->drop();
+    begun.reset();
+    follower.reset();
+    LOGOS_TRY_VOID(st().lead(term));
+    dirty = false;
+    on_disk();
+    st().tell(std::make_unique<Sink>(*this));
+    return {};
+}
+
+Expected<void> Copy::Impl::go_back()
+{
+    st().stop_leading();
+    while (!st().can_go_back()) {
+        if (hooks.end_writers) hooks.end_writers();
+        fibers::this_fiber::sleep_for(1ms);
+    }
+    LOGOS_TRY_VOID(st().go_back());
+    // The COMMITs that waited are about to end, and the next lead is not to begin before.
+    while (st().commits_wait()) fibers::this_fiber::sleep_for(1ms);
+    return {};
+}
+
+// ---- A follower's
+
+Expected<void> Copy::Impl::follows()
+{
+    st().follow();
+    on_disk();
+    follower.emplace(st());
+    return {};
+}
+
+Expected<void> Copy::Impl::point()
+{
+    LOGOS_TRY_VOID(st().checkpoint());
+    dirty = false;
+    point_at = std::chrono::steady_clock::now();
+    on_disk();
+    return {};
+}
+
+Expected<bool> Copy::Impl::apply(Piece& p)
+{
+    const SWMRPlace had = st().last_place();
+    if (st().doubt()) {                     // is `had` confirmed?
+        if (p.flags & Piece::LAST && p.place == had) { LOGOS_TRY_VOID(no_more_doubt(true)); }
+        return true;                        // if not, REACHED says so
+    }
+    if (p.place.number <= had.number) {
+        if ((p.flags & Piece::LAST) && p.place.number == had.number && p.place != had) {
+            return make_error(ErrorCode::CORRUPT_DATA, "transaction {} is one of term {} here, and the group has one of term {}",
+                              had.number, had.term, p.place.term);
+        }
+        return true;
+    }
+    if (p.flags & Piece::GONE) {
+        if (begun) follower->drop();
+        begun.reset();
+        return true;
+    }
+    if (p.flags & Piece::FIRST) {
+        if (begun) follower->drop();
+        begun.reset();
+        if (p.place.number != had.number + 1) {
+            return make_error(ErrorCode::CORRUPT_DATA, "transaction {} comes after {}", p.place.number, had.number);
+        }
+        begun = p.place;
+    }
+    if (begun != p.place) {
+        // The end of one that was gone, where the entries are given once more.
+        if (!(p.flags & Piece::LAST)) return true;
+        return make_error(ErrorCode::CORRUPT_DATA, "transaction {} of term {} comes without its beginning", p.place.number, p.place.term);
+    }
+    LOGOS_TRY_VOID(follower->piece(p.bytes, p.flags & Piece::LAST));
+    if (p.flags & Piece::LAST) {
+        LOGOS_TRY_VOID(follower->commit(p.place));
+        begun.reset();
+        dirty = true;
+    }
+    return true;
+}
+
+// ----
+
+Expected<void> Copy::Impl::no_more_doubt(bool confirmed)
+{
+    LOGOS_TRY_VOID(st().settle_doubt(confirmed));
+    LOGOS_TRY_VOID(follows());
+    if (!confirmed) to->once_more();
+    return {};
+}
+
+Expected<bool> Copy::Impl::take(Event& e)
+{
+    switch (e.kind) {
+        case Event::Kind::PIECE: return apply(e.piece);
+        case Event::Kind::AGREED: {
+            st().agreed(e.number);
+            const std::lock_guard lk(mutex);
+            shows.notify_all();
+            return true;
+        }
+        case Event::Kind::LOST: {
+            auto r = go_back();
+            if (r) r = follows();
+            return r ? Expected<bool>(true) : std::unexpected(std::move(r.error()));
+        }
+        case Event::Kind::REACHED: {
+            if (!st().doubt() || e.number <= st().last_place().term) return true;
+            auto r = no_more_doubt(false);
+            return r ? Expected<bool>(false) : std::unexpected(std::move(r.error()));
+        }
+        case Event::Kind::LEAD: {
+            auto r = leads(e.number);
+            return r ? Expected<bool>(true) : std::unexpected(std::move(r.error()));
+        }
+        case Event::Kind::LEADER: st().set_leader(std::move(e.text)); return true;
+        case Event::Kind::STOP: break;
+    }
+    ends = true;
+    return false;
+}
+
+void Copy::Impl::stop(std::string why)
+{
+    if (!stopped.empty()) return;
+    stopped = std::move(why);
+    if (begun) follower->drop();
+    begun.reset();
+    st().abandon();
+    st().set_leader("");
+    to->stop(stopped);
+    if (hooks.stopped) hooks.stopped(stopped);
+}
+
+void Copy::Impl::run()
+{
+    fibers::fiber shower([this] { show(); });
+    if (stopped.empty() && !st().doubt()) {
+        if (auto r = follows(); !r) stop(to_string(r.error()));
+    }
+    while (!ends) {
+        if (dirty && stopped.empty()) {
+            // What comes within a moment is of the same point.
+            const auto at = point_at + point_every;
+            while (std::chrono::steady_clock::now() < at && to->nothing_new()) fibers::this_fiber::sleep_for(1ms);
+            if (std::chrono::steady_clock::now() >= at) {
+                if (auto r = point(); !r) stop(std::format("what was applied can't be made durable: {}", to_string(r.error())));
+            }
+        }
+        if (!dirty || !stopped.empty() || !to->nothing_new()) {
+            for (Event& e: to->take()) {
+                if (!stopped.empty() && e.kind != Event::Kind::STOP) continue;
+                auto r = take(e);
+                if (!r) stop(to_string(r.error()));
+                else if (!*r) break;
+            }
+        }
+    }
+    if (begun) follower->drop();
+    begun.reset();
+    follower.reset();
+    // What is not confirmed yet comes by the log, if it is one day.
+    if (stopped.empty() && st().copy_role() == CopyRole::leads) {
+        if (auto r = go_back(); !r) stop(to_string(r.error()));
+    }
+    {
+        const std::lock_guard lk(mutex);
+        shows.notify_all();
+    }
+    (void)shower.join();
+    st().tell(nullptr);
+}
+
+Copy::Copy() = default;
+Copy::~Copy() = default;
+void Copy::run() { impl_->run(); }
+void Copy::stop() { (void)impl_->to->give({.kind = Event::Kind::STOP}); }
+
+Copy::Status Copy::status() const
+{
+    const auto& m = *impl_;
+    const SWMRPlace last = m.st().last_place();
+    return {m.st().copy_role() == CopyRole::leads, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number};
+}
+
+}   // namespace memoria::sql

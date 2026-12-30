@@ -1,0 +1,189 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// What the group's thread and a database's say to each other, an entry of the group, and the
+// state's file.
+
+#pragma once
+
+#include <memoria/api/store/swmr_place.hpp>
+#include <memoria/core/error.hpp>
+#include <memoria/fibers/future.hpp>
+#include <memoria/replication/core.hpp>
+
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace memoria::sql::copies_impl {
+
+// A piece of a transaction, on its way to the group or from it.
+struct Piece {
+    enum Flags: uint8_t { FIRST = 1, LAST = 2, GONE = 4 };   // GONE: the transaction was rolled back, and has no more
+    SWMRPlace place;
+    uint8_t flags{};
+    std::vector<uint8_t> bytes;
+};
+
+// ---- An entry
+
+constexpr uint8_t KIND_PIECES = 1;
+
+struct Head {
+    uint32_t database{};
+    uint64_t number{};
+    uint8_t flags{};
+    uint64_t from{}, size{};        // its bytes in the entry
+};
+struct Heads {
+    uint64_t term{};
+    std::vector<Head> parts;
+};
+std::vector<uint8_t> entry_of(uint64_t term, std::span<const std::pair<uint32_t, Piece>> pieces, Heads& heads);
+Expected<Heads> heads_of(std::span<const uint8_t> entry);
+
+// ---- The two threads
+
+struct Event {
+    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, STOP };
+    Kind kind{};
+    uint64_t number{};              // AGREED: the last transaction's; REACHED, LEAD: the term
+    Piece piece;
+    std::string text;               // LEADER
+};
+
+// What wakes the group's thread.
+struct Bell {
+    std::mutex lock;
+    std::condition_variable rung;
+    bool on{};
+    void ring()
+    {
+        {
+            const std::lock_guard guard(lock);
+            on = true;
+        }
+        rung.notify_one();
+    }
+    void wait_until(std::chrono::steady_clock::time_point when)
+    {
+        std::unique_lock guard(lock);
+        rung.wait_until(guard, when, [&] { return on; });
+        on = false;
+    }
+};
+
+// Of one database. A mutex is held for a moment only, so a thread with fibers may wait for it.
+struct Channel {
+    size_t most{};                  // bytes each way
+    std::shared_ptr<Bell> bell;     // the group's thread's
+
+    std::mutex lock;
+    std::deque<Event> events;
+    size_t event_bytes{};
+    bool full{};                    // the group's thread waits for room
+    bool again{};                   // to be given everything once more that is not on the disk
+    std::optional<fibers::promise<void>> sleeps;   // the database's fiber
+    std::deque<Piece> pieces;
+    size_t piece_bytes{};
+    std::optional<SWMRPlace> on_disk;   // the last confirmed transaction there
+    std::string stopped;
+
+    // The group's thread. False: not taken, everything is to be given again.
+    bool give(Event e);
+    bool room();                    // for the pieces of an entry; else the bell rings when there is some
+
+    // The database's. Waits for the next ones.
+    std::deque<Event> take();
+    bool nothing_new();
+    void once_more();
+    void told_on_disk(const SWMRPlace& place);
+    void stop(std::string why);
+    // False: there is no room for it.
+    bool send(Piece& piece, bool wait);
+
+private:
+    void wake(std::unique_lock<std::mutex>& guard);
+};
+
+// ---- What the group's thread knows of a database
+
+// The group's log as a database is told of it.
+struct Confirmed {
+    virtual uint64_t last() const = 0;                              // the last confirmed entry
+    virtual uint64_t term_at(uint64_t index) const = 0;
+    virtual uint64_t led() const = 0;                               // the term in which this server leads, 0: it does not
+    // An entry's heads, and its bytes till the next call: none, if this server proposed it in the term it leads in. None at all: it is the group's own.
+    struct Entry {
+        Heads heads;
+        std::span<const uint8_t> bytes;
+    };
+    virtual Expected<std::optional<Entry>> entry(uint64_t index) = 0;
+protected:
+    ~Confirmed() = default;
+};
+
+struct Feed {
+    std::shared_ptr<Channel> to;
+    uint64_t cursor{};              // the last entry that it was given
+    uint64_t reached{};             // the last term it was told of
+    uint64_t led{};                 // the term in which it is led here, 0: it is not
+    SWMRPlace on_disk;
+    std::string stopped;
+    // The confirmed transactions that are not on its disk, and where each begins. The last one may have no end yet.
+    struct Transaction {
+        uint64_t number{}, entry{};
+        bool whole{};
+    };
+    std::deque<Transaction> past;
+
+    uint64_t needs() const noexcept { return past.empty() ? cursor : past.front().entry - 1; }   // no entry up to this one
+    void look();                                        // what the database has said since the last time
+    Expected<void> give(uint32_t oid, Confirmed& log);  // the confirmed entries that it was not given
+    void lose();
+
+private:
+    // False: there is no room for it now.
+    bool give_entry(uint32_t oid, uint64_t index, const Confirmed::Entry& entry);
+};
+
+// What waits for the group, about `most` bytes, the database `next` first. What is of another term than `term` is of nobody.
+std::vector<std::pair<uint32_t, Piece>> waiting(std::map<uint32_t, Feed>& databases, uint32_t& next, uint64_t term, size_t most);
+
+// ---- The state's file
+
+struct Kept {
+    struct Database {
+        SWMRPlace on_disk;
+        std::string stopped;
+    };
+    uint64_t server{};
+    replication::State state;
+    std::map<uint32_t, Database> databases;
+};
+std::string to_text(const Kept& kept);
+Expected<Kept> kept_of(std::string_view text);
+// None: there is no such file.
+Expected<std::optional<Kept>> read_kept(const std::string& path);
+Expected<void> write_kept(const std::string& path, const Kept& kept);
+// The names in a directory are on the disk.
+Expected<void> sync_directory(const std::string& path);
+
+}

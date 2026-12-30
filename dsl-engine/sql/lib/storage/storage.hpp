@@ -379,6 +379,7 @@ public:
     // After open(): the last commit may be one that nobody confirmed. The place of the commit that
     // was then the last one surely confirmed; none: settle_doubt() was called.
     std::optional<SWMRPlace> place_before() const;
+    bool doubt() const noexcept;
     Expected<void> settle_doubt(bool confirmed);
     // The database has all that was confirmed: its sessions write, in the new term. CONFLICT: not yet, a COMMIT of the last lead has not ended.
     Expected<void> lead(uint64_t term);
@@ -386,11 +387,19 @@ public:
     void agreed(uint64_t number);
     // Shows what is agreed on and nobody waits for: a COMMIT's wait can be cancelled.
     Expected<void> show_agreed();
+    bool all_shown() const noexcept;
+    // Of the last commit that others see. A consistency point has it.
+    SWMRPlace shown_place() const noexcept;
+    bool commits_wait() const noexcept;     // a COMMIT that waits for the group has not ended
+    // Of a transaction that waits before its commit: an error if it was cancelled or can't be committed any more.
+    Expected<void> still_writes();
     // Who leads instead of this server, for the errors; empty: nobody knows.
     void set_leader(std::string who);
     // No session writes from now on. The sessions that hold the writer are to end their transactions, then go_back() takes back
     // what was not confirmed, and follow() lets a Follower apply what comes.
     void stop_leading();
+    // The same when nothing can be taken back or shown any more: nobody will know what became of the COMMITs that wait.
+    void abandon();
     bool can_go_back() const;
     Expected<void> go_back();
     void follow() noexcept;

@@ -68,7 +68,7 @@ endif()
 # below for its usage requirements. sql-ir (lib/ir) is headers only. MemoriaSql is their
 # objects. A module uses only itself and the modules below it: scripts/sql-modules.py
 # checks it, by includes and by symbols (the sql.modules test).
-set(MEMORIA_SQL_MODULE_DIRS types front catalog core analyze exec datalog storage views reeve session)
+set(MEMORIA_SQL_MODULE_DIRS types front catalog core analyze exec datalog storage views reeve session copies)
 set(MEMORIA_SQL_MODULE_TARGETS)
 set(_below)
 foreach(dir IN LISTS MEMORIA_SQL_MODULE_DIRS)
@@ -91,6 +91,7 @@ foreach(dir IN LISTS MEMORIA_SQL_MODULE_DIRS)
 endforeach()
 set_property(GLOBAL PROPERTY MEMORIA_SQL_MODULE_TARGETS ${MEMORIA_SQL_MODULE_TARGETS})   # sql.modules
 target_link_libraries(MemoriaSqlReeve PUBLIC MemoriaActors)      # the bodies of its actors (docs/reeve-actors-design.md)
+target_link_libraries(MemoriaSqlCopies PUBLIC MemoriaReplication MemoriaActors)   # docs/msqld-copies-design.md
 target_link_libraries(MemoriaSqlDatalog PUBLIC MemoriaCircuit)   # its steps (docs/datalog-recursion-design.md, section 7)
 target_sources(MemoriaSqlTypes PRIVATE ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
 target_sources(MemoriaSqlFront PRIVATE ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp)

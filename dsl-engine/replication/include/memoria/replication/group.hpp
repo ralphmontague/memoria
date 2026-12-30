@@ -109,6 +109,11 @@ public:
     Expected<std::optional<Entry>> next();
     Expected<std::optional<Entry>> peek();
     Expected<std::optional<Entry>> ahead();
+    // For a user that keeps by itself how far each part of its state is. A confirmed entry; none: it is one of the group's own.
+    Expected<std::optional<Entry>> entry(uint64_t index);
+    uint64_t term_at(uint64_t index) const noexcept { return core_->term_of(index); }       // begin() - 1 <= index < end()
+    Expected<State> state_at(uint64_t index) const { return core_->state_at(index); }       // of the state with the entries up to there
+    void has_all() noexcept { has_ = confirmed_; }                                          // before propose()
 
     // This server leads, and knows all entries that the group had before.
     bool leads() const noexcept;

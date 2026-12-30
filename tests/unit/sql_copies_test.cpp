@@ -1,0 +1,1688 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The databases of several servers that are a group (docs/msqld-copies-design.md, 12): MC1 to
+// MC5. All databases are of the test's thread, each group's thread is its own.
+
+#include "../../dsl-engine/sql/lib/storage/follower.hpp"
+#include "../../dsl-engine/sql/lib/session/internal.hpp"
+#include "../../dsl-engine/sql/lib/copies/copy.hpp"
+
+#include <memoria/fibers/fiber.hpp>
+#include <memoria/sql/copies.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators_all.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <set>
+
+using namespace memoria;
+using namespace memoria::sql;
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using Raw = std::vector<uint8_t>;
+
+template <typename T>
+T must(Expected<T> r)
+{
+    if (!r) FAIL(to_string(r.error()));
+    if constexpr (!std::is_void_v<T>) return std::move(*r);
+}
+Storage& storage(const Database& db) { return *DatabaseAccess::engine(db).st; }
+std::string state(const Error& e) { return std::string(sqlstate(e)); }
+std::string tried(Database& db, const std::string& text)
+{
+    auto r = db.exec(text);
+    return r ? "ok" : state(r.error());
+}
+std::string ask(Database& db, const std::string& q)
+{
+    INFO(q);
+    auto s = must(db.prepare(q));
+    std::string out;
+    while (must(s.step())) {
+        if (!out.empty()) out += "; ";
+        for (size_t i = 0; i < s.column_count(); i++) out += (i ? "," : "") + format(s.column(i)).value_or("null");
+    }
+    return out;
+}
+void pass(std::chrono::milliseconds time = 1ms) { fibers::this_fiber::sleep_for(time); }
+bool until(const std::function<bool ()>& what, std::chrono::seconds most = 20s)
+{
+    const auto end = Clock::now() + most;
+    while (!what()) {
+        if (Clock::now() > end) return false;
+        pass();
+    }
+    return true;
+}
+
+// Loses, doubles and delays messages, `bad` of a hundred each, and all between servers that are cut off from each other.
+class Net {
+public:
+    std::atomic<unsigned> bad{0};
+    explicit Net(uint64_t seed): dice_(seed) {}
+
+    std::unique_ptr<actors::Links> links(uint64_t self) { return std::make_unique<End>(*this, self); }
+    // One that hears nobody and is heard by nobody.
+    void cut(uint64_t server) { const std::lock_guard guard(lock_); cut_.insert(server); }
+    // It is heard, and hears nobody.
+    void deafen(uint64_t server) { const std::lock_guard guard(lock_); deaf_ = server; }
+    void heal() { const std::lock_guard guard(lock_); cut_.clear(); deaf_ = 0; }
+
+private:
+    struct Taker {
+        std::mutex lock;
+        actors::Links::Take take;
+    };
+    struct End final: actors::Links {
+        Net& net;
+        const uint64_t self;
+        End(Net& n, uint64_t s): net(n), self(s) {}
+        Expected<void> start(Take take, Hear) override
+        {
+            auto t = std::make_shared<Taker>();
+            t->take = std::move(take);
+            const std::lock_guard guard(net.lock_);
+            net.ends_[self] = std::move(t);
+            return {};
+        }
+        void send(uint64_t, replication::Message m) override { net.send(self, std::move(m)); }
+        void tell(uint64_t, uint64_t, Raw) override {}
+        void stop() noexcept override
+        {
+            std::shared_ptr<Taker> mine;
+            {
+                const std::lock_guard guard(net.lock_);
+                mine = std::exchange(net.ends_[self], nullptr);
+            }
+            if (!mine) return;
+            const std::lock_guard guard(mine->lock);
+            mine->take = {};
+        }
+    };
+    void send(uint64_t from, replication::Message m)
+    {
+        std::vector<std::pair<std::shared_ptr<Taker>, replication::Message>> out;
+        {
+            const std::lock_guard guard(lock_);
+            const auto there = [&](const replication::Message& x) { const auto it = ends_.find(x.to); return it == ends_.end() ? nullptr : it->second; };
+            if (cut_.contains(from) || cut_.contains(m.to) || m.to == deaf_) return;
+            const unsigned n = unsigned(dice_() % 100), b = bad;
+            if (n < b) return;
+            if (n < 2 * b) out.emplace_back(there(m), m);
+            if (n >= 2 * b && n < 3 * b) held_.push_back(std::move(m));
+            else {
+                out.emplace_back(there(m), std::move(m));
+                for (auto& h: held_) if (!cut_.contains(h.from) && !cut_.contains(h.to)) out.emplace_back(there(h), std::move(h));
+                held_.clear();
+            }
+        }
+        for (auto& [to, x]: out) {
+            if (!to) continue;
+            const std::lock_guard guard(to->lock);
+            if (to->take) to->take(0, std::move(x));
+        }
+    }
+    std::mutex lock_;
+    std::mt19937_64 dice_;
+    std::map<uint64_t, std::shared_ptr<Taker>> ends_;
+    std::set<uint64_t> cut_;
+    uint64_t deaf_{};
+    std::vector<replication::Message> held_;
+};
+
+struct Dir {
+    fs::path path;
+    Dir()
+    {
+        static std::atomic<int> n{0};
+        path = fs::temp_directory_path() / std::format("copies_{}_{}", ::getpid(), n++);
+        fs::remove_all(path);
+        fs::create_directories(path);
+    }
+    Dir(const Dir& d): Dir() { fs::copy(d.path, path, fs::copy_options::recursive); }
+    Dir(Dir&& d) noexcept: path(std::exchange(d.path, {})) {}
+    Dir& operator=(Dir&& d) noexcept { std::swap(path, d.path); return *this; }
+    ~Dir() { std::error_code ec; if (!path.empty()) fs::remove_all(path, ec); }
+    std::string file(uint32_t oid) const { return (path / std::format("{}.mdb", oid)).string(); }
+};
+
+// The databases that a group begins with.
+Dir made(const std::vector<uint32_t>& oids, const std::string& setup)
+{
+    Dir d;
+    for (const uint32_t oid: oids) {
+        Database db = must(Database::open(d.file(oid), StoreKind::oltp));
+        must(db.exec("create table t (id int primary key, s text)"));
+        if (!setup.empty()) must(db.exec(setup));
+    }
+    return d;
+}
+
+struct Server {
+    struct One {
+        std::optional<Database> db;
+        std::shared_ptr<Copy> copy;
+        fibers::fiber runs;
+        std::string stopped;
+        Database* idle{};               // a session with a transaction that writes, to be ended when the lead is lost
+    };
+    Net& net;
+    const uint64_t id;
+    size_t of;
+    Dir dir;
+    std::vector<uint32_t> oids;
+    std::set<uint32_t> later;           // not run by open()
+    std::map<uint32_t, One> dbs;
+    std::unique_ptr<Copies> copies;
+    std::function<void (Copies::Settings&)> with;
+    int busy{};                         // sessions of a test's that run
+    bool closing{};
+
+    Server(Net& net, uint64_t id, size_t of, const Dir& d, std::vector<uint32_t> oids, std::function<void (Copies::Settings&)> with = {}):
+        net(net), id(id), of(of), dir(d), oids(std::move(oids)), with(std::move(with)) {}
+    ~Server() { kill(false); }
+
+    Expected<void> open()
+    {
+        Copies::Settings s;
+        s.self = id;
+        for (uint64_t i = 1; i <= of; i++) s.servers[i] = std::format("host{}", i);
+        s.directory = dir.path.string();
+        s.links = net.links(id);
+        s.tick = 10ms;
+        s.state_every = 50ms;
+        s.cache_mb = 4;
+        s.point_every = 2ms;
+        if (with) with(s);
+        LOGOS_TRY(copies, Copies::open(std::move(s)));
+        for (const uint32_t oid: oids) {
+            One& o = dbs[oid];
+            LOGOS_TRY(auto db, Copies::open_database(dir.file(oid)));
+            o.db.emplace(std::move(db));
+            Copy::Hooks hooks;
+            hooks.stopped = [&o](const std::string& why) { o.stopped = why; };
+            hooks.end_writers = [&o] { if (Database* w = std::exchange(o.idle, nullptr)) (void)w->exec("rollback"); };
+            LOGOS_TRY(o.copy, copies->attach(oid, *o.db, std::move(hooks)));
+        }
+        LOGOS_TRY_VOID(copies->start());
+        for (auto& [oid, o]: dbs) if (!later.contains(oid)) o.runs = fibers::fiber([c = o.copy] { c->run(); });
+        return {};
+    }
+    void close_databases()
+    {
+        for (auto& [oid, o]: dbs) if (o.runs.joinable()) o.copy->stop();
+        for (auto& [oid, o]: dbs) if (o.runs.joinable()) (void)o.runs.join();
+    }
+    void stop()
+    {
+        close_databases();
+        must(copies->stop());
+        dbs.clear();
+        copies.reset();
+    }
+    // What the files have at this moment is what the next start finds.
+    void kill(bool keep = true)
+    {
+        if (!copies) return;
+        copies->halt();
+        std::optional<Dir> then;
+        if (keep) then.emplace(dir);
+        close_databases();
+        dbs.clear();
+        copies.reset();
+        if (then) dir = std::move(*then);
+    }
+    bool up() const { return copies != nullptr; }
+    Database& db(uint32_t oid) { return *dbs.at(oid).db; }
+    bool leads(uint32_t oid) const { return up() && !closing && dbs.at(oid).copy->status().leads; }
+};
+
+struct Group {
+    Net net;
+    std::vector<uint32_t> oids;
+    std::vector<std::unique_ptr<Server>> servers;
+    Group(size_t n, std::vector<uint32_t> oids, const std::string& setup, uint64_t seed = 1, std::function<void (Copies::Settings&)> with = {}):
+        net(seed), oids(oids)
+    {
+        const Dir d = made(oids, setup);
+        for (uint64_t i = 1; i <= n; i++) servers.push_back(std::make_unique<Server>(net, i, n, d, oids, with));
+        for (auto& s: servers) must(s->open());
+    }
+    // One that leads all databases that are led now.
+    Server* leader(uint32_t oid)
+    {
+        Server* r = nullptr;
+        for (auto& s: servers) {
+            if (s->leads(oid) && (!r || s->copies->status().term > r->copies->status().term)) r = s.get();
+        }
+        return r;
+    }
+    Server& led(uint32_t oid)
+    {
+        Server* r = nullptr;
+        REQUIRE(until([&] { return (r = leader(oid)) != nullptr; }));
+        return *r;
+    }
+    std::string tell(uint32_t oid) const
+    {
+        std::string r;
+        for (auto& s: servers) {
+            if (!s->up()) continue;
+            const auto st = s->dbs.at(oid).copy->status();
+            const auto of = s->copies->status();
+            r += std::format("server {}: leads {}, doubt {}, {} of term {}, shown {}, stopped: {}; the group: leader {}, term {}, {} of {} entries, trouble: {}\n",
+                             s->id, st.leads, st.doubt, st.number, st.term, st.shown, st.stopped, of.leader, of.term, of.confirmed, of.last, of.trouble);
+        }
+        return r;
+    }
+    // One other than `old` leads now.
+    Server& another(uint32_t oid, const Server& old)
+    {
+        Server* now = nullptr;
+        const bool there = until([&] { now = leader(oid); return now && now != &old; });
+        if (!there) UNSCOPED_INFO(tell(oid));
+        REQUIRE(there);
+        return *now;
+    }
+    // Others that lead are cut off till they do no more.
+    void make_lead(uint32_t oid, Server& s)
+    {
+        const bool there = until([&] {
+            Server* now = leader(oid);
+            if (now == &s) return true;
+            if (now) {
+                net.cut(now->id);
+                (void)until([&] { return !now->leads(oid); }, 5s);
+                net.heal();
+            }
+            return false;
+        }, 40s);
+        if (!there) UNSCOPED_INFO(tell(oid));
+        REQUIRE(there);
+    }
+    // All that run have the same, and what the leader's sessions see.
+    void same(uint32_t oid)
+    {
+        const auto level = [&] {
+            std::set<std::pair<uint64_t, uint64_t>> places;
+            for (auto& s: servers) {
+                if (!s->up()) continue;
+                const auto st = s->dbs.at(oid).copy->status();
+                if (st.doubt || st.shown != st.number) return false;
+                places.emplace(st.term, st.number);
+            }
+            return places.size() == 1 && leader(oid);
+        };
+        const bool is_level = until(level);
+        if (!is_level) UNSCOPED_INFO(tell(oid));
+        REQUIRE(is_level);
+        Server* first = nullptr;
+        for (auto& s: servers) {
+            if (!s->up()) continue;
+            if (first) CHECK(must(Follower::difference(storage(first->db(oid)), storage(s->db(oid)))) == "");
+            else first = s.get();
+        }
+    }
+};
+
+// A statement of a session of its own, which may wait.
+struct Running {
+    Database db;
+    std::string result;
+    fibers::fiber f;
+    Running(Server& s, uint32_t oid, std::string text): db(s.db(oid).session())
+    {
+        f = fibers::fiber([this, text = std::move(text)] {
+            result = tried(db, text);
+            if (result != "ok") (void)db.exec("rollback");
+        });
+    }
+    ~Running() { if (f.joinable()) (void)f.join(); }
+    bool ends(std::chrono::seconds most = 20s) { return until([&] { return !result.empty(); }, most); }
+};
+
+// A database's part with the test as the group.
+struct Alone {
+    Dir dir;
+    std::optional<Database> db;
+    std::shared_ptr<copies_impl::Channel> channel = std::make_shared<copies_impl::Channel>();
+    std::shared_ptr<Copy> copy;
+    fibers::fiber runs;
+    int ended{};                    // how often its writers were to end
+    std::string stopped;
+
+    using Event = copies_impl::Event;
+    using Piece = copies_impl::Piece;
+    using Kind = Event::Kind;
+
+    explicit Alone(const Dir& d, std::chrono::milliseconds point_every = 0ms, bool settled = true): dir(d)
+    {
+        db.emplace(must(Copies::open_database(dir.file(5))));
+        if (settled && storage(*db).doubt()) must(storage(*db).settle_doubt(true));
+        channel->most = 100000;
+        channel->bell = std::make_shared<copies_impl::Bell>();
+        copy = CopyAccess::make(*db, channel, {[this] { ended++; }, [this](const std::string& why) { stopped = why; }}, 500, point_every);
+        runs = fibers::fiber([this] { copy->run(); });
+    }
+    ~Alone() { stop(); }
+    void stop()
+    {
+        if (!runs.joinable()) return;
+        copy->stop();
+        (void)runs.join();
+    }
+    void say(Kind kind, uint64_t number = 0)
+    {
+        CHECK(channel->give({.kind = kind, .number = number}));
+        settle();
+    }
+    void give(Piece p)
+    {
+        CHECK(channel->give({.kind = Kind::PIECE, .piece = std::move(p)}));
+        settle();
+    }
+    void settle()
+    {
+        REQUIRE(until([&] { return channel->nothing_new(); }));
+        pass(3ms);
+    }
+    std::vector<Piece> sent()
+    {
+        const std::lock_guard guard(channel->lock);
+        channel->piece_bytes = 0;
+        const auto all = std::exchange(channel->pieces, {});
+        return {all.begin(), all.end()};
+    }
+    std::string on_disk()
+    {
+        const std::lock_guard guard(channel->lock);
+        return channel->on_disk ? std::format("{}/{}", channel->on_disk->term, channel->on_disk->number) : "";
+    }
+    bool again() { const std::lock_guard guard(channel->lock); return std::exchange(channel->again, false); }
+};
+
+// Pieces of transactions that insert the rows 1, 2 and so on into t, the last one in several.
+std::vector<std::vector<copies_impl::Piece>> transactions(const Dir& d, uint64_t term)
+{
+    Alone a(d);
+    a.say(Alone::Kind::LEAD, term);
+    std::vector<std::vector<copies_impl::Piece>> r;
+    for (int i = 1; i <= 3; i++) {
+        const std::string text = i < 3 ? std::format("insert into t values ({}, 'r')", i) : "insert into t select 2 + i, repeat('x', 100) from generate_series(1, 30) i";
+        fibers::fiber f([&] { CHECK(tried(*a.db, text) == "ok"); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return !a.channel->pieces.empty() && a.channel->pieces.back().flags & Alone::Piece::LAST; }));
+        r.push_back(a.sent());
+        a.say(Alone::Kind::AGREED, i);
+        (void)f.join();
+    }
+    REQUIRE(r[2].size() > 2);
+    return r;
+}
+
+// A log's disk whose writes fail, or wait.
+struct Disk {
+    std::atomic<bool> fails{}, stalls{};
+
+    struct Device final: store::BlockDevice {
+        std::unique_ptr<store::FileDevice> file;
+        const Disk& disk;
+        Device(std::unique_ptr<store::FileDevice> f, const Disk& disk): file(std::move(f)), disk(disk) {}
+        Expected<void> sound() const
+        {
+            while (disk.stalls) std::this_thread::sleep_for(1ms);
+            return disk.fails ? make_error(ErrorCode::IO, "the disk is gone") : Expected<void>{};
+        }
+        size_t alignment() const noexcept override { return file->alignment(); }
+        uint64_t size() const noexcept override { return file->size(); }
+        Expected<void> read(uint64_t pos, std::span<uint8_t> out) override { return file->read(pos, out); }
+        Expected<void> write(uint64_t pos, std::span<const uint8_t> in) override
+        {
+            LOGOS_TRY_VOID(sound());
+            return file->write(pos, in);
+        }
+        Expected<void> barrier() override
+        {
+            LOGOS_TRY_VOID(sound());
+            return file->barrier();
+        }
+        Expected<void> grow(uint64_t size) override { return file->grow(size); }
+        Expected<void> allocate(uint64_t pos, uint64_t length) override { return file->allocate(pos, length); }
+        Expected<void> discard(uint64_t pos, uint64_t length) override { return file->discard(pos, length); }
+        std::string describe() const override { return file->describe(); }
+    };
+    std::function<Expected<store::BlockDevicePtr> (const std::string&, bool)> device() const
+    {
+        return [this](const std::string& path, bool make) -> Expected<store::BlockDevicePtr> {
+            LOGOS_TRY(auto file, store::FileDevice::open(path, {.create = make, .initial_size = make ? uint64_t(4) << 20 : 0}));
+            return store::BlockDevicePtr(std::make_unique<Device>(std::move(file), *this));
+        };
+    }
+};
+
+constexpr uint32_t A = 5, B = 16384;
+
+}
+
+TEST_CASE("copies: an entry and the state's file are read as they were written, or not at all", "[sql][copies]")
+{
+    using namespace copies_impl;
+    std::vector<std::pair<uint32_t, Piece>> pieces;
+    pieces.emplace_back(5, Piece{{3, 7}, Piece::FIRST, Raw(300, 1)});
+    pieces.emplace_back(4000000000u, Piece{{3, uint64_t(1) << 60}, Piece::FIRST | Piece::LAST, {}});
+    pieces.emplace_back(5, Piece{{3, 7}, Piece::GONE, {9}});
+    Heads heads;
+    const Raw entry = entry_of(3, pieces, heads);
+    const Heads again = must(heads_of(entry));
+    CHECK(again.term == 3);
+    REQUIRE(again.parts.size() == 3);
+    for (size_t i = 0; i < 3; i++) {
+        const Head& h = again.parts[i];
+        CHECK(h.database == pieces[i].first);
+        CHECK(h.number == pieces[i].second.place.number);
+        CHECK(h.flags == pieces[i].second.flags);
+        CHECK(h.from == heads.parts[i].from);
+        CHECK(Raw(entry.begin() + long(h.from), entry.begin() + long(h.from + h.size)) == pieces[i].second.bytes);
+    }
+    for (size_t n = 0; n < entry.size(); n++) CHECK_FALSE(heads_of(std::span(entry).first(n)));
+    Raw longer = entry;
+    longer.push_back(0);
+    CHECK_FALSE(heads_of(longer));
+
+    Kept k;
+    k.server = 2;
+    k.state = {17, 3, {4, {{1, 2, 3}, {9}}}};
+    k.databases[5] = {{3, 120}, ""};
+    k.databases[16384] = {{2, 100}, "row 7\nof table t"};
+    const std::string text = to_text(k);
+    const Kept r = must(kept_of(text));
+    CHECK(r.server == 2);
+    CHECK(r.state == k.state);
+    REQUIRE(r.databases.size() == 2);
+    CHECK(r.databases.at(5).on_disk == SWMRPlace{3, 120});
+    CHECK(r.databases.at(5).stopped == "");
+    CHECK(r.databases.at(16384).on_disk == SWMRPlace{2, 100});
+    CHECK(r.databases.at(16384).stopped == "row 7 of table t");
+    for (size_t i = 0; i < text.size(); i++) {
+        std::string bad = text;
+        bad[i] ^= 1;
+        CHECK_FALSE(kept_of(bad));
+        CHECK_FALSE(kept_of(text.substr(0, i)));
+    }
+    const Dir d;
+    const std::string path = (d.path / "state").string();
+    CHECK_FALSE(must(read_kept(path)));
+    must(write_kept(path, k));
+    CHECK(to_text(*must(read_kept(path))) == text);
+}
+
+TEST_CASE("copies: what two threads say to each other", "[sql][copies]")
+{
+    using namespace copies_impl;
+    Channel c;
+    c.most = 1000;
+    c.bell = std::make_shared<Bell>();
+    const auto piece = [](uint64_t n) { return Event{.kind = Event::Kind::PIECE, .piece = {{1, n}, 0, Raw(600, 1)}}; };
+    CHECK(c.room());
+    CHECK(c.give(piece(1)));
+    CHECK(c.room());
+    CHECK(c.give(piece(2)));
+    CHECK_FALSE(c.room());
+    CHECK(c.give({.kind = Event::Kind::AGREED, .number = 1}));
+    CHECK(c.give({.kind = Event::Kind::AGREED, .number = 2}));     // instead of the one before
+    CHECK(c.give({.kind = Event::Kind::LOST}));
+    c.bell->on = false;
+    auto all = c.take();
+    CHECK(c.bell->on);                                             // it was waited for
+    REQUIRE(all.size() == 4);
+    CHECK(all[2].number == 2);
+    CHECK(c.room());
+    CHECK(c.nothing_new());
+
+    // What was given before is given again, so it is not looked at any more.
+    CHECK(c.give(piece(1)));
+    CHECK(c.give({.kind = Event::Kind::STOP}));
+    c.once_more();
+    CHECK_FALSE(c.give(piece(2)));
+    CHECK_FALSE(c.give({.kind = Event::Kind::LEAD}));
+    CHECK_FALSE(c.room());
+    all = c.take();
+    REQUIRE(all.size() == 1);
+    CHECK(all[0].kind == Event::Kind::STOP);
+    CHECK(c.give({.kind = Event::Kind::STOP}));
+    CHECK(c.take().size() == 1);
+
+    Piece p{{1, 1}, 0, Raw(600, 1)};
+    CHECK(c.send(p, true));
+    p.bytes.resize(600);
+    CHECK(c.send(p, true));
+    p.bytes.resize(600);
+    CHECK_FALSE(c.send(p, true));
+    CHECK(p.bytes.size() == 600);
+    CHECK(c.send(p, false));
+}
+
+namespace {
+
+// A log that is the test's.
+struct Script final: copies_impl::Confirmed {
+    using Piece = copies_impl::Piece;
+    using Kind = copies_impl::Event::Kind;
+    struct One {
+        Raw bytes;                      // none: the group's own
+        uint64_t term{};
+        bool own{};
+    };
+    std::vector<One> entries;
+    uint64_t leads{};
+
+    uint64_t last() const override { return entries.size(); }
+    uint64_t term_at(uint64_t i) const override { return i ? entries.at(i - 1).term : 0; }
+    uint64_t led() const override { return leads; }
+    Expected<std::optional<Entry>> entry(uint64_t i) override
+    {
+        const One& e = entries.at(i - 1);
+        if (e.bytes.empty()) return std::nullopt;
+        LOGOS_TRY(copies_impl::Heads heads, copies_impl::heads_of(e.bytes));
+        return Entry{std::move(heads), e.own ? std::span<const uint8_t>() : std::span(e.bytes)};
+    }
+    struct Part {
+        uint64_t number{};
+        uint8_t flags{};
+        uint32_t oid{5};
+        size_t size{100};
+    };
+    void add(uint64_t term, std::vector<Part> parts, bool own = false)
+    {
+        std::vector<std::pair<uint32_t, Piece>> pieces;
+        for (const Part& p: parts) pieces.emplace_back(p.oid, Piece{{term, p.number}, p.flags, Raw(p.size, uint8_t(p.number))});
+        copies_impl::Heads heads;
+        entries.push_back({pieces.empty() ? Raw() : copies_impl::entry_of(term, pieces, heads), term, own});
+    }
+};
+copies_impl::Feed feed(size_t most = 100000)
+{
+    copies_impl::Feed f;
+    f.to = std::make_shared<copies_impl::Channel>();
+    f.to->most = most;
+    f.to->bell = std::make_shared<copies_impl::Bell>();
+    return f;
+}
+std::string heard(copies_impl::Feed& f)
+{
+    if (f.to->nothing_new()) return "";
+    std::string r;
+    for (const auto& e: f.to->take()) {
+        if (!r.empty()) r += ' ';
+        switch (e.kind) {
+            case Script::Kind::PIECE:
+                CHECK(e.piece.bytes == Raw(e.piece.bytes.size(), uint8_t(e.piece.place.number)));
+                r += std::format("{}/{}", e.piece.place.term, e.piece.place.number);
+                if (e.piece.flags & Script::Piece::FIRST) r += 'F';
+                if (e.piece.flags & Script::Piece::LAST) r += 'L';
+                if (e.piece.flags & Script::Piece::GONE) r += 'G';
+                break;
+            case Script::Kind::AGREED: r += std::format("agreed:{}", e.number); break;
+            case Script::Kind::LOST: r += "lost"; break;
+            case Script::Kind::REACHED: r += std::format("reached:{}", e.number); break;
+            case Script::Kind::LEAD: r += std::format("lead:{}", e.number); break;
+            default: r += '?';
+        }
+    }
+    return r;
+}
+
+}
+
+TEST_CASE("copies: which entries a database is given, and which it needs", "[sql][copies]")
+{
+    using enum copies_impl::Piece::Flags;
+    constexpr uint8_t F = FIRST, L = LAST, FL = FIRST | LAST, G = GONE;
+    Script log;
+    auto f = feed();
+    const auto give = [&] { f.look(); must(f.give(5, log)); return heard(f); };
+    const auto on_disk = [&](uint64_t term, uint64_t number) { f.to->told_on_disk({term, number}); f.look(); };
+    SECTION("those of others, and its own parts only") {
+        log.add(1, {});
+        log.add(1, {{1, FL}, {8, F, 6}});
+        log.add(1, {{8, L, 6}});
+        log.add(1, {{2, F}, {2, 0}, {9, FL, 7}});
+        CHECK(give() == "1/1FL 1/2F 1/2 reached:1");
+        CHECK(f.needs() == 1);
+        CHECK(give() == "");
+        log.add(1, {{2, L}, {3, FL}});
+        log.add(2, {{4, FL}});
+        CHECK(give() == "1/2L 1/3FL 2/4FL reached:2");
+        on_disk(1, 1);
+        CHECK(f.needs() == 3);
+        on_disk(1, 2);
+        CHECK(f.needs() == 4);
+        on_disk(1, 3);
+        CHECK(f.needs() == 5);
+        on_disk(2, 4);
+        CHECK(f.needs() == 6);
+    }
+    SECTION("those that it has hold nothing") {
+        for (uint64_t i = 1; i < 6; i++) log.add(1, {{i, FL}});
+        f.on_disk = {1, 3};
+        CHECK(give() == "1/1FL 1/2FL 1/3FL 1/4FL 1/5FL reached:1");
+        CHECK(f.needs() == 3);
+    }
+    SECTION("one that is gone, and one that has no end") {
+        log.add(1, {{1, F}});
+        log.add(1, {{1, G}});
+        CHECK(give() == "1/1F 1/1G reached:1");
+        CHECK(f.needs() == 2);
+        log.add(1, {{1, F}});
+        log.add(2, {{1, FL}});
+        CHECK(give() == "1/1F 2/1FL reached:2");
+        CHECK(f.needs() == 3);
+    }
+    SECTION("the lead, and an entry of another leader") {
+        log.add(1, {{1, FL}});
+        log.leads = 2;
+        CHECK(give() == "1/1FL reached:1 lead:2");
+        log.add(2, {{2, FL}, {3, F}}, true);
+        log.add(2, {{3, L}, {4, FL}}, true);
+        CHECK(give() == "agreed:4");
+        log.add(3, {{5, F}});
+        log.add(3, {{5, L}});
+        log.leads = 0;
+        CHECK(give() == "lost 3/5F 3/5L reached:3");
+        CHECK(f.led == 0);
+        CHECK(f.needs() == 0);
+    }
+    SECTION("the lead is lost with a transaction that is whole, and with one that is not") {
+        log.leads = 1;
+        CHECK(give() == "lead:1");
+        log.add(1, {{1, FL}}, true);
+        CHECK(give() == "agreed:1");
+        log.leads = 0;
+        CHECK(give() == "lost reached:1");
+        log.leads = 2;
+        CHECK(give() == "lead:2");
+        log.add(2, {{2, F}}, true);
+        log.add(2, {{2, 0}}, true);
+        CHECK(give() == "");
+        log.leads = 0;
+        for (auto& e: log.entries) e.own = false;
+        log.add(3, {{2, L}});
+        CHECK(give() == "lost 2/2F 2/2 3/2L reached:3");
+    }
+    SECTION("the lead is lost and here again before anybody looks") {
+        log.leads = 1;
+        CHECK(give() == "lead:1");
+        log.leads = 3;
+        log.add(3, {});
+        CHECK(give() == "lost reached:3 lead:3");
+        CHECK(f.led == 3);
+    }
+    SECTION("it wants to be given all again, and leads") {
+        log.add(1, {{1, FL}});
+        log.add(1, {{2, FL}});
+        on_disk(1, 1);
+        log.leads = 2;
+        CHECK(give() == "1/1FL 1/2FL reached:1 lead:2");
+        f.to->once_more();
+        CHECK(give() == "1/2FL lead:2");
+    }
+    SECTION("no more than it has room for") {
+        f = feed(300);
+        for (uint64_t i = 1; i < 5; i++) log.add(1, {{i, FL}});
+        log.leads = 2;
+        std::string all;
+        int times = 0;
+        while (f.led != 2 && times < 10) {
+            all += give() + ' ';
+            times++;
+        }
+        CHECK(all == "1/1FL 1/2FL 1/3FL 1/4FL reached:1 lead:2 ");
+        CHECK(times > 1);
+    }
+}
+
+TEST_CASE("copies: whose pieces are in the next entry", "[sql][copies]")
+{
+    using namespace copies_impl;
+    std::map<uint32_t, Feed> all;
+    const auto put = [&](uint32_t oid, uint64_t number, uint64_t term = 2) {
+        Piece p{{term, number}, 0, Raw(1000)};
+        CHECK(all.at(oid).to->send(p, false));
+    };
+    for (uint32_t oid: {1, 2, 3}) {
+        all[oid] = feed();
+        all[oid].led = 2;
+    }
+    uint32_t next = 0;
+    const auto taken = [&](size_t most) {
+        std::string r;
+        for (const auto& [oid, p]: waiting(all, next, 2, most)) r += std::format("{}:{} ", oid, p.place.number);
+        return r;
+    };
+    for (uint64_t i = 1; i <= 4; i++) for (uint32_t oid: {1, 2}) put(oid, i);
+    put(3, 1);
+    // One that has more than an entry's bytes does not hold the others.
+    CHECK(taken(2000) == "1:1 1:2 ");
+    CHECK(taken(2000) == "2:1 2:2 ");
+    CHECK(taken(2000) == "3:1 1:3 ");
+    CHECK(taken(2000) == "2:3 2:4 ");
+    CHECK(taken(5000) == "1:4 ");
+    CHECK(taken(5000) == "");
+    for (auto& [oid, f]: all) CHECK(f.to->piece_bytes == 0);
+
+    // Those of a lead that is over are nobody's.
+    put(1, 5, 1);
+    put(1, 5);
+    put(2, 5);
+    all[2].led = 0;
+    CHECK(taken(5000) == "1:5 ");
+    CHECK(all[2].to->pieces.empty());
+}
+
+TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
+{
+    using Kind = Alone::Kind;
+    using Piece = Alone::Piece;
+    const Dir d = made({A}, "");
+    const auto all = transactions(d, 1);
+    const auto rows = [](Alone& a) { return ask(*a.db, "select count(*) from t"); };
+    const auto first = [](Piece p) { p.flags = Piece::FIRST; return p; };
+    SECTION("all of it, one after the other") {
+        Alone a(d);
+        for (const auto& t: all) for (const auto& p: t) a.give(p);
+        CHECK(a.stopped == "");
+        CHECK(rows(a) == "32");
+        CHECK(a.on_disk() == "1/3");
+        // Once more: it has them.
+        for (const auto& t: all) for (const auto& p: t) a.give(p);
+        CHECK(a.stopped == "");
+        CHECK(rows(a) == "32");
+    }
+    SECTION("while its point waits") {
+        // The first point is at once; the ones after it in an hour.
+        Alone a(d, 3600s);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        a.give(all[2][0]);
+        CHECK(a.copy->status().number == 2);
+        CHECK(a.copy->status().shown == 1);
+        a.say(Kind::LEAD, 2);                   // that one shows it
+        CHECK(a.copy->status().leads);
+        CHECK(rows(a) == "2");
+        CHECK(a.on_disk() == "1/2");
+    }
+    SECTION("a transaction that is gone, and another one with its number") {
+        Alone a(d);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        const bool told = GENERATE(true, false);
+        a.give(all[2][0]);
+        if (told) {
+            a.give({{1, 3}, Piece::GONE, {}});
+            // Nobody holds the writer of it.
+            CHECK_FALSE(storage(*a.db).writers_busy());
+            a.give(all[2][1]);                  // a piece of it, where the entries are given again
+            CHECK(a.stopped == "");
+        }
+        for (const auto& p: all[2]) a.give(p);
+        CHECK(a.stopped == "");
+        CHECK(rows(a) == "32");
+    }
+    SECTION("a number that is left out") {
+        Alone a(d);
+        a.give(all[1][0]);
+        CHECK(a.stopped.find("transaction 2 comes after 0") != std::string::npos);
+        {
+            const std::lock_guard guard(a.channel->lock);
+            CHECK(a.channel->stopped == a.stopped);
+        }
+        // Nothing more is applied, and it leads no more.
+        a.say(Kind::LEAD, 5);
+        CHECK_FALSE(a.copy->status().leads);
+        CHECK(a.channel->give({.kind = Kind::PIECE, .piece = all[0][0]}));
+        CHECK(rows(a) == "0");
+        CHECK(a.copy->status().stopped == a.stopped);
+    }
+    SECTION("the end of one whose beginning did not come") {
+        Alone a(d);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        a.give(all[2].back());
+        CHECK(a.stopped.find("without its beginning") != std::string::npos);
+    }
+    SECTION("another transaction with a number that it has") {
+        Alone a(d);
+        a.give(all[0][0]);
+        Piece other = all[0][0];
+        other.place.term = 2;
+        a.give(first(other));                   // not its end yet
+        CHECK(a.stopped == "");
+        a.give(other);
+        CHECK(a.stopped.find("transaction 1 is one of term 1 here, and the group has one of term 2") != std::string::npos);
+    }
+    SECTION("another transaction with a number that it has, in the middle of one") {
+        Alone a(d);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        a.give(all[2][0]);
+        CHECK(storage(*a.db).writers_busy());
+        Piece other = all[1][0];
+        other.place.term = 2;
+        a.give(other);
+        CHECK(a.stopped != "");
+        CHECK_FALSE(storage(*a.db).writers_busy());
+    }
+    SECTION("a damaged piece in the middle of one") {
+        Alone a(d);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        a.give(all[2][0]);
+        Piece bad = all[2][1];
+        bad.bytes.assign(bad.bytes.size(), 0xFF);
+        a.give(bad);
+        CHECK(a.stopped != "");
+        CHECK_FALSE(storage(*a.db).writers_busy());
+        CHECK(rows(a) == "2");
+    }
+    SECTION("the lead comes in the middle of one, and goes again") {
+        Alone a(d);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        a.give(all[2][0]);
+        a.say(Kind::LEAD, 2);
+        CHECK(a.copy->status().leads);
+        fibers::fiber f([&] { CHECK(tried(*a.db, "insert into t values (50, 'mine')") == "40003"); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return !a.channel->pieces.empty(); }));
+        const auto mine = a.sent();
+        REQUIRE(mine.size() == 1);
+        CHECK(mine[0].place == SWMRPlace{2, 3});
+        CHECK(mine[0].flags == (Piece::FIRST | Piece::LAST));
+        a.say(Kind::LOST);
+        (void)f.join();
+        CHECK(rows(a) == "2");
+        for (const auto& p: all[2]) a.give(p);
+        CHECK(a.stopped == "");
+        CHECK(rows(a) == "32");
+    }
+    SECTION("it stops while it leads") {
+        Alone a(d);
+        a.say(Kind::LEAD, 1);
+        std::string one;
+        fibers::fiber f([&] { one = tried(*a.db, "insert into t values (1, 'one')"); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return !a.channel->pieces.empty(); }));
+        a.give(all[2].back());
+        CHECK(a.stopped != "");
+        REQUIRE(until([&] { return !one.empty(); }));
+        CHECK(one == "40003");
+        CHECK(tried(*a.db, "insert into t values (2, 'two')") == "25006");
+        (void)f.join();
+    }
+    SECTION("the lead comes again before the COMMITs of the last one have ended") {
+        // The first one makes a point, and the second learns from the way back that it is confirmed.
+        Alone a(d);
+        a.say(Kind::LEAD, 1);
+        std::vector<Database> sessions;
+        for (int i = 0; i < 3; i++) sessions.push_back(a.db->session());
+        std::string told[3];
+        std::vector<fibers::fiber> all;
+        for (size_t i = 0; i < 3; i++) {
+            all.emplace_back([&, i] { told[i] = tried(sessions[i], std::format("insert into t values ({}, 'r')", i)); });
+            REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return a.channel->pieces.size() == i + 1; }));
+            pass(20ms);
+        }
+        CHECK(a.channel->give({.kind = Kind::AGREED, .number = 2}));
+        CHECK(a.channel->give({.kind = Kind::LOST}));
+        CHECK(a.channel->give({.kind = Kind::LEAD, .number = 3}));
+        a.settle();
+        for (auto& f: all) (void)f.join();
+        CHECK(told[0] == "ok");
+        CHECK(told[1] == "ok");
+        CHECK(told[2] == "40003");
+        CHECK(a.stopped == "");
+        CHECK(until([&] { return a.copy->status().leads; }, 2s));
+        CHECK(ask(*a.db, "select id from t order by id") == "0; 1");
+    }
+    SECTION("it ends while it leads") {
+        // Nothing is told to it after that.
+        Alone a(d);
+        a.say(Kind::LEAD, 1);
+        a.stop();
+        must(storage(*a.db).lead(2));
+        fibers::fiber f([&] { CHECK(tried(*a.db, "insert into t values (1, 'one')") == "ok"); });
+        pass(5ms);
+        storage(*a.db).agreed(1);
+        (void)f.join();
+        CHECK(a.sent().empty());
+    }
+    SECTION("the lead is lost, and what was agreed on before that stays") {
+        Alone a(d);
+        a.say(Kind::LEAD, 1);
+        std::string one, two;
+        fibers::fiber f([&] { one = tried(*a.db, "insert into t values (1, 'one')"); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return !a.channel->pieces.empty(); }));
+        Database other = a.db->session();
+        fibers::fiber g([&] { two = tried(other, "insert into t values (2, 'two')"); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return a.channel->pieces.size() == 2; }));
+        CHECK(a.channel->give({.kind = Kind::AGREED, .number = 1}));
+        CHECK(a.channel->give({.kind = Kind::LOST}));
+        a.settle();
+        (void)f.join();
+        (void)g.join();
+        CHECK(one == "ok");
+        CHECK(two == "40003");
+        CHECK(ask(*a.db, "select * from t") == "1,one");
+        CHECK(a.on_disk() == "1/1");
+    }
+}
+
+TEST_CASE("copies: a transaction that is rolled back is told as gone, if any of it was told", "[sql][copies]")
+{
+    using Kind = Alone::Kind;
+    using Piece = Alone::Piece;
+    Alone a(made({A}, ""));
+    a.say(Kind::LEAD, 1);
+    CHECK(tried(*a.db, "begin; insert into t values (1, 'small'); rollback") == "ok");
+    CHECK(a.sent().empty());
+    for (int i = 0; i < 2; i++) {
+        CHECK(tried(*a.db, "begin; insert into t select i, repeat('x', 100) from generate_series(1, 50) i; rollback") == "ok");
+        const auto all = a.sent();
+        REQUIRE(all.size() > 2);
+        CHECK(all.front().flags == Piece::FIRST);
+        CHECK(all[1].flags == 0);
+        CHECK(all.back().flags == Piece::GONE);
+        for (const auto& p: all) CHECK(p.place == SWMRPlace{1, 1});
+    }
+    const auto commits = [&](uint64_t number, const std::string& text) {
+        fibers::fiber f([&] { CHECK(tried(*a.db, text) == "ok"); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return !a.channel->pieces.empty() && a.channel->pieces.back().flags & Piece::LAST; }));
+        auto all = a.sent();
+        a.say(Kind::AGREED, number);
+        (void)f.join();
+        CHECK(all.front().flags & Piece::FIRST);
+        for (size_t i = 1; i < all.size(); i++) CHECK_FALSE(all[i].flags & Piece::FIRST);
+        return all.size();
+    };
+    CHECK(commits(1, "insert into t values (1, 'small')") == 1);
+    CHECK(commits(2, "insert into t select 1 + i, repeat('x', 100) from generate_series(1, 50) i") > 2);
+    CHECK(tried(*a.db, "begin; insert into t values (100, 'small'); rollback") == "ok");
+    CHECK(a.sent().empty());
+    CHECK(commits(3, "insert into t values (100, 'small')") == 1);
+}
+
+TEST_CASE("copies: a database whose last commit nobody has confirmed", "[sql][copies]")
+{
+    using Kind = Alone::Kind;
+    const Dir d = made({A}, "");
+    const auto all = transactions(d, 1);
+    // One that was killed when the third had not been confirmed.
+    std::optional<Dir> killed;
+    {
+        Alone a(d);
+        a.give(all[0][0]);
+        a.give(all[1][0]);
+        a.say(Kind::LEAD, 2);
+        fibers::fiber f([&] { CHECK(tried(*a.db, "insert into t values (50, 'mine')") == "40003"); });
+        REQUIRE(until([&] { return a.copy->status().number == 3; }));
+        pass(20ms);                             // its point is there
+        killed.emplace(a.dir);
+        a.say(Kind::LOST);
+        (void)f.join();
+    }
+    Alone a(*killed, 0ms, false);
+    pass(5ms);
+    REQUIRE(a.copy->status().doubt);
+    REQUIRE(a.copy->status().number == 3);
+    CHECK(a.on_disk() == "");                   // the group is not to count on it
+    SECTION("it is confirmed") {
+        for (int i = 0; i < 2; i++) a.give(all[size_t(i)][0]);
+        CHECK(a.copy->status().doubt);
+        a.give({{2, 3}, 0, {1}});               // not its end
+        CHECK(a.copy->status().doubt);
+        a.give({{2, 3}, Alone::Piece::LAST, {1}});
+        CHECK_FALSE(a.copy->status().doubt);
+        CHECK_FALSE(a.again());
+        CHECK(a.on_disk() == "2/3");
+        CHECK(ask(*a.db, "select id from t order by id") == "1; 2; 50");
+    }
+    SECTION("it never will be") {
+        a.say(Kind::REACHED, 2);                // of its own term: nobody knows yet
+        CHECK(a.copy->status().doubt);
+        a.give(all[0][0]);
+        CHECK(a.copy->status().doubt);
+        // What comes after the answer was given for a database that had the commit.
+        CHECK(a.channel->give({.kind = Kind::REACHED, .number = 3}));
+        CHECK(a.channel->give({.kind = Kind::LEAD, .number = 3}));
+        a.settle();
+        CHECK_FALSE(a.copy->status().doubt);
+        CHECK_FALSE(a.copy->status().leads);
+        CHECK(a.again());
+        for (const auto& t: all) for (const auto& p: t) a.give(p);
+        a.say(Kind::REACHED, 3);
+        CHECK(a.stopped == "");
+        CHECK(ask(*a.db, "select count(*), max(id) from t") == "32,32");
+    }
+}
+
+TEST_CASE("copies: what one server commits all have", "[sql][copies]")
+{
+    Group g(3, {A, B}, "insert into t values (0, 'before')");
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(B); }));
+    CHECK(tried(s.db(A), "insert into t select i, 'r' || i from generate_series(1, 100) i") == "ok");
+    CHECK(tried(s.db(A), "create table u (a int, b text); create index on u (b)") == "ok");
+    CHECK(tried(s.db(A), "insert into u select i, random()::text from generate_series(1, 50) i") == "ok");
+    CHECK(tried(s.db(B), "update t set s = 'after'") == "ok");
+    CHECK(tried(s.db(A), "begin; delete from t; rollback") == "ok");
+    g.same(A);
+    g.same(B);
+    for (auto& x: g.servers) {
+        CHECK(ask(x->db(A), "select count(*) from t") == "101");
+        CHECK(ask(x->db(A), "select count(distinct b) from u") == "50");
+        CHECK(ask(x->db(B), "select s from t") == "after");
+        if (x.get() == &s) continue;
+        auto r = x->db(A).exec("insert into t values (1000, 'x')");
+        REQUIRE_FALSE(r);
+        CHECK(state(r.error()) == "25006");
+        INFO(to_string(r.error()));
+        CHECK(to_string(r.error()).find(std::format("host{}", s.id)) != std::string::npos);
+    }
+}
+
+TEST_CASE("copies: a leader that is cut off commits nothing, and has what the others did", "[sql][copies]")
+{
+    Group g(3, {A}, "");
+    Server& old = g.led(A);
+    CHECK(tried(old.db(A), "insert into t values (1, 'one')") == "ok");
+    CHECK(tried(old.db(A), "create table u (a int)") == "ok");
+    g.net.cut(old.id);
+    Running lost(old, A, "insert into t values (2, 'lost')"), waits(old, A, "insert into t values (3, 'as well')");
+    Server* now = nullptr;
+    now = &g.another(A, old);
+    CHECK(tried(now->db(A), "insert into t values (2, 'other')") == "ok");
+    REQUIRE(lost.ends());
+    REQUIRE(waits.ends());
+    CHECK(lost.result == "40003");
+    CHECK(tried(now->db(A), "insert into u values (7)") == "ok");
+    CHECK((waits.result == "40003" || waits.result == "25006"));
+    g.net.heal();
+    g.same(A);
+    for (auto& x: g.servers) CHECK(ask(x->db(A), "select * from t, u order by id") == "1,one,7; 2,other,7");
+}
+
+TEST_CASE("copies: a session that writes nothing for a while loses its transaction with the lead", "[sql][copies]")
+{
+    Group g(3, {A}, "");
+    Server& old = g.led(A);
+    Database db = old.db(A).session();
+    CHECK(tried(db, "begin; insert into t values (1, 'open')") == "ok");
+    old.dbs.at(A).idle = &db;
+    g.net.cut(old.id);
+    Server* now = nullptr;
+    now = &g.another(A, old);
+    CHECK(tried(now->db(A), "insert into t values (1, 'other')") == "ok");
+    g.net.heal();
+    g.same(A);
+    CHECK(ask(db, "select * from t") == "1,other");
+    CHECK(tried(db, "insert into t values (2, 'x')") == "25006");
+}
+
+TEST_CASE("copies: a large transaction goes in pieces", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 1, [](Copies::Settings& s) {
+        s.piece_bytes = 2000;
+        s.queue_bytes = 5000;
+        s.entry_bytes = 3000;
+        s.open_bytes = 20000;
+    });
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(B); }));
+    const std::string rows = "insert into t select i, repeat('x', 100) from generate_series(1, 5000) i";
+    SECTION("it is committed, and small ones of another database meanwhile") {
+        Running large(s, A, rows);
+        int n = 0;
+        while (large.result.empty()) CHECK(tried(s.db(B), std::format("insert into t values ({}, 'small')", n++)) == "ok");
+        CHECK(large.result == "ok");
+        CHECK(n > 30);                          // several hundred
+        g.same(A);
+        g.same(B);
+        CHECK(ask(g.servers[0]->db(A), "select count(*) from t") == "5000");
+    }
+    SECTION("it is rolled back") {
+        CHECK(tried(s.db(A), "begin; " + rows + "; rollback") == "ok");
+        CHECK(tried(s.db(A), "insert into t values (1, 'next')") == "ok");
+        g.same(A);
+        // Nobody holds the log because of it.
+        CHECK(until([&] { return std::ranges::all_of(g.servers, [](auto& x) {
+            const auto st = x->dbs.at(A).copy->status();
+            return st.number == 2 || st.number == 1;
+        }); }));
+        for (auto& x: g.servers) CHECK(ask(x->db(A), "select * from t") == "1,next");
+    }
+    SECTION("the lead is lost in the middle of it") {
+        Running large(s, A, rows);
+        pass(20ms);
+        g.net.cut(s.id);
+        REQUIRE(large.ends());
+        CHECK((large.result == "40001" || large.result == "40003" || large.result == "25006"));
+        Server* now = nullptr;
+        now = &g.another(A, s);
+        CHECK(tried(now->db(A), "insert into t values (1, 'next')") == "ok");
+        g.net.heal();
+        g.same(A);
+        for (auto& x: g.servers) CHECK(ask(x->db(A), "select * from t") == "1,next");
+    }
+}
+
+TEST_CASE("copies: servers that stop and start again", "[sql][copies]")
+{
+    Group g(3, {A, B}, "");
+    CHECK(tried(g.led(A).db(A), "insert into t values (1, 'one')") == "ok");
+    SECTION("all of them") {
+        const bool killed = GENERATE(false, true);
+        for (int round = 2; round < 6; round++) {
+            for (auto& s: g.servers) killed ? s->kill() : s->stop();
+            for (auto& s: g.servers) must(s->open());
+            CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, 'r')", round)) == "ok");
+            CHECK(tried(g.led(B).db(B), std::format("insert into t values ({}, 'r')", round)) == "ok");
+        }
+        g.same(A);
+        g.same(B);
+        CHECK(ask(g.servers[0]->db(A), "select count(*) from t") == "5");
+    }
+    SECTION("one that has not heard of much") {
+        Server& s = g.led(A);
+        Server& away = *g.servers[s.id == 1 ? 1 : 0];
+        away.kill();
+        for (int i = 2; i < 200; i++) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, 'r')", i)) == "ok");
+        must(away.open());
+        g.same(A);
+        CHECK(ask(away.db(A), "select count(*) from t") == "199");
+    }
+    SECTION("a leader with a commit that nobody else has") {
+        Server& s = g.led(A);
+        g.net.cut(s.id);
+        {
+            Running lost(s, A, "insert into t values (2, 'lost')");
+            pass(30ms);
+            CHECK(lost.result == "");
+            s.kill();
+        }
+        CHECK(tried(g.led(A).db(A), "insert into t values (2, 'other')") == "ok");
+        g.net.heal();
+        must(s.open());
+        g.same(A);
+        CHECK(ask(s.db(A), "select * from t order by id") == "1,one; 2,other");
+    }
+}
+
+TEST_CASE("copies: what a directory has to have", "[sql][copies]")
+{
+    Net net(1);
+    const Dir d = made({A}, "");
+    Server s(net, 1, 1, d, {A});
+    must(s.open());
+    REQUIRE(until([&] { return s.leads(A); }));
+    CHECK(tried(s.db(A), "insert into t values (1, 'alone')") == "ok");
+    s.stop();
+    const auto why = [&] { auto r = s.open(); return r ? std::string() : to_string(r.error()); };
+    const fs::path log = s.dir.path / "group.log", state = s.dir.path / "group.state";
+    SECTION("its log") {
+        fs::remove(log);
+        CHECK(why().find("does not know what it has promised") != std::string::npos);
+    }
+    SECTION("its state") {
+        fs::remove(state);
+        CHECK(why().find("group.state is gone") != std::string::npos);
+    }
+    SECTION("a start that was cut short goes on") {
+        fs::rename(log, log.string() + ".new");
+        CHECK(why() == "");
+        REQUIRE(until([&] { return s.leads(A); }));
+        CHECK(ask(s.db(A), "select * from t") == "1,alone");
+    }
+    SECTION("its databases") {
+        fs::copy_file(d.file(A), s.dir.file(A), fs::copy_options::overwrite_existing);
+        CHECK(why().find("had those up to 1") != std::string::npos);
+    }
+}
+
+TEST_CASE("copies: the state's file says that the last commit is confirmed", "[sql][copies]")
+{
+    // The log is not asked for it: nobody needs the entry any more.
+    Net net(1);
+    Server s(net, 1, 1, made({A}, ""), {A});
+    must(s.open());
+    for (int i = 1; i < 4; i++) {
+        REQUIRE(until([&] { return s.leads(A); }));
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'r')", i)) == "ok");
+        REQUIRE(until([&] {
+            const auto k = *must(copies_impl::read_kept((s.dir.path / "group.state").string()));
+            return k.state.index == s.copies->status().confirmed && k.databases.at(A).on_disk.number == uint64_t(i);
+        }));
+        s.kill();
+        must(s.open());
+        CHECK_FALSE(s.dbs.at(A).copy->status().doubt);
+    }
+    REQUIRE(until([&] { return s.leads(A); }));
+    CHECK(ask(s.db(A), "select count(*) from t") == "3");
+}
+
+TEST_CASE("copies: a database that is another one stops, and no other does", "[sql][copies]")
+{
+    Group g(3, {A, B}, "create table u (a int)", 1, [](Copies::Settings& s) {
+        if (s.self != 3) return;
+        // It gives another RID to the next row.
+        Database db = must(Database::open((fs::path(s.directory) / "5.mdb").string(), StoreKind::oltp));
+        if (ask(db, "select count(*) from u") == "0") must(db.exec("insert into u values (100)"));
+    });
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    CHECK(tried(g.servers[0]->db(A), "insert into u values (1)") == "ok");
+    const bool stops = until([&] { return !bad.dbs.at(A).stopped.empty(); });
+    if (!stops) UNSCOPED_INFO(g.tell(A));
+    REQUIRE(stops);
+    INFO(bad.dbs.at(A).stopped);
+    CHECK(bad.dbs.at(B).stopped.empty());
+    CHECK(tried(g.led(B).db(B), "insert into t values (1, 'one')") == "ok");
+    REQUIRE(until([&] { return ask(bad.db(B), "select count(*) from t") == "1"; }));
+    // The log does not wait for it.
+    CHECK(until([&] { return must(copies_impl::read_kept((bad.dir.path / "group.state").string()))->state.index == bad.copies->status().confirmed; }));
+    // It never leads: nobody has more than it, and the only other one that is there can't lead alone.
+    const auto never = [&] {
+        Server& other = g.led(B);
+        CHECK(&other != &bad);
+        g.net.cut(other.id);
+        for (int i = 0; i < 600; i++) {
+            pass();
+            if (bad.leads(A) || bad.leads(B)) return false;
+        }
+        g.net.heal();
+        return true;
+    };
+    CHECK(never());
+    // It knows that after a start too.
+    bad.stop();
+    bad.dbs.clear();
+    must(bad.open());
+    CHECK_FALSE(bad.dbs.at(A).copy->status().stopped.empty());
+    CHECK(until([&] { return bad.copies->status().leader != 0; }));
+    CHECK(never());
+    CHECK(tried(g.led(B).db(B), "insert into t values (2, 'two')") == "ok");
+    g.same(B);
+
+    // The group's leader for a moment, since it alone has an entry that the third one lacks: no database hears of that.
+    bad.stop();
+    bad.later = {A, B};
+    must(bad.open());
+    Server& other = g.led(B);
+    Server& third = other.id == 1 ? *g.servers[1] : *g.servers[0];
+    g.net.cut(third.id);
+    const uint64_t before = bad.copies->status().confirmed;
+    CHECK(tried(other.db(B), "insert into t values (3, 'three')") == "ok");
+    REQUIRE(until([&] { return bad.copies->status().confirmed > before; }));
+    g.net.cut(other.id);
+    g.net.heal();
+    g.net.cut(other.id);
+    REQUIRE(until([&] { return third.leads(B); }));
+    auto& channel = *CopyAccess::of(*bad.dbs.at(B).copy).to;
+    {
+        const std::lock_guard guard(channel.lock);
+        CHECK(std::ranges::none_of(channel.events, [](const auto& e) { return e.kind == copies_impl::Event::Kind::LEAD; }));
+        CHECK(std::ranges::any_of(channel.events, [](const auto& e) { return e.kind == copies_impl::Event::Kind::LEADER && e.text.empty(); }));
+    }
+    g.net.heal();
+    for (auto& [oid, o]: bad.dbs) o.runs = fibers::fiber([c = o.copy] { c->run(); });
+    g.same(B);
+}
+
+TEST_CASE("copies: the group's log fails on the leader", "[sql][copies]")
+{
+    std::map<uint64_t, Disk> disks;
+    Group g(3, {A}, "", 1, [&](Copies::Settings& s) { s.device = disks[s.self].device(); });
+    Server& s = g.led(A);
+    CHECK(tried(s.db(A), "insert into t values (1, 'one')") == "ok");
+    disks[s.id].fails = true;
+    {
+        Running lost(s, A, "insert into t values (2, 'lost')");
+        REQUIRE(lost.ends());
+        CHECK(lost.result == "40003");
+    }
+    CHECK(until([&] { return s.copies->status().trouble.find("the disk is gone") != std::string::npos; }));
+    Server* now = nullptr;
+    now = &g.another(A, s);
+    CHECK(tried(now->db(A), "insert into t values (3, 'three')") == "ok");
+    CHECK(ask(s.db(A), "select * from t").starts_with("1,one"));
+    disks[s.id].fails = false;
+    g.same(A);
+    CHECK(s.copies->status().trouble == "");
+    CHECK(ask(s.db(A), "select id from t where id <> 2 order by id") == "1; 3");
+}
+
+TEST_CASE("copies: the last word of a leader that hears nobody", "[sql][copies]")
+{
+    // The others get the end of its transaction, and it never learns that.
+    Group g(3, {A}, "", 1, [](Copies::Settings& s) { s.piece_bytes = 2000; });
+    Server& s = g.led(A);
+    CHECK(tried(s.db(A), "insert into t values (0, 'zero')") == "ok");
+    std::optional<Database> db(s.db(A).session());
+    CHECK(tried(*db, "begin; insert into t select i, repeat('x', 100) from generate_series(1, 200) i") == "ok");
+    REQUIRE(until([&] { const auto st = s.copies->status(); return st.confirmed >= 3 && st.confirmed == st.last; }));
+    pass(20ms);
+    g.net.deafen(s.id);
+    CHECK(tried(*db, "commit") == "40003");
+    Server* now = nullptr;
+    now = &g.another(A, s);
+    CHECK(ask(now->db(A), "select count(*) from t") == "201");
+    CHECK(tried(now->db(A), "insert into t values (1000, 'later')") == "ok");
+    g.net.heal();
+    g.same(A);
+    CHECK(ask(s.db(A), "select count(*) from t") == "202");
+}
+
+TEST_CASE("copies: a leader whose disk stands still while another one leads", "[sql][copies]")
+{
+    std::map<uint64_t, Disk> disks;
+    Group g(3, {A, B}, "", 1, [&](Copies::Settings& s) { s.device = disks[s.self].device(); });
+    for (int round = 0; round < 5; round++) {
+        INFO("round " << round);
+        Server& s = g.led(A);
+        REQUIRE(until([&] { return s.leads(B); }));
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'before')", round * 100)) == "ok");
+        disks[s.id].stalls = true;
+        Server* now = nullptr;
+        {
+            Running lost(s, A, std::format("insert into t values ({}, 'lost')", round * 100 + 1));
+            now = &g.another(A, s);
+            // As many entries as it will find at once when it wakes up.
+            for (int i = 2; i < 12; i++) CHECK(tried(now->db(A), std::format("insert into t values ({}, 'after')", round * 100 + i)) == "ok");
+            disks[s.id].stalls = false;
+            REQUIRE(lost.ends());
+        }
+        g.same(A);
+        g.same(B);
+        const std::string n = ask(now->db(A), "select count(*) from t");
+        CHECK((n == std::to_string((round + 1) * 11) || n == std::to_string((round + 1) * 11 + 1)));
+        CHECK(tried(g.led(A).db(A), std::format("delete from t where id = {}", round * 100 + 1)) == "ok");
+    }
+}
+
+TEST_CASE("copies: a leader that begins with a commit that is in no log", "[sql][copies]")
+{
+    // The first server asks to lead long before the others do.
+    std::map<uint64_t, Disk> disks;
+    const auto with = [&](Copies::Settings& s) {
+        s.device = disks[s.self].device();
+        if (s.self != 1) s.tick = 80ms;
+    };
+    Group g(3, {A}, "", 1, with);
+    Server& s = *g.servers[0];
+    g.make_lead(A, s);
+    CHECK(tried(s.db(A), "insert into t values (1, 'one')") == "ok");
+    g.net.cut(1);
+    disks[1].fails = true;
+    {
+        // The store has it, and the log could not take it.
+        Database db = s.db(A).session();
+        fibers::fiber f([&] { CHECK(tried(db, "insert into t values (2, 'nowhere')") == "40003"); });
+        REQUIRE(until([&] { return s.dbs.at(A).copy->status().number == 2 || !s.leads(A); }));
+        CHECK(s.dbs.at(A).copy->status().number == 2);
+        s.kill();
+        (void)f.join();
+    }
+    disks[1].fails = false;
+    g.net.heal();
+    for (size_t i: {1, 2}) g.servers[i]->kill();
+    for (auto& x: g.servers) must(x->open());
+    REQUIRE(s.dbs.at(A).copy->status().doubt);
+    g.make_lead(A, s);
+    CHECK(ask(s.db(A), "select * from t") == "1,one");
+    CHECK(tried(s.db(A), "insert into t values (3, 'three')") == "ok");
+    g.same(A);
+    for (auto& x: g.servers) CHECK(ask(x->db(A), "select id from t order by id") == "1; 3");
+}
+
+TEST_CASE("copies: what was not sent when the lead was lost is not sent in the next one", "[sql][copies]")
+{
+    Group g(3, {A}, "", 1, [&](Copies::Settings& s) { if (s.self != 1) s.tick = 80ms; });
+    Server& s = *g.servers[0];
+    for (int round = 0; round < 3; round++) {
+        INFO("round " << round);
+        g.make_lead(A, s);
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'before')", round * 10)) == "ok");
+        for (auto& x: g.servers) g.net.cut(x->id);
+        // The database's thread does not hear that the group has no leader.
+        for (int i = 0; s.copies->status().leader == 1 && i < 5000; i++) std::this_thread::sleep_for(1ms);
+        REQUIRE(s.copies->status().leader != 1);
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'too late')", round * 10 + 1)) == "40003");
+        g.net.heal();
+        g.make_lead(A, s);
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'after')", round * 10 + 2)) == "ok");
+        g.same(A);
+    }
+    CHECK(ask(g.servers[1]->db(A), "select id from t order by id") == "0; 2; 10; 12; 20; 22");
+}
+
+TEST_CASE("copies: a database that takes nothing holds no other one, nor the memory", "[sql][copies]")
+{
+    const auto with = [](Copies::Settings& s) {
+        s.queue_bytes = 20000;
+        s.piece_bytes = 2000;
+        s.entry_bytes = 4000;
+    };
+    Group g(3, {A, B}, "", 1, with);
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(B); }));
+    Server& slow = *g.servers[s.id == 1 ? 1 : 0];
+    slow.stop();
+    slow.later = {B};
+    must(slow.open());
+    CHECK(tried(s.db(B), "insert into t select i, repeat('x', 100) from generate_series(1, 2000) i") == "ok");
+    CHECK(tried(s.db(A), "insert into t values (1, 'one')") == "ok");
+    REQUIRE(until([&] { return ask(slow.db(A), "select count(*) from t") == "1"; }));
+    auto& channel = *CopyAccess::of(*slow.dbs.at(B).copy).to;
+    {
+        const std::lock_guard guard(channel.lock);
+        CHECK(channel.event_bytes > 15000);
+        CHECK(channel.event_bytes < 30000);
+    }
+    slow.dbs.at(B).runs = fibers::fiber([c = slow.dbs.at(B).copy] { c->run(); });
+    g.same(B);
+}
+
+TEST_CASE("copies: a large transaction and a group that confirms nothing", "[sql][copies]")
+{
+    Group g(3, {A}, "", 1, [](Copies::Settings& s) {
+        s.piece_bytes = 1000;
+        s.queue_bytes = 5000;
+        s.entry_bytes = 1000;
+        s.open_bytes = 10000;
+        s.tick = 100ms;
+    });
+    Server& s = g.led(A);
+    CHECK(tried(s.db(A), "insert into t values (0, 'zero')") == "ok");
+    for (auto& x: g.servers) if (x.get() != &s) g.net.cut(x->id);
+    Running large(s, A, "insert into t select i, repeat('x', 100) from generate_series(1, 5000) i");
+    uint64_t most = 0;
+    while (large.result.empty()) {
+        const auto st = s.copies->status();
+        most = std::max(most, st.last - st.confirmed);
+        pass();
+    }
+    CHECK(large.result != "ok");
+    CHECK(most > 5);
+    CHECK(most < 20);
+}
+
+TEST_CASE("copies: the state's file goes on with the databases", "[sql][copies]")
+{
+    Group g(3, {A, B}, "");
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(B); }));
+    const auto kept = [&](Server& x) { return *must(copies_impl::read_kept((x.dir.path / "group.state").string())); };
+    for (int i = 1; i <= 20; i++) CHECK(tried(s.db(A), std::format("insert into t values ({}, 'r')", i)) == "ok");
+    CHECK(tried(s.db(B), "insert into t values (1, 'r')") == "ok");
+    for (auto& x: g.servers) {
+        INFO("server " << x->id);
+        CHECK(until([&] {
+            const auto k = kept(*x);
+            return k.state.index == x->copies->status().confirmed && k.databases.at(A).on_disk.number == 20 && k.databases.at(B).on_disk.number == 1;
+        }));
+    }
+    CHECK(std::ranges::all_of(g.servers, [](auto& x) { return x->copies->status().kept == 1; }));
+    // One that is gone holds nothing.
+    CHECK(tried(s.db(A), "begin; insert into t select 1000 + i, repeat('x', 1000) from generate_series(1, 2000) i; rollback") == "ok");
+    for (auto& x: g.servers) {
+        INFO("server " << x->id);
+        CHECK(until([&] { return kept(*x).state.index > 23 && kept(*x).state.index == x->copies->status().confirmed; }, 5s));
+    }
+    // Not past the beginning of a transaction that is not finished.
+    Database db = s.db(A).session();
+    CHECK(tried(db, "begin; insert into t select 1000 + i, repeat('x', 1000) from generate_series(1, 2000) i") == "ok");
+    for (int i = 2; i <= 20; i++) CHECK(tried(s.db(B), std::format("insert into t values ({}, 'r')", i)) == "ok");
+    for (auto& x: g.servers) {
+        INFO("server " << x->id);
+        CHECK(until([&] { return kept(*x).databases.at(B).on_disk.number == 20; }));
+        CHECK(kept(*x).state.index + 10 < x->copies->status().confirmed);
+    }
+    CHECK(tried(db, "commit") == "ok");
+    for (auto& x: g.servers) {
+        INFO("server " << x->id);
+        CHECK(until([&] { return kept(*x).state.index == x->copies->status().confirmed; }));
+    }
+    g.same(A);
+}
+
+TEST_CASE("copies: the log loses its beginning when all databases have it", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 1, [](Copies::Settings& s) { s.keep = 5; });
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(B); }));
+    CHECK(tried(s.db(B), "insert into t values (1, 'r')") == "ok");
+    int next = 1;
+    REQUIRE(until([&] {
+        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'r')", next++)) == "ok");
+        return std::ranges::all_of(g.servers, [](auto& x) { const auto st = x->copies->status(); return st.kept > 20 && st.kept <= st.confirmed; });
+    }));
+    for (auto& x: g.servers) x->kill();
+    for (auto& x: g.servers) must(x->open());
+    g.same(A);
+    CHECK(ask(g.servers[0]->db(A), "select count(*) from t") == std::to_string(next - 1));
+}
+
+TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
+{
+    // MEMORIA_COPIES_SEED and MEMORIA_COPIES_SECONDS: another run, or a longer one.
+    const char* const other = std::getenv("MEMORIA_COPIES_SEED");
+    const char* const longer = std::getenv("MEMORIA_COPIES_SECONDS");
+    const uint64_t seed = other ? GENERATE_COPY(values({std::strtoull(other, nullptr, 10)})) : GENERATE(1ull, 2ull, 3ull);
+    INFO("seed " << seed);
+    std::mt19937_64 dice(seed);
+    const auto pick = [&](uint64_t n) { return dice() % n; };
+    Group g(3, {A, B}, "", seed, [&](Copies::Settings& s) {
+        s.piece_bytes = 500;
+        s.queue_bytes = 4000;
+        s.entry_bytes = 2000;
+        s.state_every = 20ms;
+    });
+    g.net.bad = unsigned(pick(8));
+    // Two rows of one transaction, and what its writer was told.
+    struct Told {
+        uint32_t oid;
+        int id;
+        std::string what;
+    };
+    std::vector<Told> told;
+    std::vector<fibers::fiber> writers;
+    bool ends = false;
+    int next = 1, commits = 0;
+    for (int w = 0; w < 4; w++) {
+        writers.emplace_back([&, oid = w % 2 ? A : B, w] {
+            while (!ends) {
+                Server* s = g.leader(oid);
+                if (!s) {
+                    pass(2ms);
+                    continue;
+                }
+                s->busy++;
+                std::optional<Database> own(s->db(oid).session());
+                Database& db = *own;
+                const int id = next;
+                next += 2;
+                std::string text;
+                switch (w == 0 ? id % 23 : 1) {
+                    case 0: text = std::format("begin; create table x{} (a int); insert into t values ({}, 'a'), ({}, 'b'); commit", id, id, id + 1); break;
+                    case 3: text = std::format("begin; insert into t select 1000000 + i, repeat('y', 50) from generate_series(1, 200) i; "
+                                               "delete from t where id > 1000000; insert into t values ({}, 'a'), ({}, 'b'); commit", id, id + 1); break;
+                    default: text = std::format("insert into t values ({}, 'a'), ({}, 'b')", id, id + 1);
+                }
+                const std::string r = tried(db, text);
+                if (r != "ok") (void)db.exec("rollback");
+                told.push_back({oid, id, r});
+                commits += r == "ok";
+                own.reset();
+                s->busy--;
+            }
+        });
+    }
+    // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
+    const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
+    while (Clock::now() < end) {
+        pass(std::chrono::milliseconds(20 + pick(150)));
+        Server& s = *g.servers[pick(3)];
+        switch (pick(4)) {
+            case 0: s.kill(); pass(std::chrono::milliseconds(pick(200))); must(s.open()); break;
+            case 1: g.net.cut(s.id); pass(std::chrono::milliseconds(pick(400))); g.net.heal(); break;
+            case 2:
+                s.closing = true;
+                REQUIRE(until([&] { return !s.busy; }));
+                s.closing = false;
+                s.stop();
+                must(s.open());
+                break;
+            default: break;
+        }
+    }
+    g.net.bad = 0;
+    REQUIRE(until([&] { return g.leader(A) && g.leader(B); }));
+    ends = true;
+    for (auto& w: writers) (void)w.join();
+    INFO(told.size() << " transactions, " << commits << " told that they are there");
+    CHECK(commits > 20);
+    for (const uint32_t oid: {A, B}) {
+        g.same(oid);
+        std::set<int> ids;
+        {
+            auto s = must(g.servers[0]->db(oid).prepare("select id from t"));
+            while (must(s.step())) ids.insert(std::stoi(*format(s.column(0))));
+        }
+        for (const Told& t: told) {
+            if (t.oid != oid) continue;
+            INFO("transaction " << t.id << " was told " << t.what);
+            CHECK(ids.contains(t.id) == ids.contains(t.id + 1));
+            if (t.what == "ok") CHECK(ids.contains(t.id));
+            else if (t.what != "40003") CHECK_FALSE(ids.contains(t.id));
+            ids.erase(t.id);
+            ids.erase(t.id + 1);
+        }
+        CHECK(ids.empty());
+    }
+}

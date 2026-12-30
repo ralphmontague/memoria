@@ -1,6 +1,6 @@
 # msqld on several servers
 
-Status: 2026-12-30, draft; MC-a built (section 11). Steps RD-c and RD-d of [replication-ddl-design.md](replication-ddl-design.md), which is a part of RP6 of [replication-design.md](replication-design.md). It says how the parts that are there are put together: the commands of a transaction (RD-b), a group and its log (RP3, RP4), commits that are confirmed later (RP5).
+Status: 2026-12-30, draft; MC-a and MC-b built (section 11). Next is MC-c, as section 13 has it. Steps RD-c and RD-d of [replication-ddl-design.md](replication-ddl-design.md), which is a part of RP6 of [replication-design.md](replication-design.md). It says how the parts that are there are put together: the commands of a transaction (RD-b), a group and its log (RP3, RP4), commits that are confirmed later (RP5).
 
 Decided before **(user)**: one group for all databases of a msqld, with three rules (section 6 of replication-design.md); what is not deterministic is computed once, on the leader; no two-phase commit in a group (QD5); LISTEN is refused on a follower (QD4).
 
@@ -37,7 +37,7 @@ An entry has parts, and a part belongs to one database:
 
 **One entry takes what waits**, up to 1 MiB: pieces of several databases, several transactions of one. Each entry is one flush of the log. While it is written more comes together, so the group commit is there without a wait.
 
-**A large transaction** is given in pieces as it runs. Pieces of other databases go in between. If it is rolled back nobody needs to be told: its number is used again, and a part with "first" takes the place of what was begun.
+**A large transaction** is given in pieces as it runs. Pieces of other databases go in between. If it is rolled back a part says so, and its number is used again.
 
 **If the leader is lost** in the middle of a transaction, the next leader's entries have another term, and a follower drops what it had begun.
 
@@ -99,8 +99,7 @@ The confirmed entries are gone through from that index on. For a database whose 
 |---|---|
 | the file says (t, n) for it | the point is confirmed |
 | a part with n and the term t | the point is confirmed |
-| a part with n and another term | it is not: `go_back()` |
-| an entry of a later term, and nothing with n before it | it is not: whatever is confirmed of the term t comes before |
+| an entry of a later term, and no part with (t, n) before it | it is not, `go_back()`: whatever is confirmed of the term t comes before |
 
 A new leader's first entry has no parts and its own term. So the answer comes as soon as there is a leader.
 
@@ -156,3 +155,116 @@ A follower's rows are seen after `checkpoint()`, a change of the catalog at once
 `lead()` is refused with CONFLICT while a COMMIT of the last lead has not seen yet that it is lost. A COMMIT of a transaction that wrote nothing gets 40003 too if it saw what was taken back.
 
 Tests: `tests/unit/sql_copied_test.cpp` (`[copied]`), among them a random schedule of commits, confirmations and lost leads, and `tests/unit/oltp_confirmed_test.cpp`.
+
+**MC-b (2026-12-30).** `memoria/sql/copies.hpp`: `Copies`, a server's part of the group, and `Copy`, a database's. The code is in `lib/copies/`:
+
+| | |
+|---|---|
+| `copies.cpp` | the group's thread: the log, proposing, the state's file |
+| `feed.cpp` | what that thread knows of one database: which entry it was given, which it still needs, whether it is led here |
+| `channel.cpp` | the queues of the two threads, an entry's bytes, the state's file as text |
+| `copy.cpp` | the database's part: the sink of the leader's transactions, the follower, points, the way back |
+
+Who uses it: `Copies::open_database()` for each database, `Copies::open()`, `attach()` for each, `start()`, then `Copy::run()` in a fiber of each database's home thread. At the end the sessions end, `Copy::stop()` for each, `run()` returns, `Copies::stop()`. `Copies::halt()` ends as SIGKILL does.
+
+What a database's part does after `Copies::halt()`: it waits for `Copy::stop()`. A COMMIT that waits then gets 40003.
+
+**A difference between two copies is noticed only in part.** A follower stops if a piece can't be applied, if a RID is taken, or if a number is left out or has another term. A row with other contents is not noticed. `Follower::difference()` compares two whole databases, and only tests call it.
+
+Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: servers stop, are killed and cut off, messages are lost, doubled and delayed, and each writer notes what it was told. `MEMORIA_COPIES_SEED` and `MEMORIA_COPIES_SECONDS` give another run or a longer one.
+
+## 12. MC-b in detail
+
+*2026-12-30, before the code. The decisions are mine, by what sections 1 to 7 ask for.*
+
+**Where.** `lib/copies/` of the engine, the module `sql-copies`, with the header `memoria/sql/copies.hpp`. It stands on the storage, on `dsl-engine/replication` and on `actors::Links`, and knows nothing of msqld.
+
+| | Thread | |
+|---|---|---|
+| `Copies` | the group's, one a server | the log, the links, the entries, the state's file |
+| `Copy`, one a database | the database's home thread, two fibers | `run()` takes what the group's thread says, in its order; the other fiber shows what nobody waits for (`show_agreed()` can wait for the next confirmation, which comes by the first one) |
+
+**The two talk by two queues with one mutex for a database.** To the group: pieces. To the database: events.
+
+| Event | When |
+|---|---|
+| `Part` | a confirmed piece of another leader's transaction, or of an older term |
+| `Agreed(n)` | this server's transactions up to n are confirmed |
+| `Lost` | this server does not lead any more |
+| `Reached(term)` | everything confirmed up to some entry of this term was given |
+| `Lead(term)` | this server leads, and the database was given all there is |
+| `Leader(name)` | for the errors |
+
+**One cursor for each database.** The group's thread goes through the confirmed entries for each database apart, while the database's queue has room (4 MiB). A slow database holds up nobody. For an entry of the term in which the database is led here the event is `Agreed`, for any other it is `Part`. After `Lost` the cursor goes back to the first piece of the transaction that is not finished: the next leader may have confirmed it.
+
+**An entry**: its term, the number of parts, for each part the database's OID, the transaction's number, flags and a size, then the bytes of all. So a thread that looks for one database's parts reads the heads only. The heads of the entries that this server proposed stay in memory until they are confirmed.
+
+**The flag "gone"** (it changes section 3). A transaction that was rolled back after pieces of it were given is told as gone. Without that a follower would keep it open, and the log could not lose its beginning until the number is used again.
+
+**Going too fast.** A piece waits while the database's queue has 4 MiB. The group's thread proposes nothing while 64 MiB of its entries are not confirmed. The wait ends by a cancel or by a lost lead. The last piece is kept by the sink until the commit and never waits.
+
+**The start in doubt.** The database's place is (t, n). It is confirmed if the state's file says so or a last piece with (t, n) comes. It is not if `Reached` comes first with a later term: whatever is confirmed of the term t is before that. Then the database goes back and asks to be given everything again from the file's index on. Parts with a number that the database has are passed over; the last of them has to have the same term. A number that is left out is an error.
+
+**What the log keeps.** For each database the group's thread has a list of the transactions that are past its last point on the disk, with the entry in which each begins. The state's index is the entry before the first of all these. A database says where its point is after each one.
+
+**The state's file** is text with a checksum: the server, the index, its term, the members, and for each database its place on the disk or why it stopped. It is written aside, flushed and renamed, every 5 seconds if something changed, before the group is opened again and at the stop. `Group::point()` comes after that.
+
+**A new group.** The log is made as `group.log.new`, then the state's file is written, then the log gets its name. A log without a state's file, or a state's file without a log, is refused: the server does not know what it has promised.
+
+**After an error of the log** the group is opened again with the last state, each second until it works. Databases that were led get `Lost`.
+
+**A database that can't go on** (a piece that can't be applied, a failed disk) says why and takes nothing more. The server gives the lead away (`Group::want_state(false)`), since it can't lead for this database. It can still be the group's leader until others have the entries that only it has. `Group::leads()` is false then, so no database hears of it. If every server has such a database, nobody leads. That is right: no two of them would agree.
+
+**Additions to `replication::Group`**: `entry(index)`, a confirmed one, none for the group's own; `term_at(index)`; `state_at(index)`; `has_all()`, for a user that keeps its own cursors.
+
+**Tests.** Three servers in one process, all databases on the test's thread, each group's thread its own. The links lose, delay, double and cut. A server stops as by SIGKILL: its group's thread ends without a word, and what the files have then is copied. Each writer notes what its COMMIT was told, and MC1 to MC5 are checked at the end.
+
+## 13. MC-c: msqld
+
+*2026-12-30, before the code. A proposal: whoever builds it may change it, and says here why.*
+
+**A directory enters a group by a command.** `msqld --data DIR --make-group` opens the databases as ever, does what a start does (OIDs that two databases share, temporary schemas that a crash left, roles that move to the cluster), writes `Names` and `Depends` of each database anew from its documents, and writes `global/group.id` with a new UUID. Then it ends. The directory is copied to the other servers after that. It is refused if a database is not in an OLTP store or has actors (`NAME.actors`).
+
+*Not taken: that each server does this at its first start with `--copies`* (section 8). The copies would be equal only if the same steps gave the same bytes everywhere. With the UUID, directories of different origins never form a group: it is the name of the group in `HrpcLinks::Settings::group`. A start without `--copies` of a directory that has a `group.id` is refused, since it would write what no other server has.
+
+**Options.** `--copies "1=HOST:PORT,2=HOST:PORT,3=HOST:PORT"` and `--copy ID`, both or none, only with `--data`. Refused with them: `--no-sync`, `--db`, a new store that is not OLTP. The connections are TCP for now, so whoever can reach the port is believed. The option has to say that (`--copies-plain`), as `HrpcLinks::Settings::plain` asks for it.
+
+**The start.** `Server::host()` opens each database by `Copies::open_database()`, and no database is made. After `open_cluster()` all databases are attached, each on its home thread. `Copies::start()` waits for a thread of the reactor, and `HrpcLinks::start()` may not run in a fiber of the thread that has the connections. So both run in a thread of their own, and the main fiber waits. Then each database gets a fiber with a stack of 8 MiB for `Copy::run()`. The fiber that `run()` makes for `show()` writes to the store, so it needs such a stack too.
+
+**Who may log in.** After `attach()` the session asks for `Copy::status()` on the home thread. While the database is in doubt, or has stopped, the login ends with 57P03, and the detail says why. The calls over HRPC (`ServedModules`) ask the same.
+
+**The lead is lost.** Two things end with 57P01: a session that has the writer, and one that listens (LISTEN). `end_writers` finds the first ones by `Storage::writer_holder()`. For the second ones `Copy::Hooks` needs a call at each lost lead. A session that listens would otherwise miss what the next leader's sessions notify, and not know it. `changes_of` ends with 25006 for the same reason: the ears are told in `Storage::stop_leading()`.
+
+**A follower's session.**
+
+| | |
+|---|---|
+| a statement that writes, `nextval`, a locking SELECT in a block | 25006 with the leader's name; it is there, `Impl::writer()` |
+| a locking SELECT outside of a block | 25006 too; today it runs and locks nothing |
+| LISTEN, NOTIFY | 25006; UNLISTEN goes on, since pools send it |
+| `transaction_read_only`, `in_hot_standby` | `on`, in SHOW and in what the start reports |
+| `SET transaction_read_only = off`, `BEGIN READ WRITE` | 0A000 "cannot set transaction read-write mode during recovery" |
+| `pg_is_in_recovery()` | true. It is a constant of the plan today, and plans outlive a change of the lead, so it has to be a call |
+| temporary tables | to be tried; their rows are in the session's own store, their schema is in the database |
+
+`Copied::role` is read by sessions of other threads, so it becomes an atomic.
+
+**Refused until RD-d** with 0A000: CREATE, DROP and ALTER DATABASE, and what writes the system database (roles, settings of roles and databases, a two-phase commit). An actor of a module is refused for longer: its shards are no part of this group.
+
+**The rest of the server.** The clock of the incremental views (`Server::follow_time`) runs only while the database is led here. `Server::checkpoint_if_due` is right as it is: `Storage::save()` knows of the lead.
+
+**What one can see.** `msql_group`: a row for each server of the group with its address, whether this one is connected to it, and whether it leads; of this one also the term and the entries, confirmed and last. `msql_copies`: a row for each database here: whether it is led here, follows, is in doubt or has stopped, the term and the number of its last transaction, the last one shown, and why it stopped.
+
+**The stop.** The sessions end first, then the databases' parts, then the group, then the stores are closed. A leader gives the lead to a server that lacks nothing before it goes (`Group::lacks()`, `Group::hand_over()`), so the others do not wait for an election. While that is under way `Group::propose()` is a CONFLICT, which `Copies::Impl::propose()` has to expect then: today nobody hands over, and any error opens the group again.
+
+**Tests.** `tests/msqld/copies_test.py` with three servers: a write on the leader is read on the others, a client with three hosts finds the leader, the table above, SIGKILL of the leader while clients write, a server that comes back, a server that is stopped as asked. Each writer notes what it was told, as in the random test of MC-b.
+
+## 14. What is left
+
+1. MC-c, section 13.
+2. MC-d: states for a server that lacks entries that the log has lost, or whose database stopped (of one database, as section 6 of replication-design.md says). Until then `Copies::Settings::keep` has no limit and the log only grows. The system database in the group, and the statements on databases. RD6 of replication-ddl-design.md.
+3. RD-e and RD-f of [replication-ddl-design.md](replication-ddl-design.md).
+4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
+5. The costs. `benchmarks/commands_bench` measures what telling and applying a transaction costs. It has not been run. For the group itself there is no benchmark yet.
+6. Not run for MC-a and MC-b: L3, ASan, TSan.
+7. Connections with certificates: QUIC for `HrpcLinks`.

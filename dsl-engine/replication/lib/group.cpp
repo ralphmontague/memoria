@@ -255,6 +255,15 @@ Expected<std::optional<Group::Entry>> Group::after(uint64_t& index)
     return std::nullopt;
 }
 
+Expected<std::optional<Group::Entry>> Group::entry(uint64_t index)
+{
+    if (index < log_->begin() || index > confirmed_) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "entry {} is asked for, there are those from {} on, confirmed up to {}", index, log_->begin(), confirmed_);
+    }
+    LOGOS_TRY(const Entries::One* const e, at(index));
+    return e->kind < KIND_MEMBERS ? std::optional(Entry{index, e->kind, e->bytes}) : std::nullopt;
+}
+
 Expected<std::optional<Group::Entry>> Group::next() { return after(has_); }
 
 Expected<std::optional<Group::Entry>> Group::peek()
