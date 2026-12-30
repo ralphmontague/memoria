@@ -375,6 +375,90 @@ TEST_CASE("copied: threads that read see a catalog with its rows", "[sql][copied
     }
 }
 
+// RL14 (docs/replica-reads-design.md), with a proof that says what the test wants.
+TEST_CASE("copied: who leads shows nothing without a proof", "[sql][copied]")
+{
+    struct Says final: LeadProof {
+        std::atomic<uint64_t> term{1}, until{1000};
+        mutable std::atomic<uint64_t> time{100}, asked{};
+        uint64_t now() const noexcept override { return time; }
+        bool holds(uint64_t t, uint64_t at) const noexcept override { asked++; return t == term && at <= until; }
+    };
+    const File f = made("insert into t values (1, 'one')");
+    auto a = server(f);
+    const auto proof = std::make_shared<Says>();
+    // Who follows needs none.
+    a->follow();
+    CHECK(ask(*a->db, "select count(*) from t") == "1");
+    CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "1");
+    CHECK(proof->asked == 0);
+    a->follower.reset();
+    must(a->st().lead(1, proof));
+    a->st().tell(std::make_unique<Server::Sink>(*a));
+    CHECK(ask(*a->db, "select count(*) from t") == "1");
+    CHECK(proof->asked > 0);
+    proof->asked = 0;
+    CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "1");
+    CHECK(proof->asked > 0);
+
+    // It waits, on this thread and on others.
+    const auto elsewhere = [&](std::string& out) { return std::thread([&] { out = ask_elsewhere(*a->db, "select count(*) from t"); }); };
+    proof->time = 2000;
+    std::string other;
+    {
+        Running one(*a->db, "select count(*) from t");
+        std::thread t = elsewhere(other);
+        pass();
+        CHECK(one.result == "");
+        // A proof that is older than the snapshot does not help.
+        proof->until = 1999;
+        pass();
+        CHECK(one.result == "");
+        proof->until = 2000;
+        CHECK(one.ends());
+        CHECK(one.result == "ok");
+        t.join();
+        CHECK(other == "1");
+    }
+    // A transaction's snapshot stays, so it asks once.
+    proof->time = 100;
+    Database db = a->db->session();
+    exec(db, "begin isolation level repeatable read; select * from t");
+    proof->time = 3000;
+    CHECK(ask(db, "select count(*) from t") == "1");
+    exec(db, "commit");
+    // It is cancelled.
+    {
+        Running one(*a->db, "select count(*) from t");
+        pass();
+        one.db.interrupt()->request();
+        CHECK(one.ends());
+        CHECK(one.result == "57014");
+    }
+    // Another term's is none, and the lead is lost: an error once, and then it reads as a follower.
+    {
+        proof->time = 100;
+        proof->term = 2;
+        Running one(*a->db, "select count(*) from t"), writes(*a->db, "insert into t values (2, 'two')");
+        std::thread t = elsewhere(other);
+        pass();
+        CHECK(one.result == "");
+        CHECK(writes.result == "");
+        a->st().tell(nullptr);
+        a->st().stop_leading();
+        CHECK(one.ends());
+        CHECK(one.result == "40001");
+        CHECK(writes.ends());
+        CHECK(writes.result == "40001");
+        t.join();
+        CHECK(other == "40001");
+        a->go_back();
+        a->st().follow();
+        CHECK(tried(one.db, "select count(*) from t") == "ok");
+        CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "1");
+    }
+}
+
 TEST_CASE("copied: a follower reads", "[sql][copied]")
 {
     const File f = made("insert into t values (1, 'one'); create sequence q");

@@ -554,6 +554,8 @@ struct Storage::StoreHost {
         uint64_t sure{};             // the lead is lost: the last commit that was confirmed
         size_t waits{};              // COMMITs in wait_agreed(): one that lost its lead has to see that before the next lead
         bool doubt{};                // since the open: is the last point confirmed?
+        std::shared_ptr<const LeadProof> proof;      // read by any thread that has found `proves` set
+        std::atomic<uint64_t> proves{};              // the term that this server leads in, if it has a proof of that
         // A commit that changed the catalog is waited for: what shows its catalog, with its point.
         uint64_t shows_seq{};
         std::function<void ()> shows;
@@ -1598,6 +1600,7 @@ struct Storage::Impl {
 
     Expected<std::shared_ptr<const Catalog>> remote_pair()
     {
+        pending_term = term_to_prove();
         for (;;) {
             // A catalog's commit in progress (its flush among it): the thread's
             // other sessions run meanwhile (P-R1: the wait spun the thread,
@@ -1625,6 +1628,33 @@ struct Storage::Impl {
             }
         }
     }
+    // The term that this server led in just before the head was taken; 0: it did not, or needs no proof.
+    uint64_t pending_term{};
+    uint64_t term_to_prove() const noexcept { return copied() ? copied()->proves.load(std::memory_order_seq_cst) : 0; }
+
+    // The snapshot was taken while this server led, as it thought. Another one may lead since, and have confirmed more. In a sound group there is a proof
+    // of the opposite at any moment, so this does not wait.
+    Expected<void> led_surely(uint64_t term)
+    {
+        const StoreHost::Copied& c = *copied();
+        const LeadProof& proof = *c.proof;
+        const uint64_t at = proof.now();
+        if (proof.holds(term, at)) [[likely]] return {};
+        StackSuspend suspend;
+        while (!proof.holds(term, at)) {
+            if (c.proves != term) {
+                return sql_error_detail("40001", "this server does not lead the group any more",
+                                        "What the statement would have read may be old. The next one reads as on any server that does not lead.");
+            }
+            if (interrupt && interrupt->requested()) {
+                interrupt->clear();
+                return sql_error("57014", "canceling statement due to user request");
+            }
+            fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+        }
+        return {};
+    }
+
     // The open transaction's writer: an interactive transaction spans
     // statements, so the internal writer handle, not write()
     // (docs/write-transactions.md).
@@ -2514,6 +2544,13 @@ struct Storage::Impl {
 
     // The committed snapshot read (a statement's, a transaction's).
     Expected<void> open_view()
+    {
+        if (on_home()) pending_term = term_to_prove();
+        LOGOS_TRY_VOID(take_view());
+        return pending_term ? led_surely(pending_term) : Expected<void>{};
+    }
+
+    Expected<void> take_view()
     {
         if (MMA_UNLIKELY(sh->pinned && !on_home())) {
             return sql_error("0A000", "a session of a point reads on its database's thread (docs/sql-branches-design.md, BR3)");

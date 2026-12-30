@@ -21,6 +21,7 @@
 #include <memoria/core/error.hpp>
 #include <memoria/fibers/future.hpp>
 #include <memoria/replication/core.hpp>
+#include <memoria/replication/proof.hpp>
 #include <memoria/sql/copies.hpp>
 
 #include <condition_variable>
@@ -105,6 +106,7 @@ struct Bell {
 struct Channel {
     size_t most{};                  // bytes each way
     std::shared_ptr<Bell> bell;     // the group's thread's
+    std::shared_ptr<const replication::Proof> proof;    // of the group; none: its readers ask nobody
 
     std::mutex lock;
     std::deque<Event> events;

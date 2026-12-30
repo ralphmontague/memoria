@@ -85,7 +85,7 @@ Expected<void> Storage::settle_doubt(bool confirmed)
     return {};
 }
 
-Expected<void> Storage::lead(uint64_t term)
+Expected<void> Storage::lead(uint64_t term, std::shared_ptr<const LeadProof> proof)
 {
     auto& m = *impl_;
     auto& c = copied(m);
@@ -98,7 +98,9 @@ Expected<void> Storage::lead(uint64_t term)
     LOGOS_TRY_VOID(m.make_durable());
     c.term = term;
     set_leader("");
+    if (c.proof != proof) c.proof = std::move(proof);
     c.role = CopyRole::leads;
+    c.proves = c.proof ? term : 0;
     return {};
 }
 
@@ -123,6 +125,7 @@ void Storage::stop_leading()
     auto& c = copied(*impl_);
     if (c.leads()) c.sure = c.agreed_seq(impl_->sh->durable);
     c.role = CopyRole::waits;
+    c.proves = 0;
     impl_->sh->changes->end_all(ChangesEar::End::led_elsewhere);
 }
 
@@ -130,6 +133,7 @@ void Storage::abandon()
 {
     auto& c = copied(*impl_);
     c.role = CopyRole::waits;
+    c.proves = 0;
     c.sure = impl_->sh->durable;
     impl_->sh->changes->end_all(ChangesEar::End::led_elsewhere);
     std::lock_guard lk(impl_->sh->fiber_mutex);

@@ -113,12 +113,23 @@ void Copy::Impl::on_disk()
     to->told_on_disk(place);
 }
 
+namespace {
+
+struct Led final: LeadProof {
+    const std::shared_ptr<const replication::Proof> group;
+    explicit Led(std::shared_ptr<const replication::Proof> g): group(std::move(g)) {}
+    uint64_t now() const noexcept override { return group->now(); }
+    bool holds(uint64_t term, uint64_t at) const noexcept override { return group->holds(term, at); }
+};
+
+}
+
 Expected<void> Copy::Impl::leads(uint64_t term)
 {
     if (begun) follower->drop();
     begun.reset();
     follower.reset();
-    LOGOS_TRY_VOID(st().lead(term));
+    LOGOS_TRY_VOID(st().lead(term, to->proof ? std::make_shared<Led>(to->proof) : nullptr));
     dirty = false;
     on_disk();
     st().tell(std::make_unique<Sink>(*this));

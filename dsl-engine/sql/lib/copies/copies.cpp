@@ -108,6 +108,8 @@ struct Copies::Impl final: Confirmed, StateOf {
     mutable std::mutex status_lock;
     Status status;
 
+    const std::shared_ptr<replication::Proof> proof = std::make_shared<replication::Proof>();     // over all openings of the group
+
     Expected<void> open_group(bool make);
     Expected<void> begin();
     void run();
@@ -157,6 +159,8 @@ Expected<void> Copies::Impl::open_group(bool make)
     s.states = &states;
     s.taken = kept.taken;
     s.chance = set.chance;
+    s.tick = set.tick;
+    s.proof = proof;
     store::BlockDevicePtr device;
     if (set.device) {
         LOGOS_TRY(device, set.device(log_path, make));
@@ -378,6 +382,7 @@ std::shared_ptr<Channel> Copies::Impl::channel_for() const
     auto c = std::make_shared<Channel>();
     c->most = set.queue_bytes;
     c->bell = bell;
+    c->proof = proof;
     return c;
 }
 

@@ -442,7 +442,8 @@ def databases_killed(g, seconds):
     t.start()
     till = time.time() + seconds
     i = leaders = 0
-    while time.time() < till or leaders < 6:     # a slow build starts for seconds
+    # A slow build starts for seconds, and a busy disk takes most of a second for a statement.
+    while time.time() < till or leaders < 6 or (sum(code is None for _, code in list(done)) < 6 and time.time() < till + 60):
         time.sleep(0.3 + 0.13 * (i % 5))
         i += 1
         # Every other time the one that leads.
@@ -455,7 +456,13 @@ def databases_killed(g, seconds):
     t.join()
     lead = g.leader("app")
     ask(g.servers[lead], "CREATE ROLE after_all")       # all that was confirmed before is done where this is seen
-    want = ask(g.servers[lead], DATABASES)
+    # A database that a statement was about is on the list a moment after the statement is done (docs/replica-reads-design.md, 11).
+    want = []
+
+    def listed():
+        want[:] = ask(g.servers[lead], DATABASES)
+        return all(name in want[0][0].split() or name in maybe for name in names)
+    soon("the server that leads shows all databases", listed, 10)
     there = set(want[0][0].split())
     for name in names:
         check(name in there or name in maybe, "database %s is there" % name)
@@ -609,14 +616,30 @@ def watched(g):
     q(ear, "LISTEN x")
     q(writer, "BEGIN")
     q(writer, "INSERT INTO t VALUES (3001, 'never')")
-    q(reader, "PREPARE r AS SELECT pg_is_in_recovery()")
-    check(q(reader, "EXECUTE r") == [["f"]], "a plan on the leader")
+    q(reader, "PREPARE r AS SELECT pg_is_in_recovery(), (SELECT count(*) FROM t WHERE id = 3002)")
+    check(q(reader, "EXECUTE r") == [["f", "0"]], "a plan on the leader")
     # The others hear nothing of it while it stands still, and elect one of them.
     s.p.send_signal(signal.SIGSTOP)
     others = {n: x for n, x in g.live().items() if n != lead}
     soon("another one leads", lambda: any(ask(x, "SELECT state FROM msql_copies WHERE datname = 'app'") == [["leads"]] for x in others.values()))
+    new = next(x for x in others.values() if ask(x, "SELECT state FROM msql_copies WHERE datname = 'app'") == [["leads"]])
+    c = connect(new, "app")
+    q(c, "INSERT INTO t VALUES (3002, 'new')")
+    c.terminate()
     s.p.send_signal(signal.SIGCONT)
-    soon("it follows", lambda: q(reader, "EXECUTE r") == [["t"]])
+    # It wakes up as the leader, and does not show what is old as if it were one.
+    lost = []
+
+    def follows():
+        res, err = reader.query("EXECUTE r")
+        if err:
+            lost.append(err.fields)
+            return False
+        r = rows_of(res)
+        check(r[0][0] == "t" or r[0][1] == "1", "a server that led shows an old state: %s" % r)
+        return r == [["t", "1"]]
+    soon("it follows", follows)
+    check([e.get("C") for e in lost] in ([], ["40001"]), "the first statement after the lead is refused at most, and only that: %s" % lost)
     check(reader.status.get("in_hot_standby") == "on", "a session hears that its server follows: %s" % reader.status)
     for c, who in ((ear, "a session that listens"), (writer, "a session that writes")):
         try:
@@ -631,6 +654,7 @@ def watched(g):
     reader.terminate()
     for n in g.live():
         g.shows(n, "SELECT count(*) FROM t WHERE id = 3001", [["0"]], "app")
+        g.shows(n, "SELECT count(*) FROM t WHERE id = 3002", [["1"]], "app")
 
 
 def timed(fn, *args):

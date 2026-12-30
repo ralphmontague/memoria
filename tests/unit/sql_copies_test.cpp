@@ -214,6 +214,8 @@ struct Server {
     std::unique_ptr<Copies> copies;
     std::function<void (Copies::Settings&)> with;
     int busy{};                         // sessions of a test's that run
+    int reading{};                      // and of these the ones that stay open between statements, unless it `quiets`
+    bool quiets{};
     bool closing{};
     // States of other servers
     fibers::fiber takes;
@@ -1266,6 +1268,41 @@ TEST_CASE("copies: a leader that is cut off commits nothing, and has what the ot
     for (auto& x: g.servers) CHECK(ask(x->db(A), "select * from t, u order by id") == "1,one,7; 2,other,7");
 }
 
+// RL14 (docs/replica-reads-design.md): it does not know yet that another one leads, and says that it does.
+TEST_CASE("copies: a leader that is cut off shows nothing old", "[sql][copies]")
+{
+    Group g(3, {A}, "");
+    int old_leads = 0, refused = 0;
+    for (int n = 1; n <= 60 && old_leads < 5; n++) {
+        CAPTURE(n);
+        Server& old = g.led(A);
+        CHECK(ask(old.db(A), "select count(*) from t") == std::to_string(n - 1));
+        g.net.cut(old.id);
+        Server* now = nullptr;
+        REQUIRE(until([&] {
+            for (auto& s: g.servers) if (s.get() != &old && s->leads(A)) now = s.get();
+            return now;
+        }));
+        REQUIRE(tried(now->db(A), std::format("insert into t values ({}, 'x')", n)) == "ok");
+        if (old.leads(A)) {
+            old_leads++;
+            auto s = must(old.db(A).prepare("select count(*) from t"));
+            if (auto r = s.step(); !r) {
+                CHECK(state(r.error()) == "40001");
+                refused++;
+                // The next statement is a follower's.
+                CHECK_FALSE(old.leads(A));
+                CHECK(ask(old.db(A), "select count(*) from t") == std::to_string(n - 1));
+            }
+            else CHECK(format(s.column(0)) == std::to_string(n));
+        }
+        g.net.heal();
+        g.same(A);
+    }
+    CHECK(old_leads >= 3);
+    CHECK(refused > 0);
+}
+
 TEST_CASE("copies: a session that writes nothing for a while loses its transaction with the lead", "[sql][copies]")
 {
     Group g(3, {A}, "");
@@ -1619,11 +1656,13 @@ TEST_CASE("copies: what was not sent when the lead was lost is not sent in the n
         INFO("round " << round);
         g.make_lead(A, s);
         CHECK(tried(s.db(A), std::format("insert into t values ({}, 'before')", round * 10)) == "ok");
+        // One that reads while there is no leader is refused before it writes.
+        CHECK(tried(s.db(A), std::format("begin; insert into t values ({}, 'too late')", round * 10 + 1)) == "ok");
         for (auto& x: g.servers) g.net.cut(x->id);
         // The database's thread does not hear that the group has no leader.
         for (int i = 0; s.copies->status().leader == 1 && i < 5000; i++) std::this_thread::sleep_for(1ms);
         REQUIRE(s.copies->status().leader != 1);
-        CHECK(tried(s.db(A), std::format("insert into t values ({}, 'too late')", round * 10 + 1)) == "40003");
+        CHECK(tried(s.db(A), "commit") == "40003");
         g.net.heal();
         g.make_lead(A, s);
         CHECK(tried(s.db(A), std::format("insert into t values ({}, 'after')", round * 10 + 2)) == "ok");
@@ -2227,6 +2266,59 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             }
         });
     }
+    // Who reads where it is led sees all that anybody was told of before (RL14), and nobody goes back on one server (RL16).
+    std::vector<std::string> old;
+    size_t led_reads = 0, reads = 0, lost_leads = 0, overlaps = 0;
+    std::vector<fibers::fiber> readers;
+    for (int n = 0; n < 4; n++) {
+        readers.emplace_back([&, oid = n % 2 ? A : B, n] {
+            while (!ends) {
+                // Two of them go to whoever says that it leads: one that is cut off does so for a while.
+                Server* to = g.servers[pick(3)].get();
+                if (n < 2) for (auto& x: g.servers) if (x->leads(oid) && (!to->leads(oid) || pick(2))) to = x.get();
+                Server& s = *to;
+                if (!s.up() || s.closing || s.quiets || !s.sound(oid)) {
+                    pass(2ms);
+                    continue;
+                }
+                s.busy++;
+                s.reading++;
+                std::optional<Database> own(s.db(oid).session());
+                size_t seen = 0;
+                for (int i = 0; i < 20 && !s.closing && !s.quiets && !ends; i++) {
+                    const bool leads = s.leads(oid);
+                    const size_t known = told.size();
+                    std::set<int> ids;
+                    auto q = own->prepare("select id from t where id < 1000000");
+                    Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
+                    for (; r && *r; r = q->step()) ids.insert(std::stoi(*format(q->column(0))));
+                    reads++;
+                    if (!r) {
+                        lost_leads += state(r.error()) == "40001";
+                        if (state(r.error()) != "40001") old.push_back(to_string(r.error()));
+                        continue;
+                    }
+                    if (ids.size() < seen) old.push_back(std::format("server {} showed {} rows and then {}", s.id, seen, ids.size()));
+                    seen = ids.size();
+                    if (!leads) {
+                        pass(1ms);
+                        if (n < 2) break;
+                        continue;
+                    }
+                    led_reads++;
+                    for (size_t k = 0; k < known; k++) {
+                        if (told[k].oid == oid && told[k].what == "ok" && !ids.contains(told[k].id)) {
+                            old.push_back(std::format("server {} led, and did not show {}", s.id, told[k].id));
+                        }
+                    }
+                    pass(std::chrono::milliseconds(pick(5)));
+                }
+                own.reset();
+                s.busy--;
+                s.reading--;
+            }
+        });
+    }
     // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
     while (Clock::now() < end) {
@@ -2234,7 +2326,10 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         Server& s = *g.servers[pick(3)];
         switch (pick(4)) {
             case 0: {
+                s.quiets = true;
+                REQUIRE(until([&] { return !s.reading; }));
                 s.kill();
+                s.quiets = false;
                 pass(std::chrono::milliseconds(pick(200)));
                 const uint32_t oid = pick(2) ? A : B;
                 // The two others have all databases, and no need of a state: nobody can help if each server lacks something else.
@@ -2249,21 +2344,45 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             }
             case 1: g.net.cut(s.id); pass(std::chrono::milliseconds(pick(400))); g.net.heal(); break;
             case 2:
-                s.closing = true;
+                s.closing = s.quiets = true;
                 REQUIRE(until([&] { return !s.busy; }));
                 s.closing = false;
                 s.stop();
+                s.quiets = false;
                 must(s.open());
                 break;
-            default: break;
+            default: {
+                // All writers wait for the one that is cut off. The next one commits something while the first still says that it leads.
+                const uint32_t oid = pick(2) ? A : B;
+                Server* const l = g.leader(oid);
+                if (!l) break;
+                g.net.cut(l->id);
+                Server* now = nullptr;
+                (void)until([&] { now = g.leader(oid); return now && now != l; }, 1s);
+                if (now && now != l && !now->closing) {
+                    now->busy++;
+                    const int id = next;
+                    next += 2;
+                    const std::string r = tried(now->db(oid), std::format("insert into t values ({}, 'a'), ({}, 'b')", id, id + 1));
+                    told.push_back({oid, id, r});
+                    now->busy--;
+                    overlaps += r == "ok" && l->leads(oid);
+                    pass(20ms);
+                }
+                g.net.heal();
+            }
         }
     }
     g.net.bad = 0;
     const bool well = until([&] { return g.leader(A) && g.leader(B); });
     ends = true;
     for (auto& w: writers) (void)w.join();
+    for (auto& r: readers) (void)r.join();
     INFO(g.tell(A) << g.tell(B));
     REQUIRE(well);
+    INFO(reads << " reads, " << led_reads << " where it was led, " << lost_leads << " lost the lead, " << overlaps << " commits beside an old leader");
+    CHECK(old == std::vector<std::string>());
+    CHECK(led_reads > 20);
     INFO(told.size() << " transactions, " << commits << " told that they are there");
     CHECK(commits > 20);
     for (const uint32_t oid: {A, B}) {

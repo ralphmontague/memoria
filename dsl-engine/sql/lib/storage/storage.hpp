@@ -80,6 +80,15 @@ struct CommandSink;
 // `waits`: nobody is known to lead, or this server has just lost the lead.
 enum class CopyRole: uint8_t { alone, waits, leads, follows };
 
+// Whether this server still leads a term, for any thread that reads (docs/replica-reads-design.md, 3 and 4).
+class LeadProof {
+public:
+    virtual ~LeadProof() = default;
+    virtual uint64_t now() const noexcept = 0;
+    // Nobody else had confirmed anything by the time `at`, that is after a snapshot was taken. False: it is not known, maybe not yet.
+    virtual bool holds(uint64_t term, uint64_t at) const noexcept = 0;
+};
+
 class Storage final: public StoreAccess {
 public:
     // A new database: in a memory store, or with `path` a store of `kind`
@@ -385,7 +394,8 @@ public:
     bool doubt() const noexcept;
     Expected<void> settle_doubt(bool confirmed);
     // The database has all that was confirmed: its sessions write, in the new term. CONFLICT: not yet, a COMMIT of the last lead has not ended.
-    Expected<void> lead(uint64_t term);
+    // `proof`: each snapshot that a session takes from now on waits till it holds, and is an error (40001) when the lead is lost before.
+    Expected<void> lead(uint64_t term, std::shared_ptr<const LeadProof> proof = {});
     // The group has confirmed the transactions of this term up to this one.
     void agreed(uint64_t number);
     // Shows what is agreed on and nobody waits for: a COMMIT's wait can be cancelled.

@@ -17,6 +17,7 @@
 // instructions of the program.
 //
 //   commands_bench [N=2000]
+//   commands_bench read [N=2000]     a SELECT by key: in a database alone, and in one led with a proof (docs/replica-reads-design.md)
 //
 // An OLTP store in TMPDIR. `one` rows are statements of their own, `many` one statement of N rows.
 
@@ -26,6 +27,7 @@
 #include <fmt/format.h>
 
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -117,10 +119,63 @@ constexpr Step steps[] = {
     {"wide: DROP COLUMN", "ALTER TABLE w DROP COLUMN n", true},
 };
 
+// As replication::Proof says it of a server with a lease.
+struct Leads final: LeadProof {
+    uint64_t now() const noexcept override
+    {
+        timespec t{};
+        ::clock_gettime(CLOCK_BOOTTIME, &t);
+        return uint64_t(t.tv_sec) * 1'000'000'000 + uint64_t(t.tv_nsec);
+    }
+    std::atomic<uint64_t> term{1}, proved{1}, until{~uint64_t{0}};
+    bool holds(uint64_t t, uint64_t at) const noexcept override
+    {
+        const uint64_t u = until.load(), p = proved.load();
+        return term.load() == t && (at < u || at <= p);
+    }
+};
+
+int read_bench(int n)
+{
+    const Counter c;
+    const std::string path = (std::filesystem::temp_directory_path() / fmt::format("commands_bench_{}.db", ::getpid())).string();
+    std::filesystem::remove(path);
+    {
+        Database db = must(Database::open(path, StoreKind::oltp), path);
+        exec(db, fmt::format("CREATE TABLE t(k int PRIMARY KEY, g int, s text); INSERT INTO t SELECT x, x, 'some text of a row' FROM generate_series(1, {}) x", n));
+    }
+    for (const bool led: {false, true}) {
+        Database db = must(led ? DatabaseAccess::open_copied(path) : Database::open(path, StoreKind::oltp), path);
+        if (led) {
+            if (storage(db).doubt()) must(storage(db).settle_doubt(true), "the last commit");
+            must(storage(db).lead(1, std::make_shared<Leads>()), "the lead");
+        }
+        const auto run = [&](Database& s) {
+            auto st = must(s.prepare("SELECT s FROM t WHERE k = $1::int"), "the query");
+            double cost = 0;
+            for (const int times: {100, n}) {       // the first ones fill the cache
+                const uint64_t from = c.now();
+                for (int i = 1; i <= times; i++) {
+                    st.reset();
+                    must(st.bind(1, Value::of_int(TypeId::int4, i)), "bind");
+                    if (!must(st.step(), "a read")) std::exit(1);
+                    must(st.step(), "the end");
+                }
+                cost = double(c.now() - from) / times;
+            }
+            return cost;
+        };
+        fmt::print("a row by its key, {}: {:.0f} instructions\n", led ? "led with a proof" : "alone", run(db));
+    }
+    std::filesystem::remove(path);
+    return 0;
+}
+
 }
 
 int main(int argc, char** argv)
 {
+    if (argc > 1 && std::string_view(argv[1]) == "read") return read_bench(argc > 2 ? std::atoi(argv[2]) : 2000);
     const int n = argc > 1 ? std::atoi(argv[1]) : 2000;
     const Counter c;
     const auto file = [](int i) { return (std::filesystem::temp_directory_path() / fmt::format("commands_bench_{}_{}.db", ::getpid(), i)).string(); };
