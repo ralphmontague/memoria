@@ -77,6 +77,12 @@ PostgreSQL's errors, by their SQLSTATEs:
 - `TEMPLATE template0` or `template1` (and none): an empty database. Another database: a
   copy of its last commit (the store's copy_to); no session of it may be connected (above).
 
+A database gets its owner and attributes before it has its name, so it is never there
+without them. DROP DATABASE whose file, or whose actors' directory, cannot be removed is an
+error, `58030`, and the database stays. What a statement that failed or a crash left of a name
+(`NAME.mdb.new`, `NAME%gone.actors`) is cleared up before the next CREATE, DROP or RENAME of
+that name, and at the start ([msqld-disk-review.md](msqld-disk-review.md)).
+
 The engine parses them (SK::create_database, drop_database, alter_database) and calls the
 server (ServerHooks: `create_database`, `drop_database`, `rename_database`, `databases`);
 without a server they fail as D1 says.

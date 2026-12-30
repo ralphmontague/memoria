@@ -50,6 +50,10 @@ public:
         std::shared_ptr<Links> links;
         uint64_t keep{1 << 20};         // Shard::Others::keep
         uint64_t keep_bytes{1 << 30};   // Shard::Others::keep_bytes, for each shard
+        // A turn takes calls till it has so many bytes, and the others wait for the next one: it goes to each server in one entry, and a server that has much
+        // to write and to send says nothing meanwhile.
+        size_t turn_bytes{8 << 20};
+        size_t largest{64 << 20};       // of one call: more is INVALID_ARGUMENT. What an actor sends to another one goes in any case
         std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
         // Whoever waits is told after that: CLOSED if the call may have been done, REFUSED if it never went to a leader.
         std::chrono::milliseconds unknown{10'000};

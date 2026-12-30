@@ -33,6 +33,7 @@ Expected<void> Storage::begin_statement(bool write)
         auto rf = refresh();
         auto r = rf ? m.open_view() : Expected<void>(std::unexpected(std::move(rf.error())));
         if (!r) {
+            if (m.open()) m.drop_branch(!explicit_);   // a view whose catalog was not read
             m.release_writer();
             return r;
         }
@@ -1033,6 +1034,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     auto& m = *impl_;
     m.drop_undo();
     if (!m.open()) {
+        m.read_before = {};   // of a writer that did not begin
         return {};
     }
     // A sequence's state changed: the transaction writes (S2).
@@ -1122,12 +1124,14 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             store::internal::commit(m.owriter, point ? ConsistencyPoint::YES : ConsistencyPoint::NO);
         });
         // V-b: which of the two a failed commit left is not known here.
-        if (r) m.committed_now = true;
+        const bool done = bool(r);
+        if (done) m.committed_now = true;
         else m.sh->keeper.reset();
-        // The session store's after the database's (SS-2).
-        if (r) r = m.tcommit();
+        // The session store's after the database's (SS-2). If it fails, the
+        // database's commit is there all the same, and counts as any.
+        if (done) r = m.tcommit();
         uint64_t seq = 0;
-        if (r) {
+        if (done) {
             seq = ++m.sh->commits;
             m.tell_changes(seq, catalog ? catalog_ : nullptr);
             if (no_sync && !point) m.sh->dirty = true;
@@ -1140,18 +1144,10 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 m.sh->fiber_cv.notify_all();
             }
         }
-        // The database's commit is there and the session store's failed: it has no number, so who listens cannot be told of it.
-        else if (m.committed_now && m.heard) m.sh->changes->end_all();
         m.drop_branch();
         if (!r) {
-            catalog_->version++;
-            LOGOS_TRY_VOID(m.open_view());
-            auto l = m.load();
-            m.drop_branch();
-            if (l) {
-                if (auto* s = m.ts(); s && s->committed) Impl::add_part(m.wcat(), *s->committed);
-                m.keep_committed(catalog_->version);
-            }
+            m.after_failed_commit(catalog_->version, done);
+            if (done && !point && !no_sync) (void)m.wait_durable(seq);
             return r;
         }
         if (catalog) {
@@ -1177,6 +1173,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             }
             return sql_error("40001", "could not serialize access due to concurrent update");
         }
+        bool done = false;
         auto r = catch_as_error([&]{
             // The history is not kept: the master before is dropped (not the
             // store's root), its blocks freed when no snapshot holds them,
@@ -1185,6 +1182,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             store::internal::commit(m.snp);
             m.snp->set_as_master();
             m.sh->commits++;
+            done = true;
             m.drop_marks();
             if (before && before->has_parent()) {
                 // Another session's branch on it: dropped when that ends.
@@ -1200,15 +1198,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         if (r) r = m.tcommit();
         m.drop_branch();
         if (!r) {
-            // The store's state after a failed commit: read again.
-            catalog_->version++;
-            LOGOS_TRY_VOID(m.open_view());
-            auto l = m.load();
-            m.drop_branch();
-            if (l) {
-                if (auto* s = m.ts(); s && s->committed) Impl::add_part(m.wcat(), *s->committed);
-                m.keep_committed(catalog_->version);
-            }
+            m.after_failed_commit(catalog_->version, done);
             return r;
         }
         if (m.catalog_changed(catalog_->version)) m.keep_committed(catalog_->version);
@@ -1435,13 +1425,13 @@ Expected<void> Storage::release(std::string_view name, bool internal)
     return {};
 }
 
-Expected<void> Storage::begin()
+Expected<void> Storage::begin(bool write)
 {
     if (explicit_) {
         // PostgreSQL warns and goes on.
         return {};
     }
-    LOGOS_TRY_VOID(begin_statement());
+    LOGOS_TRY_VOID(begin_statement(write));
     explicit_ = true;
     implicit_ = false;
     impl_->txn_wrote = false;

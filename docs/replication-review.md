@@ -41,4 +41,4 @@ So the weight is on the first row. The others were tried within their model of f
 
 - Whoever reaches a port of `HrpcLinks` is believed. The program has to say that it knows, `Settings::plain`, until there is QUIC.
 - A power cut was not made on a real disk. What is flushed, and in which order, was looked at instead.
-- **A turn of more than 256 MiB.** That is the limit of one message of HRPC, and an entry of the log goes in one message. Nothing refuses such a turn when a shard has copies: by the code, it can't be confirmed. What is given to one turn has to be limited, or an entry has to go in pieces, before a program uses copies. Not tried.
+- A turn of more than 256 MiB was left here. It was tried and corrected on 2026-12-30: [msqld-disk-review.md](msqld-disk-review.md).

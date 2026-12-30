@@ -855,6 +855,21 @@ bool may_write(SK k)
     }
 }
 
+// Of roles, or of databases' attributes: the cluster's when there is one.
+bool of_cluster(const Stmt& s)
+{
+    switch (s.kind) {
+        case SK::create_role: case SK::alter_role: case SK::drop_role: case SK::grant_role: case SK::revoke_role: case SK::reassign_owned:
+        case SK::drop_owned:
+            return true;
+        case SK::alter_database: return NamedRef(s).alter_op() == "set" || NamedRef(s).alter_op() == "options";
+        case SK::alter_owner: return NamedRef(s).object_kind() == "database";
+        case SK::comment_on: return AttachedRef(s).object_kind() == "role";
+        case SK::grant_priv: case SK::revoke_priv: return GrantRef(s).object_kind() == "database";
+        default: return false;
+    }
+}
+
 bool writes(SK k)
 {
     switch (k) {
@@ -1548,6 +1563,7 @@ Expected<void> execute_statement(Prepared& p)
         set_extra_float_digits(efd);
     }
     Expected<void> r = [&]() -> Expected<void> {
+        if (writes && of_cluster(s)) [[unlikely]] { LOGOS_TRY_VOID(st.start_on_cluster()); }
         // The statement's start took the catalog committed since the bind
         // above (another session's DDL: a write waited for the writer it
         // held; P-R3: a read of another thread took a later head and catalog

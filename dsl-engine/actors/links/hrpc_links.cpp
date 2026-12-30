@@ -55,13 +55,17 @@ using std::chrono::milliseconds;
 namespace {
 
 // What a hello begins with, raised by hand when anything here changes.
-constexpr uint64_t WIRE = 2;
+constexpr uint64_t WIRE = 3;
 
 // Till a connection is there, and till the other side has said who it is.
 constexpr milliseconds OPENING{5000};
 
 // Bytes of a channel that are under way. One batch is a small part of it.
 constexpr uint64_t WINDOW = 16 << 20;
+
+// What is larger goes in parts, and other messages between them: HRPC has a limit for one message, and a server that hears nothing of its leader while
+// a large entry comes would elect another one.
+constexpr size_t GIANT = WINDOW, PART = 1 << 20;
 
 const hrpc::EndpointID& endpoint()
 {
@@ -119,6 +123,8 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         std::mutex lock;
         std::deque<Waits> queue;                // under the lock
         size_t bytes{};                         // likewise
+        std::deque<Waits> giants;               // likewise; and what a shard sends after its giant, so that it does not come before it. The first one may be on its way
+        size_t giants_bytes{};                  // likewise
         bool woken{};                           // likewise: its fiber knows of what is there
         std::atomic<bool> connected{};
         // The reactor's thread.
@@ -238,6 +244,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             return no(std::move(*why));
         }
         said.erase(h->from);
+        Bytes parts;
         while (true) {
             LOGOS_TRY(const bool more, from->pop(m));
             if (!more || closed) {
@@ -246,7 +253,22 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             if (!settings.servers.contains(h->from)) {
                 return no(std::format("the server {} is not one of the group \"{}\" any more", h->from, settings.group));
             }
-            const bool good = wire::unpack(wire::bytes_of(m), [&](uint64_t shard, replication::Message&& one) {
+            auto batch = wire::bytes_of(m);
+            const uint8_t is = batch.empty() ? 0xff : batch[0];
+            if (is > wire::END) {
+                return no("a damaged message");
+            }
+            batch = batch.subspan(1);
+            Bytes giant;
+            if (is != wire::WHOLE) {
+                parts.insert(parts.end(), batch.begin(), batch.end());
+                if (is == wire::PART) {
+                    continue;
+                }
+                giant = std::exchange(parts, {});
+                batch = giant;
+            }
+            const bool good = wire::unpack(batch, [&](uint64_t shard, replication::Message&& one) {
                 if (shard < settings.shards) {
                     came++;
                     one.from = h->from;
@@ -299,9 +321,10 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             p.session.reset();
             {
                 const std::lock_guard guard(p.lock);
-                lost += p.queue.size();
+                lost += p.queue.size() + p.giants.size();
                 p.queue.clear();
-                p.bytes = 0;
+                p.giants.clear();
+                p.bytes = p.giants_bytes = 0;
             }
             pause = good ? settings.pause : std::min(pause * 2, settings.longest);
             std::unique_lock guard(p.mutex);
@@ -338,25 +361,63 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         const auto to = (*call)->output_channel(0);
         bool good = bool(to->push(wire::message(hello(p.id).bytes())));
         p.connected = good;
+        const auto pack = [](circuit::PackWriter& w, const Waits& one) {
+            if (const auto* const m = std::get_if<replication::Message>(&one.what)) {
+                wire::pack(w, one.shard, *m);
+            }
+            else {
+                wire::pack_note(w, one.shard, std::get<Bytes>(one.what));
+            }
+        };
+        Bytes giant;                // the first of p.giants, if it is on its way, and how much of it went
+        size_t went = 0;
         while (good && !closed && !(*call)->is_completed()) {
             std::vector<uint8_t> batch;
+            const Waits* next = nullptr;        // only this fiber takes it away, and the others add behind it
             {
                 const std::lock_guard guard(p.lock);
                 circuit::PackWriter w;
-                while (!p.queue.empty() && (w.out.empty() || w.out.size() + p.queue.front().bytes <= settings.batch)) {
-                    const Waits& one = p.queue.front();
-                    if (const auto* const m = std::get_if<replication::Message>(&one.what)) {
-                        wire::pack(w, one.shard, *m);
-                    }
-                    else {
-                        wire::pack_note(w, one.shard, std::get<Bytes>(one.what));
-                    }
+                w.byte(wire::WHOLE);
+                while (!p.queue.empty() && (w.out.size() == 1 || w.out.size() + p.queue.front().bytes <= settings.batch)) {
+                    pack(w, p.queue.front());
                     p.bytes -= p.queue.front().bytes;
                     p.queue.pop_front();
                     messages++;
                 }
-                batch = std::move(w.out);
-                p.woken = !batch.empty();
+                if (w.out.size() > 1) {
+                    batch = std::move(w.out);
+                }
+                if (giant.empty() && !p.giants.empty()) {
+                    next = &p.giants.front();
+                }
+                p.woken = !batch.empty() || !p.giants.empty();
+            }
+            if (next) {
+                circuit::PackWriter w;
+                pack(w, *next);
+                giant = std::move(w.out);
+                went = 0;
+            }
+            if (!giant.empty()) {
+                const size_t size = std::min(PART, giant.size() - went);
+                const bool last = went + size == giant.size();
+                Bytes part;
+                part.reserve(size + 1);
+                part.push_back(last ? wire::END : wire::PART);
+                part.insert(part.end(), giant.begin() + went, giant.begin() + went + size);
+                went += size;
+                bytes += part.size();
+                good = bool(to->push(wire::message(part)));
+                if (last) {
+                    giant = {};
+                    const std::lock_guard guard(p.lock);
+                    p.giants_bytes -= p.giants.front().bytes;
+                    p.giants.pop_front();
+                    messages++;
+                }
+                if (!good || batch.empty()) {
+                    continue;
+                }
             }
             if (batch.empty()) {
                 std::unique_lock guard(p.mutex);
@@ -412,13 +473,18 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         const size_t size = what.bytes;
         {
             const std::lock_guard guard(p.lock);
-            // One that is larger than all that may wait goes when nothing else does: it will not be smaller the next time.
-            if (p.bytes && p.bytes + size > settings.waiting && (large || p.bytes > 2 * settings.waiting)) {
+            const bool behind = large && std::ranges::any_of(p.giants, [&](const Waits& w) { return w.shard == what.shard && w.what.index() == what.what.index(); });
+            const bool giant = size > GIANT || behind;
+            size_t& had = giant ? p.giants_bytes : p.bytes;
+            // One that is larger than all that may wait goes when nothing else does: it will not be smaller the next time. A leader that hears that a server
+            // lacks a giant gives it once more, while it is on its way.
+            const size_t most = settings.waiting + (giant && had ? p.giants.front().bytes : 0);     // what waits behind the one on its way
+            if ((had && had + size > most && (large || had > 2 * settings.waiting)) || (behind && size > GIANT)) {
                 lost++;
                 return;
             }
-            p.queue.push_back(std::move(what));
-            p.bytes += size;
+            (giant ? p.giants : p.queue).push_back(std::move(what));
+            had += size;
             if (std::exchange(p.woken, true)) {
                 return;
             }

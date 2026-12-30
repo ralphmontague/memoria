@@ -35,6 +35,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 MSQLD, WORK = sys.argv[1], sys.argv[2]
@@ -325,6 +326,56 @@ def locale_section():
     check(r.returncode == 2 and "--locale C.UTF-8 or C" in r.stderr, "--locale of another: %s" % r.stderr)
 
 
+def together_section():
+    """Sessions of several databases change roles and databases at once: each waits for its turn, none is refused, and a database is its creator's."""
+    data = os.path.join(WORK, "data_together")
+    shutil.rmtree(data, ignore_errors=True)
+    s = Server("--data", data)
+    pg = connect(s.port, "postgres")
+    q(pg, "CREATE ROLE grp")
+    q(pg, "CREATE ROLE maker LOGIN CREATEDB")
+    for i in range(2):
+        q(pg, "CREATE DATABASE t%d" % i)
+    until = time.time() + 4
+
+    def roles(i):
+        c, k = connect(s.port, "t%d" % i, "postgres"), 0
+        while time.time() < until:
+            k += 1
+            r = "r%d_%d" % (i, k)
+            for sql in ("CREATE ROLE " + r, "GRANT grp TO " + r, "ALTER DATABASE t%d SET work_mem = '2MB'" % i,
+                        "GRANT CONNECT ON DATABASE t%d TO %s" % (i, r), "COMMENT ON ROLE %s IS 'x'" % r,
+                        "REVOKE CONNECT ON DATABASE t%d FROM %s" % (i, r), "BEGIN; ALTER ROLE %s NOLOGIN; COMMIT" % r, "DROP ROLE " + r):
+                q(c, sql)
+        done.append(k)
+        c.terminate()
+
+    def makes():
+        c, k = connect(s.port, "postgres", "maker"), 0
+        while time.time() < until:
+            k += 1
+            q(c, "CREATE DATABASE made CONNECTION LIMIT 7")
+            at = q(c, "SELECT pg_get_userbyid(datdba), datconnlimit FROM pg_database WHERE datname = 'made'")
+            check(at == [["maker", "7"]], "a database is its creator's: %s" % at)
+            q(c, "ALTER DATABASE made RENAME TO made2")
+            q(c, "DROP DATABASE made2")
+        done.append(k)
+        c.terminate()
+
+    done = []
+    ts = [threading.Thread(target=roles, args=(i,)) for i in range(2)] + [threading.Thread(target=makes)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    check(len(done) == 3 and min(done) > 1, "all three went on: %s" % done)
+    at = q(pg, "SELECT count(*) FROM pg_db_role_setting s WHERE setdatabase NOT IN (SELECT oid FROM pg_database)")
+    check(at == [["0"]], "nothing is left of databases that are gone: %s" % at)
+    q(pg, "DROP ROLE maker")
+    pg.terminate()
+    s.stop()
+
+
 def main():
     data = os.path.join(WORK, "data")
     shutil.rmtree(data, ignore_errors=True)
@@ -477,6 +528,7 @@ def main():
     predefined_section()
     migration_section()
     locale_section()
+    together_section()
 
     if failures:
         sys.stderr.write("%d failure(s)\n" % len(failures))

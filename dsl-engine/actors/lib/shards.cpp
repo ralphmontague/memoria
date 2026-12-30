@@ -535,6 +535,15 @@ struct Shards::Impl {
 
     // ---- In a worker's thread
 
+    // In any thread: whether a call may have so many bytes. Its entry goes to the other servers at once, or not at all.
+    Expected<void> has_room_for(size_t bytes) const
+    {
+        if (settings.others && bytes > settings.others->largest) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "a message of {} bytes: shards with copies on other servers take no more than {} at once", bytes, settings.others->largest);
+        }
+        return {};
+    }
+
     // What is said when the turn has ended.
     static void wait_for(Node& n, std::function<void(Expected<uint64_t>)> then, uint64_t value)
     {
@@ -689,7 +698,7 @@ struct Shards::Impl {
         else if (settings.others && (!n.shard || !n.led)) {
             elsewhere(n, t);
         }
-        else if (n.stays() || (settings.others && std::chrono::steady_clock::now() < n.not_before)) {
+        else if (n.stays() || is_full(n) || (settings.others && std::chrono::steady_clock::now() < n.not_before)) {
             n.held.push_back(std::move(t));
         }
         else if (settings.others && is_call(t)) {
@@ -833,9 +842,11 @@ struct Shards::Impl {
         }
     }
 
+    // The next turn's entry has all that it takes. It may be what makes no turn by itself.
+    bool is_full(const Node& n) const { return settings.others && n.shard->next_bytes() >= settings.others->turn_bytes; }
     bool wants_turn(const Node& n) const
     {
-        return !n.led || n.stays() ? false : n.hands || !n.links.empty() || !n.waiting.empty() || n.shard->busy() || (!n.took.empty() && n.took.begin()->first <= n.let_go);
+        return !n.led || n.stays() ? false : n.hands || is_full(n) || !n.links.empty() || !n.waiting.empty() || n.shard->busy() || (!n.took.empty() && n.took.begin()->first <= n.let_go);
     }
     // A look that waits for actors to follow has turns to wait for.
     bool has_work(const Node& n) const
@@ -865,12 +876,7 @@ struct Shards::Impl {
             return;
         }
         if (!st && !n.shard->broken().empty()) {
-            n.why = std::string(st.error().message());
-            n.failed++;
-            n.tried = n.shard->tried();
-            n.last = n.shard->last();
-            n.shard.reset();
-            open_again(n);
+            mend(n, st.error());
             return;
         }
         if (st && n.shard->under_way()) {       // went() ends it
@@ -878,6 +884,22 @@ struct Shards::Impl {
             return;
         }
         ended(n, std::move(st), forgotten);
+    }
+
+    void mend(Node& n, const Error& e)
+    {
+        n.why = std::string(e.message());
+        n.failed++;
+        n.tried = n.shard->tried();
+        n.last = n.shard->last();
+        if (!n.shard->logged()) {               // that turn has not been, however long it takes till the shard is open
+            tell_all(std::exchange(n.waiting, {}), &e);
+        }
+        for (Link& l: n.links) {
+            l.received = false;
+        }
+        n.shard.reset();
+        open_again(n);
     }
 
     // The turn that failed may be in the log. Whoever waits for it is told when that is known.
@@ -1135,6 +1157,10 @@ struct Shards::Impl {
                     }
                     if (n->shard && !n->turning) {
                         look(*n, false);
+                        if (!settings.others && !n->shard->broken().empty()) {
+                            const std::string why = n->shard->broken();
+                            mend(*n, Error(std::move(make_error(ErrorCode::IO, "{}", why).error())));
+                        }
                     }
                 }
                 if (settings.others && !(stops && !keeps)) {
@@ -2331,6 +2357,9 @@ Expected<std::unique_ptr<Shards>> Shards::open(const std::string& directory, con
             || std::ranges::contains(o.servers, uint64_t{0}) || o.group.empty() || o.group.contains('\n')) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "a directory that others have too needs a way to them, a name of the group in one line, and the number of each server, this one's among them");
         }
+        if (!settings.others->turn_bytes || !settings.others->largest) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "a turn that takes no bytes takes no calls");
+        }
     }
     const auto cpus = settings.cpus.empty() ? usable_cpus() : settings.cpus;
     const fs::path file = fs::path(directory) / DATA, log = fs::path(directory) / LOGS;
@@ -2459,6 +2488,10 @@ void Shards::send(uint64_t actor, Bytes message, std::function<void(Expected<voi
         then(make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", actor));
         return;
     }
+    if (auto st = impl_->has_room_for(message.size()); !st) {
+        then(std::move(st));
+        return;
+    }
     impl_->post(shard_of(actor), Impl::Send{actor, std::move(message), std::move(then), in_any_case});
 }
 
@@ -2482,6 +2515,14 @@ void Shards::give(std::vector<Given> all, std::function<void(Expected<void>)> th
             then(make_error(ErrorCode::NOT_FOUND, "there is no actor {} here", x.actor));
             return;
         }
+    }
+    size_t bytes = 0;
+    for (const Given& x: all) {
+        bytes += x.message.size();
+    }
+    if (auto st = impl_->has_room_for(bytes); !st) {
+        then(std::move(st));
+        return;
     }
     const uint64_t shard = shard_of(all.front().actor);
     impl_->post(shard, Impl::Give{std::move(all), std::move(then)});
@@ -2525,6 +2566,10 @@ void Shards::make(std::string_view type, uint64_t actor, Bytes first, std::funct
 {
     if (shard_of(actor) >= impl_->nodes.size()) {
         then(make_error(ErrorCode::INVALID_ARGUMENT, "the number {} was not reserved for an actor here", actor));
+        return;
+    }
+    if (auto st = impl_->has_room_for(first.size()); !st) {
+        then(std::move(st));
         return;
     }
     impl_->post(shard_of(actor), Impl::MakeAs{std::string(type), actor, std::move(first), std::move(then)});

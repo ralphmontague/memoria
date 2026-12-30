@@ -261,12 +261,14 @@ private:
     void run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host);
     void end_actors(Hosted& h);
     // What a DROP or a RENAME that a crash cut short left of the actors' directories.
-    void recover_actors();
+    Expected<void> recover_actors(std::string_view of = {});   // `of`: a file name of a database, what concerns it only
+    std::atomic<bool> names_left_{false};       // some could not be given their names
     Expected<void> names_changed() const;
     void say_names_changed() const;
     // CREATE, DROP, ALTER DATABASE (ServerHooks; D3), from a session of `from`.
+    // `own`: ServerHooks::create_database's.
     Expected<void> create_database(const Hosted& from, int32_t pid, const std::string& name, const std::string& templ,
-                                   const std::string& locale);
+                                   const std::string& locale, const std::function<Expected<void>(uint32_t oid)>& own);
     Expected<bool> drop_database(const Hosted& from, int32_t pid, const std::string& name, bool force);
     Expected<void> rename_database(const Hosted& from, const std::string& name, const std::string& target);
     std::vector<sql::Database::DatabaseRow> database_rows() const;
@@ -372,6 +374,7 @@ private:
     std::atomic<size_t> count_{0};
     std::atomic<int32_t> next_pid_{1000};
     std::atomic<bool> stopping_{false};
+    std::atomic<int64_t> disk_told_{-1};   // the second of the last line about an error of the disk
     // P3.4: the domains in force; a change's caches are new (their keys).
     fibers::mutex domains_change_;                    // the home thread's changes, one at a time
     mutable std::mutex domains_mutex_;

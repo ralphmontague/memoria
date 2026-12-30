@@ -550,9 +550,10 @@ TEST_CASE("sql session: a server's databases", "[sql][session][databases]")
     hooks.databases = [&] {
         return std::vector<Database::DatabaseRow>{{"postgres", 5, nullptr}, {"two", 16384, other}};
     };
-    hooks.create_database = [&](int32_t, const std::string& name, const std::string& templ, const std::string&) -> Expected<void> {
+    hooks.create_database = [&](int32_t, const std::string& name, const std::string& templ, const std::string&,
+                                const std::function<Expected<void>(uint32_t)>& own) -> Expected<void> {
         calls.push_back("create " + name + " " + templ);
-        return {};
+        return own(16385);
     };
     hooks.drop_database = [&](int32_t, const std::string& name, bool force) -> Expected<bool> {
         calls.push_back("drop " + name + (force ? " force" : ""));

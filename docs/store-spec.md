@@ -269,6 +269,9 @@ Invariants:
   released (B11). After it, the openable newest CP is CP1 of the process.
 - **HS8 refusal** If that invalidation fails, the store refuses every new writer
   (`CONFLICT`, "The store takes no writers: ...") until it is opened again; readers go on.
+  The same after a failed barrier, and after a `flush_head()` that failed: which point is
+  on the disk is not known then. A writer that was open already is refused at its commit
+  (2026-12-30): its header would go over the last point that is whole for certain.
 - **HS9 CLEAN** A header with status CLEAN vouches for its own slot's counters area
   (COUNTERS; a QUEUE header is always CLEAN). A header of a snapshot
   that changed counters after its last stored counters is UNCLEAN.

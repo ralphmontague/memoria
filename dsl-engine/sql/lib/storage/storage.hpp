@@ -263,7 +263,7 @@ public:
     // COMMIT commits the branch (a block that only read drops it).
     void mark_written() noexcept;
 
-    Expected<void> begin();
+    Expected<void> begin(bool write = false);   // `write`: the writer first, then what is read
     Expected<void> commit();
     Expected<void> rollback();
     bool in_transaction() const noexcept { return explicit_; }
@@ -463,6 +463,9 @@ public:
     // CL4: the cluster's writer taken for the transaction (DROP ROLE before
     // its checks of references); nothing without a cluster.
     Expected<void> lock_roles();
+    // Before a statement of roles or databases' attributes reads any: the cluster's writer, waited for, and then the catalog as the one who had it
+    // left it. Without this what the statement had read was old by the time it could write: 40001 instead of a wait. Nothing without a cluster.
+    Expected<void> start_on_cluster();
     Expected<void> set_db_attrs(DbAttrs a);
     Expected<void> set_owner(uint64_t rid, uint64_t role);
     void set_creator(uint64_t role) noexcept;

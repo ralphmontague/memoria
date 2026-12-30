@@ -629,6 +629,91 @@ TEST_CASE("an entry larger than all that may wait", "[links]")
     two->stop();
 }
 
+// TSan's memory of what was touched makes these many times slower.
+#ifdef __SANITIZE_THREAD__
+constexpr size_t LARGE = 40 << 20, MANY_OF = 1 << 20, ONE_OF = 20 << 20;
+#else
+constexpr size_t LARGE = 300 << 20, MANY_OF = 8 << 20, ONE_OF = 60 << 20;
+#endif
+
+// HRPC takes 256 MiB. What is said meanwhile does not wait for it, and what the shard says after it does.
+TEST_CASE("an entry larger than a message of HRPC", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(2);
+    const auto one = must(HrpcLinks::make(settings(1, at)));
+    const auto two = must(HrpcLinks::make(settings(2, at)));
+    std::atomic<size_t> came{}, votes{}, wrong{}, notes{}, early{};
+    must(one->start([](uint64_t, replication::Message) {}, [](uint64_t, uint64_t, actors::Bytes) {}));
+    must(two->start([&](uint64_t shard, replication::Message m) {
+        if (m.kind == Kind::VOTE) {
+            votes++;
+            early += came == 0;
+            return;
+        }
+        const auto bytes = static_cast<const Entries*>(m.data.get())->list[0].bytes;
+        // Those of a shard come in their order.
+        wrong += shard == 0 && m.index != came;
+        for (size_t i = 0; i < bytes.size(); i += 4093) wrong += bytes[i] != uint8_t(i / 4093);
+        if (shard == 0) came++;
+        else early += came == 0;
+    }, [&](uint64_t, uint64_t, actors::Bytes n) { notes += n.size(); }));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    const auto entry = [&](uint64_t index, size_t size) {
+        replication::Message m;
+        m.from = 1;
+        m.to = 2;
+        m.kind = Kind::ENTRIES;
+        m.index = index;
+        m.count = 1;
+        auto e = std::make_shared<Entries>();
+        e->owned.resize(size);
+        for (size_t i = 0; i < size; i += 4093) e->owned[i] = uint8_t(i / 4093);
+        e->list.push_back({});
+        e->list[0].bytes = e->owned;
+        m.data = e;
+        return m;
+    };
+    const auto first = entry(0, LARGE);
+    one->send(0, first);
+    one->send(0, first);                                // once more, while it is on its way
+    CHECK(one->stats().lost == 1);
+    one->send(0, entry(1, 1000));
+    one->send(1, entry(0, 1000));
+    replication::Message vote;
+    vote.from = 1;
+    vote.to = 2;
+    vote.kind = Kind::VOTE;
+    one->send(0, vote);
+    CHECK(in(20s, [&] { return came == 2; }));
+    CHECK(votes == 1);
+    CHECK(early == 2);
+    CHECK(wrong == 0);
+    one->tell(2, 0, actors::Bytes(LARGE));
+    CHECK(in(20s, [&] { return notes == LARGE; }));
+    one->send(0, entry(2, 1000));
+    CHECK(in(10s, [&] { return came == 3; }));
+    CHECK(wrong == 0);
+    CHECK(one->stats().lost == 1);
+    CHECK(one->stats().why == "");
+    // The connection ends in the middle: the parts that came are not the beginning of the next one.
+    const uint64_t went = one->stats().bytes;
+    one->send(0, entry(3, LARGE));
+    REQUIRE(in(10s, [&] { return one->stats().bytes > went + (20 << 20); }));
+    auto servers = settings(1, at).servers, alone = servers;
+    alone.erase(2);
+    must(one->set_servers(alone));
+    must(one->set_servers(servers));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    CHECK(came == 3);
+    CHECK(one->stats().lost == 2);
+    one->send(0, entry(3, LARGE - 5));
+    CHECK(in(20s, [&] { return came == 4; }));
+    CHECK(wrong == 0);
+    one->stop();
+    two->stop();
+}
+
 // Other addresses while the connections are there (docs/shard-copies-design.md, SC-e2).
 TEST_CASE("addresses that change", "[links]")
 {
@@ -899,6 +984,123 @@ TEST_CASE("another server over connections", "[links][copies]")
     {
         const std::lock_guard guard(lock);
         for (const auto& [n, where]: out) CHECK(where.size() == 1);
+    }
+    for (auto& s: all) s.reset();
+    for (const auto& l: links) l->stop();
+    fs::remove_all(path);
+}
+
+namespace {
+
+// How large the largest entry is.
+struct Measured final: Links {
+    std::shared_ptr<Links> links;
+    std::atomic<size_t>* most{};
+    Expected<void> start(Take take, Hear hear) override { return links->start(std::move(take), std::move(hear)); }
+    void send(uint64_t shard, replication::Message m) override
+    {
+        if (m.kind == Kind::ENTRIES && m.data) {
+            for (const auto& e: static_cast<const Entries*>(m.data.get())->list) {
+                for (size_t was = *most; was < e.bytes.size() && !most->compare_exchange_weak(was, e.bytes.size());) {}
+            }
+        }
+        links->send(shard, std::move(m));
+    }
+    void tell(uint64_t to, uint64_t shard, std::vector<uint8_t> note) override { links->tell(to, shard, std::move(note)); }
+    void stop() noexcept override { links->stop(); }
+};
+
+}
+
+// Many calls that wait are not one turn if they are large: it is one entry of the log, and a server that writes it and sends it says nothing meanwhile
+// (docs/shard-copies-design.md, 4).
+TEST_CASE("large calls to a shard with copies", "[links][copies]")
+{
+    reactor_runs();
+    const auto at = ports(3);
+    const fs::path path = fs::temp_directory_path() / std::format("memoria-links-large-{}", ::getpid());
+    fs::remove_all(path);
+    fs::create_directories(path);
+    std::mutex lock;
+    std::map<uint64_t, std::set<std::pair<uint64_t, uint64_t>>> out;     // the same may come twice
+    std::array<std::shared_ptr<HrpcLinks>, 3> links;
+    std::array<std::unique_ptr<Shards>, 3> all;
+    std::atomic<size_t> most{};
+    for (size_t i = 0; i < 3; i++) {
+        links[i] = must(HrpcLinks::make(settings(i + 1, at)));
+        Shards::Settings of;
+        of.shards = 4;
+        of.threads = 2;
+        of.pin = false;
+        of.shard.cache_mb = 8;
+        // Servers that wait for their leader for 300 to 600 ms: less than an entry of 300 MiB takes.
+        auto measured = std::make_shared<Measured>();
+        measured->links = links[i];
+        measured->most = &most;
+        of.others = Shards::Others{.group = "a test", .self = i + 1, .servers = {1, 2, 3}, .links = measured, .tick = 30ms, .unknown = 60'000ms};
+        all[i] = must(Shards::open((path / std::to_string(i + 1)).string(), of, [](std::string_view, uint64_t) -> Expected<std::unique_ptr<Body>> { return std::make_unique<Echo>(); },
+            [&](uint64_t shard, const Shard::Out& o) {
+                const std::lock_guard guard(lock);
+                out[PackReader(o.bytes).number()].emplace(shard, o.number);
+                return true;
+            }));
+    }
+    std::vector<uint64_t> actors;
+    REQUIRE(in(30s, [&] {
+        const auto a = all[0]->make("echo@1");
+        if (a) actors.push_back(*a);
+        return actors.size() == 4;
+    }));
+    uint64_t n = 0;
+    const auto send = [&](const std::string& what, size_t server, size_t calls, size_t size) {
+        INFO(what);
+        const uint64_t actor = actors[0];
+        struct Went {
+            std::mutex lock;
+            size_t good{}, bad{};
+            std::string why;
+        };
+        const auto went = std::make_shared<Went>();     // a call may end after this gave it up
+        const uint64_t first = n + 1;
+        for (size_t c = 0; c < calls; c++) {
+            PackWriter w;
+            w.number(++n);
+            w.out.resize(size, 5);
+            all[server]->send(actor, std::move(w.out), [went](Expected<void> st) {
+                const std::lock_guard guard(went->lock);
+                if (!st) went->why = st.error().message();
+                (st ? went->good : went->bad)++;
+            });
+        }
+        CHECK(in(60s, [&] { const std::lock_guard guard(went->lock); return went->good + went->bad == calls; }));
+        {
+            const std::lock_guard guard(went->lock);
+            CAPTURE(went->why);
+            CHECK(went->good == calls);
+        }
+        CHECK(in(20s, [&] {
+            const std::lock_guard guard(lock);
+            for (uint64_t k = first; k <= n; k++) if (out[k].size() != 1) return false;
+            return true;
+        }));
+    };
+    for (const size_t server: {0, 1, 2}) send(std::format("many calls at {}", server + 1), server, 40, MANY_OF);
+    CHECK(most < (17 << 20));           // what a turn has, 8 MiB, and the call that made it full
+    for (const size_t server: {0, 1, 2}) {
+        send(std::format("one call at {}", server + 1), server, 1, ONE_OF);
+        CHECK(most > ONE_OF);
+        send(std::format("a small one at {}", server + 1), server, 1, 10);
+        const auto refused = all[server]->send(actors[0], actors::Bytes((64 << 20) + 1));
+        REQUIRE_FALSE(refused);
+        CHECK(error_code(refused.error()) == ErrorCode::INVALID_ARGUMENT);
+        CHECK(std::string(refused.error().message()).find("no more than 67108864") != std::string::npos);
+        size_t no = 0;                  // told at once, here
+        const auto is_no = [&](Expected<void> st) { no += !st && error_code(st.error()) == ErrorCode::INVALID_ARGUMENT; };
+        all[server]->make("echo@1", actors[0], actors::Bytes((64 << 20) + 1), is_no);
+        std::vector<Shards::Given> two;
+        for (const size_t i: {0, 1}) two.push_back({actors[i], actors::Bytes(33 << 20), ""});
+        all[server]->give(std::move(two), is_no);
+        CHECK(no == 2);
     }
     for (auto& s: all) s.reset();
     for (const auto& l: links) l->stop();

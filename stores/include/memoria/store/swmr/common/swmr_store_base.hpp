@@ -1551,7 +1551,17 @@ public:
     // it reaches. No writer runs until the store is opened again (an open
     // finds the consistency points as they are); readers go on.
     void refuse_writers(std::string reason) noexcept {
-        writer_refusal_ = std::move(reason);
+        if (writer_refusal_.empty()) {      // the first says what happened
+            writer_refusal_ = std::move(reason);
+        }
+    }
+
+    // Of a writer that is open already: refused as a new one is.
+    void check_writers_taken()
+    {
+        if (MMA_UNLIKELY(!writer_refusal_.empty())) {
+            throw_error(make_error(ErrorCode::CONFLICT, "The store takes no writers: {}", writer_refusal_));
+        }
     }
 
     // Releases the writer lock taken by check_no_writers(). A writable
@@ -2906,11 +2916,11 @@ protected:
             return format_u8("{} SWMR store header profile hash mismatch: {}, expected {}",
                              which, sb->profile_hash(), SuperblockT::PROFILE_HASH);
         }
-        if (!sb->match_version()) {
+        if (!sb->match_version() && !sb->torn_version()) {
             return format_u8("{} SWMR store header has format version {}, this build reads version {} only "
                              "(no migration: recreate the store)", which, sb->version(), SuperblockT::version_of(sb->reclamation()));
         }
-        if (!SuperblockT::sealed(Span<const uint8_t>(ptr_cast<const uint8_t>(sb), SuperblockT::SLOT_SIZE))) {
+        if (sb->torn_version() || !SuperblockT::sealed(Span<const uint8_t>(ptr_cast<const uint8_t>(sb), SuperblockT::SLOT_SIZE))) {
             return format_u8("{} SWMR store header fails its check word (a torn write)", which);
         }
         return U8String{};

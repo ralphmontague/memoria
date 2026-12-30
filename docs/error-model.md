@@ -188,8 +188,8 @@ A commit is past its point of no return once its snapshot is attached as the hea
 is a lost hint (before 2026-12-08 such an error rolled back a committed snapshot, giving its blocks
 away). A consistency point's header write that fails may still have landed: the rollback
 invalidates the slot whenever the header was attempted. If that invalidation fails, the store
-takes no writers until it is opened again (`CONFLICT` "The store takes no writers"); readers go
-on. A block counter going below zero, or missing for a negative delta, is a programming error
+takes no writers until it is opened again (`CONFLICT` "The store takes no writers"; a writer that
+is open is refused at its commit; SQLSTATE 58030); readers go on. A block counter going below zero, or missing for a negative delta, is a programming error
 (`panic`); a stored counter of zero or less is `CORRUPT_DATA`.
 
 A store file shorter than its last consistency point's `file_size` does not open

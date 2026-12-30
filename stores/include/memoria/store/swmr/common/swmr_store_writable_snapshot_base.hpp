@@ -2002,6 +2002,17 @@ public:
             preparing_set_ = true;
         }
 
+        // A point of the head failed while this writer was open: whether
+        // that one is on the disk is not known, and this one's header would
+        // go over the last that is. Nothing is left to open then.
+        try {
+            store_->check_writers_taken();
+        }
+        catch (...) {
+            end_preparing();
+            throw;
+        }
+
         // Nothing has changed yet: the writer can be committed without a
         // point still.
         if (cp == ConsistencyPoint::YES || cp == ConsistencyPoint::FULL)

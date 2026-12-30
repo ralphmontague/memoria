@@ -37,6 +37,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <random>
@@ -76,12 +77,17 @@ class FailingDevice final: public BlockDevice {
     DiskDevice device_;
     uint64_t& at_;
     ErrorCode code_;
+    const std::function<void()>* before_{};
     Expected<void> step() {
-        if (at_ && --at_ == 0) return make_error(code_, "a failure");
+        if (at_ && --at_ == 0) {
+            if (before_) (*before_)();
+            return make_error(code_, "a failure");
+        }
         return {};
     }
 public:
-    FailingDevice(Disk& disk, uint64_t& at, ErrorCode code = ErrorCode::IO): device_(disk), at_(at), code_(code) {}
+    FailingDevice(Disk& disk, uint64_t& at, ErrorCode code = ErrorCode::IO, const std::function<void()>* before = nullptr):
+        device_(disk), at_(at), code_(code), before_(before) {}
     size_t alignment() const noexcept override { return DEVICE_ALIGNMENT; }
     uint64_t size() const noexcept override { return device_.size(); }
     std::string describe() const override { return "failing"; }
@@ -578,6 +584,103 @@ TEST_CASE("single flush: a close that finds no room on the disk", "[store][swmr]
             break;
         }
     }
+}
+
+// The first sectors of a header alone: it has this build's version, and not its kind of store. That is a torn write, and no other build's store.
+TEST_CASE("single flush: a header of which the first sector is there", "[store][swmr][oltp][single-flush]")
+{
+    Entries model;
+    const Raw image = base_image(model);
+    for (const size_t there: {512, 1024, 2048}) {
+        INFO("bytes " << there);
+        Raw bytes = image;
+        for (int n = 0; n < 2; n++) std::memset(bytes.data() + n * Slot + there, 0, Slot - there);
+        Disk disk(bytes);
+        std::string error;
+        try { open_store(disk, Setup{}.params()); }
+        catch (const std::exception& ex) { error = ex.what(); }
+        CHECK(error.find("torn write") != std::string::npos);
+        CHECK(error.find("format version") == std::string::npos);
+    }
+    // One of them: the other is taken.
+    Raw bytes = image;
+    const int last = header(bytes) == slot(bytes, 0) ? 0 : 1;
+    std::memset(bytes.data() + (1 - last) * Slot + 512, 0, Slot - 512);
+    Disk disk(bytes);
+    auto st = open_store(disk, Setup{}.params());
+    CHECK(read(st) == model);
+    st->close();
+}
+
+// flush_head() fails beside an open writer, whose point would be written over the last one that is whole. Then it takes any one lost write, and
+// the store has no point at all.
+TEST_CASE("single flush: a writer that was open when a point of the head failed", "[store][swmr][oltp][single-flush]")
+{
+    Entries model;
+    const Raw image = base_image(model);
+    std::mt19937 rnd(17);
+    size_t failed = 0;
+    // It begins before that point, or while it is made: then it has the number after it, and the other slot.
+    for (const bool meanwhile: {false, true})
+    for (const auto cp: {ConsistencyPoint::YES, ConsistencyPoint::NO})
+    {
+        for (uint64_t k = 1; ; k++)
+        {
+            INFO("operation " << k << " fails, " << (cp == ConsistencyPoint::YES ? "a point" : "no point") << (meanwhile ? ", begun meanwhile" : ""));
+            REQUIRE(k < 100);
+            // The power goes in the writer's commit, or after it.
+            bool over = false;
+            for (const uint64_t cut: {0, 1, 2, 3, 4, 5, 6}) {
+            INFO("a cut at its operation " << cut);
+            Disk disk(image);
+            uint64_t at = 0;
+            std::function<void()> begin;
+            auto st = open_oltp_store(std::make_unique<FailingDevice>(disk, at, ErrorCode::IO, &begin), Setup{}.params());
+            Entries head = model;
+            commit(st, ConsistencyPoint::NO, head, 40, 3);
+            Entries mine = head;
+            decltype(memoria::store::internal::begin(*st)) snp;
+            begin = [&] {
+                if (!snp) snp = memoria::store::internal::begin(*st);
+            };
+            if (!meanwhile) begin();
+            at = k;
+            bool flushed = true, went = true;
+            try { st->flush_head(); }
+            catch (const std::exception&) { flushed = false; }
+            over = at > 0;
+            at = 0;
+            begin();
+            change(snp, mine, 41, 3);
+            if (cut) disk.cut_at = disk.operations + cut;
+            try { memoria::store::internal::commit(snp, cp); }
+            catch (const std::exception& ex) {
+                went = false;
+                CHECK((disk.cut || std::string(ex.what()).find("takes no writers") != std::string::npos));
+            }
+            CHECK((went == flushed || disk.cut));
+            if (!disk.cut) CHECK(read(st) == (went ? mine : head));
+            failed += !flushed;
+            disk.cut = true;
+            snp.reset();
+            st.reset();
+            disk.cut = false;
+            for (int n = 0; n < 40; n++) {
+                std::vector<char> kept(disk.pending.size());
+                for (char& c: kept) c = n == 0 ? 0 : n == 1 ? 1 : rnd() % 4 > 0;
+                Disk later(disk.after(kept));
+                auto again = open_store(later, Setup{}.params());
+                const Entries found = read(again);
+                if (flushed) CHECK((found == mine || (found == head && !(went && cp == ConsistencyPoint::YES))));
+                else CHECK((found == model || found == head));
+                CHECK(check(again) == "");
+                again->close();
+            }
+            }
+            if (over) break;
+        }
+    }
+    CHECK(failed > 4);
 }
 
 // A write or the flush fails: the commit does, and what is opened later is

@@ -201,6 +201,78 @@ def disk_is_full():
     s.stop()
 
 
+def keep(s, end):
+    """Names with this end cannot be removed or given; none: all can."""
+    with open(s.log + ".new", "w") as f:
+        f.write(end)
+    os.rename(s.log + ".new", s.log + ".kept")
+
+
+def actors_stay():
+    """The directory of a dropped database's actors that could not be removed is not the next database's of the name;
+    one that got no name by a RENAME is found again, and no actors are made beside it."""
+    s = Server(os.path.join(WORK, "actors"))
+    c = s.client()
+    q(c, "create database d")
+    d = s.client("d")
+    fill(d)
+    d.terminate()
+    keep(s, "/key")
+    q(c, "drop database d")
+    _, err = c.query("create database d")
+    check(err and err.fields.get("C") == "58030", "beside the actors of another: %s" % (err and err.fields))
+    _, err = c.query("create database d")
+    check(err and err.fields.get("C") == "58030", "and again: %s" % (err and err.fields))
+    keep(s, "")
+    q(c, "create database d")
+    d = s.client("d")
+    q(d, MODULE)
+    check(q(d, "select n from m.box_total") == [], "a new database has no actors")
+    actor = q(d, "select m.box_new()")[0][0]
+    q(d, "call m.add('%s', 5)" % actor)
+    d.terminate()
+    keep(s, "/e.actors")
+    q(c, "alter database d rename to e")
+    e = s.client("e")
+    for sql in ("call m.add('%s', 1)" % actor, "select m.box_new()"):
+        _, err = e.query(sql)
+        check(err and err.fields.get("C") == "58030", "%s, between two names: %s" % (sql, err and err.fields))
+    keep(s, "")
+    q(e, "call m.add('%s', 1)" % actor)
+    check(q(e, "select n from m.box_total") == [["6"]], "the actor of the renamed one")
+    e.terminate()
+    q(c, "drop database e")
+    left = [f for f in os.listdir(s.data) if "actors" in f]
+    check(not left, "nothing is left: %s" % left)
+    c.terminate()
+    s.stop()
+
+
+def file_stays():
+    """A DROP DATABASE that can't remove the file is an error, and the database is there with its owner, its rows and its actor."""
+    s = Server(os.path.join(WORK, "stays"))
+    c = s.client()
+    q(c, "create role her")
+    q(c, "create database d owner her")
+    d = s.client("d")
+    actor = fill(d)
+    d.terminate()
+    keep(s, ".mdb")
+    _, err = c.query("drop database d")
+    check(err and err.fields.get("C") == "58030", "a file that stays: %s" % (err and err.fields))
+    d = s.client("d")
+    q(d, "call m.add('%s', 1)" % actor)
+    there = q(d, "select (select count(*) from t), n from m.box_total")
+    check(there == [["1", "6"]], "all is there: %s" % there)
+    check(q(c, "select pg_get_userbyid(datdba) from pg_database where datname = 'd'") == [["her"]], "its owner is")
+    d.terminate()
+    os.remove(s.log + ".kept")
+    q(c, "drop database d")
+    q(c, "drop role her")
+    c.terminate()
+    s.stop()
+
+
 CASES = [
     ("rename_1", RENAME, "rename DATA/a.actors ", ["a"]),
     ("rename_2", RENAME, "rename DATA/a.mdb ", ["b"]),
@@ -215,6 +287,8 @@ def main():
     try:
         names_are_flushed()
         disk_is_full()
+        file_stays()
+        actors_stay()
         for case in CASES:
             killed(*case)
     except Exception:

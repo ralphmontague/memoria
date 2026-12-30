@@ -264,6 +264,7 @@ struct Cluster {
     size_t first{3};
     std::atomic<size_t> n{3};           // `first`: the servers that it is made with, the others join; and all that there ever were
     uint64_t keep{};                    // Others::keep, if it is not 0
+    size_t turn_bytes{};                    // Others::turn_bytes, 0: the default
     std::chrono::milliseconds settled{};        // Others::settled: a shard stays where the test wants it
     std::mutex lock;
     // What went out, by the attempt: (shard, number) of the message, and how many the actor had taken. More than one: it was done twice.
@@ -296,6 +297,7 @@ struct Cluster {
         s.others = Shards::Others{.group = "a test", .self = i + 1, .servers = {}, .joins = i >= first, .links = net.of(i + 1), .tick = 10ms, .unknown = 1000ms, .settled = settled};
         for (uint64_t id = 1; id <= first; id++) s.others->servers.push_back(id);
         if (keep) s.others->keep = keep;
+        if (turn_bytes) s.others->turn_bytes = turn_bytes;
         return s;
     }
     std::string dir(size_t i) const { return (path / std::format("{}", i + 1)).string(); }
@@ -487,6 +489,7 @@ TEST_CASE("three directories go on when one is lost (SC1, SC2, SC5)", "[shards][
     Cluster c("three", seed);
     if (seed % 2) c.keep = 20;                                  // whoever was lost for long gets states
     if (seed % 3 == 0) c.settled = 200ms;
+    if (seed / 2 % 2) c.turn_bytes = 1 + seed / 4 % 300;       // a turn has a few calls, and the others wait for the next one
     for (size_t i = 0; i < 3; i++) must(c.open(i));
     const std::vector<uint64_t> actors = c.actors(4);
     {
@@ -3872,6 +3875,7 @@ TEST_CASE("servers come and go while others are lost", "[shards][copies]")
     INFO("seed " << seed);
     std::mt19937_64 dice(seed);
     Cluster c("chaos", seed);
+    if (seed / 2 % 2) c.turn_bytes = 1 + seed / 4 % 300;
     c.first = c.n = 1 + dice() % 3;
     if (seed % 2) c.keep = 20;
     if (seed % 3) c.settled = 100ms;

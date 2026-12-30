@@ -3,7 +3,7 @@
   id: "embedded-sql",
   title: "SQL inside a process, with PostgreSQL's dialect and wire protocol",
   status: "works",
-  reviewed: "2026-12-29",
+  reviewed: "2026-12-30",
 
   problem: "Query and change tables with SQL from inside a program, as with SQLite, in PostgreSQL's dialect, and reach the same database from other processes with PostgreSQL's drivers.",
   forces: ["SQL in the process, no server to run", "PostgreSQL's dialect, types and errors", "the same program embedded and against a server", "Memoria containers read as tables", "Datalog and incremental queries over the same engine"],
@@ -44,14 +44,14 @@
   ],
 
   anchors: {
-    "sql.database.api": "40ea12fa55683080",
+    "sql.database.api": "e9f86f7f023e3ee6",
     "sql.database.statement": "c6bae0e7e21ba203",
-    "sql.storage.end_statement": "0d82ad41af3f5656",
+    "sql.storage.end_statement": "d7dca247120db56e",
     "sql.storage.savepoint": "dbd87e18415159b8",
     "sql.capi.header": "3fd32cec18e2ecf8",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "d59f86ae1",
+  stamped_at: "beea692f3",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md", "docs/sql-views-time-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]

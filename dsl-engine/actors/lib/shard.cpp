@@ -34,6 +34,9 @@
 #include <filesystem>
 #include <format>
 #include <list>
+#include <cinttypes>
+#include <cstdio>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <ranges>
@@ -366,6 +369,17 @@ struct Shard::Impl {
     uint64_t since_point{};             // bytes of the log
     std::chrono::steady_clock::time_point last_point{std::chrono::steady_clock::now()};
     std::unordered_set<uint64_t> were_stuck;    // while the shard is opened
+    // Without a log: those whose state the store could not read, tried again
+    // after a while as at an open. A disk's error may pass, and whoever waits
+    // for the actor hears nothing. (With a log a stop is part of a turn, and
+    // the same in every run of it.)
+    struct Again {
+        int64_t at, pause;
+        bool operator==(const Again&) const = default;
+    };
+    static constexpr int64_t FIRST_PAUSE = 100, LONGEST_PAUSE = 60'000;
+    std::map<uint64_t, Again> try_again;
+    bool unreadable{};                          // why load() failed: the store
 
     void note(const turn_log::Call& call, bool turn = true)
     {
@@ -524,6 +538,9 @@ struct Shard::Impl {
     }
     Expected<Live*> asked_for(uint64_t actor)
     {
+        if (!log) {
+            LOGOS_TRY_VOID(sound());
+        }
         return shard_of(actor) == settings.index ? or_elsewhere(this->actor(number_of(actor))) : Expected<Live*>(nullptr);
     }
 
@@ -549,6 +566,7 @@ struct Shard::Impl {
         types.clear();
         crossing.clear();
         were_stuck.clear();
+        try_again.clear();
         new_told.clear();
         old_told.clear();
         former.clear();
@@ -745,6 +763,9 @@ struct Shard::Impl {
         calls.clear();
         called = said = false;
         if (auto st = start(true); !st) {
+            // Read in part: without its last actor's number, its queues and
+            // who waits it must do nothing, and write nothing.
+            broken = st.error().message().empty() ? "it could not be read again" : std::string(st.error().message());
             return make_error(error_code(error), "{}; and then the shard could not be read again: {}", error.message(), st.error().message());
         }
         return std::unexpected(std::move(error));
@@ -1022,6 +1043,20 @@ struct Shard::Impl {
         touch(a);
     }
 
+    // Whoever sent something waits, and only this says why. One line a second.
+    std::chrono::steady_clock::time_point told_stopped{};
+    void tell_stopped(const Live& a)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - told_stopped < std::chrono::seconds(1)) {
+            return;
+        }
+        told_stopped = now;
+        const auto it = try_again.find(a.number);
+        std::fprintf(stderr, "actors: the actor %" PRIu64 " takes nothing %s: %s\n", actor_of(settings.index, a.number),
+                     it == try_again.end() ? "till its shard is opened again" : std::format("for {} ms", it->second.pause).c_str(), a.stuck.c_str());
+    }
+
     // Its row and its entries, without its body; none: there is no such actor.
     Expected<Live*> actor(uint64_t n)
     {
@@ -1102,6 +1137,7 @@ struct Shard::Impl {
         LOGOS_TRY(const Ctr* const states, read(STATES));
         const std::string type = a.type;
         std::string failed;
+        unreadable = false;
         const auto made = [&]() -> Expected<void> {
             a.met = a.row.seen;
             a.crossed = a.went_over = false;
@@ -1146,6 +1182,7 @@ struct Shard::Impl {
                 spoiled = std::format("the actor {} cannot be read: {}", a.number, failed);
                 return make_error(ErrorCode::CORRUPT_DATA, "{}", spoiled);
             }
+            unreadable = !failed.empty() || error_code(st.error()) == ErrorCode::IO;
             return st.error().message().empty() ? std::string("it cannot be read") : std::string(st.error().message());
         }
         weigh(a, a.body->bytes());
@@ -1239,7 +1276,16 @@ struct Shard::Impl {
                     }
                     outcome.stopped.push_back({a.number, a.reached(), why});
                     stop(a, std::move(why));
+                    if (unreadable && !log) {
+                        auto& t = try_again[a.number];
+                        t.pause = t.pause ? std::min(2 * t.pause, LONGEST_PAUSE) : FIRST_PAUSE;
+                        t.at = time + t.pause;
+                    }
+                    tell_stopped(a);
                     break;
+                }
+                if (!try_again.empty()) [[unlikely]] {
+                    try_again.erase(a.number);
                 }
             }
             if (e.is & TYPE || !(e.is & FAILED)) {
@@ -1302,6 +1348,53 @@ struct Shard::Impl {
             || !callers_now.empty() || !callers_gone.empty() || !new_told.empty() || !out.add.empty() || !bad.add.empty() || std::ranges::any_of(touched, &Live::is_new);
     }
 
+    std::optional<int64_t> next_try() const noexcept
+    {
+        std::optional<int64_t> t;
+        for (const auto& [n, x]: try_again) {
+            if (x.at != std::numeric_limits<int64_t>::max()) {
+                t = t ? std::min(*t, x.at) : x.at;
+            }
+        }
+        return t;
+    }
+    // Those whose time has come: from the store, as an open finds them.
+    Expected<void> go_on_with_stuck(int64_t now)
+    {
+        for (auto& [n, x]: try_again) {
+            if (x.at > now) {
+                continue;
+            }
+            const auto it = live.find(n);
+            if (it != live.end()) {
+                Live& was = *it->second;
+                if (was.stuck.empty() || was.touched) {
+                    continue;                   // what it has is not in the store yet
+                }
+                weigh(was, 0);
+                used.erase(was.used);
+                live.erase(it);
+            }
+            were_stuck.insert(n);
+            auto found = actor(n);
+            were_stuck.erase(n);
+            LOGOS_TRY(Live* const a, std::move(found));
+            x.at = std::numeric_limits<int64_t>::max();     // until it is known whether it can be read
+            if (!a) {
+                continue;
+            }
+            Live& l = *a;
+            if (l.wake) {
+                wakes.emplace(*l.wake, n);
+            }
+            touch(l);
+            if (l.waits()) {
+                make_ready(l);
+            }
+        }
+        return {};
+    }
+
     // A new turn: it is in the log before anything of it is done. With others in the group it may not be done when this returns (go_on()).
     Expected<size_t> turn(int64_t now)
     {
@@ -1309,6 +1402,9 @@ struct Shard::Impl {
         run = Run::NEW;
         outcome = {};
         rules = {now, settings.turn, settings.follow, settings.refused_kept, settings.shards, made};
+        if (!try_again.empty()) [[unlikely]] {
+            LOGOS_TRY_VOID(go_on_with_stuck(now));
+        }
         const bool does = said || has_to_do() || (!wakes.empty() && wakes.begin()->first <= now);
         logged_turn = log && does;
         if (does && !callers.empty()) {
@@ -1908,6 +2004,7 @@ struct Shard::Impl {
         weigh(a, 0);
         used.erase(a.used);
         live.erase(n);
+        try_again.erase(n);
         if (is_ready.erase(n)) {
             std::erase(ready, n);
         }
@@ -2779,6 +2876,7 @@ const std::string& Shard::loss() const noexcept
     return impl_->log ? impl_->log->loss() : impl_->store_loss;
 }
 
+size_t Shard::next_bytes() const noexcept { return impl_->calls.bytes(); }
 bool Shard::busy() const noexcept
 {
     return impl_->has_to_do() || !impl_->touched.empty();
@@ -2786,7 +2884,13 @@ bool Shard::busy() const noexcept
 
 std::optional<int64_t> Shard::wake() const noexcept
 {
-    return impl_->wakes.empty() ? std::nullopt : std::optional(impl_->wakes.begin()->first);
+    auto t = impl_->wakes.empty() ? std::nullopt : std::optional(impl_->wakes.begin()->first);
+    if (!impl_->try_again.empty()) [[unlikely]] {
+        if (const auto a = impl_->next_try()) {
+            t = t ? std::min(*t, *a) : *a;
+        }
+    }
+    return t;
 }
 
 Expected<void> Shard::keep()
@@ -2814,7 +2918,7 @@ Expected<void> Shard::look(uint64_t actor, const std::function<void(Body&)>& fn)
     }
     // Those that the store had may have been taken before it was closed.
     auto st = [&]() -> Expected<void> {
-        if (!a->body && a->stuck.empty() && a->unread.empty()) {
+        if (!a->body && a->stuck.empty() && (a->unread.empty() || !s.log)) {
             LOGOS_TRY(a->unread, s.load(*a));
         }
         while (a->row.old && a->body && a->reached() < a->behind) {

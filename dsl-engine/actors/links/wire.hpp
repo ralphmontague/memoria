@@ -39,7 +39,10 @@ inline hrpc::Message message(std::span<const uint8_t> bytes)
 {
     auto m = hrpc::Message::empty();
     const auto doc = m.doc();
-    m.put(hrpc::Message::DATA, hrpc::detail::writ_must(logos::idl::Wire<std::span<const uint8_t>>::make(doc.holder(), bytes), "make a message"));
+    // As Wire<std::span<const uint8_t>>::make(), which copies byte by byte.
+    logos::writ::AnyVal data;
+    data.set_ref(hrpc::detail::writ_must(logos::writ::ArrayU8::create_from(doc.arena(), bytes.data(), bytes.size()), "make a message"));
+    m.put(hrpc::Message::DATA, data);
     return m;
 }
 // As long as the message is there.
@@ -48,6 +51,10 @@ inline std::span<const uint8_t> bytes_of(const hrpc::Message& m)
     const auto data = m.data();
     return data ? logos::idl::Wire<std::span<const uint8_t>>::read(data->tagged(), data->holder()) : std::span<const uint8_t>();
 }
+
+// The first byte of each message of the channel but the hello: it has a batch, or a part of one that is too large for a message of HRPC, or the last part.
+// Batches go between the parts.
+constexpr uint8_t WHOLE = 0, PART = 1, END = 2;
 
 // Who begins a connection, and to whom.
 struct Hello {

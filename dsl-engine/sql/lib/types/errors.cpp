@@ -183,6 +183,8 @@ std::string sqlstate(const Error& e)
         case ErrorCode::OUT_OF_SPACE: return "53100";   // disk_full
         case ErrorCode::IO: return "58030";             // io_error
         case ErrorCode::CORRUPT_DATA: return "XX001";   // data_corrupted
+        case ErrorCode::CONFLICT:                       // a store after a failed write (HS8): the disk's error, till it is opened again
+            return to_string(e).contains("The store takes no writers") ? "58030" : "XX000";
         default: return "XX000";
     }
 }

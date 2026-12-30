@@ -40,4 +40,4 @@ Broken and fixed:
 
 - A power cut was not made on a real disk.
 - Under TSan `msqld.actors` can run out of its time: messages wait while a module's new versions are compiled, ten times slower than usual.
-- An error of the disk in the middle of msqld's reads and writes, other than a full one, was tried on the store and not on the server.
+- Errors of the disk in the middle of msqld's reads and writes, and power cuts under it: tried after this, [msqld-disk-review.md](msqld-disk-review.md).

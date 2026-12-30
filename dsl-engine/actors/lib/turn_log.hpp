@@ -74,6 +74,7 @@ public:
     void add(const Call& call);
     // An entry of what was added; valid till the next call here.
     std::span<const uint8_t> with(const Head& head);
+    size_t bytes() const noexcept;          // without the head
 
 private:
     circuit::PackWriter w_;

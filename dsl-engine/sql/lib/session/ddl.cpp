@@ -2148,6 +2148,25 @@ bool may_create_db(const Who& me) { return me.super || (me.role && me.role->crea
 // options checked here, the rest the server's (ServerHooks). CL5: a
 // database's attributes (owner, ACL, limits, settings) are the cluster's
 // (Storage::db_attrs; without a cluster this database's own).
+Expected<void> database_statement(Prepared& p);
+
+namespace {
+// In a transaction of its own, on what is in the catalog now: the server's work took time, and what the statement had read may be old.
+Expected<void> write_attrs(Storage& st, DbAttrs a)
+{
+    LOGOS_TRY_VOID(st.end_statement(true, false));
+    auto r = st.begin_statement(!st.catalog().has_cluster());
+    if (r) r = st.start_on_cluster();
+    // Its owner's DROP ROLE may have come between.
+    if (r && a.owner && !is_predef_rid(a.owner) && !st.catalog().role_by_rid(a.owner)) r = sql_error("42704", "the owner's role was dropped by another session");
+    if (r) r = st.set_db_attrs(std::move(a));
+    auto e = st.end_statement(bool(r));
+    auto b = st.begin_statement(false);
+    if (!r) return r;
+    return e ? std::move(b) : std::move(e);
+}
+}   // namespace
+
 Expected<void> database_statement(Prepared& p)
 {
     const NamedRef s(*p.stmt);   // B5b
@@ -2288,14 +2307,19 @@ Expected<void> database_statement(Prepared& p)
     switch (p.stmt->kind) {
         case SK::create_database: {
             if (!hooks || !hooks->create_database) return none();
-            LOGOS_TRY_VOID(hooks->create_database(pid, s.name(), templ, locale));
             // CL5: its attributes, every one written (an earlier database's of
             // its OID replaced); its owner the creator unless OWNER.
-            auto oid = database_oid_named(e, s.name());
-            if (!oid) return {};
-            made.datoid = *oid;
             made.owner = owner.value_or(me.rid);
-            return st.set_db_attrs(std::move(made));
+            std::optional<uint32_t> owned;
+            set_writer_timeouts(e);
+            auto r = hooks->create_database(pid, s.name(), templ, locale, [&](uint32_t oid) -> Expected<void> {
+                made.datoid = oid;
+                LOGOS_TRY_VOID(write_attrs(st, made));
+                owned = oid;
+                return {};
+            });
+            if (!r && owned) (void)write_attrs(st, DbAttrs{.datoid = *owned});   // of no database; the next one of this OID has its own
+            return r;
         }
         case SK::drop_database: {
             if (!hooks || !hooks->drop_database) return none();
@@ -2309,7 +2333,13 @@ Expected<void> database_statement(Prepared& p)
                 notice(p, "00000", std::format("database \"{}\" does not exist, skipping", s.name()));
                 return {};
             }
-            if (target) return st.set_db_attrs(DbAttrs{.datoid = *target});
+            // The database is gone, whatever comes of this. Attributes of no database hold nothing up (DROP ROLE).
+            if (target) {
+                set_writer_timeouts(e);
+                if (auto r = write_attrs(st, DbAttrs{.datoid = *target}); !r) {
+                    notice(p, sqlstate(r.error()), std::format("the attributes of database \"{}\" are left: {}", s.name(), sql_message(r.error())), {}, "WARNING");
+                }
+            }
             return {};
         }
         default:

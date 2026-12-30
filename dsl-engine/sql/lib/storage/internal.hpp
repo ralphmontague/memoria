@@ -1787,6 +1787,26 @@ struct Storage::Impl {
         catalog_touched = false;
     }
 
+    // The catalog after a commit that failed. Nothing is read for it: what
+    // failed the commit may fail the reading, and a catalog read in part had
+    // lost the session's relations, to be published by its next DDL. `done`:
+    // the database's commit is there, the session store's is not.
+    void after_failed_commit(uint64_t& version, bool done)
+    {
+        const bool changed = catalog_changed(version);
+        version++;
+        if (done && changed) {
+            auto* s = ts();
+            auto before = s ? s->committed : nullptr;
+            strip_temp(wcat());
+            if (before) add_part(wcat(), *before);
+            keep_committed(version);
+            return;
+        }
+        restore_committed();
+        committed_version = version;
+    }
+
     // The published version taken (a rollback, a refresh).
     void restore_committed()
     {
@@ -2329,7 +2349,13 @@ struct Storage::Impl {
                 keep_read();
                 find_catalog();
             });
-            if (!r) release_writer();
+            // Begun or not (its catalog may have failed to be read), the store's
+            // writer goes with this session's turn: an idle session that kept
+            // it held up every writer after it, for good.
+            if (!r) {
+                drop_branch(!self->explicit_);
+                release_writer();
+            }
             return r;
         }
         return catch_as_error([&]{

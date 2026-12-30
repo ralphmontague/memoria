@@ -71,7 +71,7 @@ The body says an error: a message that it cannot read, a step that does not come
 2. The entry stays in the queue marked as refused, so a later replay passes over it.
 3. A copy with the reason goes into queue 1.
 
-The actor goes on with the next entry, and nobody else notices. A body whose state cannot be read stops alone: its entries wait, and the shard says so.
+The actor goes on with the next entry, and nobody else notices. A body whose state cannot be read stops alone: its entries wait, and the shard says so. If it was the store that could not be read, a shard without a log tries that actor again, after 100 ms and then up to a minute apart. A shard that failed a turn and cannot read itself after it is broken, and has to be opened again.
 
 An entry of a new type that could not be followed is marked too, though nothing has to be made again: a limit of time may have ended it, and a replay is not to have more luck than the first try.
 

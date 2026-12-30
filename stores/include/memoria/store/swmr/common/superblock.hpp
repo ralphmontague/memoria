@@ -446,6 +446,9 @@ public:
         return version_ == VERSION || (version_ == QUEUE_VERSION && is_queue_reclamation());
     }
 
+    // An OLTP store's version in a slot that says it is of another kind: the slot was written in part (a power cut between its sectors).
+    bool torn_version() const  { return version_ == QUEUE_VERSION && !is_queue_reclamation(); }
+
     // Of an OLTP store made or last written by a build before the list.
     bool is_older_version() const  {
         return version_ != version_of(reclamation_);

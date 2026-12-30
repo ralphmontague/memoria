@@ -523,6 +523,14 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             const auto owned = st.catalog().owned_by(r->oid);
             auto deps = acl_dependents(e, r->oid);   // G7b
             for (uint64_t o: owned) deps.emplace_back(st.catalog().pg_oid(o), std::format("owner of {}", object_description(e, o)));
+            // Attributes that a crash, or an error at the end of a DROP DATABASE, left of no database: they go.
+            if (e.core->domains && e.core->domains->databases) {
+                std::set<uint32_t> there{0};
+                for (const auto& [n, o]: server_databases(e)) there.insert(o);
+                for (const auto& d: st.catalog().all_db_attrs()) {
+                    if (d->owner == r->oid && !there.contains(d->datoid)) { LOGOS_TRY_VOID(st.set_db_attrs(DbAttrs{.datoid = d->datoid})); }
+                }
+            }
             for (const auto& d: st.catalog().all_db_attrs()) {   // CL5: the databases it owns (pg_shdepend's shared objects)
                 if (d->datoid && d->owner == r->oid) deps.emplace_back(d->datoid, std::format("owner of database {}", database_name_of_oid(e, d->datoid)));
             }

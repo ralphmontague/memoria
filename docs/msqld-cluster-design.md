@@ -326,6 +326,10 @@ databases as before.)
   a head in doubt exists only in a commit's window and a clean close leaves none. A failure
   in 1 or 2 rolls both back (the prepared writer rolled back explicitly: its slot
   invalidated). A failure in 3 after the decision: XX000 (the reopen keeps it).
+- Statements on databases and roles from several databases at once wait for one another
+  (`Storage::start_on_cluster`, 2026-12-30): the cluster's transaction begins, as a writer,
+  before the statement reads the roles; it was begun at the first write, and failed with 40001
+  when another database had written meanwhile.
 - Savepoints: each savepoint keeps the count of the transaction's role writes; ROLLBACK TO
   one with role writes after it: 0A000 "rolling back role changes to a savepoint is not
   supported"; RELEASE drops the counts.

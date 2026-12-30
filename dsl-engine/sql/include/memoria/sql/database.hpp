@@ -335,7 +335,10 @@ public:
         std::function<std::vector<DatabaseRow>()> databases;
         // CREATE DATABASE: an empty database, or a copy of `templ`'s last commit;
         // `locale` (L1) "C" or "C.UTF-8", empty: the template's, or the server's default.
-        std::function<Expected<void>(int32_t pid, const std::string& name, const std::string& templ, const std::string& locale)>
+        // `own` is called on the calling session's thread when the database is made and before it has its name: its owner and attributes are
+        // written then. So a database is never there without them, whatever fails or crashes. An error of `own`: no database.
+        std::function<Expected<void>(int32_t pid, const std::string& name, const std::string& templ, const std::string& locale,
+                                     const std::function<Expected<void>(uint32_t oid)>& own)>
             create_database;
         // DROP DATABASE: false when there is none of that name; `force`: its
         // sessions ended first (WITH (FORCE)).

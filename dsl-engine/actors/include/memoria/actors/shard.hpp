@@ -132,6 +132,7 @@ public:
 
     // Gives actors their entries, and writes what came of it, in one transaction. How many were taken. After an error nothing of this turn has been,
     // and the shard goes on from the last one: what was sent since then has to be sent again.
+    // If the store cannot be read then, the shard is broken() and does nothing more: CONFLICT, till it is opened again.
     // Not so a shard with a log. The turn may be in the log, and is done then when the shard is opened again. Until that is so, broken() says why, and
     // the shard does nothing more: CONFLICT.
     Expected<size_t> turn(int64_t now);
@@ -214,6 +215,8 @@ public:
     const std::string& loss() const noexcept;
     // Whether a turn would have something to do, but for the time. To cut off what was taken of what went out waits for a turn that has more to do.
     bool busy() const noexcept;
+    // With a log: about how large the next turn's entry is by now.
+    size_t next_bytes() const noexcept;
     // The nearest time that an actor waits for.
     std::optional<int64_t> wake() const noexcept;
     // The states of all actors in memory, now. CONFLICT: a turn has to come first, for what was sent and made since the last one.

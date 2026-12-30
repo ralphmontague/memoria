@@ -46,6 +46,7 @@ void get(PackReader& r, std::vector<Step>& steps)
 }
 
 void Calls::clear() { w_.out.assign(HEAD, 0); }
+size_t Calls::bytes() const noexcept { return w_.out.size() - HEAD; }
 
 void Calls::add(const Call& c)
 {

@@ -564,6 +564,63 @@ TEST_CASE("an actor whose state cannot be read stops alone", "[shard]")
     CHECK(world.broken == 0);
 }
 
+// A disk's error may pass: nobody opens the shard again for it.
+TEST_CASE("an actor whose state the disk did not give is tried again", "[shard]")
+{
+    const Dir dir("again");
+    World world;
+    bool ill = false;
+    size_t asked = 0;
+    const Maker maker = [&](std::string_view, uint64_t actor) -> Expected<std::unique_ptr<Body>> {
+        if (ill && actor == world.actors[0]) {
+            asked++;
+            return make_error(ErrorCode::IO, "a read failed");
+        }
+        return std::make_unique<Ledger>(world, actor);
+    };
+    auto shard = must(Shard::open(dir / "a", {}, maker));
+    for (int i = 0; i < 2; i++) world.actors.push_back(must(shard->make("ledger")));
+    must(shard->turn(1));
+    const auto [a, b] = std::pair{world.actors[0], world.actors[1]};
+    for (const uint64_t n: {a, b}) must(shard->send(n, note(OUTSIDE, 1, 0, SEND)));
+    must(shard->turn(1));
+    shard.reset();
+    ill = true;
+    shard = must(Shard::open(dir / "a", {}, maker));
+    int64_t now = 1000;
+    for (const uint64_t n: {a, b}) must(shard->send(n, note(OUTSIDE, 2, 0, SEND)));
+    must(shard->turn(now));
+    CHECK_THAT(told(*shard, b), ContainsSubstring("<0:2"));
+    REQUIRE(shard->stuck().size() == 1);
+    CHECK_FALSE(shard->busy());
+    // Each time later, and at last once a minute; what comes meanwhile waits.
+    int64_t pause = 100;
+    for (int i = 0; i < 12; i++) {
+        REQUIRE(shard->wake() == now + pause);
+        must(shard->turn(now + pause - 1));
+        CHECK(asked == size_t(i) + 1);
+        must(shard->send(a, note(OUTSIDE, uint64_t(3 + i), 0, SEND)));
+        must(shard->turn(now + pause - 1));
+        now += pause;
+        must(shard->turn(now));
+        CHECK(asked == size_t(i) + 2);
+        REQUIRE(shard->stuck().size() == 1);
+        pause = std::min<int64_t>(2 * pause, 60'000);
+    }
+    ill = false;
+    must(shard->turn(now + pause));
+    CHECK(shard->stuck().empty());
+    CHECK_FALSE(shard->wake());
+    const auto all = told(*shard, a);
+    CHECK_THAT(all, ContainsSubstring("<0:14"));       // the last of them; one that is missing counts as broken
+    // And so it is after an open.
+    shard.reset();
+    shard = must(Shard::open(dir / "a", {}, maker));
+    must(shard->turn(now + pause + 1));
+    CHECK(told(*shard, a) == all);
+    CHECK(world.broken == 0);
+}
+
 TEST_CASE("messages between shards come once", "[shard]")
 {
     const Dir dir("two");

@@ -17,6 +17,7 @@
 //   rename FROM TO | remove PATH | mkdir PATH | flush DIR
 //
 // While the file NAMES_LOG.full is there, no file can grow: the disk is full.
+// While the file NAMES_LOG.kept is there, no name that ends with what it has can be removed or given.
 // NAMES_KILL: a line that begins so is the process's last deed, SIGKILL follows it.
 
 #include <dlfcn.h>
@@ -27,12 +28,22 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 
 namespace {
 
 template <typename Fn>
 Fn* next(const char* name) { return reinterpret_cast<Fn*>(::dlsym(RTLD_NEXT, name)); }
+
+bool kept(const char* path)
+{
+    const char* const log = std::getenv("NAMES_LOG");
+    if (!log) return false;
+    std::string end;
+    std::ifstream(std::string(log) + ".kept") >> end;
+    return !end.empty() && std::string(path).ends_with(end);
+}
 
 std::string path_of(int fd)
 {
@@ -70,22 +81,26 @@ int posix_fallocate64(int fd, off64_t pos, off64_t length) { return ::posix_fall
 int rename(const char* from, const char* to) noexcept
 {
     static const auto real = next<int(const char*, const char*)>("rename");
+    if (kept(to)) { errno = EIO; return -1; }
     return note(real(from, to), std::string("rename ") + from + " " + to);
 }
 int remove(const char* path) noexcept
 {
     static const auto real = next<int(const char*)>("remove");
+    if (kept(path)) { errno = EIO; return -1; }
     return note(real(path), std::string("remove ") + path);
 }
 int unlink(const char* path) noexcept
 {
     static const auto real = next<int(const char*)>("unlink");
+    if (kept(path)) { errno = EIO; return -1; }
     return note(real(path), std::string("remove ") + path);
 }
 int unlinkat(int dir, const char* path, int flags) noexcept
 {
     static const auto real = next<int(int, const char*, int)>("unlinkat");
     const std::string whole = path[0] == '/' || dir == AT_FDCWD ? std::string(path) : path_of(dir) + "/" + path;
+    if (kept(whole.c_str())) { errno = EIO; return -1; }
     return note(real(dir, path, flags), "remove " + whole);
 }
 int mkdir(const char* path, mode_t mode) noexcept

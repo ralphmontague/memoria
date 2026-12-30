@@ -1534,6 +1534,94 @@ TEST_CASE("a turn in which any block can't be read", "[shard][copies]")
     CHECK(reads > 5);
 }
 
+// Without a log the shard reads itself again after a turn that failed. If that fails too it does nothing till it is opened again: it was read in
+// part, had no work any more, and gave the numbers of its actors a second time.
+TEST_CASE("a turn of a shard without a log in which any block can't be read", "[shard]")
+{
+    constexpr uint64_t MANY = 3000;
+    const std::vector<uint64_t> friends{actor_of(0, 100)};
+    const auto maker = [&](std::string_view type, uint64_t actor) -> Expected<std::unique_ptr<Body>> { return std::make_unique<Teller>(friends, actor, type); };
+    Shard::Settings set;
+    set.cache_mb = 8;
+    // Of a cache so small that what the shard reads again is read from the disk.
+    const auto open_it = [&](Power& p, bool fresh) {
+        if (!fresh) ::setenv("MEMORIA_SWMR_CACHE_BOUND", "65536", 1);
+        auto shard = Shard::open(std::make_unique<Wired>(p, 0), fresh, set, maker);
+        ::unsetenv("MEMORIA_SWMR_CACHE_BOUND");
+        return must(std::move(shard));
+    };
+    Power base;
+    std::vector<uint64_t> all;
+    {
+        auto shard = open_it(base, true);
+        for (uint64_t i = 0; i < MANY; i++) {
+            all.push_back(must(shard->make("t@1")));
+            must(shard->send(all.back(), note(0, 5)));
+        }
+        while (must(shard->turn(1))) {}
+        must(shard->keep());
+    }
+    const auto marks = [](Shard& s) {
+        size_t n = 0;
+        for (const auto& [number, t]: seen(s, 0, 0).out) n += t.contains(std::format(" to {} ", actor_of(6, MARKS)));
+        return n;
+    };
+    size_t failed = 0, broke = 0, stopped = 0;
+    for (const int bad: {1, 2, 1000})
+    {
+        size_t reads = 0;
+        for (bool over = false; !over; reads++)
+        {
+            INFO("read " << reads << ", and so many fail: " << bad);
+            REQUIRE(reads < 1000);
+            Power power(base);
+            auto shard = open_it(power, false);
+            power.good_reads = int(reads);
+            power.bad_reads = bad;
+            uint64_t last = all.back();
+            const std::vector<uint64_t> two{all[MANY / 6], all[MANY / 2]};
+            const auto round = [&](int64_t now) {
+                const auto made = shard->make("t@1");
+                bool taken = made.has_value();
+                shard->forward(actor_of(6, MARKS), note(0, 5));
+                for (const uint64_t a: two) taken = shard->send(a, note(0, 5)).has_value() && taken;
+                const auto did = shard->turn(now);
+                if (made && did) last = std::max(last, *made);
+                return std::pair(taken, did.has_value());
+            };
+            const auto [taken, did] = round(2);
+            over = std::exchange(power.bad_reads, 0) == bad;
+            failed += !did;
+            CHECK(((taken && did) || !over));
+            if (!shard->broken().empty()) {
+                broke++;
+                REQUIRE_FALSE(did);
+                CHECK_FALSE(shard->make("t@1"));
+                CHECK_FALSE(shard->turn(3));
+                CHECK_FALSE(shard->look(all[0], [](Body&) {}));
+                shard = open_it(power, false);
+            }
+            if (!did) {                         // nothing of it has been, but what a later turn took with it
+                CHECK(marks(*shard) == 0);
+                CHECK(round(3) == std::pair(true, true));
+            }
+            stopped += shard->stuck().size();
+            for (int64_t now = 4; shard->busy() || shard->wake(); now++) {
+                REQUIRE(now < 1000);
+                must(shard->turn(std::max(now, shard->wake().value_or(0))));
+            }
+            CHECK(shard->stuck().empty());
+            CHECK(marks(*shard) == 1);
+            CHECK(must(shard->make("t@1")) > last);
+            must(shard->turn(100'000));
+        }
+        CHECK(reads > 5);
+    }
+    CHECK(failed > 1);
+    CHECK(broke > 0);
+    CHECK(stopped > 0);
+}
+
 // The log's end that others may ask for has a limit in bytes too.
 TEST_CASE("what a shard's log keeps for others in bytes", "[shard][copies]")
 {

@@ -157,6 +157,24 @@ Expected<void> Storage::lock_roles()
     });
 }
 
+namespace storage_impl { Storage::WaitHooks cluster_hooks(const Storage::WaitHooks& h); }
+
+Expected<void> Storage::start_on_cluster()
+{
+    auto& m = *impl_;
+    if (!m.cl || m.cl->explicit_) return {};
+    LOGOS_TRY_VOID(on_cluster([&]() -> Expected<void> {
+        Storage& c = *m.cl;
+        c.impl_->interrupt = m.interrupt;
+        c.impl_->hooks = cluster_hooks(m.hooks);
+        auto r = c.begin(true);
+        if (!r) (void)c.end_statement_local(false, false);   // no old view is left to the next one
+        return r;
+    }));
+    m.bump(catalog_->version);
+    return {};
+}
+
 void Storage::set_cluster_runner(std::function<void (const std::function<void ()>&)> run)
 {
     impl_->sh->runner = std::move(run);
