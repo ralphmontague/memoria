@@ -41,6 +41,8 @@ Where the concepts of the discussion went:
 
 `circuit::Machine` and `mdatalog`: Soufflé's dialect with `event`, `state`, `timer`, `action`, `demand`, `.phase`, `.budget`, the relations `sys_*`, `why` and `why not`, suppositions, a store. The documents are [datalog-reasoning-design.md](datalog-reasoning-design.md) and those it names. All of it stays. Components (`.comp`, `.init`) work in the machine as well (tried 2026-12-29), and the library is built from them.
 
+`mdatalog` becomes `deem`, and the new dialect is tried in it **(user, 2026-12-30)**. The name is changed by itself, before DL1.
+
 Three things are missing.
 
 **The rules cannot tell "no" from "I did not get that far".** `sys_unfinished` speaks of a relation as a whole. Tried 2026-12-29: a chain of nine edges, ice at node 6, `.budget reach N`, and rules that say "stay" if ice was found, "go" if it was not and the search ended, "wait" if it was cut.
@@ -216,6 +218,8 @@ The place follows from how a step works: it is a function of the state and of wh
 
 **Provenance is complete and the trace is still bounded.** Someone outside with a greater budget follows a decision through all its steps. The machine, asking with its own budget, ends sooner. Both accounts are true.
 
+**A supposition is asked for in the same way (user, 2026-12-30)**: `+sys_suppose(id, fact, budget)`. Between the steps the machine evaluates its program with the fact and that budget, as `what if` does, and goes back. What would be handed out comes as events in the next step and is recorded with it. A supposition does not start another one: its own requests are among what it would hand out. The library's `cases` and `forecast` stand on it. The relations of the answer are still to be designed.
+
 **An explanation can be checked** by taking the reason away: with `what if` the fact goes, and what was explained by it has to change or to have another derivation.
 
 ## 6. Budgets
@@ -349,9 +353,10 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 
 **Steps**, each with its laws and its costs:
 
+0. **DL0.** `mdatalog` is renamed to `deem`: the program, its sources, the tests that call it. No change of behaviour.
 1. **DL1.** Two sides from `open` and `cut`, by a rewrite into ordinary rules. What acts reads `must`. B1, B2, B4, B5.
 2. **DL2.** Labels, `key`, `over`. B6. With DL1 this carries the first agent of the library.
-3. **DL3.** `sys_trace`, kinds and places, `dated`. B7.
+3. **DL3.** `sys_trace`, kinds and places, `dated`, `sys_suppose`. B7.
 4. **DL4.** `path`, `fact`, `bits`, `draw` and `pick`. B9.
 5. **DL5.** Rules in and out by rules, budgets by rules and in time.
 6. **DL6.** `circular`; `min` and `max` in a recursion. B3.

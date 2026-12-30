@@ -13,7 +13,21 @@ General concepts, ready to use, written in the language **(user)**. Each is a co
 - **An entry in `kb/`**: for which problem, and when not.
 - **A version.** A machine keeps the one it has until it is told to take another.
 
-In Memoria the components are part of the server and a program names them, `.use need`. A module of Reeve can hold components of its own.
+**How it is delivered** (proposed 2026-12-30, not built):
+
+- **A component is a text**, `dsl-engine/deem/lib/need.dl`, in the language and nothing else: one or more `.comp`, with comments that a model can read. The build puts the texts into the library of the machine, so that `deem`, the server and a test have the same ones and no path to files is needed.
+- **`.use need`** brings the definitions in, `.init n = need::Need<..>` makes an instance, as `.comp` and `.init` do now. `deem --lib DIR` takes the texts from a directory instead, for work on them.
+- **The machine keeps what it uses**: the component's name, its version and its text, with its own rules in the store. A server with a newer library changes nothing in a machine that lives.
+- **Tests** are programs beside the text: `need.dl`, `.steps`, `.out`, run by `deem --steps`, as `tests/circuit/steps` are now.
+- **One copy for many machines**: a type's rules are kept once ([datalog-memory-design.md](datalog-memory-design.md)), and the components of a type with them.
+
+A module of Reeve can hold components of its own.
+
+Tried 2026-12-30 on today's machine. A component in the program or added while it runs, definition and `.init` in one piece of text, works, and `why` goes through its rules. Three things are missing:
+
+1. A running machine forgets a definition after the piece of text it came in: a later `.init` says "component 'Held' is not defined".
+2. A component cannot take a relation as a parameter ([deem-language-design.md](deem-language-design.md), 8), so what it reads is copied into it. Nearly all the components below take one, so this has to come before LB1 and not with DL5.
+3. `why` names a component's rule by file and line. With labels (section 4 there) it can name the component and the rule.
 
 | Component | Question | Stands on | Structures |
 |---|---|---|---|
@@ -84,6 +98,8 @@ k.settled(c, o)              // the same outcome for every answer
 k.turns_on(c)                // the outcome depends on the answer
 ```
 
+**Not by rules alone** (seen 2026-12-30): the program's own rules have to be evaluated once for each answer, and a component does not have them. So a rule may ask for a supposition as it asks for a trace **(user, 2026-12-30)**: `+sys_suppose(id, fact, budget)`, Q5. `forecast` uses the same.
+
 The work grows by the product of the unknown facts of a question, so there is a bound on how many are split, those first that could settle most. When it is reached the rest stays in the gap. More work, a smaller gap, and a true answer at every moment.
 
 ## 3. Uncertainty
@@ -118,7 +134,7 @@ A draw by weights (`draw`, `pick`) is the other direction: from frequencies to a
   - *Parameters* of a code follow the data: counts, weights. Their own length belongs to the description.
   - *Hyperparameters* are chosen: which attributes, in which order, how deep. A change makes a new version. Lengths by different codes are not compared or added: `C`'s rows carry `k`, and the component's rules join on it.
   - **Between known codes no choice is needed**: their mixture is longer than the best of them by at most `log2(1/w)` bits, `w` its weight, once for the whole of the data.
-- **The code that comes with the library** is the logic itself: what the rules derive from `y` costs nothing, and the rest costs `bits` by the counts of `measure`. An ordinary compressor would drown facts of a few dozen bytes in its own overhead.
+- **The code that comes with the library** is the logic itself: what the rules derive from `y` costs nothing, and the rest costs `bits` by the counts of `measure`. An ordinary compressor finds worse neighbours where the facts are few, and about as good ones where there are ten or more (the trial below).
 - **A model as a code**: its `-log p`. Too dear for each case. On a sample it shows how much shorter a description could be, and so what the library's code does not see.
 
 From it:
@@ -130,13 +146,38 @@ From it:
 | **a tree of concepts** | the pair whose merging loses the fewest bits about `d` is merged, again and again; the path in that tree is the concept's code |
 | **a theory against another** | its own length and that of the data by it |
 
-NCD needs no experience and serves at the start. The second needs outcomes, and takes over as they come: NCD gives the first counts, observations outweigh them. Which outcomes count is said by a need, so likeness depends on what the machine is after.
+NCD needs no experience and serves at the start. The second needs outcomes. It was expected to take over as they come, and in the trial below it does so only for a narrow question. Which outcomes count is said by a need, so likeness depends on what the machine is after.
 
 Four cautions, each with a rule in the component:
 1. **What was not compressed is not random.** A regularity found is a proof, one not found is nothing. `C` is an upper bound on the true length, so its side is known. NCD is a ratio of such bounds and has no side: it is an estimate, orders candidates and supports no `must`.
 2. **What is large is not what matters.** Two texts are alike in their language before they are alike in their meaning. What all have in common goes into the condition, and the rest is compared.
 3. **What is rare is not cheap.** An exception takes few bits and may be somebody's life. Bits are multiplied by the stake, and constraints (section 4) are never compressed away.
 4. **Few data**: the choice of the language decides, and the numbers mean little.
+
+**The trial** (2026-12-30, a script): does `C` find sensible neighbours among real short facts? Two sets. 468 things from the Gellish dictionary of engineering, each with the kinds of aspects it can have ("a pump can have a design temperature"), 8 facts in the median; checked by the part of the dictionary the thing was put into, which the code did not see. 582 Debian packages with what they depend on, 6 facts; checked by the archive's section. The share of things whose nearest neighbour is of the same part:
+
+| | Gellish | Debian |
+|---|---|---|
+| a neighbour at random | 0.12 | 0.08 |
+| share of facts in common, no code | 0.63 | 0.62 |
+| `bits` by counts | 0.62 | 0.63 |
+| `bits`, and what rules derive is free | 0.59 | 0.69 |
+| share in common, derived facts among them | 0.61 | 0.68 |
+| zlib on the facts as text | 0.61 | 0.63 |
+| an opaque code (SVD, 40 numbers) | 0.62 | 0.62 |
+
+A difference below about 0.03 is noise. What follows:
+
+- **The neighbours are sensible.** One fact hidden in each thing costs 4.3 bits instead of 8.1 when five neighbours are known (Gellish), 6.5 instead of 8.4 (Debian).
+- **Bits are no better than counting common facts** for finding a neighbour. The simple measure is the first choice there: whole numbers, and an ordinary join.
+- **The logic as a code helps where its rules are about the matter.** With dependencies of dependencies it gains 0.07 (0.04 to 0.11). With a general taxonomy of aspects it loses 0.04. So which rules count as knowledge is a hyperparameter too.
+- **The distance means something**: in Gellish the nearest quarter of the neighbours is right in 0.72 to 0.79, the farthest in 0.31 to 0.38. Among the packages this holds for the code with derived facts and hardly for the plain ones.
+- **Few facts, poor neighbours**: 0.34 with 3 or 4 facts, 0.78 with 10 and more (Gellish); no such difference among packages.
+- **Outcomes** did not help when the outcome was the part itself, with up to 320 known. For a narrow yes or no, by the five nearest, they did: 0.95 against 0.84 with 20 known (Gellish), 0.78 to 0.80 against 0.74 with 160 (Debian).
+
+41 % of the Gellish things have a twin with the same facts, since its authors worked from data sheets. Without neighbours that share 60 % and more, the measures by facts fall to 0.50 to 0.53 and keep their order, zlib falls to 0.47 and the opaque code to 0.37.
+
+**So `bits` is for what has to be added up**: whether a rule is worth its own length (`learn`), whether a question is worth its cost. That use has not been tried.
 
 ### `precedent`
 
@@ -215,7 +256,7 @@ An escape of `measure` is such a question too: what is frequent the machine prod
 
 ### `forecast`
 
-What would I decide, with less work? The machine makes a supposition with the case and a small budget, and keeps what came out beside what it then decides. The record of the two is what the next component reads.
+What would I decide, with less work? The machine makes a supposition (`sys_suppose`, Q5; today only somebody outside can) with the case and a small budget, and keeps what came out beside what it then decides. The record of the two is what the next component reads.
 
 A correction that is affordable and makes the forecast right shows that the difference was a matter of calibration. A difference that stays above a threshold, whatever was tried, is counted as curvature. Only the first can be shown for good: that nothing affordable would help is never proved, and the component says "not found".
 
@@ -272,14 +313,15 @@ The smallest program that uses the parts together, and the test of the first ste
 
 ## 8. Steps and questions
 
-1. **LB1.** `time`, `tree`, `cases`, `precedent`: rules, after DL1 and DL2.
+1. **LB1.** `.use`, definitions that a machine keeps, relations as parameters; then `time`, `tree`, `precedent`: rules, after DL1 and DL2. `cases` after `sys_suppose`.
 2. **LB2.** `need`, `question`, `commit`, and the first agent up to its step 3.
 3. **LB3.** `forecast`, `observer`, after DL3. The whole of the first agent.
 4. **LB4.** `measure`, `code`, `learn`, after DL4 and the first structures.
 
-**Before LB4, a trial on paper and in a script**: does `C` by rules and counts find sensible neighbours among real short facts, a few hundred of them from a real domain? If it does not, `code` has to be thought out again, and `learn` and a part of `precedent` with it. It needs none of the steps before, so it can be made at any time.
+**Before LB4, a second trial**: does a description's length, the rule's own counted, tell a rule worth having from one that repeats the cases? The first, of neighbours, is made (section 3, `code`): `precedent` can stand on common facts, and does not have to wait for LB4.
 
 - **Q1. Codes that cannot be read.** *Recommended:* one made of named attributes, as long as it loses little against an opaque one (an embedding) by the bits about the outcome. `code` measures the difference.
 - **Q2. Trees, or lattices as well?** *Recommended: trees*, several of them. A lattice when a real program needs one.
 - **Q3. One coarse tree for all needs, refined by each, or a tree for each?** *Recommended:* one coarse tree, tried first. It holds only if needs really agree on the coarse differences.
 - **Q4. Does what another agent believes come by its messages only**, or may an actor read another's state? *Recommended: messages.*
+- **Q5. Who evaluates the program for a supposed answer?** `cases` and `forecast` need it, and rules cannot. Decided by the user, 2026-12-30: a rule may ask for it, `+sys_suppose(id, fact, budget)`, and the outcome comes as events in the next step, as with `sys_trace`. The machine has suppositions already, for somebody outside.
