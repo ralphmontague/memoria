@@ -328,6 +328,8 @@ Before RD-e an update cost 2% more and a delete 2.5%. What is new are the compar
 
 So a group commits as many small transactions as a server alone while there are few clients, and 13% to 15% fewer with 32. On a disk and between machines the flush and the network come on top; that is not measured.
 
+**One database beside another** (the same group). A client commits one row after another, and a transaction of a million rows goes on in another database: the median stays at 0.34 to 0.36 ms, 99% of the commits take up to 0.50 ms and not 0.37, the longest 11 ms. The million rows are inserted in 1.0 s and updated in 3.6 s, and the followers show the update 1.3 s after the leader. So pieces of 256 KiB are small enough.
+
 ## 16. MC-d in detail
 
 *2026-12-30, before the code of parts 2 and 3. The decisions are mine, by what sections 1 to 7, [replication-design.md](replication-design.md) (6) and [replication-ddl-design.md](replication-ddl-design.md) (6, 7) ask for.*
