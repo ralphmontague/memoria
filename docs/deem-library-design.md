@@ -13,12 +13,12 @@ General concepts, ready to use, written in the language **(user)**. Each is a co
 - **An entry in `kb/`**: for which problem, and when not.
 - **A version.** A machine keeps the one it has until it is told to take another.
 
-**How it is delivered** (proposed 2026-12-30, not built):
+**How it is delivered** (the first step is made precise in [deem-components-design.md](deem-components-design.md)):
 
 - **A component is a text**, `dsl-engine/deem-lib/need.dl`, in the language and nothing else: one or more `.comp`, with comments that a model can read. The build puts the texts into the library of the machine, so that `deem`, the server and a test have the same ones and no path to files is needed.
-- **`.use need`** brings the definitions in, `.init n = need::Need<..>` makes an instance, as `.comp` and `.init` do now. `deem --lib DIR` takes the texts from a directory instead, for work on them.
+- **`.use need`** brings the definitions in, `.init n = need.Need<..>(..)` makes an instance, as `.comp` and `.init` do now. `deem --lib DIR` takes the texts from a directory instead, for work on them.
 - **The machine keeps what it uses**: the component's name, its version and its text, with its own rules in the store. A server with a newer library changes nothing in a machine that lives.
-- **Tests** are programs beside the text: `need.dl`, `.steps`, `.out`, run by `deem --steps`, as `tests/circuit/steps` are now.
+- **Tests** are scripts in `tests/circuit/steps`, which run on machines of a type and on machines opened again as well, and random programs against a plain model.
 - **One copy for many machines**: a type's rules are kept once ([datalog-memory-design.md](datalog-memory-design.md)), and the components of a type with them.
 
 A module of Reeve can hold components of its own.
