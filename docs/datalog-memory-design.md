@@ -200,7 +200,7 @@ A machine **before its first step** has no rows, and its rules wait for that ste
 | S2b, built | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
 | S2c, built | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
 | S2d, built | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
-| S2e, built | the image, `mdatalog --typed --store`, `StoredMachine` with a type; T1 and T3 for an open |
+| S2e, built | the image, `deem --typed --store`, `StoredMachine` with a type; T1 and T3 for an open |
 
 ## 11. What came out
 

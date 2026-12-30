@@ -48,9 +48,9 @@ add_subdirectory(actors)
 add_subdirectory(sql)
 add_subdirectory(bindings)
 
-# mdatalog: a Datalog program run as `souffle` runs it (-F facts, -D outputs).
-add_executable(mdatalog tools/mdatalog.cpp tools/tell.cpp tools/mcp.cpp)
-target_link_libraries(mdatalog PRIVATE MemoriaSql MemoriaMachine McpLib)
+# deem: a Datalog program run as `souffle` runs it (-F facts, -D outputs).
+add_executable(deem tools/deem.cpp tools/tell.cpp tools/mcp.cpp)
+target_link_libraries(deem PRIVATE MemoriaSql MemoriaMachine McpLib)
 
 # msql: the SQL engine's shell.
 # docs/msql-design.md.

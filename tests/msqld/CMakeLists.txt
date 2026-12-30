@@ -100,7 +100,7 @@ if (MSQLD_PYTHON)
     set(FLUSHES_LIBMSQL "none")
   endif()
   add_test(NAME msqld.flushes
-    COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/flushes_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msql> $<TARGET_FILE:mdatalog>
+    COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/flushes_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msql> $<TARGET_FILE:deem>
             $<TARGET_FILE:memoria_last_point> ${FLUSHES_LIBMSQL} ${CMAKE_CURRENT_BINARY_DIR}/flushes)
   set_tests_properties(msqld.flushes PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
   # The names of databases' files after a power cut, and SIGKILL after each change of one. A sanitizer's runtime is to be the first library.

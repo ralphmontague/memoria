@@ -1,6 +1,6 @@
 # Questions and explanations
 
-**Status:** built, K6a to K6e (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`; section 6: `.decl .. demand`, `Machine::ask`, `? r(1, _)`; section 8: `mdatalog --mcp`), 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
+**Status:** built, K6a to K6e (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `deem --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`; section 6: `.decl .. demand`, `Machine::ask`, `? r(1, _)`; section 8: `deem --mcp`), 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
 on the circuit of [datalog-recursion-design.md](datalog-recursion-design.md) and the machine of
 [datalog-events-design.md](datalog-events-design.md).
 
@@ -62,7 +62,7 @@ A wish made in this step is explained further, by the phase that made it. One of
 tree: what that step looked like is gone. Going back through the steps needs replays (K7), and this tree is where they join on.
 
 The rows are those of the **last** step. A caller asks about an action before the next step, those that a step leads to
-included; `mdatalog`'s scripts have `@@TIME` for a step alone.
+included; `deem`'s scripts have `@@TIME` for a step alone.
 
 ## 4. Why not
 
@@ -176,7 +176,7 @@ caller then has two ways:
 - `Machine::take_back()`: all that was given since the last step that was made goes, facts, events, rules in and out, as if never.
   What was declared stays, and what the rules wished for the next step.
 
-`mdatalog --steps` takes back, for a line of a script is one thing. `! limits levels 100 work 5000` sets them there; without it they
+`deem --steps` takes back, for a line of a script is one thing. `! limits levels 100 work 5000` sets them there; without it they
 are 100 000 levels and 1 000 000 000 rows. A budget (datalog-events-design.md, 6) is the other choice, where going on is wanted.
 
 **Undoing a step.** With limits set the circuit keeps a log: a step changes a table by adding a sorted batch, and by nothing else, so
@@ -233,7 +233,7 @@ and the memory of the rows that a step adds, till its end.
 
 ## 8. For a model
 
-`mdatalog [program.dl] --mcp`: a server of the Model Context Protocol with a machine in it, on the standard input and output. The
+`deem [program.dl] --mcp`: a server of the Model Context Protocol with a machine in it, on the standard input and output. The
 protocol is `tools/mcp` (`memoria::mcp::Service`), which `datascope` stands on too. The server's instructions tell the language in twenty
 lines; each tool says what it returns:
 

@@ -468,7 +468,7 @@ The rules run once more for the question, in a circuit, whose search is that of 
 
 An actor that hears, sees and has an arm. Recognition of speech, objects and the arm's control are services beside it; their results are events. The language model only proposes. The actor decides by rules. A stop for safety stands below, in the arm's controller, and does not wait for anybody.
 
-A fuller version in Datalog alone (27 rules, with interrupted speech) was run on `mdatalog --steps` on 2026-12-26, at about 0.1 ms an event.
+A fuller version in Datalog alone (27 rules, with interrupted speech) was run on `deem --steps` on 2026-12-26, at about 0.1 ms an event.
 
 ```
 module robot;

@@ -391,7 +391,7 @@ the error messages are ours.
 `dsl-engine/ee` (namespace `memoria::ee`, library `MemoriaEE`): the core IR, the analysis
 and the interpreter; `dsl-engine/sql` (namespace `memoria::sql`, library `MemoriaSql`): the
 front ends, now the Datalog one, a PEG grammar (`datalog.peg`) that `peg_gen_cpp` generates in
-value mode. A tool, `mdatalog`, runs a program as `souffle` does (`-F` facts, `-D` outputs).
+value mode. A tool, `deem`, runs a program as `souffle` does (`-F` facts, `-D` outputs).
 
 **Values in the interpreter.** A cell is a 64-bit word of its column's kind: `number` (i64),
 `unsigned` (u64), `float` (f64 bits), `symbol` (an id of the program's symbol table, interned
@@ -439,7 +439,7 @@ that is a witness of two aggregates. An atom's argument may be computed from var
 itself binds, `t(x, x + 1)`. A float is never -0: what gives it gives 0.
 
 **Corpus.** Soufflé's tests that the subset passes are copied, with their expected outputs,
-into `tests/datalog/souffle/` (UPL), and a CTest per test (label `datalog`) runs `mdatalog
+into `tests/datalog/souffle/` (UPL), and a CTest per test (label `datalog`) runs `deem
 --expect` and compares the outputs as sets of lines. The list grows with the subset.
 
 **State of Q2** (2026-12-04): done as above. 111 of Soufflé 2.5's 149 evaluation tests pass
@@ -525,7 +525,7 @@ Progress:
   whose values of a key another tuple already has does not go in, the first stays, as in
   Soufflé (which one is first is the evaluation's order, so only properties of the choice are
   tested). Not incremental: a step of a program with one is refused (a deletion would have to
-  choose again), and the DBSP check skips it. `mdatalog --expect` now also checks `.printsize`
+  choose again), and the DBSP check skips it. `deem --expect` now also checks `.printsize`
   against Soufflé's `<program>.out`, so the tests that only print sizes test something. 4 tests
   added: choice_advisor, choice_colourable, choice_highest_mark, choice_total_order (the
   corpus: 146).
@@ -538,8 +538,8 @@ Progress:
   derived relations (stratified by construction: a group reads its own and lower groups'
   positively, lower groups' through negation and aggregates) of numbers, unsigned, floats,
   symbols and records, eqrel among them, with joins, constraints, arithmetic, bitwise and
-  string functors, `match`, count/sum/min/max/mean. Soufflé and mdatalog run it and the
-  outputs are compared; mdatalog checks the DBSP law on it. 1500 programs: one kind of
+  string functors, `match`, count/sum/min/max/mean. Soufflé and deem run it and the
+  outputs are compared; deem checks the DBSP law on it. 1500 programs: one kind of
   difference, a mean of floats in the DBSP check (the incremental run's rows in another
   order, the sum's last bit). Decided: Datalog's float sums are exact (Shewchuk's partials,
   correctly rounded), independent of the rows' order, which the incremental mode and the
@@ -818,7 +818,7 @@ lines); the same programs and data for both.
 | `tc_symbols` (300-chain of names) | 45,150 | 52.4 M | 96.0 M | +83% |
 | `emp` (50,000 facts, negation, aggregates) | 1,000 | 232.2 M | 199.4 M | −14% |
 
-Soufflé's corpus (111 programs, `mdatalog --expect`): 16.4 s → 1.0 s, all equal. The
+Soufflé's corpus (111 programs, `deem --expect`): 16.4 s → 1.0 s, all equal. The
 whole difference is `existential`, 15.7 s → 0.004 s: its atoms whose variables nothing reads
 are semi-joins now, where Q2 enumerated their product. The others are within 2–4 ms of Q2,
 the slowest `cprog4` (0.029 → 0.114 s) and `magic_factoring` (0.059 → 0.111 s).
@@ -1417,7 +1417,7 @@ recursion or an aggregate included. I1, I4 and I5 hold; 8.3's measures are of th
     rederive) is the refinement for later.
 - **I4. Subscriptions**: `DatalogEngine::step(changes)` returns the outputs' Z-sets, and a
   subscriber of a relation is called with its delta per step.
-- **I5. The law on the corpus**: `mdatalog --dbsp-check SEED` loads a part of the facts, runs
+- **I5. The law on the corpus**: `deem --dbsp-check SEED` loads a part of the facts, runs
   in batch, then applies the rest as steps of insertions and deletions of a part of what
   was loaded, and after each step compares every relation with a batch run over the facts
   of that moment. CTest label `datalog-dbsp`, every program of the corpus.
@@ -1435,7 +1435,7 @@ recursion or an aggregate included. I1, I4 and I5 hold; 8.3's measures are of th
 
 Status: measured 2026-12-05.
 
-**The law** (I5): `mdatalog --dbsp-check SEED` on the 111 programs of the corpus, seeds 1–10:
+**The law** (I5): `deem --dbsp-check SEED` on the 111 programs of the corpus, seeds 1–10:
 all equal. 83 programs have facts the check changes (14,340 facts at seed 1): four steps of
 insertions, deletions of 15% of what is there and reinsertions of deleted facts; the others
 have none it may change (the facts of relations read negated stay, as programs bound their

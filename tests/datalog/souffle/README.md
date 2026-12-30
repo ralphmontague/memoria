@@ -4,7 +4,7 @@ A subset of `tests/evaluation` of [Soufflé](https://github.com/souffle-lang/sou
 2.5 (commit 5682a9f12e26), copied with the programs, the facts and the expected
 outputs (`*.csv`). The license is the Universal Permissive License, `LICENSE` here.
 
-Each directory is one CTest test, label `datalog`: `mdatalog <name>.dl -F <facts>
+Each directory is one CTest test, label `datalog`: `deem <name>.dl -F <facts>
 --expect <dir>` compares every output relation with its `.csv` as a set of lines
 (docs/sql-engine-design.md, 5.2).
 

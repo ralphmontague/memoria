@@ -1,6 +1,6 @@
 # Events, actions, time, phases
 
-**Status:** built, 2026-12-25: K5a and K5b (sections 2 to 5: `circuit::Machine`, `mdatalog --steps`), K5c (section 6). Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
+**Status:** built, 2026-12-25: K5a and K5b (sections 2 to 5: `circuit::Machine`, `deem --steps`), K5c (section 6). Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
 on [datalog-program-design.md](datalog-program-design.md) and
 [datalog-recursion-design.md](datalog-recursion-design.md).
 

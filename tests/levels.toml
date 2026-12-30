@@ -117,7 +117,7 @@ under = ["reeve"]
 src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/front/datalog.cpp",
        "dsl-engine/sql/lib/front/dl_state.hpp", "dsl-engine/sql/grammars/datalog.peg", "dsl-engine/sql/lib/ir/datalog.logos",
        "dsl-engine/sql/include/memoria/sql/datalog.hpp", "dsl-engine/sql/include/memoria/sql/datalog_engine.hpp",
-       "dsl-engine/tools/mdatalog.cpp", "tests/datalog/"]
+       "dsl-engine/tools/deem.cpp", "tests/datalog/"]
 tests = ["label:datalog", "label:datalog-dbsp", "label:datalog-jit", "label:datalog-fold", "unit:datalog"]
 under = ["circuit"]
 

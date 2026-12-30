@@ -14,7 +14,7 @@
 
 #pragma once
 
-// What a Datalog machine says, as text: mdatalog's --steps and --mcp.
+// What a Datalog machine says, as text: deem's --steps and --mcp.
 
 #include <memoria/circuit/machine.hpp>
 
@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 
-namespace memoria::mdatalog {
+namespace memoria::deem {
 
 // A circuit's value as text, as DatalogEngine::field_text has it: a record by its type. A loop over the records open: rules make them as deep as they like.
 // And one that has another twice, that one another twice, and so on has a text without an end: past `most` bytes a record is `...`.

@@ -39,9 +39,9 @@ Where the concepts of the discussion went:
 
 ## 2. What there is
 
-`circuit::Machine` and `mdatalog`: Soufflé's dialect with `event`, `state`, `timer`, `action`, `demand`, `.phase`, `.budget`, the relations `sys_*`, `why` and `why not`, suppositions, a store. The documents are [datalog-reasoning-design.md](datalog-reasoning-design.md) and those it names. All of it stays. Components (`.comp`, `.init`) work in the machine as well (tried 2026-12-29), and the library is built from them.
+`circuit::Machine` and `deem`, the tool that runs a program: Soufflé's dialect with `event`, `state`, `timer`, `action`, `demand`, `.phase`, `.budget`, the relations `sys_*`, `why` and `why not`, suppositions, a store. The documents are [datalog-reasoning-design.md](datalog-reasoning-design.md) and those it names. All of it stays. Components (`.comp`, `.init`) work in the machine as well (tried 2026-12-29), and the library is built from them.
 
-`mdatalog` becomes `deem`, and the new dialect is tried in it **(user, 2026-12-30)**. The name is changed by itself, before DL1.
+The tool was called `mdatalog` until 2026-12-30, and is so in the reviews and trials from before. The new dialect is tried in it **(user)**.
 
 Three things are missing.
 
@@ -336,7 +336,7 @@ The name was to come later (D14 of [datalog-reasoning-design.md](datalog-reasoni
 
 ## 13. Costs, risks, steps
 
-**Measured** 2026-12-29, the example of section 4 by rules written out, `mdatalog` of `build/dev` (assertions on), a new order each step, user instructions a step with the script's reading:
+**Measured** 2026-12-29, the example of section 4 by rules written out, `mdatalog` (now `deem`) of `build/dev` (assertions on), a new order each step, user instructions a step with the script's reading:
 
 | | Instructions |
 |---|---|
@@ -353,7 +353,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 
 **Steps**, each with its laws and its costs:
 
-0. **DL0.** `mdatalog` is renamed to `deem`: the program, its sources, the tests that call it. No change of behaviour.
+0. **DL0.** Built: `mdatalog` renamed to `deem`, with its sources and the tests' options. No change of behaviour.
 1. **DL1.** Two sides from `open` and `cut`, by a rewrite into ordinary rules. What acts reads `must`. B1, B2, B4, B5.
 2. **DL2.** Labels, `key`, `over`. B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `sys_trace`, kinds and places, `dated`, `sys_suppose`. B7.

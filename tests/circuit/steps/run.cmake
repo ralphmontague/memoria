@@ -1,5 +1,5 @@
 # NAME.dl run by NAME.steps against NAME.out; UPDATE=1 in the environment writes it.
-execute_process(COMMAND ${MDATALOG} ${NAME}.dl --steps ${NAME}.steps ${ARGS} OUTPUT_VARIABLE got RESULT_VARIABLE code ERROR_VARIABLE err)
+execute_process(COMMAND ${DEEM} ${NAME}.dl --steps ${NAME}.steps ${ARGS} OUTPUT_VARIABLE got RESULT_VARIABLE code ERROR_VARIABLE err)
 if(NOT code EQUAL 0)
   message(FATAL_ERROR "exit code ${code}\n${got}${err}")
 endif()

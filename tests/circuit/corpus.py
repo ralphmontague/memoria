@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Soufflé's corpus (tests/datalog/souffle) on the circuit of rules, by `mdatalog --circuit-check`.
+"""Soufflé's corpus (tests/datalog/souffle) on the circuit of rules, by `deem --circuit-check`.
 
 corpus.txt has a line for each program: "equal", or what the circuit does not have yet. The test
 compares; --update writes it anew."""
@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--mdatalog", required=True)
+ap.add_argument("--deem", required=True)
 ap.add_argument("--update", action="store_true")
 ap.add_argument("--all", action="store_true", help="the slow ones too")
 args = ap.parse_args()
@@ -30,7 +30,7 @@ def run(name):
         return f"{name}: {SLOW[name]}", ""
     d = os.path.join(corpus, name)
     facts = os.path.join(d, "facts") if os.path.isdir(os.path.join(d, "facts")) else d
-    r = subprocess.run([args.mdatalog, os.path.join(d, name + ".dl"), "-F", facts, "--circuit-check", "1"],
+    r = subprocess.run([args.deem, os.path.join(d, name + ".dl"), "-F", facts, "--circuit-check", "1"],
                        capture_output=True, text=True, timeout=600)
     if r.returncode:
         return f"{name}: FAILED ({r.returncode})", r.stderr

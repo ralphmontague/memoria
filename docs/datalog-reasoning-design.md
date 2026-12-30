@@ -658,7 +658,7 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    **Next is the first use in the DBMS**: Datalog programs as views ([sql-datalog-views-design.md](sql-datalog-views-design.md), V-a to V-f,
    approved by the user 2026-12-26), before K8, which is its step V-e.
 9. **K8. State in a store** ([datalog-state-design.md](datalog-state-design.md), built 2026-12-26): an image of the machine and the record of what was done to it since;
-   a machine in a file of its own, `mdatalog --store`.
+   a machine in a file of its own, `deem --store`.
 10. **K9. Partitions on cores**, then **K10. an accelerator**, then several.
 
 Then SQL's part, with queues and channels.

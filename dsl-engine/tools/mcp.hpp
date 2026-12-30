@@ -14,12 +14,12 @@
 
 #pragma once
 
-// `mdatalog --mcp`: a machine for a model, a server of the Model Context Protocol on the standard input and output
+// `deem --mcp`: a machine for a model, a server of the Model Context Protocol on the standard input and output
 // (docs/datalog-why-design.md, 8; the protocol is memoria/mcp/server.hpp).
 
 #include <string>
 
-namespace memoria::mdatalog {
+namespace memoria::deem {
 
 // `program`: added first, if it is not empty; `file` names it in the places of rules. `store`: the machine's file, or nothing; one that has a machine takes no
 // program. Returns the process' exit code.

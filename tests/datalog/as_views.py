@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Law V1 (docs/sql-datalog-views-design.md, 7) on Soufflé's corpus: a program as an SQL view
-# gives what mdatalog gives. Each .output is a view of its own, computed and materialized; the
+# gives what deem gives. Each .output is a view of its own, computed and materialized; the
 # facts of an .input R are in a table R_in, read by .table and a rule. as_views.txt says which
 # programs a view takes, and why not the others.
 # Law V2 (section 12) as well: the same views incremental, made when half of the facts are there.
@@ -23,7 +23,7 @@
 # from a join, it gives what the materialized one has. "asked 3/4": of 4 sets of columns, 3 are asked of the program, by the 4th it
 # is run whole.
 #
-#   as_views.py --mdatalog PATH --msql PATH [--update] [--keep DIR] [NAME...]
+#   as_views.py --deem PATH --msql PATH [--update] [--keep DIR] [NAME...]
 
 import argparse
 import concurrent.futures
@@ -34,7 +34,7 @@ import sys
 import tempfile
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--mdatalog", required=True)
+ap.add_argument("--deem", required=True)
 ap.add_argument("--msql", required=True)
 ap.add_argument("--update", action="store_true")
 ap.add_argument("--keep")
@@ -208,12 +208,12 @@ def compare(name, work):
         raise NotTaken(what)
     out = os.path.join(work, name + ".out")
     os.makedirs(out, exist_ok=True)
-    subprocess.run([args.mdatalog, os.path.join(d, name + ".dl"), "-F", facts, "-D", out], check=True, capture_output=True, timeout=300)
+    subprocess.run([args.deem, os.path.join(d, name + ".dl"), "-F", facts, "-D", out], check=True, capture_output=True, timeout=300)
     for i, (rel, p) in enumerate(outs):
         p = params(p)
         file = os.path.join(out, p.get("filename", rel + ".csv"))
         if not os.path.exists(file):
-            raise NotTaken(f"mdatalog writes no file of {rel}")
+            raise NotTaken(f"deem writes no file of {rel}")
         with open(file, encoding="utf-8", newline="\n") as f:
             want = f.read().split("\n")[:-1]
         if p.get("headers", "false") == "true":

@@ -76,7 +76,7 @@ Today such damage shows as an error when the block is read. So:
 | a database, the cluster's system database | `Database::dropped_point()` | msqld's log (stderr); `msql FILE` on stderr |
 | a shard of actors without a log | `Shard::loss()`, `Shards::Stats::loss` | `ActorHost::dropped_points()`, msqld's log |
 | a shard of actors with a log | nobody: the log has the turns of the lost point ([shard-log-design.md](shard-log-design.md), 5) | |
-| a machine in a file | `StoredMachine::dropped_point()` | `mdatalog` on stderr |
+| a machine in a file | `StoredMachine::dropped_point()` | `deem` on stderr |
 | a program with the C API | `msql_dropped_point()` | the program |
 
 **Two flushes on request** (F3). `msqld --commit-flushes 2` is for those who want an error instead of a commit that is gone. All OLTP stores that it opens take two flushes: the databases, the system database, the shards of actors. The list is in the header still, as `FLUSHED`, so damage of the last point is an error at the open or at the first read of the block. In a program: `Database::set_commit_flushes(2)` before the open, `Shard::Settings::two_flushes`. A log of entries has one flush in any case: its owner compares what it has with what it should have.

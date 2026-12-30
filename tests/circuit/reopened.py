@@ -16,7 +16,7 @@
 """A script's lines, each a process of its own over one store, print what the script prints in one process
 without a store (docs/datalog-state-design.md, S1).
 
-  reopened.py --mdatalog PATH [--typed] NAME      steps/NAME.dl, .steps, .out
+  reopened.py --deem PATH [--typed] NAME      steps/NAME.dl, .steps, .out
 
 With --typed the machine is of a type, that each process makes of the program (docs/datalog-memory-design.md, T1).
 
@@ -62,7 +62,7 @@ def without_diagnoses(text):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mdatalog", required=True)
+    ap.add_argument("--deem", required=True)
     ap.add_argument("--typed", action="store_true")
     ap.add_argument("name", type=pathlib.Path)
     a = ap.parse_args()
@@ -84,7 +84,7 @@ def main():
                     limits = n
             one = pathlib.Path(d) / script.name
             one.write_text("\n".join(mine))
-            r = subprocess.run([a.mdatalog, a.name.with_suffix(".dl"), "--steps", one, "--store", store] + ["--typed"] * a.typed, capture_output=True, text=True)
+            r = subprocess.run([a.deem, a.name.with_suffix(".dl"), "--steps", one, "--store", store] + ["--typed"] * a.typed, capture_output=True, text=True)
             if r.returncode != 0:
                 sys.exit(f"lines {part[0] + 1} to {part[-1] + 1}: exit code {r.returncode}\n{r.stdout}{r.stderr}")
             got += r.stdout

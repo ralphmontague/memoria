@@ -150,7 +150,7 @@ class StoredMachine {
 };
 ```
 
-`mdatalog --steps` and `--mcp` take `--store FILE`. A model's machine is then there after its server was stopped: each call that changed something is on the disk before it is answered. The program that is named on the line is that of a new
+`deem --steps` and `--mcp` take `--store FILE`. A model's machine is then there after its server was stopped: each call that changed something is on the disk before it is answered. The program that is named on the line is that of a new
 machine; one that is there goes on with its own. The server's instructions tell the model that the machine was there before, with how many rules, and what is not kept: the history, the limits, what is supposed.
 
 If the store cannot take a commit, the machine has gone on and its file has not. The next commit has all of it; a script stops, and a model is told so with the answer.

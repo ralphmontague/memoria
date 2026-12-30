@@ -15,7 +15,7 @@
 
 """A machine as a model uses it, by chance (docs/datalog-views-review.md, R7).
 
-  mcp_talk.py --mdatalog PATH [--seeds A:B] [--jobs N] [--only answers|session|garbage]
+  mcp_talk.py --deem PATH [--seeds A:B] [--jobs N] [--only answers|session|garbage]
 
 answers   A random program of tests/datalog/oracle.py over inputs that change: what query says is what the oracle derives, and what why
           and why_not say is checked against the rules, by the oracle again: a rule's rows give the row, what is missing is missing.
@@ -584,7 +584,7 @@ class Garbage(Session):
 
 
 def one(seed, args, kind):
-    s = {"answers": Answers, "session": Session, "garbage": Garbage}[kind](seed, args.mdatalog)
+    s = {"answers": Answers, "session": Session, "garbage": Garbage}[kind](seed, args.deem)
     try:
         try:
             s.run()
@@ -601,12 +601,12 @@ def one(seed, args, kind):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mdatalog", required=True)
+    ap.add_argument("--deem", required=True)
     ap.add_argument("--seeds", default="1:40")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--only", choices=["answers", "session", "garbage"])
     args = ap.parse_args()
-    args.mdatalog = os.path.abspath(args.mdatalog)
+    args.deem = os.path.abspath(args.deem)
     a, b = map(int, args.seeds.split(":"))
     bad, checked = 0, [0, 0]
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:

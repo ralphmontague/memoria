@@ -16,7 +16,7 @@
 
 // A Model Context Protocol server: the protocol layer, which knows no transport and
 // no tools. It parses JSON-RPC 2.0 messages and answers them by a Service, which has
-// the tools (datascope's in tools/datascope, a Datalog machine's in mdatalog). The
+// the tools (datascope's in tools/datascope, a Datalog machine's in deem). The
 // stdio transport is serve() here; datascope has a Streamable HTTP one.
 //
 // Two eras of MCP (docs/datascope-design.md, "MCP over HTTP"):

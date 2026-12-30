@@ -163,7 +163,7 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 | P3 | **Planning moves** (built 2026-12-24: below): `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
 | P4 | **The binder makes L4** (goes on with P5, one budget: the user, 2026-12-25; the way S1-S4 below, not this row's parts), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
 | P5 | **Scalars**: the binder writes L4 scalars, and the row engine compiles them to `BExpr`. The binder builds no `BExpr`. | the binder includes no `exec.hpp` |
-| P6 | **Datalog lowers to L4** (L5; built 2026-12-24: below); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
+| P6 | **Datalog lowers to L4** (L5; built 2026-12-24: below); `compile_rule` deleted. | the Datalog suites; deem's outputs unchanged |
 | P7 | **The module graph**: `sql-exec` above `sql-core`; `sql.modules` checks it. | M5's exit |
 
 P4 and P5 are the bulk (the binder's expressions and pipeline, about 12k lines). P1 to P3 come
@@ -300,7 +300,7 @@ What the corpus taught:
 
 The law L5 (`dl_check_l4`, `ctest -R "sql m5"`): every rule of the Datalog corpus (144
 programs, 112 run to the end) writes a document that verifies. The Datalog suites hold
-(451 tests, mdatalog's outputs and incremental steps unchanged).
+(451 tests, deem's outputs and incremental steps unchanged).
 
 Cost (`datalog_bench`, which now has perf's control around `q_run`; `scripts/perf-probe.sh
 build/release/benchmarks/datalog_bench NAME`):

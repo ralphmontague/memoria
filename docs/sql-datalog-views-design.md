@@ -283,10 +283,10 @@ The syntax, a computed view, a materialized one with REFRESH. `WITH (incremental
 
   `as`, `or`, `not`, `null` are words only here, so programs that use them as names go on working. A name without quotes is
   folded to lower case, as SQL's are.
-- **The lexer has to be corrected first.** A name after a dot that begins like a directive is not read today. `mdatalog` takes `crm.edge(x)` and refuses `crm.company(x)` and
+- **The lexer has to be corrected first.** A name after a dot that begins like a directive is not read today. `deem` takes `crm.edge(x)` and refuses `crm.company(x)` and
   `crm.types(x)` with a syntax error, as `.comp` and `.type` are taken off the front (tried 2026-12-25). With `.table`
   `crm.tables(x)` would join them. A directive's word ends where an identifier would, and does not follow a name.
-- `.table` in a program that `mdatalog` runs is refused: there are no tables.
+- `.table` in a program that `deem` runs is refused: there are no tables.
 
 ### Checks at CREATE
 
@@ -326,17 +326,17 @@ Each message says the place in the statement's text. Of a program with `#define`
 ### Tests
 
 - `tests/sql/slt/datalog_views.test`: the forms, views over views in both directions, joins with tables, REFRESH, each error of the table above by its code.
-- **The corpus as views.** Soufflé's programs that section 2 does not refuse, their facts in tables: a view gives what `mdatalog` gives (V1).
+- **The corpus as views.** Soufflé's programs that section 2 does not refuse, their facts in tables: a view gives what `deem` gives (V1).
 - NULLs: both words, and `DROP NOT NULL`. Equal rows in a table without a key.
 - Renames of tables, columns and schemas' objects, then the text and the rows; DROP with RESTRICT and CASCADE.
 - pg_dump 17: dump, restore, dump, for both kinds of view (V5).
 - A recursion without an end under `statement_timeout`.
-- Names after a dot that begin with each directive's word, in `mdatalog`'s tests.
+- Names after a dot that begin with each directive's word, in `deem`'s tests.
 - `sql.modules`, `sql.ir.fresh`, and `tests.levels` for the new files. An entry in `kb/`.
 
 ### Costs to state
 
-`sql_bench` point and insert before and after: no change is expected. A view over a table of 100,000 rows against the same program in `mdatalog`: what
+`sql_bench` point and insert before and after: no change is expected. A view over a table of 100,000 rows against the same program in `deem`: what
 reading the tables adds.
 
 ### Done when
@@ -393,7 +393,7 @@ one it reads.
 | `prepare-point` | 131.7 M | 130.1 M |
 | `prepare-view` | 248.5 M | 248.7 M |
 
-The closure of 100,000 roads in circles of ten, 1,000,000 rows: `SELECT count(*)` over the view takes 2 175 M, `mdatalog` without writing its
+The closure of 100,000 roads in circles of ten, 1,000,000 rows: `SELECT count(*)` over the view takes 2 175 M, `deem` without writing its
 output 1 710 M. Reading the 100,000 rows of the table takes 212 M (2 100 a row), reading them from a file 289 M; the rest is the view's
 million rows given to the query.
 

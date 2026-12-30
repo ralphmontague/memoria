@@ -115,7 +115,7 @@ A step that is older than the history is out of reach. A copy of the state would
 
 ## 6. For a model
 
-| Tool of `mdatalog --mcp` | |
+| Tool of `deem --mcp` | |
 |---|---|
 | `what_if` | facts and rules in one call: steps with them, what they hand out, what differs; all is as it was after it |
 | `suppose`, `drop`, `keep` | the same over more calls than one; while there is a supposition the answers have `supposed`, how many there are |
@@ -125,7 +125,7 @@ A step that is older than the history is out of reach. A copy of the state would
 The machine of a session keeps 1000 steps, 256 MiB at most: it has limits, and a history costs a step no more than these. `why`, `why_not` and
 `query` speak of the step where the machine is.
 
-In scripts (`mdatalog --steps`):
+In scripts (`deem --steps`):
 
 | | |
 |---|---|

@@ -13,14 +13,14 @@
 // limitations under the License.
 
 
-// mdatalog: runs a Datalog program (Soufflé's syntax, docs/sql-engine-design.md,
+// deem: runs a Datalog program (Soufflé's syntax, docs/sql-engine-design.md,
 // 5.1) as `souffle` does:
 //
-//   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
-//   mdatalog program.dl [-F facts-dir] --circuit-check seed
-//   mdatalog [program.dl] --steps script | -  [--store file]
-//   mdatalog [program.dl] --mcp  [--store file]
-//   mdatalog program.dl --steps script | -  --typed  [--store file]
+//   deem program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
+//   deem program.dl [-F facts-dir] --circuit-check seed
+//   deem [program.dl] --steps script | -  [--store file]
+//   deem [program.dl] --mcp  [--store file]
+//   deem program.dl --steps script | -  --typed  [--store file]
 //
 // --steps: a program with events, a state, actions (docs/datalog-events-design.md), step by step. The
 // script's lines (`-`: from the standard input):
@@ -83,7 +83,7 @@
 #include "tell.hpp"
 
 using namespace memoria;
-using namespace memoria::mdatalog;
+using namespace memoria::deem;
 
 namespace {
 
@@ -445,9 +445,9 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     std::unique_ptr<machine::StoredMachine> stored;
     std::optional<circuit::Machine> own;
     const std::string source = std::filesystem::path(file).filename();
-    mdatalog::Typed of;
+    deem::Typed of;
     if (of_type) {
-        auto t = mdatalog::typed(text, source);
+        auto t = deem::typed(text, source);
         if (!t) {
             std::cout << "refused: " << t.error().message() << "\n";
             return 1;
@@ -460,16 +460,16 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     else {
         auto s = machine::StoredMachine::open(store, {}, of.type);
         if (!s) {
-            std::cerr << "mdatalog: " << s.error().message() << "\n";
+            std::cerr << "deem: " << s.error().message() << "\n";
             return 1;
         }
         stored = std::move(*s);
-        mdatalog::tell_dropped_point(store, stored->dropped_point());
+        deem::tell_dropped_point(store, stored->dropped_point());
     }
     circuit::Machine& m = stored ? stored->machine() : *own;
     const auto kept = [&] {
         const auto st = stored ? stored->commit() : Expected<void>{};
-        if (!st) std::cerr << "mdatalog: what was done is not in " << store << ": " << st.error().message() << "\n";
+        if (!st) std::cerr << "deem: what was done is not in " << store << ": " << st.error().message() << "\n";
         return bool(st);
     };
     Teller teller(m);
@@ -653,7 +653,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         return std::pair{time, size_t(end.ptr - l.data())};
     };
     if (!stored || stored->is_new()) of.type ? take(of.facts, source, 1, std::move(of.notes)) : change(text, source, 1);
-    else if (!file.empty() && !of.type) std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
+    else if (!file.empty() && !of.type) std::cerr << "deem: " << store << " has its machine, and " << file << " is not taken\n";
     if (failed) return 1;
     for (std::string line; kept() && std::getline(script, line);) {
         number++;
@@ -751,9 +751,9 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
 
 int main(int argc, char** argv)
 {
-    constexpr auto usage = "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n"
-                           "       mdatalog [program.dl] --steps script | --mcp  [--store file]\n"
-                           "       mdatalog program.dl --steps script --typed  [--store file]\n";
+    constexpr auto usage = "usage: deem program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n"
+                           "       deem [program.dl] --steps script | --mcp  [--store file]\n"
+                           "       deem program.dl --steps script --typed  [--store file]\n";
     std::string file, facts = ".", out = ".", expect, steps, store;
     bool stats = false, mcp = false, typed = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
@@ -779,11 +779,11 @@ int main(int argc, char** argv)
         }
     }
     if (!store.empty() && !mcp && steps.empty()) {
-        std::cerr << "mdatalog: --store is for a machine: --steps or --mcp\n";
+        std::cerr << "deem: --store is for a machine: --steps or --mcp\n";
         return 2;
     }
     if (typed && (steps.empty() || file.empty())) {
-        std::cerr << "mdatalog: --typed is for --steps, with a program\n";
+        std::cerr << "deem: --typed is for --steps, with a program\n";
         return 2;
     }
     if (mcp && file.empty()) return run_mcp("", "", store);
@@ -795,7 +795,7 @@ int main(int argc, char** argv)
     if (!file.empty()) {
         std::ifstream in(file);
         if (!in) {
-            std::cerr << "mdatalog: cannot read " << file << "\n";
+            std::cerr << "deem: cannot read " << file << "\n";
             return 1;
         }
         ss << in.rdbuf();
@@ -808,7 +808,7 @@ int main(int argc, char** argv)
     if (!steps.empty()) {
         std::ifstream script(steps);
         if (!script) {
-            std::cerr << "mdatalog: cannot read " << steps << "\n";
+            std::cerr << "deem: cannot read " << steps << "\n";
             return 1;
         }
         return run_steps(text, file, script, std::filesystem::path(steps).filename(), store, typed);

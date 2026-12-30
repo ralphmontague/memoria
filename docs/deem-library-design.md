@@ -15,7 +15,7 @@ General concepts, ready to use, written in the language **(user)**. Each is a co
 
 **How it is delivered** (proposed 2026-12-30, not built):
 
-- **A component is a text**, `dsl-engine/deem/lib/need.dl`, in the language and nothing else: one or more `.comp`, with comments that a model can read. The build puts the texts into the library of the machine, so that `deem`, the server and a test have the same ones and no path to files is needed.
+- **A component is a text**, `dsl-engine/deem-lib/need.dl`, in the language and nothing else: one or more `.comp`, with comments that a model can read. The build puts the texts into the library of the machine, so that `deem`, the server and a test have the same ones and no path to files is needed.
 - **`.use need`** brings the definitions in, `.init n = need::Need<..>` makes an instance, as `.comp` and `.init` do now. `deem --lib DIR` takes the texts from a directory instead, for work on them.
 - **The machine keeps what it uses**: the component's name, its version and its text, with its own rules in the store. A server with a newer library changes nothing in a machine that lives.
 - **Tests** are programs beside the text: `need.dl`, `.steps`, `.out`, run by `deem --steps`, as `tests/circuit/steps` are now.

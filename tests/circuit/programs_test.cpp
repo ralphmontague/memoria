@@ -403,7 +403,7 @@ std::string look(const std::string& text, const std::string& dir, uint64_t seed,
                     m.rows(id.at(rel.name), [&](auto row) {
                         std::string l;
                         for (size_t i = 0; i < row.size(); i++) {
-                            l += (i ? "\t" : "") + mdatalog::circuit_text(m, m.declared(), rel.attrs[i].record, rel.attrs[i].kind, row[i]);
+                            l += (i ? "\t" : "") + deem::circuit_text(m, m.declared(), rel.attrs[i].record, rel.attrs[i].kind, row[i]);
                         }
                         got.insert(l);
                     });

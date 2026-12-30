@@ -156,7 +156,7 @@ known. That is what planning by sizes (section 5 of the program's design) is for
   and autoinc(), whose numbers a step cannot give back.
 - `DatalogStats` loses `continued` and `recomputed`: there is one way.
 
-Law: `batch(D + changes) == step(batch(D), changes)` for every relation, as it was (`mdatalog --dbsp-check`),
+Law: `batch(D + changes) == step(batch(D), changes)` for every relation, as it was (`deem --dbsp-check`),
 over the corpus with records among the facts: seeds 1 to 6, and with every rule folded.
 
 **What it costs** (build/release, 2026-12-25; the steps before in brackets):

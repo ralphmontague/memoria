@@ -16,7 +16,7 @@
 """A model's session (mcp.jsonl), each call a server of its own over one store, which is killed (SIGKILL) as soon as it
 has answered, gets the answers of mcp.expected.jsonl (docs/datalog-state-design.md, S2 and 8).
 
-  mcp_killed.py --mdatalog PATH
+  mcp_killed.py --deem PATH
 
 What is not kept goes on in one server: all from the first call about the history or a supposition on. The last
 `limits` is said again to each server.
@@ -38,9 +38,9 @@ def alike(line):
     return re.sub(r"\badd\d+:", "add:", re.sub(r'\\"kept\\":\d+', '"kept"', line))
 
 
-def serve(mdatalog, store, first, calls):
+def serve(deem, store, first, calls):
     """The answers, line by line; the server is killed after the last."""
-    p = subprocess.Popen([mdatalog, "--mcp", "--store", store], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([deem, "--mcp", "--store", store], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     out = []
     try:
         for m in first + calls:
@@ -60,7 +60,7 @@ def serve(mdatalog, store, first, calls):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mdatalog", required=True)
+    ap.add_argument("--deem", required=True)
     a = ap.parse_args()
     here = pathlib.Path(__file__).parent
     session = [json.loads(line) for line in (here / "mcp.jsonl").read_text().splitlines()]
@@ -72,7 +72,7 @@ def main():
     limits, wrong, servers = [], [], 0
     with tempfile.TemporaryDirectory(prefix="mcp-killed-") as d:
         for part in [[m] for m in calls[:till]] + [calls[till:]]:
-            for m, got in zip(part, serve(a.mdatalog, pathlib.Path(d) / "store", hello + limits, part)):
+            for m, got in zip(part, serve(a.deem, pathlib.Path(d) / "store", hello + limits, part)):
                 if name(m) == "history" or m["params"]["arguments"].get("steps") == 1000:
                     continue
                 if alike(got) != alike(want[m["id"]]):

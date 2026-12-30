@@ -22,9 +22,9 @@
 #   a materialized view, refreshed;
 #   an incremental one, after each of some changes of the tables, a part of them taken back;
 #
-# and the program with the tables' rows as facts is run by mdatalog, in batch and as a machine.
+# and the program with the tables' rows as facts is run by deem, in batch and as a machine.
 #
-#   oracle.py --msql PATH --mdatalog PATH [--seeds A:B] [--jobs N] [--keep DIR]
+#   oracle.py --msql PATH --deem PATH [--seeds A:B] [--jobs N] [--keep DIR]
 
 import argparse
 import collections
@@ -866,17 +866,17 @@ def one(seed, args):
                 d1 = difference(want, [read(x, types) for x in parts.get(str(i), [])])
                 if d1:
                     problems.append("%s (check %d): %s" % (what, i, d1))
-            g = subprocess.run([args.mdatalog, "p.dl", "-D", "out"], capture_output=True, text=True, timeout=100, env=env, cwd=d)
+            g = subprocess.run([args.deem, "p.dl", "-D", "out"], capture_output=True, text=True, timeout=100, env=env, cwd=d)
             if g.returncode != 0:
-                problems.append("mdatalog: " + (g.stdout + g.stderr)[:300])
+                problems.append("deem: " + (g.stdout + g.stderr)[:300])
             else:
                 for o in derived:
                     with open("%s/out/%s.csv" % (d, o.name)) as f:
                         got = [read(x.replace("\t", "\x1f"), o.types) for x in f.read().split("\n")[:-1]]
                     d1 = difference(db[o.name], got)
                     if d1:
-                        problems.append("mdatalog %s: %s" % (o.name, d1))
-            g = subprocess.run([args.mdatalog, "p.dl", "--steps", "p.steps"], capture_output=True, text=True, timeout=100, env=env, cwd=d)
+                        problems.append("deem %s: %s" % (o.name, d1))
+            g = subprocess.run([args.deem, "p.dl", "--steps", "p.steps"], capture_output=True, text=True, timeout=100, env=env, cwd=d)
             if g.returncode != 0:
                 problems.append("the machine: " + (g.stdout + g.stderr)[:300])
             else:
@@ -909,12 +909,12 @@ def one(seed, args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--msql", required=True)
-    ap.add_argument("--mdatalog", required=True)
+    ap.add_argument("--deem", required=True)
     ap.add_argument("--seeds", default="1:60")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--keep")
     args = ap.parse_args()
-    args.msql, args.mdatalog = os.path.abspath(args.msql), os.path.abspath(args.mdatalog)
+    args.msql, args.deem = os.path.abspath(args.msql), os.path.abspath(args.deem)
     a, b = map(int, args.seeds.split(":"))
     bad = left = 0
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:

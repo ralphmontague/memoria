@@ -16,9 +16,9 @@
 # One flush of the disk for each commit, or two (docs/oltp-single-flush-design.md, 4). msqld is killed, and the blocks
 # of a store's last commit are damaged: those of a database, of the cluster's system database, of a shard of actors.
 # With one flush the server starts at the commit before and says whose store it was and why; it says nothing at the
-# start after the next commit. With `--commit-flushes 2` the damage is an error. msql and mdatalog say it too.
+# start after the next commit. With `--commit-flushes 2` the damage is an error. msql and deem say it too.
 #
-#   flushes_test.py MSQLD MSQL MDATALOG LAST_POINT LIBMSQL|none WORKDIR
+#   flushes_test.py MSQLD MSQL DEEM LAST_POINT LIBMSQL|none WORKDIR
 
 import ctypes
 import os
@@ -29,7 +29,7 @@ import sys
 import threading
 import traceback
 
-MSQLD, MSQL, MDATALOG, LAST_POINT, LIBMSQL, WORK = sys.argv[1:7]
+MSQLD, MSQL, DEEM, LAST_POINT, LIBMSQL, WORK = sys.argv[1:7]
 
 _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "msqld_test.py")).read()
 _ns = {"__name__": "msqld_flushes_client"}
@@ -244,14 +244,14 @@ def tools():
     open(program, "w").write(".decl e(n: number)\n.input e\n.decl r(n: number)\nr(n) :- e(n).\n")
     def steps(mcp=False, machine=machine):
         how = ["--mcp"] if mcp else ["--steps", "-"]
-        return subprocess.run([MDATALOG, *([] if mcp else [program]), *how, "--store", machine], input="", capture_output=True, text=True, timeout=60, env=ENV)
+        return subprocess.run([DEEM, *([] if mcp else [program]), *how, "--store", machine], input="", capture_output=True, text=True, timeout=60, env=ENV)
     p = steps()
-    check(p.returncode == 0 and told not in p.stderr, "mdatalog: %s %s" % (p.stdout, p.stderr))
+    check(p.returncode == 0 and told not in p.stderr, "deem: %s %s" % (p.stdout, p.stderr))
     last_point(machine, "header")
     shutil.copyfile(machine, copy)
     for mcp, file in ((False, machine), (True, copy)):
         p = steps(mcp, file)
-        check("mdatalog: the open of %s %s" % (file, told) in p.stderr, "mdatalog%s says it: %s" % (" --mcp" if mcp else "", p.stderr))
+        check("deem: the open of %s %s" % (file, told) in p.stderr, "deem%s says it: %s" % (" --mcp" if mcp else "", p.stderr))
 
 
 def side_by_side(fns):

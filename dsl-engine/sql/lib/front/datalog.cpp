@@ -2023,7 +2023,7 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
     auto refused = [](Loc at, std::string what, std::string hint, std::string code = "0A000") {
         return std::unexpected(DatalogError{at, std::move(what), std::move(code), std::move(hint)});
     };
-    const std::string machine = "A view has no steps: they are a machine's (mdatalog --steps).";
+    const std::string machine = "A view has no steps: they are a machine's (deem --steps).";
     const std::string files = "A view reads tables by .table, and its rows are those of its .output relation.";
     for (size_t i = 0; i < p.rels.size(); i++) {
         const RelDecl& r = p.rels[i];

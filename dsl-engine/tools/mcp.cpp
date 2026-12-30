@@ -30,7 +30,7 @@
 #include <set>
 #include <vector>
 
-namespace memoria::mdatalog {
+namespace memoria::deem {
 
 namespace {
 
@@ -186,7 +186,7 @@ constexpr mcp::Tool tool_list[] = {
      false},
 };
 
-constexpr mcp::About about_mdatalog{"mdatalog", "Memoria Datalog", "0.1.0", instructions};
+constexpr mcp::About about_deem{"deem", "Memoria Deem", "0.1.0", instructions};
 
 using Answer = std::expected<std::string, ToolError>;
 
@@ -369,7 +369,7 @@ private:
     circuit::Machine own_;
     circuit::Machine& m_;
     std::string told_;
-    mcp::About about_{about_mdatalog};
+    mcp::About about_{about_deem};
     Teller teller_{m_};
     circuit::Limits limits_{.levels = 100'000, .work = 100'000'000};
     static constexpr size_t HISTORY_BYTES = 256 << 20;
@@ -931,7 +931,7 @@ int run_mcp(const std::string& program, const std::string& file, const std::stri
     if (!store.empty()) {
         auto s = machine::StoredMachine::open(store);
         if (!s) {
-            std::cerr << "mdatalog: " << s.error().message() << "\n";
+            std::cerr << "deem: " << s.error().message() << "\n";
             return 1;
         }
         stored = std::move(*s);
@@ -944,14 +944,14 @@ int run_mcp(const std::string& program, const std::string& file, const std::stri
         for (const auto& r: added.refused) std::cerr << "refused: " << r << "\n";
         if (!added.refused.empty()) return 1;
         if (const auto st = service.kept(); !st) {
-            std::cerr << "mdatalog: " << st.error().message() << "\n";
+            std::cerr << "deem: " << st.error().message() << "\n";
             return 1;
         }
     }
     else if (!program.empty()) {
-        std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
+        std::cerr << "deem: " << store << " has its machine, and " << file << " is not taken\n";
     }
-    mcp::Server::install_last_gasp_handlers("mdatalog");
+    mcp::Server::install_last_gasp_handlers("deem");
     mcp::Server server(service);
     server.serve(std::cin, std::cout);
     return 0;

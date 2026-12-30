@@ -18,13 +18,13 @@
 # derived relations in groups (a group's rules read its own relations and lower
 # groups' positively, lower groups' through negation and aggregates: stratified
 # by construction), joins, constraints, arithmetic and string functors,
-# aggregates, records. Soufflé and mdatalog run it and their outputs are compared
+# aggregates, records. Soufflé and deem run it and their outputs are compared
 # as sets of lines, floats to 1e-12 relative: Soufflé sums floats in its rows'
-# order, mdatalog exactly (independent of the order, which the incremental mode
-# and parallel evaluation change). mdatalog also checks the DBSP law on it
+# order, deem exactly (independent of the order, which the incremental mode
+# and parallel evaluation change). deem also checks the DBSP law on it
 # (--dbsp-check).
 #
-#   dldiff.py --mdatalog PATH [--souffle PATH] [--seeds A:B] [--keep DIR]
+#   dldiff.py --deem PATH [--souffle PATH] [--seeds A:B] [--keep DIR]
 #
 # Exit status 1 when a program differs; each is printed with both sides' text.
 
@@ -289,7 +289,7 @@ def run(cmd, cwd=None, timeout=120):
 
 
 def cells(path):
-    # A float is never -0 in mdatalog.
+    # A float is never -0 in deem.
     with open(path) as f:
         return sorted("\t".join("0" if x == "-0" else x for x in line.split("\t")) for line in f.read().splitlines())
 
@@ -334,7 +334,7 @@ def compare(want_dir, got_dir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mdatalog", required=True)
+    ap.add_argument("--deem", required=True)
     ap.add_argument("--souffle", default=shutil.which("souffle") or "souffle")
     ap.add_argument("--seeds", default="1:50")
     ap.add_argument("--keep", help="a directory to keep the programs that differ in")
@@ -359,12 +359,12 @@ def main():
             problems = []
             got = os.path.join(d, "got")
             os.makedirs(got)
-            rc, out = run([args.mdatalog, prog, "-D", got])
+            rc, out = run([args.deem, prog, "-D", got])
             if rc != 0:
-                problems.append("mdatalog:\n" + out)
+                problems.append("deem:\n" + out)
             else:
                 problems += compare(d, got)
-            rc, out = run([args.mdatalog, prog, "--dbsp-check", str(seed)])
+            rc, out = run([args.deem, prog, "--dbsp-check", str(seed)])
             if rc != 0:
                 problems.append("--dbsp-check:\n" + out)
             if problems:
