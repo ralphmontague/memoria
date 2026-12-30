@@ -2714,3 +2714,423 @@ TEST_CASE("a machine: a cut recursion, what is certain and what may be (B4, B5)"
     INFO(cut << " steps with a cut, " << withheld << " held back, " << told_while_cut << " told, " << gaps << " in the gap");
     CHECK((seeds(150).size() < 150 || (cut > 500 && withheld > 1000 && told_while_cut > 1000 && gaps > 1000)));
 }
+
+// docs/deem-sides-design.md, 3 and 5, B1 and B10: whatever way the open facts turn out, what the rules without open states derive lies between `must` and
+// `may`. The machine's rules come and go; it is the same as one that has them all from the start.
+TEST_CASE("a machine: open states, what is certain and what may be (B1, B10)", "[machine][sides][open]")
+{
+    constexpr int N = 3;
+    const auto one_of = [](std::mt19937_64& rng, std::initializer_list<const char*> of) { return std::string(std::data(of)[rng() % of.size()]); };
+    size_t ways = 0, open_rows = 0, certain = 0, taken = 0, cuts = 0;
+    for (const uint64_t seed: seeds(120)) {
+        INFO("seed " << seed);
+        std::mt19937_64 rng(seed);
+        // `o` and `u` are open, within `bo` and `bu`; `c` is not.
+        const auto decls = [](const char* open) {
+            std::string s = ".decl n(x: number) state\n.decl c(x: number) state\n.decl bo(x: number) state\n.decl bu(x: number) state\n.decl e(x: number, y: number) state\n";
+            for (const char* o: {"o", "u"}) s += std::format(".decl {0}(x: number) state{1}\n.decl yes_{0}(x: number) event\n.decl no_{0}(x: number) event\n.decl back_{0}(x: number) event\n", o, open);
+            for (int i = 0; i < 4; i++) s += std::format(".decl p{}(x: number)\n", i);
+            return s + ".decl k(x: number) demand\n.decl q(x: number) event\n.decl act(what: symbol, x: number) action\n.phase hear\n.phase think\n.phase do\n";
+        };
+        // A rule of p<i> asks for others below it, for itself or one beside it only by what it has.
+        const auto rule_of = [&](int i) {
+            if (rng() % 8 == 0) return std::format("p{}(x) :- bu(x), k(x).", i);
+            std::string s = std::format("p{}(x) :- n(x)", i);
+            for (uint64_t k = 1 + rng() % 2; k > 0; k--) {
+                switch (rng() % 6) {
+                    case 0: s += one_of(rng, {", o(x)", ", !o(x)", ", u(x)", ", !u(x)"}); break;
+                    case 1: s += one_of(rng, {", c(x)", ", !c(x)"}); break;
+                    case 2: s += std::format(", e(x, y{0}), p{1}(y{0})", k, rng() % uint64_t(i + 1)); break;
+                    case 3: s += one_of(rng, {", e(x, y), o(y)", ", e(y, x), u(y), !o(y)"}); break;
+                    default: s += i ? std::format(", {}p{}(x)", rng() % 2 ? "!" : "", rng() % uint64_t(i)) : ", o(x)";
+                }
+            }
+            return s + ".";
+        };
+        std::string acts = ".phase do\n";
+        for (const std::string r: {"p0", "p1", "p2", "p3", "o", "u"}) {
+            acts += std::format("act(\"{0}\", x) :- q(x), {0}(x).\nact(\"no {0}\", x) :- q(x), !{0}(x).\nact(\"count {0}\", y) :- q(0), y = count : {0}(_).\n"
+                                "act(\"least {0}\", y) :- q(0), y = min x : {{ {0}(x), n(x) }}.\n", r);
+        }
+        std::string asks;
+        for (const std::string r: {"p0", "p1", "p2", "p3", "o", "u"}) {
+            asks += std::format("act(\"may {0}\", x) :- q(x), may {0}(x).\nact(\"gap {0}\", x) :- q(x), gap {0}(x).\n", r);
+        }
+        const std::string bounds = ".phase hear\nmay o(x) :- n(x), bo(x).\nmay u(x) :- bu(x).\n";
+        std::string hears;
+        for (const char* o: {"o", "u"}) hears += std::format("+{0}(x) :- yes_{0}(x).\n+!{0}(x) :- no_{0}(x).\n-{0}(x) :- back_{0}(x).\n", o);
+        std::vector<std::string> rules;
+        for (int i = 0; i < 4; i++) {
+            for (uint64_t k = 1 + rng() % 2; k > 0; k--) rules.push_back(rule_of(i));
+        }
+        const auto thinks = [&] {
+            std::string s = ".phase think\nk(x) :- n(x), e(x, _).\n";
+            for (const auto& r: rules) s += r + "\n";
+            return s;
+        };
+        const std::string phases = ".phase hear\n.phase think\n.phase do\n";
+        Body b(decls(" open") + bounds + hears + acts + asks + thinks());
+        // One whose recursions are cut after a level.
+        const std::string budgets = ".budget p0 1\n.budget p1 1\n.budget p2 1\n.budget p3 1\n";
+        Body cut(decls(" open") + budgets + bounds + hears + acts + asks + thinks());
+        // Rows by a pattern of numbers.
+        const auto numbers = [](const Lines& of) {
+            std::set<int> s;
+            for (const auto& l: of) s.insert(std::stoi(l));
+            return s;
+        };
+        const auto gap_of = [&](Body& of, const std::string& rel) {
+            const auto r = size_t(of.m.declared().find_rel(rel));
+            std::set<int> s;
+            of.m.gap(r, [&](auto row) { s.insert(int(flow::int_of_word(row[0]))); });
+            return s;
+        };
+        std::set<std::string> there;
+        std::map<std::string, std::map<int, bool>> known{{"o", {}}, {"u", {}}};
+        for (int step = 0; step < 10; step++) {
+            // Rules come and go.
+            if (step && rng() % 2) {
+                if (rules.size() > 2 && rng() % 2) {
+                    const auto at = rules.begin() + long(rng() % rules.size());
+                    INFO("goes: " << *at);
+                    CHECK(b.rule(phases + ".phase think\n" + *at, -1) == "");
+                    CHECK(cut.rule(phases + ".phase think\n" + *at, -1) == "");
+                    rules.erase(at);
+                }
+                else {
+                    rules.push_back(rule_of(int(rng() % 4)));
+                    INFO("comes: " << rules.back());
+                    CHECK(b.rule(phases + ".phase think\n" + rules.back()) == "");
+                    CHECK(cut.rule(phases + ".phase think\n" + rules.back()) == "");
+                }
+                taken++;
+            }
+            std::string more, gone, events;
+            for (int k = step ? int(rng() % 4) : 12; k > 0; k--) {
+                const auto x = int(rng() % N);
+                const std::string f = one_of(rng, {"n", "c", "bo", "bu", "n", "bo"}) + std::format("({}). ", x), e = std::format("e({}, {}). ", x, rng() % N);
+                const std::string& g = rng() % 3 ? f : e;
+                if (there.contains(g) && step && !gone.contains(g) && !more.contains(g)) gone += g, there.erase(g);
+                else if (!there.contains(g) && !gone.contains(g)) more += g, there.insert(g);
+            }
+            for (const char* const o: {"o", "u"}) {
+                for (int x = 0; x < N; x++) {
+                    switch (rng() % 8) {
+                        case 0: events += std::format("yes_{}({}). ", o, x); known[o][x] = true; break;
+                        case 1: events += std::format("no_{}({}). ", o, x); known[o][x] = false; break;
+                        case 2: events += std::format("back_{}({}). ", o, x); known[o].erase(x); break;
+                        case 3: more += std::format("{}{}({}). ", rng() % 2 ? "" : "!", o, x); known[o][x] = !more.ends_with(std::format("!{}({}). ", o, x)); break;
+                        case 4:
+                            if (known[o].contains(x)) gone += std::format("{}({}). ", o, x), known[o].erase(x);
+                            break;
+                        default: break;
+                    }
+                }
+            }
+            std::string text = thinks();
+            INFO(text << "step " << step << ": + " << more << events << " - " << gone);
+            std::string every;
+            for (int x = 0; x < N; x++) every += std::format("q({}). ", x);
+            b.step(step, more + events + every, gone);
+
+            // The same from the start.
+            std::string facts;
+            for (const auto& f: there) facts += f;
+            std::string is;
+            for (const auto& [o, rows]: known) {
+                for (const auto& [x, on]: rows) is += std::format("{}{}({}). ", on ? "" : "!", o, x);
+            }
+            Body fresh(decls(" open") + bounds + hears + acts + asks + text);
+            fresh.step(step, facts + is + every);
+            CHECK(fresh.actions() == b.actions());
+
+            // What acts although something was cut is what acts without that, and what may be is more.
+            cut.step(step, more + events + every, gone);
+            const Lines all = b.actions(), some = cut.actions();
+            const auto within = [](const Lines& a, const Lines& in, const char* what) {
+                for (const auto& l: a) {
+                    INFO(what << " " << l);
+                    if (*what ? l.starts_with(what) : !l.starts_with("act: may ") && !l.starts_with("act: gap ")) CHECK(std::ranges::binary_search(in, l));
+                }
+            };
+            within(some, all, "");
+            within(all, some, "act: may ");
+            for (const auto& l: some) {
+                const bool maybe = l.starts_with("act: may ");
+                if (!maybe && !l.starts_with("act: gap ")) continue;
+                // In the gap is what may be and is not certain.
+                const std::string of = l.substr(9);
+                const bool is = std::ranges::binary_search(some, "act: " + of);
+                CHECK((maybe ? is != std::ranges::binary_search(some, "act: gap " + of) : !is && std::ranges::binary_search(some, "act: may " + of)));
+            }
+            if (cut.m.waiting()) cuts++;
+            else CHECK(some == all);
+
+            std::map<std::string, std::set<int>> must, may;
+            for (const std::string r: {"p0", "p1", "p2", "p3", "o", "u"}) {
+                INFO(r);
+                must[r] = numbers(b.rows(r));
+                const auto gap = gap_of(b, r);
+                CHECK(gap == gap_of(fresh, r));
+                CHECK(b.rows(r) == fresh.rows(r));
+                may[r] = must[r];
+                for (const int x: gap) CHECK(may[r].insert(x).second);
+                open_rows += gap.size();
+                certain += must[r].size();
+            }
+            std::map<std::string, std::set<int>> did;
+            for (const auto& l: b.actions()) did[l.substr(5, l.find_last_of(' ') - 5)].insert(std::stoi(l.substr(l.find_last_of(' '))));
+            for (const auto& [r, rows]: must) {
+                INFO(r);
+                std::set<int> asked, between;
+                for (const int x: rows) asked.insert(x);
+                CHECK(did[r] == asked);
+                CHECK(did["may " + r] == may[r]);
+                std::ranges::set_difference(may[r], must[r], std::inserter(between, between.end()));
+                CHECK(did["gap " + r] == between);
+                CHECK(did["count " + r].size() == between.empty());
+            }
+
+            // Every way that what is not known can turn out.
+            std::vector<std::pair<std::string, int>> unknown;
+            for (const char* o: {"o", "u"}) {
+                for (const int x: may[o]) {
+                    if (!must[o].contains(x)) unknown.emplace_back(o, x);
+                }
+            }
+            for (uint32_t way = 0; way < 1u << unknown.size(); way++) {
+                // All of a few, and some of many.
+                if (unknown.size() > 3 && rng() % (1u << (unknown.size() - 3))) continue;
+                ways++;
+                std::string so;
+                for (const char* o: {"o", "u"}) {
+                    for (const int x: must[o]) so += std::format("{}({}). ", o, x);
+                }
+                for (size_t k = 0; k < unknown.size(); k++) {
+                    if (way >> k & 1) so += std::format("{}({}). ", unknown[k].first, unknown[k].second);
+                }
+                INFO("if " << so);
+                Body plain(decls("") + acts + text);
+                plain.step(step, facts + so + every);
+                for (const std::string r: {"p0", "p1", "p2", "p3"}) {
+                    INFO(r);
+                    const auto rows = numbers(plain.rows(r));
+                    CHECK(std::ranges::includes(rows, must[r]));
+                    CHECK(std::ranges::includes(may[r], rows));
+                }
+                const Lines done = plain.actions();
+                for (const auto& l: b.actions()) {
+                    if (!l.starts_with("act: may ") && !l.starts_with("act: gap ")) CHECK(std::ranges::binary_search(done, l));
+                }
+            }
+        }
+    }
+    INFO(ways << " ways, " << open_rows << " rows that may be, " << certain << " certain, " << taken << " changes of rules, " << cuts << " steps cut");
+    CHECK((seeds(120).size() < 120 || (ways > 2000 && open_rows > 1500 && certain > 3000 && taken > 300 && cuts > 100)));
+}
+
+// docs/deem-sides-design.md, 3: a second side follows from the rules that are there, and is not there without them.
+TEST_CASE("a machine: a second side comes and goes with the rules that rest on an open state", "[machine][sides][open]")
+{
+    const std::string text = ".decl s(x: number) state\n.decl o(x: number) state open\n.decl q(x: number) event\n"
+                             ".decl a(x: number)\n.decl b(x: number)\n.decl c(x: number)\n.decl z(x: number)\n.decl n(k: number) action\n.decl act(r: symbol, x: number) action\n"
+                             "may o(x) :- s(x).\na(x) :- s(x).\nb(x) :- a(x), x > 0.\nc(x) :- b(x).\na(x) :- c(x), x > 5.\nz(x) :- s(x), may o(x).\n"
+                             "act(\"b\", x) :- q(x), b(x).\nact(\"not b\", x) :- q(x), !b(x).\nact(\"gap b\", x) :- q(x), gap b(x).\n";
+    Body b(text);
+    Machine& m = b.m;
+    const auto rel = [&](const char* r) { return size_t(m.declared().find_rel(r)); };
+    const auto sides = [&] {
+        std::string s;
+        for (const char* r: {"s", "o", "a", "b", "c", "z"}) s += m.has_sides(rel(r)) ? r : "";
+        return s;
+    };
+    const auto of_circuit = [&] {
+        const auto n = m.circuit().sizes();
+        return std::vector<uint64_t>{n.edges, n.tokens};
+    };
+    b.step(1, "s(1). s(2). s(3). o(1). !o(2).");
+    // What asks for the possible by `may` is certain itself: that it is possible.
+    CHECK(sides() == "o");
+    CHECK(b.rows("z") == Lines{"1", "3"});
+    const auto before = of_circuit();
+    CHECK(b.rule("a(x) :- o(x), s(x), !s(x + 1).") == "");
+    // `a`, `b` and `c` are a circle, and all rest on `o` by this one rule.
+    CHECK(sides() == "oabc");
+    CHECK(b.rule("a(x) :- o(x), s(x), !s(x + 1).", -1) == "");
+    b.step(2);
+    CHECK(sides() == "o");
+    CHECK(of_circuit() == before);
+    // Read both ways in one rule, in whichever order.
+    for (const char* rule: {"a(x) :- o(x), may o(x).", "a(x) :- may o(x), o(x)."}) {
+        CHECK(b.rule(rule) == "");
+        CHECK(sides() == "oabc");
+        CHECK(b.rule(rule, -1) == "");
+        CHECK(sides() == "o");
+    }
+    // Another way to it stays when one goes.
+    CHECK(b.rule("a(x) :- o(x), x > 1.\nb(x) :- o(x), x > 2.") == "");
+    CHECK(b.rule("a(x) :- o(x), x > 1.", -1) == "");
+    CHECK(sides() == "oabc");
+    CHECK(b.rule("a(x) :- s(x).\nb(x) :- a(x), x > 0.", -1) == "");
+    b.step(3, "q(1). q(2). q(3). q(4).");
+    CHECK(b.actions() == Lines{"act: gap b 3", "act: not b 1", "act: not b 2", "act: not b 4"});
+    CHECK(b.rule("b(x) :- o(x), x > 2.", -1) == "");
+    CHECK(sides() == "o");
+    // A rule that is refused leaves nothing: here the circuit refuses it, once its relations have two sides.
+    CHECK(b.rule("a(x) :- s(x).\nb(x) :- a(x), x > 0.") == "");
+    b.step(4);
+    CHECK(of_circuit() == before);
+    CHECK_THAT(b.rule("a(x) :- o(x), s(x), !c(x)."), ContainsSubstring("circle through a negation"));
+    CHECK(sides() == "o");
+    b.step(5, "q(1). q(2).");
+    CHECK(b.actions() == Lines{"act: b 1", "act: b 2"});
+    b.step(6);
+    CHECK(of_circuit() == before);
+}
+
+// The later word takes the place of the earlier, whoever says it; both in one phase are a conflict; a fact taken back leaves what was.
+TEST_CASE("a machine: what is said of an open state", "[machine][sides][open]")
+{
+    Body b(".decl o(x: number) state open\n.decl in(x: number) event\n.decl not_in(x: number) event\n.decl out(x: number) event\n"
+           ".decl came(x: number) action\n.decl denied(x: number) action\n.decl left(x: number) action\n.decl sure(x: number) action\n"
+           ".phase one\nmay o(x) :- in(x).\n+o(x) :- in(x).\n+!o(x) :- not_in(x).\n-o(x) :- out(x).\n"
+           ".phase two\n+!o(x) :- in(x), x > 10.\n.phase three\ncame(x) :- +o(x).\ndenied(x) :- +!o(x).\nleft(x) :- -o(x).\nsure(x) :- in(x), o(x).\n");
+    Machine& m = b.m;
+    const auto o = size_t(m.declared().find_rel("o"));
+    const auto gap = [&] {
+        Lines s;
+        m.gap(o, [&](auto row) { s.push_back(std::to_string(flow::int_of_word(row[0]))); });
+        return s;
+    };
+    b.step(1, "in(1).");
+    CHECK(b.actions() == Lines{"came: 1", "sure: 1"});
+    CHECK(gap().empty());
+    b.step(2, "not_in(1).");
+    CHECK(b.actions() == Lines{"denied: 1", "left: 1"});
+    CHECK(b.rows("not o") == Lines{"1"});
+    CHECK(b.rows("o").empty());
+    b.step(3, "out(1).");
+    CHECK(b.rows("not o").empty());
+    b.step(4, "in(1). not_in(1).");
+    CHECK(b.actions() == Lines{"came: 1", "denied: 1"});
+    CHECK(m.both_ways(o, std::vector<Word>{flow::word_of_int(1)}));
+    CHECK(gap() == Lines{"1"});
+    // A later phase has the last word.
+    b.step(5, "in(11).");
+    CHECK(b.actions() == Lines{"denied: 11"});
+    CHECK(b.rows("not o") == Lines{"1", "11"});
+    // By facts.
+    b.step(6, "o(1). o(11). !o(2).");
+    CHECK(b.actions() == Lines{"came: 11", "denied: 2"});
+    CHECK(b.rows("o") == Lines{"1", "11"});
+    CHECK(b.rows("not o") == Lines{"2"});
+    CHECK(gap().empty());
+}
+
+// A step that is refused gives back what was said, of both sides.
+TEST_CASE("a machine: what was said of an open state is taken back", "[machine][sides][open]")
+{
+    Body b(".decl o(x: number) state open\n.decl act(x: number) action\nact(x) :- +o(x).\n");
+    Machine& m = b.m;
+    m.set_limits({});
+    m.set_history(4);
+    b.step(1, "!o(1). o(2).");
+    REQUIRE(m.suppose());
+    CHECK(b.rule("o(1). !o(2).") == "");
+    CHECK(b.rows("o") == Lines{"1"});
+    CHECK(b.rows("not o") == Lines{"2"});
+    REQUIRE(m.drop());
+    CHECK(b.rows("o") == Lines{"2"});
+    CHECK(b.rows("not o") == Lines{"1"});
+    b.step(2);
+    CHECK(b.actions().empty());
+}
+
+// Each side of a recursion has the budget, whether it was given before the relation had two or after.
+TEST_CASE("a machine: a budget is that of both sides", "[machine][sides][open]")
+{
+    for (const bool before: {true, false}) {
+        INFO(before);
+        const std::string budget = ".budget n 1\n";
+        Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state open\n.decl n(x: number)\n.decl q(x: number) event\n.decl maybe(x: number) action\n"
+               + (before ? budget : "") + "may from(x) :- next(x, _), x < 2.\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\nmaybe(x) :- q(x), may n(x).\n");
+        if (!before) {
+            const auto p = sql::parse_datalog(budget, "t.dl", &b.m.declared());
+            REQUIRE(p);
+            REQUIRE(b.m.declare(*p));
+        }
+        std::string facts;
+        for (int i = 1; i < 9; i++) facts += std::format("next({}, {}). ", i, i + 1);
+        const auto possible = [&] {
+            size_t n = 0;
+            b.m.gap(size_t(b.m.declared().find_rel("n")), [&](auto) { n++; });
+            return n;
+        };
+        b.step(1, facts + "q(20).");
+        CHECK(b.rows("n").empty());
+        CHECK(possible() < 9);
+        // Everything is possible as long as that is not finished.
+        CHECK(b.actions() == Lines{"maybe: 20"});
+        for (int i = 2; b.m.waiting(); i++) b.step(i);
+        CHECK(possible() == 9);
+        b.step(20, "q(20). q(9).");
+        CHECK(b.actions() == Lines{"maybe: 9"});
+    }
+}
+
+// The bound of an open state is derived, and may be cut: what it does not have yet is possible.
+TEST_CASE("a machine: an open state within a recursion that was cut", "[machine][sides][open]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state\n.decl n(x: number)\n.decl o(x: number) state open\n.decl q(x: number) event\n"
+           ".decl no(x: number) action\n.decl maybe(x: number) action\n.decl open(x: number) action\n.budget n 1\n"
+           "n(x) :- from(x).\nn(y) :- n(x), next(x, y).\nmay o(x) :- n(x).\n"
+           "no(x) :- q(x), !o(x).\nmaybe(x) :- q(x), may o(x).\nopen(x) :- q(x), gap o(x).\n");
+    std::string facts;
+    for (int i = 1; i < 9; i++) facts += std::format("next({}, {}). ", i, i + 1);
+    b.step(1, facts + "from(1). o(7). q(1). q(7). q(9). q(20).");
+    CHECK_FALSE(b.m.circuit().finished());
+    CHECK(b.actions() == Lines{"maybe: 1", "maybe: 20", "maybe: 7", "maybe: 9", "open: 1", "open: 20", "open: 9"});
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "q(1). q(7). q(9). q(20).");
+    CHECK(b.actions() == Lines{"maybe: 1", "maybe: 7", "maybe: 9", "no: 20", "open: 1", "open: 9"});
+}
+
+// The two sides of a relation can be cut apart from each other. Here what is certain of `n` goes, and what is possible of it stays: so `r`, that
+// asks for what is not even possible, is finished, and what may be of `r` waits. A row that is certain is not in the gap, though the other side
+// does not have it yet.
+TEST_CASE("a machine: one side finished and the other cut", "[machine][sides][open]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state open\n.decl bound(x: number) state\n.decl n(x: number)\n.decl base(x: number) state\n"
+           ".decl r(x: number)\n.decl q(x: number) event\n.decl yes(x: number) action\n.decl maybe(x: number) action\n.decl open(x: number) action\n.budget n 1\n"
+           "may from(x) :- bound(x).\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\nr(x) :- base(x), !n(x).\n"
+           "yes(x) :- q(x), r(x).\nmaybe(x) :- q(x), may r(x).\nopen(x) :- q(x), gap r(x).\n");
+    std::string facts;
+    for (int i = 1; i < 9; i++) facts += std::format("next({}, {}). ", i, i + 1);
+    b.step(1, facts + "from(1). bound(1).");
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "base(20). q(20).", "from(1).");
+    CHECK_FALSE(b.m.circuit().finished());
+    CHECK(b.actions() == Lines{"maybe: 20", "yes: 20"});
+    for (int i = 21; b.m.waiting(); i++) b.step(i);
+    b.step(40, "base(5). q(5). q(20).");
+    CHECK(b.actions() == Lines{"maybe: 20", "maybe: 5", "open: 5", "yes: 20"});
+}
+
+// Both go on by a level a step, the lowest first. What may be has more to do lower down, so what is certain gets ahead of it for a while.
+TEST_CASE("a machine: what is certain ahead of what may be", "[machine][sides][open]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) state open\n.decl bound(x: number) state\n.decl n(x: number)\n.decl q(x: number) event\n"
+           ".decl yes(x: number) action\n.decl maybe(x: number) action\n.decl open(x: number) action\n.budget n 1\n"
+           "may from(x) :- bound(x).\nn(x) :- from(x).\nn(y) :- n(x), next(x, y).\n"
+           "yes(x) :- q(x), n(x).\nmaybe(x) :- q(x), may n(x).\nopen(x) :- q(x), gap n(x).\n");
+    std::string facts;
+    for (int i = 1; i < 8; i++) facts += std::format("next({}, {}). ", i, i + 1);
+    b.step(1, facts + "from(1). bound(1). next(50, 51).");
+    for (int i = 2; b.m.waiting(); i++) b.step(i);
+    b.step(20, "next(8, 9). bound(50). q(9). q(50). q(51).");
+    CHECK_FALSE(b.m.circuit().finished());
+    CHECK(b.actions() == Lines{"maybe: 50", "maybe: 51", "maybe: 9", "open: 50", "open: 51", "yes: 9"});
+    for (int i = 21; b.m.waiting(); i++) b.step(i);
+    b.step(40, "q(9). q(51). q(60).");
+    CHECK(b.actions() == Lines{"maybe: 51", "maybe: 9", "open: 51", "yes: 9"});
+}

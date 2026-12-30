@@ -328,11 +328,11 @@ inline size_t explained(Machine& m, size_t relation, std::span<const Word> row)
     return rules;
 }
 
-// Rules over d0 .. d4 above all, with recursions, negations, aggregates.
-inline std::string some_rule(Dice& dice, size_t phases)
+// Rules over d0 .. d4 above all, with recursions, negations, aggregates. `open`: there is an open state `o`.
+inline std::string some_rule(Dice& dice, size_t phases, bool open = false)
 {
     std::set<std::string> bound;
-    const std::vector<std::string> own{"d0", "d1", "d2", "d3", "d4"}, others{"e", "s", "i"};
+    const std::vector<std::string> own{"d0", "d1", "d2", "d3", "d4"}, others = open ? std::vector<std::string>{"e", "s", "i", "o", "o"} : std::vector<std::string>{"e", "s", "i"};
     const std::string vars[] = {"x", "y", "z", "w"};
     const auto args = [&](bool binds) {
         std::string l = "(";
@@ -347,7 +347,10 @@ inline std::string some_rule(Dice& dice, size_t phases)
     const auto more = [&](const std::string& l) { body += (body.empty() ? "" : ", ") + l; };
     for (size_t i = 1 + (dice(3) ? 1 : dice(3)); i-- > 0;) {
         const std::string rel = dice(3) ? dice.of(own) : dice.of(others);
-        more((rel == "s" && dice(5) == 0 ? dice(2) ? "+" : "-" : "") + rel + args(true));
+        std::string sign = (rel == "s" || rel == "o") && dice(5) == 0 ? dice(2) ? "+" : "-" : "";
+        if (open && sign.empty() && (rel[0] == 'd' || rel == "o") && dice(8) == 0) sign = dice(2) ? "may " : "gap ";
+        if (rel == "o" && sign == "+" && dice(2)) sign = "+!";
+        more(sign + rel + args(true));
     }
     if (dice(4) == 0) more("!" + (dice(2) ? dice.of(own) : dice.of(others)) + args(false));
     if (dice(6) == 0) {
@@ -361,6 +364,10 @@ inline std::string some_rule(Dice& dice, size_t phases)
         return dice(6) == 0 ? "(" + v + " + 1) % 4" : v;
     };
     const std::string head = "(" + value() + ", " + value() + ")";
+    if (open && dice(4) == 0) {
+        static const std::vector<std::string> says{"+o", "+!o", "-o", "may o", "may o"};
+        return ".phase " + PHASES[dice(phases)] + "\n" + dice.of(says) + head + " :- " + body + ".";
+    }
     const size_t k = dice(12);
     return ".phase " + PHASES[dice(phases)] + "\n" + (k < 9 ? dice.of(own) : k < 10 ? "a" : k < 11 ? "+s" : "-s") + head + " :- " + body + ".";
 }
@@ -382,6 +389,11 @@ inline std::map<std::string, Lines> told(Machine& m, bool ask)
         Lines& l = out[is.name];
         m.rows(r, [&](auto row) { l.push_back(text(r, row)); });
         std::ranges::sort(l);
+        if (m.has_sides(r)) {
+            Lines& g = out["gap " + is.name];
+            m.gap(r, [&](auto row) { g.push_back(text(r, row)); });
+            std::ranges::sort(g);
+        }
         if (is.demand && ask) {
             Lines& a = out["? " + is.name];
             const std::optional<Word> cells[] = {flow::word_of_int(1), std::nullopt};
@@ -420,21 +432,22 @@ inline size_t give(Machine& m, const Given& g)
 struct Story {
     Dice dice;
     size_t phases;
-    bool demand;
+    bool demand, open;
     std::string decls{};
     std::vector<std::string> texts{};
 
-    explicit Story(uint64_t seed): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), demand(seed % 2)
+    explicit Story(uint64_t seed): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), demand(seed % 2), open(demand && seed % 3 == 0)
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
         };
         declare(demand ? std::vector<std::string>{"s"} : STATES, "state");
         declare(demand ? std::vector<std::string>{"e"} : EVENTS, "event");
+        if (open) declare({"o"}, "state open");
         declare({"i"}, "input");
         declare({"a"}, "action");
         if (demand) {
-            for (int d = 0; d < 5; d++) declare({"d" + std::to_string(d)}, dice(3) == 0 ? "demand" : "");
+            for (int d = 0; d < 5; d++) declare({"d" + std::to_string(d)}, dice(open ? 6 : 3) == 0 ? "demand" : "");
         }
         else {
             declare(TIMERS, "timer");
@@ -484,7 +497,7 @@ struct Story {
     }
     std::string rule()
     {
-        if (demand) return some_rule(dice, phases);
+        if (demand) return some_rule(dice, phases, open);
         const RandomRule r = random_rule(dice, phases);
         return ".phase " + PHASES[r.phase] + "\n" + r.text(false);
     }
@@ -500,6 +513,10 @@ struct Story {
         for (size_t i = (begins ? 14 : 3) + dice(6); i-- > 0;) {
             const size_t k = dice(5);
             const std::string rel = k < 2 ? demand ? "e" : dice.of(EVENTS) : k < 3 ? demand ? "s" : dice.of(STATES) : k < 4 || demand ? "i" : "t";
+            if (open && dice(4) == 0) {
+                g.facts.emplace_back(dice(2) ? "o" : "not o", Row{int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
+                continue;
+            }
             g.facts.emplace_back(rel, Row{int64_t(rel == "t" ? size_t(after) : 0) + int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
         }
         return g;

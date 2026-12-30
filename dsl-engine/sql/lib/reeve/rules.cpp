@@ -379,7 +379,7 @@ void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors)
             errors.push_back({place(x.loc), std::format("rules: `{}` has {} columns, {} given", n, it->second, x.args.size()), {}});
         }
         if (!a && x.change) {
-            errors.push_back({place(x.loc), std::format("rules: `{}{}` belongs to an actor", x.change, n), head ? "a relation of these rules is derived without `+`" : ""});
+            errors.push_back({place(x.loc), std::format("rules: `{}{}` belongs to an actor", ee::sign_text(x.change), n), head ? "a relation of these rules is derived without `+`" : ""});
         }
     };
     std::function<void(const std::vector<ee::Literal>&)> body;

@@ -98,7 +98,7 @@
     ADT_BRANCH  = 41    // NAME, ITEMS: LIST of ATTR or null
     CTOR        = 42    // NAME, ARGS: LIST of expressions or null ($Branch(args), $Branch)
     CHOICE      = 43    // V7.5: ITEMS: LIST of keys, each a LIST of NAME_REF
-    CHANGE      = 44    // OP: + | -, VALUE: ATOM (docs/datalog-events-design.md)
+    CHANGE      = 44    // OP: + | - | +! | ! | may | gap, VALUE: ATOM (docs/datalog-events-design.md, docs/deem-sides-design.md)
     PHASE       = 45    // NAME
     BUDGET      = 46    // NAME: QNAME, VALUE: NUMBER
     TABLE       = 47    // NAME: LIST of names (VAR, or STR_CONST: a quoted one), VALUE: LIST (the word `as`, a name) or null, ITEMS: LIST of TCOLUMN
@@ -171,6 +171,8 @@
     KW_MAX     = "max"
     KW_MEAN    = "mean"
     KW_NIL     = "nil"
+    KW_MAY     = "may"
+    DENY       = "+!"
     STRING     = /"([^"\\]|\\.)*"/
     FLOAT      = /[0-9]+\.[0-9]+([eE][-+]?[0-9]+)?/
     HEX        = /0x[0-9a-fA-F]+/
@@ -213,7 +215,7 @@
     table_word <- sql_name / table_number / MINUS table_number => { CODE: NEG_EXPR, VALUE: $2 }
     table_number <- FLOAT => { CODE: FLOAT_CONST, VALUE: $1 }
                   / NUMBER => { CODE: INT_CONST, VALUE: $1 }
-    sql_name <- IDENT => { CODE: VAR, NAME: $1 }
+    sql_name <- name => { CODE: VAR, NAME: $1 }
               / STRING => { CODE: STR_CONST, VALUE: $1 }
 
     // An optimiser's hint (magic sets): no meaning here.
@@ -229,9 +231,11 @@
     // `.decl a, b(x: number)`: relations of one shape.
     decl <- DECL rel_names LPAREN attrs? RPAREN qualifier* => { CODE: DECL, NAME: $2, ARGS: $4, QUALS: $6 }
     rel_names <- rel_name (COMMA rel_name)* => { CODE: LIST, ITEMS: $... }
-    rel_name <- IDENT => { CODE: NAME_REF, VALUE: $1 }
+    rel_name <- name => { CODE: NAME_REF, VALUE: $1 }
+    // `may` is a word before an atom only.
+    name <- IDENT / KW_MAY
     attrs <- attr (COMMA attr)* => { CODE: LIST, ITEMS: $... }
-    attr <- IDENT COLON IDENT => { CODE: ATTR, NAME: $1, TYPE: $3 }
+    attr <- name COLON IDENT => { CODE: ATTR, NAME: $1, TYPE: $3 }
     // `btree`, `output`, ...: an IDENT not opening an atom (the next clause's head).
     qualifier <- KW_CHOICE choice_key (COMMA choice_key)* => { CODE: CHOICE, ITEMS: $... }
                / IDENT !LPAREN !dot => { CODE: QUALIFIER, VALUE: $1 }
@@ -260,9 +264,14 @@
 
     clause <- heads body_part? dot => { CODE: CLAUSE, HEADS: $1, BODY: $2 }
     heads <- head (COMMA head)* => { CODE: LIST, ITEMS: $... }
-    head <- change / atom
+    // `!r(..)`: known not to be so; `may r(..)`: possible.
+    head <- change
+          / BANG atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
+          / KW_MAY atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
+          / atom
     // In a head a wish: the row in, or out; in a body: it came, or went.
-    change <- addop atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
+    change <- DENY atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
+            / addop atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
     body_part <- IF disj
 
     disj <- conj (SEMI conj)* => { CODE: DISJ, ITEMS: $... }
@@ -277,7 +286,7 @@
              / atom
 
     // `may` or `gap`, which are no words elsewhere: the row is possible, or possible and not certain.
-    side <- IDENT atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
+    side <- name atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
 
     constraint <- expr cmp_rhs => { CODE: CMP, LHS: $1, RHS: $2 }
                 / pred_kw LPAREN expr COMMA expr RPAREN => { CODE: PRED, NAME: $1, LHS: $3, RHS: $5 }
@@ -321,7 +330,7 @@
              / DOLLAR IDENT => { CODE: CTOR, NAME: $2 }
              / IDENT LPAREN args? RPAREN => { CODE: FUNCTOR, NAME: $1, ARGS: $3 }
              / minmax LPAREN args? RPAREN => { CODE: FUNCTOR, NAME: $1, ARGS: $3 }
-             / IDENT    => { CODE: VAR, NAME: $1 }
+             / name     => { CODE: VAR, NAME: $1 }
              / FLOAT    => { CODE: FLOAT_CONST, VALUE: $1 }
              / UNSIGNED => { CODE: UINT_CONST, VALUE: $1 }
              / HEX      => { CODE: INT_CONST, VALUE: $1 }

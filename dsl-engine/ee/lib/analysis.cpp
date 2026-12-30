@@ -1227,7 +1227,8 @@ std::optional<std::string> needs_steps(const Program& program)
     }
     for (const auto& r: program.rules) {
         if (r.head.change) {
-            return at(r.loc, std::format("the rule wishes `{}{}(...)`", r.head.change, r.head.rel));
+            const bool says = r.head.change == 'm' || r.head.change == 'n';
+            return at(r.loc, std::format("the rule {} `{}{}(...)`", says ? "says" : "wishes", sign_text(r.head.change), r.head.rel));
         }
         for (const auto& l: r.body) {
             if (l.kind != LitKind::constraint && l.atom.change) {

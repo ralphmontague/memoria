@@ -1,6 +1,6 @@
 # Deem: the logic and the language
 
-**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Built are what section 2 lists and the sides of a cut (DL1a, [deem-sides-design.md](deem-sides-design.md)). What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
+**Status:** draft 2026-12-29, written after a discussion with the user; Q1 to Q3 decided 2026-12-30. Built are what section 2 lists and the two sides (DL1, [deem-sides-design.md](deem-sides-design.md)). What the user decided is marked **(user)**; the rest is proposed, and section 14 has the questions. First of three documents; the others are [deem-library-design.md](deem-library-design.md) and [deem-structures-design.md](deem-structures-design.md).
 
 Deem is Memoria's dialect of Datalog with what is around it: events, states, actions, phases, actors **(user)**. Logos has a facility of the same name. The dialect moves to Logos later and gets a somewhat different specialization there **(user)**; section 11.
 

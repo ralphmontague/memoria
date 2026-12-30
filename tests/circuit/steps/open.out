@@ -1,0 +1,121 @@
+@1
+  act("ask", "ann", "a")
+  act("ask", "bob", "a")
+  act("do not give", "bob", "b")
+  act("maybe the doctor", "ann", "")
+  act("maybe the doctor", "bob", "")
+  act("prepare", "ann", "a")
+  act("prepare", "bob", "a")
+consent
+  ? consent("ann", "a")
+  ? consent("ann", "b")
+  ? consent("bob", "a")
+fit
+  ? fit("ann", "a")
+  ? fit("ann", "b")
+  ? fit("bob", "a")
+stuck
+  ? stuck("ann")
+  ? stuck("bob")
+fit("ann", _)
+  ? fit("ann", "a")
+  ? fit("ann", "b")
+why
+  may fit("ann", "a")  by open.dl:21:1
+    may consent("ann", "a")  by open.dl:15:1
+      patient("ann")  given
+      drug("a")  given
+      no clash("ann", "a")
+    no clash("ann", "a")
+why
+  may consent("ann", "a")  by open.dl:15:1
+    patient("ann")  given
+    drug("a")  given
+    no clash("ann", "a")
+why not
+  no consent("bob", "b")
+    by open.dl:16:1  lacks one condition:
+      MISSING  said("bob", "b", "yes")
+@2
+  act("agreed", "ann", "a")
+  act("do not give", "ann", "b")
+  act("give", "ann", "a")
+  act("prepare", "ann", "a")
+  act("refused", "ann", "b")
+fit
+  fit("ann", "a")
+  ? fit("bob", "a")
+consent
+  consent("ann", "a")
+  ? consent("bob", "a")
+!consent(_, _)
+  not consent("ann", "b")
+why
+  fit("ann", "a")  by open.dl:21:1
+    consent("ann", "a")  given
+    no clash("ann", "a")
+why not
+  no fit("ann", "b")
+    by open.dl:21:1  lacks one condition:
+      no clash("ann", "b")
+      MISSING  consent("ann", "b")
+        there is consent("ann", "a")
+why not
+  not consent("ann", "b")  given
+why not
+  no act("do not give", "bob", "a")  rules with other heads: 15
+    by open.dl:26:1  lacks more than one condition, the first:
+      IN THE WAY  may fit("bob", "a")
+@3
+  act("call the doctor", "ann", "")
+  act("do not give", "ann", "a")
+  act("no more", "ann", "a")
+  act("refused", "ann", "a")
+@4
+  act("ask", "ann", "a")
+  act("maybe the doctor", "ann", "")
+  act("prepare", "ann", "a")
+consent
+  ? consent("ann", "a")
+  ? consent("bob", "a")
+@5
+  act("agreed", "bob", "a")
+  act("ask", "bob", "a")
+  act("maybe the doctor", "bob", "")
+  act("prepare", "bob", "a")
+  act("refused", "bob", "a")
+consent
+  ? consent("ann", "a")
+  ? consent("bob", "a")
+@6
+  act("ask", "ann", "a")
+  act("call the doctor", "bob", "")
+  act("do not give", "bob", "a")
+  act("maybe the doctor", "ann", "")
+  act("no more", "bob", "a")
+  act("prepare", "ann", "a")
+@7
+  act("agreed", "ann", "a")
+  act("agreed", "ann", "b")
+  act("give", "ann", "a")
+  act("prepare", "ann", "a")
+  number("fit", 2)
+@8
+  act("ask", "ann", "a")
+  act("no more", "ann", "a")
+  act("prepare", "ann", "a")
+consent
+  consent("ann", "b")
+  ? consent("ann", "a")
+what if
+@9
+  act("ask", "cat", "b")
+  act("maybe the doctor", "cat", "")
+  act("prepare", "cat", "b")
+differs
+  + may consent("cat", "a")
+  + may consent("cat", "b")
+  + patient("cat")
+@9
+  act("call the doctor", "bob", "")
+  act("do not give", "bob", "b")

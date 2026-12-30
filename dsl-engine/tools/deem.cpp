@@ -506,6 +506,14 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         std::ranges::sort(lines);
         for (const auto& l: lines) std::cout << "  " << l << "\n";
     };
+    // Then those that may be so, `?` before each.
+    const auto possible = [&](size_t rel, const std::vector<std::optional<circuit::Word>>* cells) {
+        std::vector<std::string> rows;
+        m.gap(rel, [&](auto row) {
+            if (!cells || std::ranges::equal(*cells, row, [](const auto& c, circuit::Word w) { return !c || *c == w; })) rows.push_back("? " + teller.row(rel, row));
+        });
+        say(std::move(rows));
+    };
     size_t number = 0;
     // `? r(1, _)`: the rows, derived for this if the relation is on demand.
     const auto ask = [&](const std::string& what, const std::string& where) {
@@ -518,13 +526,16 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         const auto of = m.cells_of(p->rules[0], where);
         if (!of) return refused(of.error());
         std::vector<std::string> rows;
-        if (auto r = m.ask(of->first, of->second, [&](auto row) { rows.push_back(teller.row(of->first, row)); }); !r) {
+        if (auto r = m.ask(of->first, of->second, [&](auto row) {
+                if (!m.both_ways(of->first, row)) rows.push_back(teller.row(of->first, row));
+            }); !r) {
             refused(r.error());
             if (m.diagnosis()) std::cout << teller.diagnosis(*m.diagnosis());
             return;
         }
         std::cout << what.substr(what.find_first_not_of(" \n"), what.size() - 1 - what.find_first_not_of(" \n")) << "\n";
         say(std::move(rows));
+        possible(of->first, &of->second);
     };
     // `? why r(1, "a")`, `? why not r(1, _)`: the tree, a line a node.
     const auto why = [&](const std::string& what, const std::string& where, bool is_not) {
@@ -706,11 +717,17 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             }
             std::cout << name << "\n";
             std::vector<std::string> rows;
-            m.rows(size_t(rel), [&](auto row) { rows.push_back(teller.row(size_t(rel), row)); });
+            m.rows(size_t(rel), [&](auto row) {
+                if (!m.both_ways(size_t(rel), row)) rows.push_back(teller.row(size_t(rel), row));
+            });
             say(std::move(rows));
+            possible(size_t(rel), nullptr);
         }
         else if (l[0] == '-' && l.size() > 1 && std::isspace(uint8_t(l[1]))) {
             change(rest(1), script_name, -1);
+        }
+        else if (l[0] == '!' && l.size() > 1 && !std::isspace(uint8_t(l[1]))) {
+            change(rest(0), script_name, 1);            // `!r(..).`, a fact
         }
         else if (l[0] == '!') {
             std::istringstream words{std::string(l.substr(1))};

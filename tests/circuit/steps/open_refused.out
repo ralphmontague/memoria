@@ -1,0 +1,23 @@
+note: open_refused.dl:13:1: no rule reads 'n', and it is no output
+refused: open_refused.steps:1:1: `may s(..)`: only of an open state it is said that it may be so, and 's' is a state
+refused: open_refused.steps:2:1: `+!s(..)`: only of an open state it is said that it is not so, and 's' is a state
+refused: open_refused.steps:3:1: `!c(..)`: only of an open state it is said that it is not so, and 'c' is derived by rules
+refused: open_refused.steps:4:1: `!o(..)` is a fact: a rule wishes it by `+!o(..)`
+refused: open_refused.steps:5:1: syntax error near 'gap'
+refused: open_refused.steps:6:15: `+!c(..)`: only of an open state it is said that it is not so, and 'c' is derived by rules
+refused: open_refused.steps:7:1: with this rule what 'u' may be rests on an open state itself: its bounds have to be certain
+refused: open_refused.steps:8:1: with this rule 'c' rests on an open state, and open_refused.dl:13:1 reads it: 'c' rests on an open state, so there may be more of it, and an aggregate of that is not known. Aggregate where something is done, or decide first: wish for a state by it, and aggregate that
+note: open_refused.steps:9:1: no rule reads 'd', and it is no output
+refused: open_refused.steps:10:1: 'd' rests on an open state, so there may be more of it, and an aggregate of that is not known. Aggregate where something is done, or decide first: wish for a state by it, and aggregate that
+note: open_refused.steps:11:1: no rule reads 'd', and it is no output
+refused: open_refused.steps:12:1: with this rule 'c' rests on an open state, and open_refused.dl:13:1 reads it: 'c' rests on an open state, so there may be more of it, and an aggregate of that is not known. Aggregate where something is done, or decide first: wish for a state by it, and aggregate that
+refused: open_refused.steps:13:1: 'd' rests on an open state, and a rule with a relation on demand cannot read it yet
+note: open_refused.steps:14:1: no rule reads 'd', and it is no output
+refused: open_refused.steps:15:1: 'd' rests on an open state, and a rule with a relation on demand cannot read it yet
+refused: open_refused.steps:16:1: 'd' rests on an open state: an aggregate within an aggregate cannot read it yet
+refused: open_refused.steps:17:3: ask for 'o' itself: what may be is told with what is
+refused: open_refused.steps:18:7: relation 'w' is open: only a state can be, `state open`
+@1
+d
+  d(1)
+  d(2)

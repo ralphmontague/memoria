@@ -73,7 +73,7 @@ void pack(PackWriter& w, const ee::RelDecl& d)
 {
     w.text(d.name);
     pack(w, d.attrs);
-    w.number(uint64_t(d.input) | uint64_t(d.output) << 1 | uint64_t(d.printsize) << 2 | uint64_t(d.demand) << 3 | uint64_t(d.single) << 4);
+    w.number(uint64_t(d.input) | uint64_t(d.output) << 1 | uint64_t(d.printsize) << 2 | uint64_t(d.demand) << 3 | uint64_t(d.single) << 4 | uint64_t(d.open) << 5);
     w.number(uint64_t(d.is));
     pack(w, d.loc);
 }
@@ -89,6 +89,7 @@ ee::RelDecl unpack_relation(PackReader& r)
     d.printsize = flags & 4;
     d.demand = flags & 8;
     d.single = flags & 16;
+    d.open = flags & 32;
     d.is = ee::RelKind(r.number());
     d.loc = loc_of(r);
     return d;

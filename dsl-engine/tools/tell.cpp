@@ -84,7 +84,7 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
         const bool above = told[i] && r.kind == Reason::derived;
         told[i] = true;
         std::string s;
-        if (r.relation) s = (change ? std::string(1, change) : "") + machine_.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
+        if (r.relation) s = std::string(ee::sign_text(change)) + machine_.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
         if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
             const size_t group = r.cells.size() - 1 - r.witnesses;
             s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
@@ -138,7 +138,7 @@ std::string Teller::diagnosis(const circuit::Diagnosis& d)
     const auto& rels = machine_.declared().rels;
     const auto rows = [](uint64_t n) { return std::to_string(n) + (n == 1 ? " row" : " rows"); };
     for (const auto& g: d.relations) {
-        const std::string is = (g.change ? std::string(1, g.change) : "") + rels[g.relation].name;
+        const std::string is = (g.change == '?' ? "?" : std::string(ee::sign_text(g.change))) + rels[g.relation].name;
         if (g.before == g.rows) out << "  it was at " << is << ", of " << rows(g.rows) << "\n";
         else out << "  " << is << " had " << rows(g.before) << ", and " << g.rows << " when it was stopped\n";
     }

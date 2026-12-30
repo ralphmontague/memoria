@@ -1,0 +1,14 @@
+// Where an open state cannot be, and what is said then.
+.decl e(x: number) event
+.decl s(x: number) state
+.decl o(x: number) state open
+.decl u(x: number) state open
+.decl c(x: number)
+.decl d(x: number)
+.decl n(x: number)
+.decl k(x: number) demand
+.decl a(x: number) action
+may o(x) :- s(x).
+c(x) :- s(x).
+n(y) :- s(_), y = count : c(_).
+k(x) :- s(x).

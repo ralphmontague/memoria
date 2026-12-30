@@ -140,12 +140,19 @@ public:
     // What the last step hands out.
     void actions(const std::function<void(size_t relation, std::span<const Word>)>& fn) const;
 
+    // Whether a relation has rows that may be so and are not certain: an open state, or a derived one that rests on one
+    // (docs/deem-sides-design.md, 3); and those rows, after the last step. `rows` tells the certain ones, and of a state those known to be so.
+    bool has_sides(size_t relation) const noexcept { return two_sides(relation); }
+    void gap(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
+    // Whether a row of an open state is known to be so and known not to be so: a conflict, and so in the gap though `rows` has it.
+    bool both_ways(size_t relation, std::span<const Word> row) const;
+
     // The relation's rows with these cells. Of one on demand (docs/datalog-why-design.md, 6): they are derived for the question alone, over
     // what the last step left, and nothing is changed by it; the limits are those of a step. `rows` of such a one: what the
     // rules asked for in the last step. CONFLICT if a rule or a fact that is no event came or went since that step.
     Expected<void> ask(size_t relation, std::span<const std::optional<Word>> cells, const std::function<void(std::span<const Word>)>& fn);
 
-    // Why a row of `rows` or `actions` is there (docs/datalog-why-design.md, 3), in the user's terms: relations
+    // Why a row of `rows`, `gap` or `actions` is there (docs/datalog-why-design.md, 3), in the user's terms: relations
     // by their ids here, rules by the numbers of sys_rule. What an earlier step wished is not gone back to.
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
     // Why no row has these cells; if one does, why it is there. Below the root also what took such a row away in the last
@@ -232,13 +239,18 @@ private:
         // Once some relation is on demand, of those that rules derive:
         bool rests{};                           // on a relation on demand, or is one
         bool denies{};                          // below it a negation or an aggregate reads one that rests
+        // Two sides (docs/deem-sides-design.md, 3): the rows that a derived one may have, in program_, if it rests on an open state;
+        // and an open state's, `must` and `may`, as a phase reads them.
+        std::optional<size_t> may;
+        std::map<size_t, std::pair<size_t, size_t>> sides;
 
         static Known on(const Known& b)
         {
             return {.base = b.base, .waits = b.waits, .wishes = b.wishes, .versions = b.versions, .filled_by = Rules::on(b.filled_by),
                     .rested_on_by = Rules::on(b.rested_on_by), .read_later = Rules::on(b.read_later), .readers = b.readers, .lasting = b.lasting,
                     .given = b.given, .phase = b.phase, .sys = b.sys, .of = b.of, .sights = b.sights, .answered = b.answered,
-                    .matched_by = Rules::on(b.matched_by), .read_by = Rules::on(b.read_by), .rests = b.rests, .denies = b.denies};
+                    .matched_by = Rules::on(b.matched_by), .read_by = Rules::on(b.read_by), .rests = b.rests, .denies = b.denies,
+                    .may = b.may, .sides = b.sides};
         }
     };
     struct Holds {
@@ -255,9 +267,10 @@ private:
     // A rule. Its text is the most of it, and no step reads it.
     struct Kept {
         struct Read {
-            uint32_t relation: 30;
+            uint32_t relation: 29;
             uint32_t rests: 1;                  // a derived one that the rule matches
             uint32_t aside: 1;                  // a derived one that a negation or an aggregate of it reads
+            uint32_t apart: 1;                  // only `may`, `gap`, `+` or `-` read it: the rule's head has no second side because of it
         };
 
         uint64_t number{};                      // the circuit's
@@ -313,7 +326,7 @@ private:
     ee::OverVector<std::string> files_;
     ee::OverMap<std::string, uint32_t, std::less<>> file_ids_;
     ee::OverFlat<uint64_t> ours_;                       // our numbers by the circuit's
-    ee::OverFlat<uint64_t> asks_of_;                    // likewise, the rules that ask for others' sake
+    ee::OverFlat<uint64_t> asks_of_;                    // likewise, the rules that ask for others' sake, and the second forms of rules, for `may`
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
     ee::OverSet<size_t> suspects_;                      // the derived relations that rules read and none fills, or the reverse
     ee::OverMap<uint64_t, std::string> products_;       // of the rules with a note of their own, that note
@@ -331,6 +344,7 @@ private:
     // (docs/deem-sides-design.md, 2). There is one from the first budget on, or the first `may` or `gap`.
     std::optional<size_t> cuts_;
     static constexpr const char* CUT = "what is cut";
+    bool opens_{};                                      // there is an open state
     bool looks_{};                                      // some rule asks for what the phases did
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
@@ -455,17 +469,50 @@ private:
     Expected<Watch> watched(size_t inner);
     std::vector<uint64_t> read_after(const Known& k, size_t phase) const;
     Expected<Wish> wished(size_t relation, size_t phase);
+    Expected<Wish> wished_alone(size_t relation, size_t phase);
     Expected<void> unwished(size_t relation, size_t phase);
+    Expected<void> unwished_alone(size_t relation, size_t phase);
     Expected<void> unwished(const Wishes& wishes);
     Expected<size_t> sight(size_t relation, size_t phase);
-    Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase, bool acts);
+    // `may`: the rule's second form, for the rows that may be.
+    Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase, bool acts, bool may = false);
     bool acts(const ee::Rule& rule) const;
     // Two sides of a relation.
     Expected<void> guard();
     Expected<bool> cut(size_t phase);
-    static ee::Literal side_cut(const std::string& relation, bool may, bool is);
+    static ee::Literal side_cut(const std::string& relation, bool may, bool is, char side = 'u');
     bool is_cut(Reason& r) const;
     std::vector<ee::Rule> by_sides(const ee::Rule& rule, bool* unbound = nullptr) const;
+    // An open state is declared with two relations after it: what is known not to be so, "not r", a state; and what may be so, "may r", which
+    // rules fill. The state that a relation is one of these of:
+    bool open(size_t relation) const noexcept { return user_.rels[relation].open; }
+    std::optional<size_t> state_of(size_t relation) const noexcept
+    {
+        return relation >= 1 && open(relation - 1) ? std::optional(relation - 1) : relation >= 2 && open(relation - 2) ? std::optional(relation - 2) : std::nullopt;
+    }
+    // An open state and what is known not to be so, by either of them.
+    std::optional<size_t> pair_of(size_t relation) const noexcept
+    {
+        return open(relation) ? std::optional(relation) : relation >= 1 && open(relation - 1) ? std::optional(relation - 1) : std::nullopt;
+    }
+    bool two_sides(size_t relation) const noexcept { return open(relation) || known_[relation].may; }
+    Expected<ee::Rule> plainly(ee::Rule rule, const std::string& file) const;
+    Expected<std::pair<size_t, size_t>> sides(size_t state, size_t phase);
+    Expected<void> side_rules(size_t state, size_t phase, int weight);
+    Expected<void> later_sides(std::optional<size_t> state, size_t phase, int weight);
+    Expected<void> wish_rules(size_t state, size_t phase, int weight);
+    std::vector<size_t> widened_by(const Kept& rule) const;
+    std::vector<size_t> narrowed_at(size_t head) const;
+    Expected<void> have_sides(const std::vector<size_t>& relations, bool two);
+    Expected<void> may_have_sides(const ee::Rule& rule, const std::string& where, const std::vector<size_t>& widened) const;
+    void mark_sides(std::vector<ee::Literal>& body, bool may) const;
+    void mark_sides(ee::Expr& e, bool may) const;
+    void all_certain(ee::Rule& rule) const;
+    const uint64_t* rule_of(uint64_t number) const noexcept
+    {
+        const uint64_t* const is = ours_.get(number);
+        return is ? is : asks_of_.get(number);
+    }
     Expected<void> translate(std::vector<ee::Literal>& body, size_t phase);
     Expected<void> translate(ee::Expr& e, size_t phase);
 
@@ -536,6 +583,8 @@ private:
     void recall();
     void say(Said s);
     Expected<void> change_row(size_t relation, std::span<const Word> row, int weight);
+    void change_state(size_t relation, const Row& row, bool on);
+    void remember_pending(size_t relation, const Row& row);
     Expected<void> give_again(const std::vector<Said>& said, const std::vector<Word>& rows);
     Expected<void> take_all_back();
     Expected<void> go_back();

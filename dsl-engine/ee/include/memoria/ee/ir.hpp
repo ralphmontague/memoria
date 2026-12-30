@@ -68,6 +68,7 @@ struct RelDecl {
     RelKind is{RelKind::plain};
     bool demand{};             // its rows are derived when they are asked for (docs/datalog-why-design.md, 6); a run derives all
     bool single{};             // one row at a time: to join it with nothing multiplies nothing
+    bool open{};               // a state of which not all is known: a row is there, or known not to be, or neither (docs/deem-sides-design.md, 3)
 };
 
 struct Literal;
@@ -107,6 +108,7 @@ struct Atom {
     // `+` or `-`: in a head a wish that the row be there, or not; in a body, that it came or went.
     // `m` or `g`, in a body: `may` and `gap`, the row is possible, and possible and not certain (docs/deem-sides-design.md);
     // `^`, which a machine writes for them: it is among those that are there or may be.
+    // `!`, written `+!`: that it is known not to be so, wished or come; `n`, in a head: the same, from outside; `m` in a head: it is possible.
     char change{};
     std::string rel;
     std::vector<ExprPtr> args;
@@ -115,6 +117,7 @@ struct Atom {
     bool first{};              // to be met before the rule's other conditions: what a question asks
     bool last{};               // a negation: to be met after them
     bool at_once{};            // of a negation: no such row is there now, whether the relation is finished or not
+    char side{};               // which rows of a relation with two sides a machine reads: `u`, those of `must`, or `m`, those of `may`
 };
 
 // As it is written before the relation's name.
@@ -123,6 +126,8 @@ constexpr std::string_view sign_text(char change) noexcept
     switch (change) {
         case '+': return "+";
         case '-': return "-";
+        case '!': return "+!";
+        case 'n': return "!";
         case '^':
         case 'm': return "may ";
         case 'g': return "gap ";

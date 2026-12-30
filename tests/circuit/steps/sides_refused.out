@@ -1,6 +1,6 @@
 note: sides_refused.dl:7:1: no rule reads 'r', and it is no output
-refused: sides_refused.steps:1:15: 's' is a state, and what it has is certain: `may` is for a relation that rules derive
-refused: sides_refused.steps:2:9: 'e' is an event, and what it has is certain: `may` is for a relation that rules derive
+refused: sides_refused.steps:1:15: 's' is a state, and what it has is certain: `may` is for a relation that rules derive, or an open state
+refused: sides_refused.steps:2:9: 'e' is an event, and what it has is certain: `may` is for a relation that rules derive, or an open state
 refused: sides_refused.steps:3:15: 'd' is on demand: `gap` cannot ask for it yet
 refused: sides_refused.steps:4:28: `may r` is a condition of the rule itself, and not of an aggregate
 refused: sides_refused.steps:5:15: 'must' before 'r': only `may` or `gap` can be there; or a comma is missing

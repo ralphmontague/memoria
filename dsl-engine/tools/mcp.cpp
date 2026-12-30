@@ -94,7 +94,7 @@ constexpr mcp::Tool tool_list[] = {
     {"query", "A relation's rows",
      "The rows of a relation after the last step, by a pattern: path(\"a\", _), or path for all. Of a relation on demand they are derived "
      "for a pattern; its name alone gives those that rules asked for. Returns {relation, columns, rows, row_count, truncated}; row_count "
-     "counts all that fit.",
+     "counts all that fit. Of an open state and of what rests on one also possible, the rows that may be so, and possible_count.",
      R"json({"type":"object","properties":{"pattern":{"type":"string","description":"path(\"a\", _) or path"},)json"
      R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many rows are returned"}},)"
      R"("required":["pattern"],"additionalProperties":false})",
@@ -610,11 +610,23 @@ private:
             for (size_t c = 0; c < r.size(); c++) value(w, d.attrs[c], r[c]);
             w.end_array();
         };
-        if (!of->second) m_.rows(of->first, row);
-        else if (const auto st = m_.ask(of->first, *of->second, row); !st) {
+        const auto certain = [&](std::span<const Word> r) {
+            if (!m_.both_ways(of->first, r)) row(r);
+        };
+        if (!of->second) m_.rows(of->first, certain);
+        else if (const auto st = m_.ask(of->first, *of->second, certain); !st) {
             return wrong("refused: " + std::string(st.error().message()) + (m_.diagnosis() ? "\n" + teller_.diagnosis(*m_.diagnosis()) : ""));
         }
-        w.end_array().key("row_count").value(all).key("truncated").value(all > *limit).end_object();
+        w.end_array().key("row_count").value(all).key("truncated").value(all > *limit);
+        if (m_.has_sides(of->first)) {
+            all = 0;
+            w.key("possible").begin_array();
+            m_.gap(of->first, [&](std::span<const Word> r) {
+                if (!of->second || std::ranges::equal(*of->second, r, [](const auto& c, Word v) { return !c || *c == v; })) row(r);
+            });
+            w.end_array().key("possible_count").value(all);
+        }
+        w.end_object();
         return w.take();
     }
 
@@ -665,7 +677,7 @@ private:
             else w.value("(" + teller_.cells(of_row, 0, of_row.cells.size()) + ")");
             if (r.kind == Reason::derived || r.kind == Reason::nearly) w.value(r.rule);
             else w.null();
-            if (r.change) w.value(std::string(1, r.change));
+            if (r.change) w.value(r.change == 'm' ? "may" : ee::sign_text(r.change));
             else w.null();
             if (r.kind == Reason::again) w.value("node " + std::to_string(r.same));
             else if (!r.what.empty()) w.value(r.what);

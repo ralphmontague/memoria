@@ -1,0 +1,34 @@
+patient("ann"). patient("bob"). drug("a"). drug("b"). clash("bob", "b").
+@1 plan("ann", "a"). plan("bob", "b"). plan("bob", "a").
+? consent
+? fit
+? stuck
+? fit("ann", _)
+? why fit("ann", "a")
+? why consent("ann", "a")
+? why not consent("bob", "b")
+@2 said("ann", "a", "yes"). said("ann", "b", "no"). plan("ann", "a"). plan("ann", "b").
+? fit
+? consent
+? !consent(_, _)
+? why fit("ann", "a")
+? why not fit("ann", "b")
+? why not consent("ann", "b")
+? why not act("do not give", "bob", "a")
+// The later word counts.
+@3 said("ann", "a", "no"). plan("ann", "a").
+@4 said("ann", "a", "take back"). plan("ann", "a").
+? consent
+// Both at once: a conflict, and nothing of it is certain.
+@5 said("bob", "a", "no"). said("bob", "a", "yes"). plan("bob", "a").
+? consent
+// From outside, by facts.
+!consent("bob", "a").
+@6 plan("bob", "a"). plan("ann", "a").
+consent("ann", "a"). consent("ann", "b").
+@7 plan("ann", "a").
+- consent("ann", "a").
+@8 plan("ann", "a").
+? consent
+? what if @9 patient("cat"). plan("cat", "b").
+@9 plan("bob", "b").

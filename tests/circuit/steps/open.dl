@@ -1,0 +1,34 @@
+// What may be done while not all is known (docs/deem-sides-design.md, 3).
+.decl patient(p: symbol) state
+.decl drug(d: symbol) state
+.decl consent(p: symbol, d: symbol) state open
+.decl said(p: symbol, d: symbol, word: symbol) event
+.decl plan(p: symbol, d: symbol) event
+.decl clash(p: symbol, d: symbol) state
+.decl fit(p: symbol, d: symbol)
+.decl stuck(p: symbol)
+.decl act(what: symbol, p: symbol, d: symbol) action
+.decl number(what: symbol, n: number) action
+
+.phase hear
+// Within these bounds nobody has to say that nothing is known.
+may consent(p, d) :- patient(p), drug(d), !clash(p, d).
++consent(p, d) :- said(p, d, "yes").
++!consent(p, d) :- said(p, d, "no").
+-consent(p, d) :- said(p, d, "take back").
+
+.phase think
+fit(p, d) :- consent(p, d), !clash(p, d).
+stuck(p) :- patient(p), !fit(p, _).
+
+.phase do
+act("give", p, d) :- plan(p, d), fit(p, d).
+act("do not give", p, d) :- plan(p, d), !fit(p, d).
+act("ask", p, d) :- plan(p, d), gap fit(p, d).
+act("prepare", p, d) :- plan(p, d), may fit(p, d).
+act("call the doctor", p, "") :- plan(p, _), stuck(p).
+act("maybe the doctor", p, "") :- plan(p, _), gap stuck(p).
+number("fit", n) :- plan(_, _), n = count : fit(_, _).
+act("agreed", p, d) :- +consent(p, d).
+act("refused", p, d) :- +!consent(p, d).
+act("no more", p, d) :- -consent(p, d).

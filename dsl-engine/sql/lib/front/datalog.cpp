@@ -188,12 +188,18 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
             }
             d.is = is;
         }
+        else if (q == "open") {
+            d.open = true;
+        }
         else if (q == "eqrel") {
             eqrels_.emplace_back(d.name, q_loc);
         }
         else if (!ignored.contains(q)) {
             add_error(q_loc, std::format("relation qualifier '{}' is not supported", q));
         }
+    }
+    if (d.open && d.is != RelKind::state) {
+        add_error(d.loc, std::format("relation '{}' is open: only a state can be, `state open`", name));
     }
     if (program.find_rel(d.name) >= 0) {
         add_error(d.loc, std::format("relation '{}' is declared twice", name));
@@ -1540,8 +1546,9 @@ private:
     Atom change(const dl::Change& n)
     {
         Atom a = atom(n.value());
-        a.change = n.op()[0];
-        if (const auto side = n.op(); side != "+" && side != "-" && side != "may" && side != "gap") {
+        const auto side = n.op();
+        a.change = side == "+!" ? '!' : side == "!" ? 'n' : side[0];
+        if (side != "+" && side != "-" && side != "+!" && side != "!" && side != "may" && side != "gap") {
             st_.add_error(at(n), std::format("'{}' before '{}': only `may` or `gap` can be there; or a comma is missing", side, a.rel));
         }
         a.loc = at(n);

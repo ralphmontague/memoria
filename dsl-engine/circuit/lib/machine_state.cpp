@@ -342,6 +342,7 @@ struct MachineState::Saving {
         }
         for (size_t i = known; i < user.rels.size(); i++) {
             m.demands_ = m.demands_ || user.rels[i].demand;
+            m.opens_ = m.opens_ || user.rels[i].open;
             m.user_.add_rel(user.rels[i]);
         }
         m.phases_ = std::move(phases);
@@ -376,6 +377,13 @@ struct MachineState::Saving {
             by_phase(w, k.sights);
             by_phase(w, k.answered);
             w.number(k.lasting);
+            put_maybe(w, k.may);
+            w.number(k.sides.size());
+            for (const auto& [phase, both]: k.sides) {
+                w.number(phase);
+                w.number(both.first);
+                w.number(both.second);
+            }
         }
         auto busy = m.busy_;
         std::ranges::sort(busy);
@@ -588,6 +596,16 @@ struct MachineState::Saving {
             if (!oldest) {
                 k.lasting = r.number();
             }
+            k.may.reset();
+            k.sides.clear();
+            if (kept_as.format >= 3) {
+                k.may = maybe_of(r);
+                times(r, [&] {
+                    const size_t phase = r.number(), must = in(r.number());
+                    k.sides.emplace(phase, std::pair{must, in(r.number())});
+                });
+                fits = fits && (!k.may || *k.may < inner);
+            }
             for (const auto* const numbers: {&k.versions, &k.sights, &k.answered}) {
                 for (const auto& [phase, relation]: *numbers) {
                     in(relation);
@@ -764,6 +782,9 @@ struct MachineState::Saving {
         put_numbers(w, numbers([](const Kept::Read& r) { return r.aside; }));
         const std::string* const product = m.products_.get(id);
         w.text(product ? *product : std::string());
+        if (const auto apart = numbers([](const Kept::Read& r) { return r.apart; }); !apart.empty()) {
+            put_numbers(w, apart);
+        }
         return {};
     }
     // The texts of an image's rules, while it is opened: each is needed once more.
@@ -816,6 +837,9 @@ struct MachineState::Saving {
         times(r, [&] { reads[r.number()]; });
         times(r, [&] { reads[r.number()].aside = 1; });
         std::string product(r.text());
+        if (r.more()) {
+            times(r, [&] { reads[r.number()].apart = 1; });
+        }
         const auto wrong = [&](uint64_t relation) { return relation >= m.known_.size(); };
         if (!r.ok || r.more() || text.empty() || k.times == 0 || phase >= m.phases_.size() || wrong(head) || (!reads.empty() && wrong(reads.rbegin()->first))) {
             return false;
@@ -845,6 +869,14 @@ struct MachineState::Saving {
             LOGOS_TRY_VOID(m.own_rule(version, {{of->second.in, true}}, weight));
             LOGOS_TRY_VOID(of->second.out ? m.own_rule(version, {{from, true}, {*of->second.out, false}}, weight) : m.own_rule(version, {{from, true}}, weight));
         }
+        if (m.open(i)) {
+            for (const auto& [phase, wish]: k.wishes) {
+                LOGOS_TRY_VOID(m.wish_rules(i, phase, weight));
+            }
+            for (const auto& [phase, both]: k.sides) {
+                LOGOS_TRY_VOID(m.side_rules(i, phase, weight));
+            }
+        }
         if (k.sys == Machine::Sys::unanswered) {
             for (const auto& [phase, inner]: k.sights) {
                 LOGOS_TRY_VOID(m.unanswered(k.of, phase, weight));
@@ -870,6 +902,9 @@ struct MachineState::Saving {
             of.insert(i);
             if (m.unanswered_of(i)) {
                 of.insert(i + 1);
+            }
+            if (const auto s = m.pair_of(i)) {
+                of.insert(*s);
             }
         }
         const Machine* const type = m.type_ ? &m.type_->machine() : nullptr;
