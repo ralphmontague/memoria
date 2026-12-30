@@ -128,36 +128,38 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     const TypeId kind = u->kind == 'e' ? TypeId::enum_ : u->kind == 'c' ? TypeId::record : u->kind == 'r' ? TypeId::range : TypeId::unknown;
     u->mod = describe_type(*u, catalog().pg_oid(u->oid), catalog().key_pg_oid(u->oid, 'a'), catalog().schema_name(u->schema), catalog().key_pg_oid(u->oid, 'm'),
                            catalog().key_pg_oid(u->oid, 'M'), catalog().schema_name(u->mr_schema));
-    // The tables' columns of it: the new description (their SQL names the type).
+    // The tables' columns of it: the new description (their SQL names the type). A range's multirange has the same.
+    const auto described = [kind, from, now = u->mod](SqlType& x) {
+        return retype(x, kind, from, now) || (kind == TypeId::range && retype(x, TypeId::multirange, from, now));
+    };
     std::vector<uint64_t> rows;
     for (auto& [k, t]: c.tables) {
         bool changed = false;
         for (const auto& col: t->cols) {
             SqlType x = col.type;
-            changed |= retype(x, kind, from, u->mod);
+            changed |= described(x);
         }
         if (!changed) continue;
         auto nt = std::make_shared<Table>(*t);
-        for (auto& col: nt->cols) retype(col.type, kind, from, u->mod);
+        for (auto& col: nt->cols) described(col.type);
         t = std::move(nt);
         rows.push_back(t->oid);
     }
     // S10: the functions that take or give it, or a row with it.
-    storage_impl::retype_functions(c, [&, now = u->mod](SqlType& x) { return retype(x, kind, from, now); });
+    storage_impl::retype_functions(c, described);
     for (uint64_t rid: rows) storage_impl::retype_functions(c, [](SqlType&) { return false; }, rid);
     // H-R3: the composites with an attribute of it described again (their
-    // columns retyped in turn), the domains over it given its description.
-    const int32_t to = u->mod;
+    // columns retyped in turn) and the ranges of it, the domains over it given its description.
     const uint64_t self = u->oid;
     it->second = std::move(u);
     catalog_->version++;
     std::vector<std::shared_ptr<UserType>> over;
     for (auto& [k, d]: c.types) {
-        if (d->oid == self || (d->kind != 'c' && d->kind != 'd')) continue;
+        if (d->oid == self || (d->kind != 'c' && d->kind != 'd' && d->kind != 'r')) continue;
         auto nd = std::make_shared<UserType>(*d);
         bool changed = false;
-        if (d->kind == 'd') changed = retype(nd->base, kind, from, to);
-        for (auto& a: nd->attrs) changed |= retype(a.type, kind, from, to);
+        if (d->kind != 'c') changed = described(nd->base);
+        for (auto& a: nd->attrs) changed |= described(a.type);
         if (!changed) continue;
         if (d->kind == 'd') d = std::move(nd);
         else over.push_back(std::move(nd));

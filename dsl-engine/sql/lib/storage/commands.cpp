@@ -15,6 +15,7 @@
 // The recorder of a transaction's commands (docs/replication-ddl-design.md, section 3).
 
 #include "commands.hpp"
+#include <algorithm>
 
 #include <memoria/core/tools/assert.hpp>
 
@@ -27,7 +28,8 @@ std::string_view command_name(Command c) noexcept
         case Command::make_container: return "make container";
         case Command::drop_container: return "drop container";
         case Command::put_row: return "put row";
-        case Command::drop_row: return "drop row";
+        case Command::drop_rows: return "drop rows";
+        case Command::change_rows: return "change rows";
         case Command::append_rows: return "append rows";
         case Command::empty_table: return "empty table";
         case Command::fill_index: return "fill index";
@@ -35,6 +37,10 @@ std::string_view command_name(Command c) noexcept
         case Command::set_sequence: return "set sequence";
         case Command::put_value: return "put value";
         case Command::drop_values: return "drop values";
+        case Command::keep_rows: return "keep rows";
+        case Command::rows_anew: return "rows anew";
+        case Command::values: return "values";
+        case Command::check: return "check";
         case Command::index_keys: return "index keys";
     }
     return "unknown command";
@@ -43,6 +49,7 @@ std::string_view command_name(Command c) noexcept
 void Recorder::start(Command c)
 {
     if (ended_) terminate("a command after its transaction's last piece");
+    tell_run();
     tell_keys();
     body_.clear();
     body_.push_back(uint8_t(c));
@@ -57,6 +64,51 @@ void Recorder::tell_keys()
     put_bytes(out_, of);
     put_bytes(out_, keys_);
     keys_.clear();
+}
+
+void Recorder::tell_run()
+{
+    const auto what = std::exchange(run_.what, std::nullopt);
+    if (!what || run_.rows.empty()) return;
+    std::vector<uint8_t> of{uint8_t(*what)};
+    put_varint(of, run_.table);
+    if (*what == Command::change_rows) {
+        put_varint(of, run_.cols.size());
+        for (const uint32_t c: run_.cols) put_varint(of, c);
+    }
+    put_varint(out_, of.size() + run_.rows.size());
+    put_bytes(out_, of);
+    put_bytes(out_, run_.rows);
+}
+
+void Recorder::run_of(Command what, uint64_t table)
+{
+    if (ended_) terminate("a command after its transaction's last piece");
+    tell_run();
+    run_.what = what;
+    run_.table = table;
+    run_.rows.clear();
+    run_.before = 0;
+}
+
+const std::vector<uint32_t>& Recorder::changes(uint64_t table, const std::vector<uint32_t>& changed)
+{
+    if (run_.what != Command::change_rows || run_.table != table || !std::ranges::includes(run_.cols, changed)) {
+        run_of(Command::change_rows, table);
+        run_.cols = changed;
+    }
+    return run_.cols;
+}
+
+Expected<void> Recorder::changed_row(int64_t rid, std::span<const uint8_t> values)
+{
+    put_signed(run_.rows, int64_t(uint64_t(rid) - uint64_t(run_.before) - 1));
+    run_.before = rid;
+    put_varint(run_.rows, values.size());
+    put_bytes(run_.rows, values);
+    if (run_.rows.size() < RowsBytes) return {};
+    tell_run();
+    return tell_some();
 }
 
 Expected<void> Recorder::index_key(uint64_t container, bool added, std::string_view key)
@@ -195,9 +247,35 @@ Expected<void> Recorder::put_row(uint64_t table, std::optional<int64_t> old, int
 
 Expected<void> Recorder::drop_row(uint64_t table, int64_t rid)
 {
-    start(Command::drop_row);
+    if (run_.what != Command::drop_rows || run_.table != table) run_of(Command::drop_rows, table);
+    put_signed(run_.rows, int64_t(uint64_t(rid) - uint64_t(run_.before) - 1));
+    run_.before = rid;
+    if (run_.rows.size() < RowsBytes) return {};
+    tell_run();
+    return tell_some();
+}
+
+Expected<void> Recorder::keep_rows(uint64_t table)
+{
+    start(Command::keep_rows);
     put_varint(body_, table);
-    put_signed(body_, rid);
+    return tell();
+}
+
+Expected<void> Recorder::rows_anew(uint64_t table, uint64_t n, std::span<const int> from)
+{
+    start(Command::rows_anew);
+    put_varint(body_, table);
+    put_varint(body_, n);
+    put_varint(body_, from.size());
+    for (const int c: from) put_varint(body_, uint64_t(c + 1));
+    return tell();
+}
+
+Expected<void> Recorder::values(std::span<const uint8_t> body)
+{
+    start(Command::values);
+    put_bytes(body_, body);
     return tell();
 }
 
@@ -240,6 +318,13 @@ Expected<void> Recorder::rows_end()
 
 Expected<void> Recorder::end()
 {
+    if (found_) {
+        start(Command::check);
+        for (int i = 0; i < 8; i++) body_.push_back(uint8_t(mark_ >> 8 * i));
+        put_varint(out_, body_.size());
+        put_bytes(out_, body_);
+    }
+    tell_run();
     tell_keys();
     ended_ = true;
     // The statement that met the error may have gone on, by a savepoint.

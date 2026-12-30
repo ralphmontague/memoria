@@ -664,10 +664,12 @@ public:
     // its indexes kept whose columns it still has, the others dropped. The
     // rows keep their RIDs `rids` (increasing), and the table its next RID
     // (T2: stable, never given twice). `values`: columns that were there have
-    // other values, or another type.
+    // other values, or another type. `was`: a row as it was, of the old
+    // columns: other servers are told of what is another only.
     Expected<void> rebuild(std::string_view key, std::shared_ptr<Table> nt, size_t n,
                            const std::function<void (size_t, Row&)>& row_at,
-                           std::span<const int64_t> rids, bool values = false);
+                           std::span<const int64_t> rids, bool values = false,
+                           const std::function<void (size_t, Row&)>& was = {});
     // The row of `rid` replaced by `row`: its RID after (a clustered table's
     // row whose key changes moves: removed, then inserted).
     Expected<int64_t> update(Table& t, int64_t rid, const Row& row, const Row& old);

@@ -665,22 +665,60 @@ Expected<void> storage_impl::check_catalog_format(uint64_t format)
                       std::max<uint64_t>(format, 1), CatalogFormat);
 }
 
-Expected<void> Storage::Impl::load()
+void Storage::Impl::forget(const ObjDocs& objs)
 {
-    wcat().tables.clear();
-    wcat().indexes.clear();
-    wcat().views.clear();
-    wcat().schemas.clear();
-    wcat().types.clear();
-    wcat().next_ctr = FirstCtr;
-    wcat().pg_of.clear();
-    wcat().rid_of.clear();
+    auto& c = wcat();
+    const auto gone = [&](uint64_t rid) { return objs.contains(rid); };
+    std::erase_if(c.tables, [&](const auto& x) { return gone(x.second->oid); });
+    std::erase_if(c.indexes, [&](const auto& x) { return gone(x.second.oid); });
+    std::erase_if(c.views, [&](const auto& x) { return gone(x.second.oid); });
+    std::erase_if(c.schemas, [&](const auto& x) { return gone(x.second); });
+    std::erase_if(c.sequences, [&](const auto& x) { return gone(x.second->oid); });
+    std::erase_if(c.functions, [&](const auto& x) { return gone(x.first); });
+    std::erase_if(c.types, [&](const auto& x) { return gone(x.second->oid); });
+    std::erase_if(c.collations, [&](const auto& x) { return gone(x.second->oid); });
+    for (const auto& [rid, o]: objs) {
+        c.owners.erase(rid);
+        c.acls.erase(rid);
+        c.comments.erase(rid);
+        if (const auto pg = c.pg_of.find(rid); pg != c.pg_of.end()) {
+            if (const auto r = c.rid_of.find(pg->second); r != c.rid_of.end() && r->second == rid) c.rid_of.erase(r);
+            c.pg_of.erase(pg);
+        }
+        for (auto k = c.key_oids.lower_bound({rid, std::numeric_limits<char>::min(), std::string()}); k != c.key_oids.end() && std::get<0>(k->first) == rid;) {
+            c.key_oid_set.erase(k->second);
+            k = c.key_oids.erase(k);
+        }
+    }
+    if (gone(DatabaseOid)) {
+        c.twophase = {};
+        c.written_next_pg = 0;
+        c.default_acls.clear();
+    }
+}
+
+Expected<void> Storage::Impl::load(ObjDocs* only)
+{
+    const auto here = [&](uint64_t rid) { return !only || only->contains(rid); };
+    if (!only) {
+        wcat().tables.clear();
+        wcat().indexes.clear();
+        wcat().views.clear();
+        wcat().schemas.clear();
+        wcat().types.clear();
+        wcat().next_ctr = FirstCtr;
+        wcat().pg_of.clear();
+        wcat().rid_of.clear();
+    }
 
     // The objects in OID order, the order they were made in: what an object
     // refers to is before it.
     std::vector<std::pair<uint64_t, ObjDoc>> objs;
     Expected<void> bad = {};
-    LOGOS_TRY_VOID(catch_as_error([&]{
+    if (only) {
+        for (auto& [oid, o]: *only) objs.emplace_back(oid, std::move(o));
+    }
+    else { LOGOS_TRY_VOID(catch_as_error([&]{
         objects->scan(1, [&](uint64_t oid, std::span<const uint8_t> row) {
             auto o = decode(row);
             if (!o) {
@@ -690,11 +728,11 @@ Expected<void> Storage::Impl::load()
             objs.emplace_back(oid, std::move(*o));
             return true;
         });
-    }));
+    })); }
     LOGOS_TRY_VOID(std::move(bad));
 
     // The format first: another's documents are not read.
-    {
+    if (!only) {
         const auto db = std::ranges::find_if(objs, [](const auto& x) { return x.second.kind == "database"; });
         LOGOS_TRY_VOID(check_catalog_format(db == objs.end() ? 0 : db->second.catfmt));
     }
@@ -1236,6 +1274,7 @@ Expected<void> Storage::Impl::load()
     // The defaults nextval of a sequence, with its name now (SQ2: the
     // table's SQL has `serial`, or the name the sequence had then).
     for (const auto& [k, q]: wcat().sequences) {
+        if (!here(q->oid)) continue;
         for (const auto& [toid, attnum]: q->defaults) seq_default_set(*q, toid, attnum);
         if (q->identity) seq_default_set(*q, q->owner, q->owner_col);   // SQ3: its internal default
     }
@@ -1246,10 +1285,12 @@ Expected<void> Storage::Impl::load()
         sc.cat = &wcat();
         // Q5: each with the text its tree prints (what a reread compares).
         for (auto& [k, v]: wcat().views) {
+            if (!here(v.oid)) continue;
             LOGOS_TRY(v.query, l3::query_l2(*v.def, sc));
             LOGOS_TRY(v.def_text, query_sql(*v.query));
         }
         for (auto& [k, t]: wcat().tables) {
+            if (!here(t->oid)) continue;
             if (t->matview()) {
                 LOGOS_TRY(t->mv_query, l3::query_l2(*t->mv_def, sc));
                 LOGOS_TRY(t->mv_def_text, query_sql(*t->mv_query));
@@ -1272,7 +1313,7 @@ Expected<void> Storage::Impl::load()
             f = std::move(nf);
         }
         for (auto& [oid, f]: wcat().functions) {
-            if (!f->def) continue;
+            if (!f->def || !here(oid)) continue;
             auto nf = std::make_shared<Function>(*f);
             LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *nf->def, wcat()));
             f = std::move(nf);

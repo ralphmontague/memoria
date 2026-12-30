@@ -97,6 +97,29 @@ void each_kind(std::string_view tag, auto&& fn)
 
 }
 
+TEST_CASE("sql user types: an enum's renamed value in ranges", "[sql][types]")
+{
+    each_kind("g3range", [](const TempFile& f, StoreKind kind) {
+        const auto look = [](Database& db) {
+            CHECK(rows(db, "SELECT id, r, m, rs, c FROM t ORDER BY id")
+                  == std::vector<std::string>{"1|[blue,happy)|{[blue,happy]}|{\"[blue,blue]\",empty}|(\"(blue,)\")", "2|empty|{}|NULL|NULL", "3|(,ok]|{(,blue)}|{}|()"});
+            CHECK(rows(db, "SELECT id FROM t WHERE r @> 'blue'::mood ORDER BY id") == std::vector<std::string>{"1", "3"});
+            CHECK(rows(db, "SELECT id FROM t WHERE r = '[blue,happy)'::moods") == std::vector<std::string>{"1"});
+        };
+        {
+            auto db = open_kind(f, kind);
+            exec(db, "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); CREATE TYPE moods AS RANGE (subtype = mood); CREATE TYPE cr AS (r moods);"
+                     "CREATE TABLE t (id int PRIMARY KEY, r moods, m moods_multirange, rs moods[], c cr); CREATE INDEX t_r ON t (r);"
+                     "INSERT INTO t VALUES (1, '[sad,happy)', '{[sad,ok],(ok,happy]}', ARRAY['[sad,sad]', 'empty']::moods[], ROW('(sad,)'::moods)::cr),"
+                     "(2, 'empty', '{}', NULL, NULL), (3, '(,ok]', '{(,sad)}', '{}', ROW(NULL)::cr)");
+            exec(db, "ALTER TYPE mood RENAME VALUE 'sad' TO 'blue'");
+            look(db);
+        }
+        auto db = open_kind(f, kind);
+        look(db);
+    });
+}
+
 TEST_CASE("sql user types: enums replayed at a load", "[sql][types]")
 {
     each_kind("g3a", [](const TempFile& f, StoreKind kind) {

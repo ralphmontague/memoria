@@ -163,6 +163,7 @@ if STRACE:
     s = Server(prefix=[STRACE, "-f", "-y", "-qq", "-o", trace6, "-e",
                        "trace=openat,pwrite64,pread64,pwritev,preadv,pwritev2,preadv2"])
     c = client(s.port)
+    c.sock.settimeout(120)      # it writes to the disk, which other tests may keep busy
     spill = ("SELECT k, count(*), max(m) FROM (SELECT g % 40000 AS k, md5(g::text) AS m "
              "FROM generate_series(1, 120000) g ORDER BY m) x GROUP BY k ORDER BY k")
     q(c, "SET work_mem = '1GB'")

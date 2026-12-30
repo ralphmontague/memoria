@@ -109,6 +109,12 @@ constexpr Step steps[] = {
     {"insert, many", "INSERT INTO t SELECT x, x % 100, 'some text of a row' FROM generate_series({0} + 1, 2 * {0}) x", true},
     {"update, many", "UPDATE t SET s = 'another text of it' WHERE k > {0}", true},
     {"delete, many", "DELETE FROM t WHERE k > {0}", true},
+    {"wide: insert, many", "INSERT INTO w SELECT x, x, x, x / 7.0, 'some text of a row', 'and another one', now(), x % 2 = 0 FROM generate_series(1, {0}) x", true},
+    {"wide: update, one", "UPDATE w SET b = b + 1 WHERE k = $1::int", false},
+    {"wide: update, many", "UPDATE w SET b = b + 1", true},
+    {"wide: ADD COLUMN .. DEFAULT 1", "ALTER TABLE w ADD COLUMN n int DEFAULT 1", true},
+    {"wide: ALTER COLUMN .. TYPE", "ALTER TABLE w ALTER COLUMN b TYPE text", true},
+    {"wide: DROP COLUMN", "ALTER TABLE w DROP COLUMN n", true},
 };
 
 }
@@ -123,7 +129,8 @@ int main(int argc, char** argv)
     remove();
     {
         Database db = must(Database::open(path[0], StoreKind::oltp), path[0]);
-        exec(db, "CREATE TABLE t(k int PRIMARY KEY, g int, s text); CREATE INDEX ON t(g); INSERT INTO t VALUES (0, 0, '')");
+        exec(db, "CREATE TABLE t(k int PRIMARY KEY, g int, s text); CREATE INDEX ON t(g); INSERT INTO t VALUES (0, 0, '');"
+                 "CREATE TABLE w(k int PRIMARY KEY, a int, b int, c numeric, d text, e text, f timestamptz, g boolean)");
     }
     for (int i: {1, 2}) std::filesystem::copy_file(path[0], path[i]);
     {
@@ -163,6 +170,35 @@ int main(int argc, char** argv)
             cost[2] = double(c.now() - from) / n / 1000;
             ended.clear();
             fmt::print("{:<30} {:>20.2f} {:>9.2f} {:>9.1f} {:>9.2f} {:>12.1f}\n", s.name, cost[0], cost[1], (cost[1] / cost[0] - 1) * 100, cost[2], double(bytes) / n);
+        }
+        // Statements that change the catalog, of a database with many tables.
+        for (const int tables: {100, 1000}) {
+            const int more = 30;
+            for (int i = tables == 100 ? 0 : 100; i < tables; i++) {
+                for (int w: {0, 1}) exec(dbs[w], fmt::format("CREATE TABLE c{0}(k int PRIMARY KEY, a text, b int); CREATE INDEX ON c{0}(b)", i));
+            }
+            const auto follow = [&] {
+                for (const Raw& t: std::exchange(ended, {})) {
+                    must(follower.piece(t, true), "a piece");
+                    must(follower.commit(), "a commit");
+                }
+            };
+            follow();
+            for (const char* sql: {"CREATE TABLE m{0}_{1}(k int PRIMARY KEY, a text)", "ALTER TABLE m{0}_{1} ADD COLUMN b int", "DROP TABLE m{0}_{1}"}) {
+                double cost[3]{};
+                for (int w: {0, 1}) {
+                    const uint64_t from = c.now();
+                    for (int i = 0; i < more; i++) exec(dbs[w], fmt::format(fmt::runtime(sql), tables, i));
+                    cost[w] = double(c.now() - from) / more / 1000;
+                }
+                size_t bytes = 0;
+                for (const Raw& t: ended) bytes += t.size();
+                const uint64_t from = c.now();
+                follow();
+                cost[2] = double(c.now() - from) / more / 1000;
+                fmt::print("{:<30} {:>20.1f} {:>9.1f} {:>9.1f} {:>9.1f} {:>12.1f}\n", fmt::format("{} tables: {}", tables, std::string_view(sql).substr(0, 12)), cost[0],
+                           cost[1], (cost[1] / cost[0] - 1) * 100, cost[2], double(bytes) / more);
+            }
         }
         const std::string d = must(Follower::difference(storage(dbs[1]), storage(dbs[2])), "the difference");
         if (!d.empty()) fmt::print("THEY DIFFER: {}\n", d);

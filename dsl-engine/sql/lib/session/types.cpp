@@ -39,12 +39,13 @@ std::vector<std::pair<std::string, std::string>> type_columns(const Storage& st,
 }
 
 // H-R3: whether a value of type `t` holds one of the type (kind, mod): it is
-// one, an array of one, a composite with an attribute that holds one.
+// one, an array of one, a range of them, a composite with an attribute that holds one.
 bool type_holds(SqlType t, TypeId kind, int32_t mod, int depth = 0)
 {
     if (depth > 32) return false;
     if (t.id == TypeId::array) t = SqlType(t.elem, t.mod);
     if (t.id == kind && t.mod == mod) return true;
+    if ((t.id == TypeId::range || t.id == TypeId::multirange) && t.mod >= 0) return type_holds(range_desc(t.mod).subtype, kind, mod, depth + 1);
     if (t.id == TypeId::record && t.mod >= 0) {
         for (const auto& f: record_shape_fields(t.mod)) {
             if (type_holds(f.type, kind, mod, depth + 1)) return true;
@@ -54,7 +55,8 @@ bool type_holds(SqlType t, TypeId kind, int32_t mod, int depth = 0)
 }
 
 // H-R3: a value of type `t` with each value of the type (kind, mod) in it
-// changed by `fix`: in arrays (their dimensions kept), in composites' fields.
+// changed by `fix`: in arrays (their dimensions kept), in composites' fields, as the
+// bounds of ranges (`fix` keeps their order).
 void map_typed(Value& v, SqlType t, TypeId kind, int32_t mod, const std::function<void(Value&)>& fix, TextPool& pool, int depth = 0)
 {
     if (v.null || depth > 32) return;
@@ -73,6 +75,27 @@ void map_typed(Value& v, SqlType t, TypeId kind, int32_t mod, const std::functio
     }
     if (t.id == kind && t.mod == mod) {
         fix(v);
+        return;
+    }
+    if ((t.id == TypeId::range || t.id == TypeId::multirange) && t.mod >= 0) {
+        const auto& d = range_desc(t.mod);
+        if (!type_holds(d.subtype, kind, mod, depth + 1)) return;
+        const RangeCollScope coll(d.subtype.coll);
+        const auto mapped = [&](std::string_view bytes) {
+            Range r = range_of(bytes);
+            for (auto* b: {&r.lo, &r.hi}) {
+                if (!r.empty && !b->inf) map_typed(b->v, d.subtype, kind, mod, fix, pool, depth + 1);
+            }
+            auto made = make_range(d.subtype.id, d.discrete, r);
+            return made ? std::move(*made) : std::string(bytes);
+        };
+        if (t.id == TypeId::range) {
+            v.s = pool.keep(mapped(v.s));
+            return;
+        }
+        std::vector<std::string> rs;
+        for (const auto r: multirange_ranges(v.s)) rs.push_back(mapped(r));
+        v.s = pool.keep(make_multirange(d.subtype.id, d.discrete, rs));
         return;
     }
     if (t.id == TypeId::record && t.mod >= 0) {
@@ -113,7 +136,7 @@ Expected<void> rewrite_typed(Storage& st, TypeId kind, int32_t mod, const std::f
         LOGOS_TRY_VOID(st.rebuild(o.key, nt, rows.size(), [&](size_t i, Row& row) {
             rows.decode(i, row);
             for (const auto& [c, ty]: o.cols) map_typed(row[c], ty, kind, mod, f, pool);
-        }, all.second, true));
+        }, all.second, true, [&](size_t i, Row& row) { rows.decode(i, row); }));
     }
     return {};
 }
@@ -1530,7 +1553,7 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
             }
         }
     }
-    return st.rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second);
+    return st.rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second, false, [&](size_t i, Row& row) { rows.decode(i, row); });
 }
 
 // G2c: the conversion of ALTER COLUMN TYPE's column (USING's expression over the old row,
@@ -1657,7 +1680,7 @@ Expected<void> drop_table_key(Prepared& p, const std::string& key, Ctx& ctx)
     LOGOS_TRY_VOID(apply_alter(*nt, s, &st.catalog()));
     LOGOS_TRY(auto all, st.read(*t));
     const auto& rows = all.first;
-    return st.rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second);
+    return st.rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second, false, [&](size_t i, Row& row) { rows.decode(i, row); });
 }
 
 // FK1: ALTER TABLE ADD CONSTRAINT, DROP CONSTRAINT, VALIDATE CONSTRAINT

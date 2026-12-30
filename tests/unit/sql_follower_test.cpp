@@ -210,8 +210,8 @@ TEST_CASE("follower: what a statement is told as", "[sql][follower]")
     const auto ictr = [&](const std::string& name) { return storage(*p.a).catalog().index(rel_key(*storage(*p.a).catalog().schema_oid("public"), name))->ctr; };
 
     CHECK(p.told("insert into h values (2, 'two')") == std::format("put row 2 of {}", h));
-    CHECK(p.told("update h set s = 'uno' where a = 1") == std::format("put row 1 of {}", h));
-    CHECK(p.told("delete from h where a = 2") == std::format("drop row 2 of {}", h));
+    CHECK(p.told("update h set s = 'uno' where a = 1") == std::format("change rows 1 of {}, columns 2; check", h));
+    CHECK(p.told("delete from h where a = 2") == std::format("drop rows 1 of {}; check", h));
     // A row's RID is not given again, and the follower does not give it either.
     CHECK(p.told("insert into h values (3, 'three')") == std::format("put row 3 of {}", h));
     CHECK(p.told("insert into h select i, 'n' || i from generate_series(4, 5) i") == std::format("put row 4 of {}; put row 5 of {}", h, h));
@@ -220,14 +220,14 @@ TEST_CASE("follower: what a statement is told as", "[sql][follower]")
     CHECK(as.find(std::format("; append rows 7 of {0}; objects +1 +{0}", rid(*p.a, "c"))) != std::string::npos);
     // A clustered table's row is found by its key, a new key moves it.
     CHECK(p.told("insert into k values (7, 'x')") == std::format("put row 7 of {}", k));
-    CHECK(p.told("update k set id = -5") == std::format("drop row 7 of {}; put row -5 of {}", k, k));
+    CHECK(p.told("update k set id = -5") == std::format("drop rows 1 of {}; put row -5 of {}; check", k, k));
     CHECK(p.told("truncate h") == std::format("empty table of {}", h));
     CHECK(p.told("select nextval('q')").starts_with("set sequence "));
     // The keys that are computed come with the row, those of columns do not.
     CHECK(p.told("insert into x values (11)") == std::format("index keys of {}; put row 1 of {}", ictr("xe"), x));
     CHECK(p.told("insert into x values (1)") == std::format("put row 2 of {}", x));
-    CHECK(p.told("update x set a = 12 where a = 11") == std::format("index keys of {}; put row 1 of {}", ictr("xe"), x));
-    CHECK(p.told("delete from x where a = 12") == std::format("index keys of {}; drop row 1 of {}", ictr("xe"), x));
+    CHECK(p.told("update x set a = 12 where a = 11") == std::format("change rows 1 of {1}, columns 1; index keys of {0}; check", ictr("xe"), x));
+    CHECK(p.told("delete from x where a = 12") == std::format("drop rows 1 of {1}; index keys of {0}; check", ictr("xe"), x));
     // DDL: a document is told in its last form, after the container it names.
     const auto made = p.told("create index ha on h (a)");
     CHECK(made.starts_with(std::format("make container {}; objects +", ictr("ha"))));
@@ -261,8 +261,14 @@ TEST_CASE("follower: the commands' bytes", "[sql][follower]")
     REQUIRE(put.size() > 5);
     CHECK(Raw(put.begin(), put.begin() + 5) == Raw{uint8_t(put.size() - 1), uint8_t(storage_impl::Command::put_row), uint8_t(h), 0, 2});
     const Raw moved = one("update h set b = 7");
-    CHECK(Raw(moved.begin(), moved.begin() + 6) == Raw{uint8_t(moved.size() - 1), uint8_t(storage_impl::Command::put_row), uint8_t(h), 1, 2, 2});
-    CHECK(one("delete from h") == Raw{3, uint8_t(storage_impl::Command::drop_row), uint8_t(h), 2});
+    // The command, the table, one column, the second; the RID 1 after 0, a row of one integer; then the mark.
+    CHECK(Raw(moved.begin(), moved.begin() + 7) == Raw{22, uint8_t(storage_impl::Command::change_rows), uint8_t(h), 1, 1, 0, 16});
+    REQUIRE(moved.size() == 33);
+    CHECK(moved[15] == 7);
+    CHECK(Raw(moved.begin() + 23, moved.begin() + 25) == Raw{9, uint8_t(storage_impl::Command::check)});
+    const Raw gone = one("delete from h");
+    CHECK(gone.size() == 14);
+    CHECK(Raw(gone.begin(), gone.begin() + 6) == Raw{3, uint8_t(storage_impl::Command::drop_rows), uint8_t(h), 0, 9, uint8_t(storage_impl::Command::check)});
     CHECK(one("truncate h") == Raw{2, uint8_t(storage_impl::Command::empty_table), uint8_t(h)});
 }
 
@@ -447,7 +453,8 @@ TEST_CASE("follower: a damaged transaction changes nothing", "[sql][follower]")
     Pair p(setup);
     exec(*p.a, "begin; insert into t values (3, 'c'); update t set s = 'bb' where id = 2; delete from t where id = 1;"
                "insert into h select i, 'n' || i from generate_series(3, 8) i; select nextval('q'); create table n (a int unique);"
-               "insert into n values (1); truncate h; insert into h values (9, 'NINE'); create index ha on h (a); drop table t; commit");
+               "insert into n values (1); update h set s = 'n' where a > 4; alter table h add column d int default 4; alter table h alter column d type text;"
+               "alter table h drop column d; truncate h; insert into h values (9, 'NINE'); create index ha on h (a); drop table t; commit");
     REQUIRE(p.heard->ended.size() == 1);
     const Raw good = p.heard->ended[0];
     File same;
@@ -471,7 +478,7 @@ TEST_CASE("follower: a damaged transaction changes nothing", "[sql][follower]")
         INFO(n);
         const bool ok = attempt(Raw(good.begin(), good.begin() + ptrdiff_t(n)));
         // At a command's end it is a shorter transaction.
-        if (ok) CHECK(p.follower->trace().size() < 2000);
+        if (ok) CHECK(p.follower->trace().size() < 4000);
     }
     CHECK(refused > good.size() / 2);
     CHECK(difference(*p.b, c) == "");
@@ -510,6 +517,13 @@ TEST_CASE("follower: a database that is another one is found out", "[sql][follow
     CHECK(wrong("insert into h values (3, 'c')", "insert into h select i, 'z' from generate_series(1, 5) i").find("is 4, not 3") != std::string::npos);
     CHECK(wrong("delete from h where a = 1", "update h set s = 'q' where a = 1").find("has no row 1") != std::string::npos);
     CHECK(wrong("delete from h where a = 1", "delete from h where a = 1").find("has no row 1") != std::string::npos);
+    // What the transaction does not write differs: it is found by what the row was.
+    const std::string other = "a row that the transaction changed or removed was another one here";
+    CHECK(wrong("update h set s = 'q' where a = 1", "update h set a = 5 where a = 1").find(other) != std::string::npos);
+    CHECK(wrong("update h set s = 'q' where a = 1", "delete from h where a = 1").find(other) != std::string::npos);
+    CHECK(wrong("update h set s = null where a = 2", "alter table h add column c int default 1").find(other) != std::string::npos);
+    CHECK(wrong("delete from h where a = 2", "alter table h add column c int default 1").find("has 1 rows, not 2") != std::string::npos);
+    CHECK(wrong("insert into k values (4)", "alter table h add column c int default 1; insert into k values (5)").empty());
     CHECK(wrong("drop table h", "insert into h values (9, 'z')").find("no table of RID") != std::string::npos);
 }
 
@@ -734,7 +748,37 @@ TEST_CASE("follower: a command that says what can't be", "[sql][follower]")
     };
     const uint64_t temp = TempBase + 9;
     // The numbers below that have a sign are twice their value.
-    REQUIRE(error(body(Command::put_row, {h, 1, 2, 2}, row)) == "taken");
+    CHECK(error(body(Command::put_row, {h, 1, 2, 2}, row)).find("lacks some of its commands") != std::string::npos);
+    CHECK(error(body(Command::drop_rows, {h, 0})).find("lacks some of its commands") != std::string::npos);
+    CHECK(error(body(Command::keep_rows, {h})).find("lacks some of its commands") != std::string::npos);
+    CHECK(error(body(Command::check, {1, 0, 0, 0, 0, 0, 0, 0})).find("was another one here") != std::string::npos);
+    damaged(Command::check, body(Command::check, {0, 0, 0, 0, 0, 0, 0}));
+    damaged(Command::drop_rows, body(Command::drop_rows, {h}));
+    damaged(Command::change_rows, body(Command::change_rows, {h, 1, 2, 0, 0}));
+    damaged(Command::change_rows, body(Command::change_rows, {h, 2, 1, 0, 0, 0}));
+    damaged(Command::change_rows, body(Command::change_rows, {h, 1, 1}));
+    damaged(Command::change_rows, body(Command::change_rows, {h, 1, 1, 0, 0}));
+    damaged(Command::change_rows, body(Command::change_rows, {h, 0, 0, 1, 5}));
+    damaged(Command::rows_anew, body(Command::rows_anew, {h, 2, 2, 1, 2}));
+    damaged(Command::values, body(Command::values, {1, 1}));
+    const auto after = [&](const Raw& first, const Raw& then) {
+        Raw both = first;
+        both.insert(both.end(), then.begin(), then.end());
+        return both;
+    };
+    const Raw keep = body(Command::keep_rows, {h});
+    damaged(Command::keep_rows, after(keep, keep));
+    damaged(Command::values, after(keep, body(Command::values, {1, 1})));
+    damaged(Command::rows_anew, after(keep, body(Command::rows_anew, {h, 2, 1, 1})));
+    damaged(Command::rows_anew, after(keep, body(Command::rows_anew, {h, 2, 2, 1, 3})));
+    CHECK(error(after(keep, body(Command::rows_anew, {h, 5, 2, 1, 2}))).find("has 2 rows, not 5") != std::string::npos);
+    const Raw some = after(keep, body(Command::rows_anew, {h, 2, 2, 1, 0}));
+    CHECK(error(some).find("lacks some of its commands") != std::string::npos);
+    damaged(Command::rows_anew, after(some, body(Command::rows_anew, {h, 2, 2, 1, 0})));
+    damaged(Command::values, after(some, body(Command::values, {3, 1, 0})));
+    damaged(Command::values, after(some, body(Command::values, {0, 1, 0})));
+    damaged(Command::values, after(some, body(Command::values, {2, 2, 0})));
+    damaged(Command::values, after(some, body(Command::values, {2, 1, 9, 0})));
     CHECK(error(body(Command::put_row, {h, 1, 2, 4}, row)).find("got the RID 1, not 2") != std::string::npos);
     REQUIRE(error(body(Command::objects, {1, h + 50, 0})) == "taken");
     damaged(Command::objects, body(Command::objects, {2, h + 50, 0, h + 50, 0}));
@@ -747,6 +791,10 @@ TEST_CASE("follower: a command that says what can't be", "[sql][follower]")
     REQUIRE(error(body(Command::drop_container, {hl})) == "taken");
     damaged(Command::drop_container, body(Command::drop_container, {temp}));
     damaged(Command::drop_container, body(Command::drop_container, {FirstCtr - 1}));
+    // A container that the documents name and that is not there.
+    const auto none = error(after(body(Command::drop_container, {heap}), body(Command::empty_table, {h})));
+    INFO(none);
+    CHECK(none.find("is not found") != std::string::npos);
     REQUIRE(error(body(Command::index_keys, {hl, 3, 'x'})) == "taken");
     damaged(Command::index_keys, body(Command::index_keys, {hl}));
     damaged(Command::index_keys, body(Command::index_keys, {hl, 1}));
@@ -775,4 +823,116 @@ TEST_CASE("follower: a command that says what can't be", "[sql][follower]")
     p.follower.emplace(storage(*p.b));
     p.follow();
     CHECK(difference(*p.a, *p.b) == "");
+}
+
+TEST_CASE("follower: rows are told by what changed", "[sql][follower]")
+{
+    Pair p("create table w (a int, b int, c text, d numeric, e text); create index wb on w (b);"
+           "insert into w select i, i % 10, 'a rather long text of the row ' || i, i / 4.0, repeat('e', 100) from generate_series(1, 2000) i;"
+           "create table k (id int primary key, x int, s text); insert into k select i, i, 's' || i from generate_series(1, 100) i;"
+           "create table big (a int, s text); insert into big select i, repeat('large ' || i, 3000) from generate_series(1, 5) i");
+    const auto w = rid(*p.a, "w"), k = rid(*p.a, "k"), big = rid(*p.a, "big");
+    const auto bytes = [&](const std::string& text, std::string* trace = nullptr) {
+        exec(*p.a, text);
+        REQUIRE(p.heard->ended.size() == 1);
+        const size_t n = p.heard->ended[0].size();
+        p.follow();
+        INFO(text);
+        CHECK(difference(*p.a, *p.b) == "");
+        if (trace) *trace = p.trace;
+        return n;
+    };
+    std::string t;
+    CHECK(bytes("update w set a = a + 1", &t) < 2000 * 19);
+    CHECK(t == std::format("change rows 2000 of {}, columns 1; check", w));
+    CHECK(bytes("update w set b = b + 1, d = d * 2 where a % 2 = 0", &t) > 0);
+    CHECK(t.starts_with(std::format("change rows 1000 of {}, columns 2 4", w)));
+    // A row in which fewer columns change goes with the others; one that stays as it is too.
+    CHECK(bytes("update w set a = 7, b = case when a = 10 then b else 0 end where a between 9 and 11", &t) > 0);
+    CHECK(t == std::format("change rows 3 of {}, columns 1 2; check", w));
+    CHECK(bytes("update w set a = a where a = 20", &t) < 30);
+    CHECK(t == std::format("change rows 1 of {}, columns; check", w));
+    CHECK(bytes("delete from w where a > 100", &t) < 2100);
+    CHECK(bytes("update k set x = null, s = s || '!' where id between 5 and 50", &t) > 0);
+    CHECK(t == std::format("change rows 46 of {}, columns 2 3; check", k));
+    // Two tables, a key that moves, the same row twice.
+    CHECK(p.told("begin; update k set x = 1 where id = 7; update k set x = 2 where id = 7; delete from k where id = 8; update w set b = 3 where a = 30;"
+                 "update k set id = 1000 where id = 9; commit") ==
+          std::format("change rows 2 of {0}, columns 2; drop rows 1 of {0}; change rows 1 of {1}, columns 2; drop rows 1 of {0}; put row 1000 of {0}; check", k, w));
+    // A large value that stays is not told; one that comes is.
+    CHECK(bytes("update big set a = a + 1") < 200);
+    CHECK(bytes("update big set s = s || '!' where a = 3", &t) > 10000);
+    CHECK(t == std::format("change rows 1 of {}, columns 2; check", big));
+    (void)p.told("begin; update w set a = 0 where a = 40; savepoint s; update w set a = 1, c = 'c' where a = 0; delete from w where a = 41; delete from k; rollback to s; commit");
+    // Values that are equal and not the same.
+    exec(*p.a, "create table n (a numeric, f double precision, c text)");
+    p.follow();
+    (void)p.told("insert into n values (1.0, 0, 'x'), (1.5, 1, 'y')");
+    CHECK(p.told("update n set a = 1.00, f = '-0' where a = 1").find("columns 1 2") != std::string::npos);
+    (void)p.told("update n set a = 12345678901234567890123456789012345678901234567890.5");
+    (void)p.told("update n set a = a + 1, c = null");
+}
+
+TEST_CASE("follower: a table written anew", "[sql][follower]")
+{
+    Pair p("create type mood as enum ('sad', 'ok', 'happy'); create type pt as (x int, y int);"
+           "create table h (a int, b int, s text, m mood, p pt); create index hb on h (b); create index hs on h (lower(s));"
+           "insert into h select i, i % 7, 'row ' || i, (array['sad', 'ok', 'happy'])[1 + i % 3]::mood, row(i, i)::pt from generate_series(1, 3000) i;"
+           "delete from h where a % 100 = 0; delete from h where a > 2950;"
+           "create table k (id int primary key, u int unique, s text); insert into k select i, i, 's' || i from generate_series(-10, 100) i;"
+           "create table e (a int);"
+           "create table l (a int, s text); insert into l select i, repeat('large ' || i, 2000) from generate_series(1, 5) i;"
+           "create table pa (a int, b int, s text) partition by range (a); create table pa1 partition of pa for values from (0) to (100);"
+           "create table pa2 (s text, b int, a int); alter table pa attach partition pa2 for values from (100) to (200);"
+           "create index pab on pa (b); insert into pa select i, -i, 'p' || i from generate_series(1, 199) i");
+    const auto anew = [&](const std::string& text, size_t most, const std::string& has = "rows anew") {
+        INFO(text);
+        exec(*p.a, text);
+        REQUIRE(p.heard->ended.size() == 1);
+        const size_t n = p.heard->ended[0].size();
+        p.follow();
+        INFO(p.trace);
+        CHECK(difference(*p.a, *p.b) == "");
+        CHECK(p.trace.find(has) != std::string::npos);
+        CHECK(p.trace.find("append rows") == std::string::npos);
+        CHECK(p.trace.find("put row") == std::string::npos);
+        INFO(n);
+        CHECK(n < most);
+    };
+    const auto h = rid(*p.a, "h"), k = rid(*p.a, "k");
+    // The index on lower(s) has its keys from the leader: 2,921 of some 20 bytes.
+    const size_t keys = 100'000, docs = 12'000;
+    anew("alter table h add column c int default 5", keys + docs, std::format("rows anew 2921 of {} from 1 2 3 4 5 0; values 1024; values 1024; values 873", h));
+    anew("drop index hs", docs, "");
+    anew("alter table h add column t text default 'a default that is the same for all rows'", docs);
+    anew("alter table h add column r double precision default random()", docs + 2921 * 18);
+    anew("alter table h alter column b type bigint", docs, std::format("rows anew 2921 of {} from 1 2 3 4 5 6 7 8; ", h));
+    anew("alter table h alter column b type text using 'b' || b", docs + 2921 * 27, "from 1 0 3 4 5 6 7 8");
+    anew("alter table h add column g int generated always as (a * 2) stored", docs + 2921 * 18);
+    anew("alter table h drop column g", docs);
+    anew("alter table h alter column a type numeric", docs + 2921 * 42);
+    anew("alter type mood rename value 'ok' to 'fine'", docs + 2921 * 34);
+    anew("alter type pt add attribute z int", docs + 2921 * 100);
+    anew("alter table h drop column s", docs);
+    anew("alter table h add constraint hu unique (a)", docs);
+    anew("alter table h drop constraint hu", docs);
+    // Clustered by its key, then not, then again: a heap's RIDs are new ones.
+    anew("alter table k drop constraint k_pkey", docs, std::format("rows anew 111 of {} from 1 2 3", k));
+    anew("alter table k add primary key (id)", docs, std::format("rows anew 111 of {} from 1 2 3", k));
+    anew("alter table k add column z int default 1", docs);
+    anew("alter table k drop column u", docs);
+    anew("alter table l add column b boolean default true", docs);
+    anew("alter table l drop column a", docs);
+    anew("alter table pa add column d int default 3", docs * 4);
+    anew("alter table pa alter column b type text", docs * 4 + 199 * 30);
+    anew("alter table pa drop column s", docs * 4);
+    CHECK(p.told("alter table e add column b int default random() * 10").find("keep rows") == std::string::npos);
+    // In a transaction with other changes of the same rows, and undone.
+    (void)p.told("begin; update h set a = 1 where a = 2; alter table h add column v int; alter table h alter column v set default 4; insert into h (a) values (7);"
+                 "alter table h drop column r; alter table h alter column v type text; delete from h where a = 5; commit");
+    (void)p.told("begin; create table f (a int, b int); insert into f values (1, 2), (3, 4); alter table f drop column a; alter table f drop column b; commit");
+    (void)p.told("alter table f add column c int default 9");
+    exec(*p.a, "begin; alter table h drop column v; rollback");
+    CHECK(p.heard->ended.empty());
+    (void)p.told("insert into h (a) values (8)");
 }

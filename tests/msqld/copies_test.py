@@ -442,7 +442,7 @@ def databases_killed(g, seconds):
     t.start()
     till = time.time() + seconds
     i = leaders = 0
-    while time.time() < till:
+    while time.time() < till or leaders < 6:     # a slow build starts for seconds
         time.sleep(0.3 + 0.13 * (i % 5))
         i += 1
         # Every other time the one that leads.

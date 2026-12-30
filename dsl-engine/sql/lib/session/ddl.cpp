@@ -531,7 +531,8 @@ Expected<void> alter_types(Prepared& p, Ctx& ctx, const std::string& key, const 
     LOGOS_TRY(const auto all, st.read(t));
     LOGOS_TRY(const auto out, alter_column_types(st, t, *nt, cols, convs, all.first, *computed, ctx));
     // An index's expression's error has no place in this statement (H-R2).
-    auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true);
+    auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true,
+                         [&](size_t i, Row& row) { all.first.decode(i, row); });
     if (!rb) return Unexpected(placeless(std::move(rb.error())));
     LOGOS_TRY_VOID(rows_reread(st, t));
     if (const auto broken = readers.broken(st); !broken.empty()) {
@@ -987,7 +988,8 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
             (void)k;
         }
         LOGOS_TRY_VOID(keys_hold(*nt, set, out, ctx));
-        LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true));
+        LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true,
+                                  [&](size_t i, Row& row) { rows.decode(i, row); }));
         LOGOS_TRY_VOID(check_readers());
         LOGOS_TRY_VOID(partition_keys_hold(st, roots, ctx));
         LOGOS_TRY_VOID(checks_hold(st, checks, ctx));
@@ -1032,7 +1034,8 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
             LOGOS_TRY(uint32_t k, out.append(nr));
             (void)k;
         }
-        LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second));
+        LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, false,
+                                  [&](size_t i, Row& row) { rows.decode(i, row); }));
         LOGOS_TRY_VOID(rows_reread(st, *t));
         LOGOS_TRY_VOID(checks_hold(st, checks, ctx));
         return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
@@ -1046,7 +1049,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
         for (size_t c = 0, o = 0; c < r.size(); c++) {
             if (kept[c]) row[o++] = r[c];
         }
-    }, all.second));
+    }, all.second, false, [&](size_t i, Row& row) { rows.decode(i, row); }));
     return check_readers();
 }
 

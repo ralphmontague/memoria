@@ -111,6 +111,75 @@ std::pair<size_t, size_t> sizes(std::span<const SqlType> types, std::span<const 
 
 }
 
+namespace {
+
+// What is in a slot.
+uint64_t slot_of(TypeId t, const Value& v) noexcept
+{
+    switch (t) {
+        case TypeId::boolean: return v.b ? 1 : 0;
+        case TypeId::float4: return std::bit_cast<uint32_t>(float(v.f));
+        case TypeId::float8: return std::bit_cast<uint64_t>(v.f);
+        default: return uint64_t(v.i);
+    }
+}
+
+std::string_view long_digits(const Numeric& n) noexcept
+{
+    return n.is_long && n.kind == Numeric::Kind::finite ? std::string_view(n.lng.bytes, n.lng.size) : std::string_view();
+}
+
+uint64_t mixed(uint64_t h, uint64_t w) noexcept
+{
+    h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+    return h ^ h >> 32;
+}
+
+uint64_t mixed(uint64_t h, std::string_view s) noexcept
+{
+    h = mixed(h, s.size());
+    for (; s.size() >= 8; s.remove_prefix(8)) h = mixed(h, word_at(reinterpret_cast<const uint8_t*>(s.data())));
+    if (s.empty()) return h;
+    uint64_t w = 0;
+    std::memcpy(&w, s.data(), s.size());
+    return mixed(h, w);
+}
+
+}
+
+bool same_form(TypeId a, TypeId b) noexcept
+{
+    const auto form = [](TypeId t) {
+        switch (t) {
+            case TypeId::boolean: case TypeId::float4: case TypeId::float8: case TypeId::numeric: case TypeId::interval: return t;
+            default: return in_slot(t) ? TypeId::int8 : TypeId::text;
+        }
+    };
+    return form(a) == form(b);
+}
+
+bool same_cell(TypeId t, const Value& a, const Value& b) noexcept
+{
+    if (a.null || b.null) return a.null == b.null;
+    if (in_slot(t)) return slot_of(t, a) == slot_of(t, b);
+    if (t == TypeId::interval) return a.iv.months == b.iv.months && a.iv.days == b.iv.days && a.iv.us == b.iv.us;
+    if (t != TypeId::numeric) return a.s == b.s;
+    if (numeric_flags(a.n) != numeric_flags(b.n)) return false;
+    return long_digits(a.n).data() ? long_digits(a.n) == long_digits(b.n) : a.n.coef == b.n.coef;
+}
+
+uint64_t mark(uint64_t h, TypeId t, const Value& v) noexcept
+{
+    if (v.null) return mixed(h, 0x6E756C6Cull);
+    if (in_slot(t)) return mixed(h, slot_of(t, v));
+    if (t == TypeId::interval) return mixed(mixed(h, uint64_t(uint32_t(v.iv.months)) | uint64_t(uint32_t(v.iv.days)) << 32), uint64_t(v.iv.us));
+    if (t != TypeId::numeric) return mixed(h, v.s);
+    h = mixed(h, numeric_flags(v.n));
+    if (long_digits(v.n).data()) return mixed(h, long_digits(v.n));
+    const auto coef = static_cast<unsigned __int128>(v.n.coef);
+    return mixed(mixed(h, uint64_t(coef)), uint64_t(coef >> 64));
+}
+
 size_t encoded_size(std::span<const SqlType> types, std::span<const Value> row)
 {
     const auto [slots, ext] = sizes(types, row);

@@ -59,7 +59,8 @@ enum class Command: uint8_t {
     make_container,   // number, ContainerKind
     drop_container,   // number
     put_row,          // table's RID, 0 or 1, (1: the RID of the row replaced,) RID, the row
-    drop_row,         // table's RID, RID
+    drop_rows,        // table's RID, then for each row: RID less the one before and 1
+    change_rows,      // table's RID, k, k columns, then for each row: RID as above, size, a row of these columns
     append_rows,      // table's RID, n, then n times: RID less the one before and 1, size, the row
     empty_table,      // table's RID
     fill_index,       // table's RID, the index's container
@@ -67,6 +68,11 @@ enum class Command: uint8_t {
     set_sequence,     // the sequence's container, last value, whether it was given
     put_value,        // number, bytes (the outbox's)
     drop_values,      // up to which number (the outbox's)
+    keep_rows,        // table's RID: its rows, before its container goes
+    rows_anew,        // table's RID, how many rows, columns, for each: 0 (its values come) or the old column + 1
+    values,           // of the last rows_anew: n; for each column with values: 0, or 1 (one value for these n rows); size, a row of the latter; if
+                      // there are others, for each row: size, a row of them
+    check,            // 8 bytes: the marks of the rows as they were
     index_keys,       // an index's container, then for each key: twice its size, 1 more if it is added; the key
 };
 std::string_view command_name(Command c) noexcept;
@@ -83,6 +89,9 @@ inline void put_varint(std::vector<uint8_t>& out, uint64_t v)
 }
 inline void put_signed(std::vector<uint8_t>& out, int64_t v) { put_varint(out, (uint64_t(v) << 1) ^ uint64_t(v >> 63)); }
 inline void put_bytes(std::vector<uint8_t>& out, std::span<const uint8_t> b) { out.insert(out.end(), b.begin(), b.end()); }
+
+// Marks of rows, one after another (Command::check).
+inline uint64_t mark_after(uint64_t h, uint64_t m) noexcept { return (h ^ h >> 29) * 0x9E3779B97F4A7C15ull + m; }
 
 // Reads what the above write. A read past the end, or of a number of more than 64 bits,
 // gives 0 and leaves `bad` set: looked at once, after a command's reads.
@@ -127,6 +136,9 @@ struct CommandReader {
 // last form, before the next command that needs the catalog or at the end.
 class Recorder {
 public:
+    // Rows of about so many bytes are one command.
+    static constexpr size_t RowsBytes = 64 * 1024;
+
     Recorder(CommandSink& sink, Storage& from): sink_(sink), from_(from) {}
 
     // The object's document changed, or the object is gone.
@@ -146,13 +158,25 @@ public:
     // may run a function of a user, which belongs to one server.
     Expected<void> index_key(uint64_t container, bool added, std::string_view key);
 
+    // A table's rows written anew (the design, "Rows by what changed").
+    Expected<void> keep_rows(uint64_t table);
+    Expected<void> rows_anew(uint64_t table, uint64_t n, std::span<const int> from);
+    // `body`: what comes after the command.
+    Expected<void> values(std::span<const uint8_t> body);
+    // What the transaction found: its rows as they were are to be the same elsewhere.
+    void found(uint64_t mark) noexcept { mark_ = mark_after(mark_, mark), found_ = true; }
+
     // Documents or indexes wait: they are to be told before the commands below.
     bool waiting() const noexcept { return !docs_.empty() || !fills_.empty(); }
+    bool waiting(uint64_t rid) const noexcept { return docs_.contains(rid); }
     // `read`: a document's bytes as they are now.
     Expected<void> tell_waiting(const std::function<Expected<std::vector<uint8_t>>(uint64_t rid)>& read);
 
     Expected<void> put_row(uint64_t table, std::optional<int64_t> old, int64_t rid, std::span<const uint8_t> row);
     Expected<void> drop_row(uint64_t table, int64_t rid);
+    // A row changed where it is, in the columns `changed`: the columns whose values changed_row() is to have then, those and maybe more.
+    const std::vector<uint32_t>& changes(uint64_t table, const std::vector<uint32_t>& changed);
+    Expected<void> changed_row(int64_t rid, std::span<const uint8_t> values);
     Expected<void> empty_table(uint64_t table);
     // Rows appended: rows() before each run, then row() for each, then rows_end().
     void rows(uint64_t table);
@@ -169,12 +193,11 @@ public:
     bool committed_with(CommandSink& other) noexcept { return given_ && sink_.committed_with(other); }
 
 private:
-    // Rows of about so many bytes are one command.
-    static constexpr size_t RowsBytes = 64 * 1024;
-
     void start(Command c);
-    // The keys that wait, before any other command.
+    // The keys and the rows that wait, before any other command. The two need not come in their order: a follower makes no such keys of the rows.
     void tell_keys();
+    void tell_run();
+    void run_of(Command what, uint64_t table);
     Expected<void> tell();
     Expected<void> tell_some();   // a piece, if there is enough for one
     Expected<void> give(bool last);
@@ -191,6 +214,16 @@ private:
     int64_t rows_prev_{};
     std::vector<uint8_t> keys_;    // of the index keys_of_
     uint64_t keys_of_{};
+    // A run of changed or removed rows (`what` none: there is none).
+    struct Run {
+        std::optional<Command> what;
+        uint64_t table{};
+        std::vector<uint32_t> cols;
+        std::vector<uint8_t> rows;
+        int64_t before{};
+    } run_;
+    uint64_t mark_{};
+    bool found_{};
     bool given_{};                 // the sink has a piece
     bool ended_{};
     bool lost_{};                  // the sink refused a piece

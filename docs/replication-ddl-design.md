@@ -1,6 +1,6 @@
 # DDL on several servers
 
-Status: 2026-12-30, approved; the questions of section 11 are decided; RD-a and RD-b are built. The first part of RP6 of [replication-design.md](replication-design.md); it answers Q4 there: what each DDL statement of msqld writes, and which commands carry it to the other servers.
+Status: 2026-12-30, approved; the questions of section 11 are decided; all steps are built, RD-c and RD-d as MC-a to MC-d of [msqld-copies-design.md](msqld-copies-design.md). The first part of RP6 of [replication-design.md](replication-design.md); it answers Q4 there: what each DDL statement of msqld writes, and which commands carry it to the other servers.
 
 Decided before **(user)**: an entry of msqld's log has the changes of one transaction, rows as deltas and commands far below SQL, mixed; what is not deterministic is computed once, on the leader; all databases of a msqld are one group.
 
@@ -37,18 +37,34 @@ Outside of the store there are the files of the databases, the directories of th
 | **objects** | for each: the RID, and the document or that it is gone |
 | **make container** | its number, its kind: heap, tree by key, index |
 | **drop container** | its number |
-| **put row**, **drop row** | the table's RID, the row's RID, the row |
+| **put row** | the table's RID, the row's RID, the row |
+| **change rows**, **drop rows** | the table's RID, the columns; RIDs and values |
 | **append rows** | the table's RID, the first RID, the rows |
 | **empty table** | the table's RID |
 | **fill index** | the table's RID, the index's container |
 | **index keys** | the index's container, the keys that come and go; of an index whose keys are computed (section 4) |
 | **skip RIDs** | a heap's container, its next RID |
-| **write table anew** | the table's RID, the old and the new container, where each column comes from, the values, the next RID |
+| **keep rows**, **rows anew**, **values** | "write table anew", below |
+| **check** | a number of the rows as they were |
 | **set sequence** | the sequence's container, the last value, whether it was given |
 | **put value**, **drop values** | of the outbox: a number and the bytes, or up to which number |
 | **make**, **drop**, **rename database** | section 6 |
 
-"Change or remove many rows" is a command for UPDATE and DELETE. It is not needed for DDL and is left to a later step.
+### Rows by what changed (RD-e, 2026-12-30)
+
+**Changed and removed rows come in runs.** Rows of one table that are changed one after another where they are, in the same columns, are one command: the table, the columns, then for each row the distance of its RID from the one before and the values of these columns. A row in which fewer of them changed goes with the run. Removed rows are one command likewise. The recorder finds the runs itself, so it does not matter which statement made them, and a single row is a run of one. "Changed" is of the bytes: 1.0 made 1.00 is a change. A row whose key moves it (a clustered table) is removed and put.
+
+**"Write table anew"** is three commands. The containers and the documents go as before, only the rows do not:
+
+| Command | What it has | What a follower does |
+|---|---|---|
+| **keep rows** | the table's RID | reads the table's rows into memory, before their container goes, as the leader does |
+| **rows anew** | the table's RID, how many rows, for each column of now the old column that it is, or that its values come | writes the rows, if no column has values |
+| **values** | how many rows, at most 1,024; of each column with values whether it has one for all of these rows; that one, or one a row | writes these rows |
+
+The leader finds out by itself where a column comes from: it compares the rows as they are with the rows as they were, so the code of an ALTER TABLE says nothing and can say nothing wrong. A column whose values all stayed comes from the old one, also under another type that is written alike (integer as bigint, varchar as text). A DEFAULT that is one value is a few bytes for each 1,024 rows. A table without rows has none of the three.
+
+**What a copy had is compared.** Only changed columns come, so a copy that differs in another one would go on for ever. The leader makes a number of what the transaction read of the rows that it changed or removed, each row as it was, and in a table written anew of the RIDs and the columns that came from old ones. It goes last (**check**). A follower makes the same number of its own rows. If they differ its copy stops, and it gets the database from the leader ([msqld-copies-design.md](msqld-copies-design.md), section 16). Rows that nobody touches are not compared.
 
 **Where the columns come from** in "write table anew":
 
@@ -60,7 +76,7 @@ Outside of the store there are the files of the databases, the directories of th
 
 An expression as a fourth source would save the values of an ALTER COLUMN TYPE. It would need rule 3 of replication-design.md and the answer to Q5. So there is none, and the values are sent **(user, QD2)**.
 
-**A command of a higher level silences those below it.** `rebuild` drops the old containers, makes new ones and writes the rows. All of this is one command, and the operations inside do not record.
+**A command of a higher level silences those below it.** `rebuild` drops the old containers, makes new ones and writes the rows. The containers are told as anywhere; the rows it writes are not, "rows anew" says them.
 
 **The order** is that of the leader, with two rules:
 
@@ -105,7 +121,30 @@ A store written before RD-a may still have such keys. A change of the document d
 
 (msqld, release, `--no-sync`, files in memory; `load()` is the time of a start less that of a start with an empty database.)
 
-A follower that takes entries as they come reads the catalog once for several of them. A migration of 200 statements on 1,000 tables is then 5 s of work at worst, and it delays that database only. *Recommended:* begin with `load()`, and then read single objects again, for which the functions `attach_fkey`, `attach_trigger`, `attach_policy` and the reading of a table in `load()` are the parts.
+A follower that takes entries as they come reads the catalog once for several of them. A migration of 200 statements on 1,000 tables is then 5 s of work at worst, and it delays that database only.
+
+*Built (RD-f, 2026-12-30).* A follower reads again only what the changed documents have to do with, `load(only)`:
+
+1. the objects whose documents changed;
+2. what they are a part of in the catalog: the table (or view) of an index, a foreign key, a trigger or a policy, the tables with a column whose default is `nextval` of the sequence, and the other way round;
+3. everything that `Depends` leads to from these, and from what was found so.
+
+These are taken out of the catalog and read as at a start, the others stay as they are. A changed table brings its indexes, views, functions of its row and the tables that refer to it, but not the tables that it refers to. All is read when the objects are more than a quarter of the catalog and more than 64, and when something changed that others find by its name and not by `Depends`: a schema, a type or a collation that was there before, a role, an extension, a server. So is the first time after the server began to follow: the statements that it ran while it led left a catalog with other texts here and there.
+
+A build with assertions reads all of it as well and compares the two as text, so all tests with a mirror check it.
+
+What a statement costs (`benchmarks/commands_bench`, release, thousands of instructions for a statement; tables of few columns, one changes):
+
+| | the leader | a follower that reads all | a follower now |
+|---|---|---|---|
+| 100 tables: CREATE TABLE | 2,399 | 13,880 | 1,425 |
+| ALTER TABLE | 2,373 | 15,178 | 1,452 |
+| DROP TABLE | 2,235 | 13,920 | 1,307 |
+| 1,000 tables: CREATE TABLE | 16,059 | 168,705 | 8,983 |
+| ALTER TABLE | 15,987 | 170,689 | 8,957 |
+| DROP TABLE | 16,636 | 168,596 | 8,874 |
+
+Both sides still grow with the number of tables; where that goes is not looked at yet.
 
 ## 5. The statements
 
@@ -235,8 +274,8 @@ What the mirror found: five old errors in the catalog, three of which left a dat
 2. **RD-b.** *Built.* The recorder, all commands but "write table anew" and those of databases, their bytes; applying them to a second store in the same process. RD1, RD4, RD5. `load()` for the catalog.
 3. **RD-c.** `Names` and `Depends` written anew when a database enters a group. The log and the group in msqld with one follower: the leader ahead of the confirmation (RP5), pieces, the index of the last entry, databases side by side (RL12), a follower's sessions read only.
 4. **RD-d.** Statements on databases, the system database, a state for another server. RD6.
-5. **RD-e.** "Write table anew". RD3. Then the command for UPDATE and DELETE of many rows.
-6. **RD-f.** Single objects of the catalog read again in place of `load()`.
+5. **RD-e.** *Built.* "Write table anew", changed and removed rows by what changed, what a copy had compared (section 3, "Rows by what changed"). RD3: `tests/unit/sql_follower_test.cpp`, "a table written anew", and all of `ctest -L mirror`.
+6. **RD-f.** *Built.* Single objects of the catalog read again in place of `load()` (section 4).
 
 To measure: a commit of one row with and without the recorder, in instructions; the bytes of an entry against those of its rows; a migration of 200 statements on 1,000 tables, on the leader and until the follower has it.
 

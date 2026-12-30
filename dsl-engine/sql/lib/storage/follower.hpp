@@ -56,7 +56,13 @@ private:
     Expected<void> apply(storage_impl::Command c, storage_impl::CommandReader in);
     Expected<void> objects(storage_impl::CommandReader& in);
     Expected<void> put_row(storage_impl::CommandReader& in);
-    Expected<void> drop_row(storage_impl::CommandReader& in);
+    Expected<void> drop_rows(storage_impl::CommandReader& in);
+    Expected<void> change_rows(storage_impl::CommandReader& in);
+    Expected<void> keep_rows(storage_impl::CommandReader& in);
+    Expected<void> rows_anew(storage_impl::CommandReader& in);
+    Expected<void> values(storage_impl::CommandReader& in);
+    // The next `n` of the rows written anew; value_of(i, c): that of column c, in the i-th of these, if it does not come from the old one.
+    Expected<void> write_anew(size_t n, const std::function<Value (size_t i, size_t c)>& value_of);
     Expected<void> append_rows(storage_impl::CommandReader& in);
     Expected<void> fill_index(storage_impl::CommandReader& in);
     Expected<void> index_keys(storage_impl::CommandReader& in);
@@ -65,6 +71,9 @@ private:
     // The table as the documents have it now: the catalog is read again after they changed.
     Expected<std::shared_ptr<Table>> table(uint64_t rid);
     Expected<void> reload();
+    // The catalog's objects that are to be read again after the documents of `changed_`: these, what is made of them, and
+    // the tables that have them. Nothing: all are.
+    Expected<std::optional<std::map<uint64_t, storage_impl::ObjDoc>>> affected();
     // The row of `rid` out of its bytes, views into them.
     Expected<void> decode_row(const Table& t, std::span<const uint8_t> bytes, int64_t rid, Row& row) const;
     // The row of `rid` as the table has it.
@@ -77,8 +86,30 @@ private:
     std::vector<uint8_t> in_;        // the start of a command whose rest has not come
     std::set<uint64_t> gone_;        // containers dropped, their indexes' documents still there
     std::shared_ptr<Table> last_;    // the table asked for last
+    // A table's rows while its container is another one (Command::keep_rows).
+    struct Kept {
+        uint64_t table{};
+        bool heap{};
+        Rows rows;
+        std::vector<int64_t> rids;
+        std::vector<SqlType> types;
+        std::vector<int> from;       // rows_anew came
+        size_t at{};                 // of the rows, written
+        std::vector<uint64_t> marks;
+        uint64_t mark{};
+    };
+    std::optional<Kept> kept_;
+    uint64_t mark_{};                // of the rows found here, as the recorder's
+    bool to_check_{};
+    void found(uint64_t mark) noexcept { mark_ = storage_impl::mark_after(mark_, mark), to_check_ = true; }
     bool active_{};                  // a transaction has begun
     bool stale_{};                   // the documents changed since the catalog was read
+    std::set<uint64_t> changed_;     // these
+    std::set<uint64_t> beside_;      // what the changed ones belong to, or did
+    bool all_{};                     // one changed that is in more than `Depends` says
+    // The catalog was read from the documents: that of the last commit here, and as it is now. What statements made of it
+    // while the server led has the same meaning, but not the same texts.
+    bool read_{}, read_now_{};
     bool broken_{};
     std::string trace_;
 };

@@ -30,6 +30,144 @@ Unexpected differs(std::string what)
     return make_error(ErrorCode::CORRUPT_DATA, "the database differs from the one it follows: {}", what);
 }
 
+// What the object is a part of in the catalog: an index, a key, a trigger or a policy is in its table (or view), a
+// sequence in the defaults of columns.
+void part_of(const ObjDoc& o, std::set<uint64_t>& r)
+{
+    if (o.kind == "index" && !o.refs.empty()) r.insert(o.refs.back());
+    if ((o.kind == "fkey" || o.kind == "trigger" || o.kind == "policy") && o.refs.size() > 1) r.insert(o.refs[1]);
+    if (o.kind != "sequence") return;
+    if (!o.owner.empty()) r.insert(o.owner[0]);
+    for (size_t i = 0; i + 1 < o.defaults.size(); i += 2) r.insert(o.defaults[i]);
+}
+
+#ifndef NDEBUG
+// A catalog as text: the two of a database that were read otherwise have the same.
+std::string described(const Catalog& c)
+{
+    std::string r;
+    const auto put = [&](const auto&... x) { ((r += std::format("{} ", x)), ...); };
+    const auto name = [](std::string_view key) { return key; };
+    const auto type = [&](const SqlType& t) { put(int(t.id), int(t.elem), t.coll, t.mod); };
+    const auto expr = [&](const ExprH& e) {
+        if (!e) return put("-");
+        const auto t = l3::stored_text(*e);
+        put(t ? *t : to_string(t.error()));
+    };
+    const auto numbers = [&](const auto& v) { for (const auto& x: v) put(int64_t(x)); put(";"); };
+    const auto pairs = [&](const auto& v) { for (const auto& [a, b]: v) put(a, b); put(";"); };
+    const auto triggers = [&](const std::vector<Trigger>& v) {
+        for (const auto& t: v) {
+            put("\n  trigger", t.name, t.oid, t.fn, int(t.builtin), t.timing, int(t.events), t.row, t.when, t.enabled, t.parent);
+            numbers(t.update_cols);
+            expr(t.when_expr);
+            for (const auto& a: t.args) put(a);
+        }
+    };
+    const auto table = [&](const Table& t) {
+        put(t.name, t.schema, t.oid, t.ctr, t.large, t.cluster, t.natts, t.rls, t.rls_force, t.unlogged, t.populated, t.part_parent,
+            bool(t.part_spec), bool(t.part_bound), bool(t.part_stmt), t.sql, t.mv_sql, t.mv_def_text);
+        numbers(t.col_order);
+        pairs(t.reloptions);
+        for (const auto& x: t.cols) {
+            put("\n  column", x.name, x.not_null, x.nn_name, x.nn_merged, x.own_nn, x.own_default, x.attnum, int(x.identity), x.domain,
+                x.domain_default, x.domain_elem, int(x.gen_kind), x.gen_seq);
+            type(x.type);
+            expr(x.default_);
+            expr(x.generated);
+        }
+        for (const auto& u: t.uniques) {
+            put("\n  key", u.name, u.ctr, u.primary, u.index, u.parent, u.made_inh, u.invalid);
+            numbers(u.cols);
+            numbers(u.include);
+        }
+        for (const auto& k: t.checks) {
+            put("\n  check", k.name, k.validated, k.local, k.inherited);
+            expr(k.expr);
+        }
+        for (const auto& f: t.fkeys) {
+            put("\n  fkey", f.name, f.oid, f.parent, f.match, f.on_delete, f.on_update, f.deferrable, f.deferred, f.validated, f.enforced, f.sql, f.parent_fk);
+            numbers(f.cols);
+            numbers(f.parent_cols);
+            numbers(f.delete_set_cols);
+            pairs(f.ref_parts);
+        }
+        triggers(t.triggers);
+        for (const auto& p: t.policies) {
+            put("\n  policy", p.name, p.oid, p.cmd, p.permissive, p.using_, p.check, p.def_text);
+            numbers(p.roles);
+            numbers(p.refs);
+            expr(p.using_expr);
+            expr(p.check_expr);
+        }
+    };
+    for (const auto& [n, s]: c.schemas) put("\nschema", n, s);
+    for (const auto& [k, t]: c.tables) {
+        put("\ntable", name(k));
+        table(*t);
+    }
+    for (const auto& [k, x]: c.indexes) {
+        put("\nindex", name(k), x.name, x.schema, name(x.table), x.unique, x.sql, x.ctr, x.oid, x.gin, x.gist, x.opclass, x.nulls_not_distinct, x.parent, x.valid);
+        numbers(x.cols);
+        numbers(x.include);
+        numbers(x.options);
+        pairs(x.opclass_params);
+        pairs(x.reloptions);
+        for (const auto& o: x.opclasses) put(o);
+        for (const auto& e: x.exprs) expr(e);
+        expr(x.where);
+    }
+    for (const auto& [k, v]: c.views) {
+        put("\nview", name(k), v.name, v.schema, v.sql, v.oid, v.def_text);
+        for (const auto& x: v.cols) put(x);
+        pairs(v.options);
+        triggers(v.triggers);
+    }
+    for (const auto& [k, q]: c.sequences) {
+        put("\nsequence", name(k), q->name, q->schema, q->oid, q->ctr, q->sql, q->owner, q->owner_col, q->identity);
+        pairs(q->defaults);
+    }
+    for (const auto& [rid, f]: c.functions) {
+        put("\nfunction", rid, f->name, f->schema, f->sql, f->body, f->def_text, f->ret_name, f->ret_rowtype, f->ret_domain);
+        type(f->ret);
+        for (const auto& a: f->args) {
+            put("\n  argument", a.name, a.mode, a.type_name, a.def_sql, a.rowtype, a.domain);
+            type(a.type);
+            expr(a.def_expr);
+        }
+        for (const auto& [n, t]: f->cols) {
+            put("\n  column", n);
+            type(t);
+        }
+        numbers(f->refs);
+    }
+    for (const auto& [k, u]: c.types) put("\ntype", name(k), u->name, u->schema, u->oid, u->mod, u->shown, u->sql);
+    for (const auto& [k, u]: c.collations) put("\ncollation", name(k), u->name, u->oid, u->sql);
+    for (const auto& [rid, x]: std::map(c.owners.begin(), c.owners.end())) put("\nowner", rid, x);
+    for (const auto& [rid, a]: std::map(c.acls.begin(), c.acls.end())) {
+        put("\nacl", rid, bool(a->obj));
+        const auto item = [&](const AclItem& i) { put(i.grantee, i.grantor, i.privs, i.grants); };
+        if (a->obj) std::ranges::for_each(*a->obj, item);
+        for (const auto& [n, items]: a->cols) {
+            put("of", n);
+            std::ranges::for_each(items, item);
+        }
+    }
+    for (const auto& [rid, x]: std::map(c.comments.begin(), c.comments.end())) {
+        put("\ncomments", rid);
+        for (const auto& [k, t]: *x) put(int(k.first), k.second, t);
+    }
+    for (const auto& [rid, pg]: std::map(c.pg_of.begin(), c.pg_of.end())) put("\noid", rid, pg);
+    for (const auto& [pg, rid]: std::map(c.rid_of.begin(), c.rid_of.end())) put("\nof oid", pg, rid);
+    for (const auto& [k, pg]: c.key_oids) put("\nkey oid", std::get<0>(k), std::get<1>(k), std::get<2>(k), pg);
+    for (const uint32_t pg: std::set(c.key_oid_set.begin(), c.key_oid_set.end())) put("\nkey's", pg);
+    for (const auto& d: c.default_acls) put("\ndefault acl", d.role, d.schema, d.kind, d.pg_oid, d.items.size());
+    for (const auto& [n, x]: c.roles) put("\nrole", n, x->oid);
+    put("\n", c.written_next_pg, c.database_oid, c.superuser, c.ctype_utf8, c.ts_objects.size(), c.extensions.size(), c.servers.size(), c.user_mappings.size(), c.wrapper);
+    return r;
+}
+#endif
+
 }   // namespace
 
 Follower::Follower(Storage& s): s_(s), m_(*s.impl_)
@@ -46,7 +184,14 @@ Expected<void> Follower::begin()
     in_.clear();
     gone_.clear();
     last_ = nullptr;
+    kept_.reset();
+    mark_ = 0;
+    to_check_ = false;
     stale_ = false;
+    changed_.clear();
+    beside_.clear();
+    all_ = false;
+    read_now_ = read_;
     trace_.clear();
     // No statement is bound here: the catalog may be another one than this session has, changed while the server led.
     LOGOS_TRY_VOID(m_.acquire_writer());
@@ -82,6 +227,7 @@ Expected<void> Follower::piece(std::span<const uint8_t> bytes, bool last)
         in_.erase(in_.begin(), in_.end() - ptrdiff_t(in.in.size()));
         if (!last) return {};
         if (!in_.empty()) return make_error(ErrorCode::CORRUPT_DATA, "a transaction of another server ends within a command");
+        if (kept_ || to_check_) return make_error(ErrorCode::CORRUPT_DATA, "a transaction of another server lacks some of its commands");
         return stale_ ? reload() : Expected<void>{};
     }();
     if (!r) {
@@ -99,6 +245,7 @@ Expected<void> Follower::commit(SWMRPlace place)
     s_.adopt_writers();
     auto r = s_.end_statement(true, true);
     broken_ = broken_ || !r;
+    read_ = read_now_;
 #ifndef NDEBUG
     if (m_.sh->keeper) terminate("a follower computed incremental views");
 #endif
@@ -142,7 +289,20 @@ Expected<void> Follower::apply(Command c, CommandReader in)
             return m_.drop_ctr(n);
         }
         case Command::put_row: return put_row(in);
-        case Command::drop_row: return drop_row(in);
+        case Command::drop_rows: return drop_rows(in);
+        case Command::change_rows: return change_rows(in);
+        case Command::keep_rows: return keep_rows(in);
+        case Command::rows_anew: return rows_anew(in);
+        case Command::values: return values(in);
+        case Command::check: {
+            uint64_t mark = 0;
+            const auto b = in.bytes(8);
+            if (in.bad || !in.in.empty()) return damaged(c);
+            for (size_t i = 0; i < 8; i++) mark |= uint64_t(b[i]) << 8 * i;
+            if (mark != mark_) return differs("a row that the transaction changed or removed was another one here");
+            to_check_ = false;
+            return {};
+        }
         case Command::append_rows: return append_rows(in);
         case Command::empty_table: {
             const uint64_t rid = in.varint();
@@ -204,6 +364,7 @@ Expected<void> Follower::objects(CommandReader& in)
         }
         if (size) {
             LOGOS_TRY(x.is, Storage::Impl::decode(doc));
+            if (std::ranges::any_of(x.is->containers, temp_id)) return damaged(Command::objects);   // no store here has one
         }
         const Span<const uint8_t> bytes(doc.data(), doc.size());
         LOGOS_TRY_VOID(catch_as_error([&]{
@@ -222,27 +383,111 @@ Expected<void> Follower::objects(CommandReader& in)
     auto at = [](const std::optional<ObjDoc>& d) { return d ? &*d : nullptr; };
     for (const auto& x: changes) { LOGOS_TRY_VOID(m_.drop_name(x.rid, at(x.was), at(x.is))); }
     for (const auto& x: changes) { LOGOS_TRY_VOID(m_.put_name_and_refs(x.rid, at(x.was), at(x.is))); }
+    for (const auto& x: changes) {
+        changed_.insert(x.rid);
+        if (x.was) part_of(*x.was, beside_);
+        if (x.is) part_of(*x.is, beside_);
+        // The types of functions' arguments, for one, are found by their names. An object that is new nobody has yet.
+        static constexpr std::string_view known[] = {"database", "table", "index", "view", "sequence", "function", "trigger", "policy", "fkey"};
+        static constexpr std::string_view made[] = {"schema", "type", "collation"};
+        const auto& kind = x.is ? x.is->kind : x.was ? x.was->kind : std::string();
+        if (!kind.empty() && !std::ranges::contains(known, kind) && (x.was || !std::ranges::contains(made, kind))) all_ = true;
+    }
     stale_ = true;
     return {};
+}
+
+Expected<std::optional<std::map<uint64_t, ObjDoc>>> Follower::affected()
+{
+    std::map<uint64_t, ObjDoc> r;
+    if (all_ || !read_now_) return std::nullopt;
+    LOGOS_TRY(const uint64_t next, catch_as_error([&]{ return m_.objects->next_rid(); }));
+    // More than some of them: all at once is less work.
+    const size_t most = std::max<size_t>(64, m_.cat().pg_of.size() / 4);
+    std::set<uint64_t> seen = changed_;
+    seen.insert(beside_.begin(), beside_.end());
+    std::vector<uint64_t> left(seen.begin(), seen.end());
+    const auto add = [&](uint64_t rid) { if (seen.insert(rid).second) left.push_back(rid); };
+    while (!left.empty()) {
+        const uint64_t rid = left.back();
+        left.pop_back();
+        if (seen.size() > most) return std::nullopt;
+        std::vector<uint8_t> doc;
+        bool there = false;
+        if (rid < next) {
+            LOGOS_TRY(there, catch_as_error([&]{ return m_.objects->read(rid, [&](Span<const uint8_t> b) { doc.assign(b.begin(), b.end()); }); }));
+        }
+        if (rid == DatabaseOid) {   // everything is in it
+            LOGOS_TRY(r[rid], Storage::Impl::decode(doc));
+            continue;
+        }
+        const Value key = Value::of_int(TypeId::int8, int64_t(rid));
+        LOGOS_TRY(const auto users, m_.ids(*m_.depends, std::span<const Value>(&key, 1)));
+        for (const int64_t u: users) add(uint64_t(u));
+        for (const auto& [k, q]: m_.cat().sequences) {   // a column's default nextval() has the sequence's name
+            if (q->owner == rid || std::ranges::contains(q->defaults, rid, [](const auto& d) { return d.first; })) add(q->oid);
+        }
+        if (!there) {
+            r[rid].kind.clear();
+            continue;
+        }
+        LOGOS_TRY(auto o, Storage::Impl::decode(doc));
+        std::set<uint64_t> of;
+        part_of(o, of);
+        for (const uint64_t x: of) add(x);
+        r[rid] = std::move(o);
+    }
+    return r;
 }
 
 Expected<void> Follower::reload()
 {
     last_ = nullptr;
-    m_.draft_ = std::make_shared<Catalog>();   // load() adds to what is there
-    m_.catalog_touched = true;
-    LOGOS_TRY_VOID(m_.load());
-    // An index that is about to be made again: its container is gone, its document comes
-    // with the new one. Until then the table has rows but not this index.
-    auto& c = m_.wcat();
-    for (auto& [k, ix]: c.indexes) {
-        if (gone_.contains(ix.ctr)) ix.ctr = 0;
-    }
-    for (auto& [k, t]: c.tables) {
-        for (auto& u: t->uniques) {
-            if (gone_.contains(u.ctr)) u.ctr = 0;
+    const auto without_gone = [&] {
+        // An index that is about to be made again: its container is gone, its document comes
+        // with the new one. Until then the table has rows but not this index.
+        auto& c = m_.wcat();
+        for (auto& [k, ix]: c.indexes) {
+            if (gone_.contains(ix.ctr)) ix.ctr = 0;
         }
+        for (auto& [k, t]: c.tables) {
+            if (std::ranges::none_of(t->uniques, [&](const UniqueKey& u) { return gone_.contains(u.ctr); })) continue;
+            for (auto& u: m_.wtable(k)->uniques) {
+                if (gone_.contains(u.ctr)) u.ctr = 0;
+            }
+        }
+    };
+    LOGOS_TRY(auto some, affected());
+    if (some) {
+        m_.forget(*some);
+        std::erase_if(*some, [](const auto& x) { return x.second.kind.empty(); });
+        LOGOS_TRY_VOID(m_.load(&*some));
+        without_gone();
+#ifndef NDEBUG
+        // RD-f: as when all of it is read.
+        const auto is = std::exchange(m_.draft_, std::make_shared<Catalog>());
+        LOGOS_TRY_VOID(m_.load());
+        without_gone();
+        const auto a = described(*is), b = described(m_.cat());
+        if (a != b) {
+            const auto [x, y] = std::ranges::mismatch(a, b);
+            const auto at = size_t(x - a.begin()), from = at > 300 ? at - 300 : 0;
+            // An error, not the end of the process: a damaged document may do it.
+            return make_error(ErrorCode::CORRUPT_DATA, "the catalog read in part is another one:\n{}\n--- all of it:\n{}", a.substr(from, 600), b.substr(from, 600));
+        }
+        m_.draft_ = is;
+#endif
     }
+    else {
+        m_.draft_ = std::make_shared<Catalog>();   // load() adds to what is there
+        m_.catalog_touched = true;
+        LOGOS_TRY_VOID(m_.load());
+        without_gone();
+        read_now_ = true;
+    }
+    changed_.clear();
+    beside_.clear();
+    all_ = false;
     s_.catalog_->version++;
     stale_ = false;
     return {};
@@ -307,6 +552,7 @@ Expected<void> Follower::put_row(CommandReader& in)
     Row before;
     if (replaces) {
         LOGOS_TRY(before, stored_row(*t, old, pool));
+        found(m_.row_mark(*t, old, before));
     }
     else if (t->cluster < 0) {
         LOGOS_TRY_VOID(next_is(*t, rid));
@@ -316,16 +562,180 @@ Expected<void> Follower::put_row(CommandReader& in)
     return {};
 }
 
-Expected<void> Follower::drop_row(CommandReader& in)
+Expected<void> Follower::drop_rows(CommandReader& in)
 {
     const uint64_t of = in.varint();
-    const int64_t rid = in.signed_();
-    if (in.bad || !in.in.empty()) return damaged(Command::drop_row);
-    trace_ += std::format(" {} of {}", rid, of);
+    if (in.bad || in.in.empty()) return damaged(Command::drop_rows);
     LOGOS_TRY(auto t, table(of));
-    TextPool pool;
-    LOGOS_TRY(const Row old, stored_row(*t, rid, pool));
-    return s_.remove(*t, rid, old);
+    int64_t rid = 0;
+    uint64_t n = 0;
+    for (; !in.in.empty(); n++) {
+        rid = int64_t(uint64_t(rid) + uint64_t(in.signed_()) + 1);
+        if (in.bad) return damaged(Command::drop_rows);
+        TextPool pool;
+        LOGOS_TRY(const Row old, stored_row(*t, rid, pool));
+        found(m_.row_mark(*t, rid, old));
+        LOGOS_TRY_VOID(s_.remove(*t, rid, old));
+    }
+    trace_ += std::format(" {} of {}", n, of);
+    return {};
+}
+
+Expected<void> Follower::change_rows(CommandReader& in)
+{
+    const uint64_t of = in.varint();
+    const uint64_t k = in.varint();
+    if (in.bad || k > in.in.size()) return damaged(Command::change_rows);
+    LOGOS_TRY(auto t, table(of));
+    std::vector<size_t> cols;
+    std::vector<SqlType> types;
+    for (uint64_t i = 0; i < k; i++) {
+        const uint64_t c = in.varint();
+        if (in.bad || c >= t->cols.size() || int64_t(c) == t->cluster || (i && c <= cols.back())) return damaged(Command::change_rows);
+        cols.push_back(size_t(c));
+        types.push_back(t->cols[size_t(c)].type);
+    }
+    if (in.in.empty()) return damaged(Command::change_rows);
+    int64_t rid = 0;
+    uint64_t n = 0;
+    Row now, values(cols.size());
+    for (; !in.in.empty(); n++) {
+        rid = int64_t(uint64_t(rid) + uint64_t(in.signed_()) + 1);
+        const auto bytes = in.bytes(in.varint());
+        if (in.bad || bytes.empty() != cols.empty()) return damaged(Command::change_rows);
+        if (!cols.empty()) { LOGOS_TRY_VOID(dense::decode(types, bytes, values)); }
+        TextPool pool;
+        LOGOS_TRY(const Row old, stored_row(*t, rid, pool));
+        found(m_.row_mark(*t, rid, old));
+        now = old;
+        for (size_t i = 0; i < cols.size(); i++) now[cols[i]] = values[i];
+        LOGOS_TRY_VOID(s_.put_row(*t, rid, now, &old));
+    }
+    trace_ += std::format(" {} of {}, columns", n, of);
+    for (const size_t c: cols) trace_ += std::format(" {}", c + 1);
+    return {};
+}
+
+Expected<void> Follower::keep_rows(CommandReader& in)
+{
+    const uint64_t of = in.varint();
+    if (in.bad || !in.in.empty() || kept_) return damaged(Command::keep_rows);
+    trace_ += std::format(" of {}", of);
+    LOGOS_TRY(auto t, table(of));
+    LOGOS_TRY(auto all, s_.read(*t));
+    kept_.emplace();
+    kept_->table = of;
+    kept_->heap = t->cluster < 0;
+    kept_->rows = std::move(all.first);
+    kept_->rids = std::move(all.second);
+    for (const auto& c: t->cols) kept_->types.push_back(c.type);
+    return {};
+}
+
+Expected<void> Follower::rows_anew(CommandReader& in)
+{
+    const uint64_t of = in.varint();
+    const uint64_t n = in.varint();
+    const uint64_t cols = in.varint();
+    if (in.bad || cols > in.in.size() || !kept_ || kept_->table != of || !kept_->from.empty() || !n) return damaged(Command::rows_anew);
+    trace_ += std::format(" {} of {} from", n, of);
+    auto& k = *kept_;
+    LOGOS_TRY(auto t, table(of));
+    if (k.rows.size() != n) return differs(std::format("table \"{}\" has {} rows, not {}", t->name, k.rows.size(), n));
+    if (t->cols.size() != cols) return damaged(Command::rows_anew);
+    bool whole = true;
+    for (size_t c = 0; c < cols; c++) {
+        const uint64_t from = in.varint();
+        if (in.bad || from > k.types.size() || (from && !dense::same_form(k.types[size_t(from - 1)].id, t->cols[c].type.id))) {
+            return damaged(Command::rows_anew);
+        }
+        k.from.push_back(int(from) - 1);
+        whole &= from != 0;
+        trace_ += std::format(" {}", from);
+    }
+    if (!in.in.empty()) return damaged(Command::rows_anew);
+    k.marks.assign(cols, 0);
+    return whole ? write_anew(size_t(n), {}) : Expected<void>{};
+}
+
+Expected<void> Follower::values(CommandReader& in)
+{
+    const uint64_t n = in.varint();
+    if (in.bad || !kept_ || !n || n > kept_->rows.size() - kept_->at || kept_->from.empty()) return damaged(Command::values);
+    trace_ += std::format(" {}", n);
+    auto& k = *kept_;
+    LOGOS_TRY(auto t, table(k.table));
+    // Of each column its place among the values of its kind; the two kinds: one a row, one for all.
+    struct Place {
+        uint8_t alike;
+        size_t at;
+    };
+    std::vector<Place> places(k.from.size());
+    std::vector<SqlType> types[2];
+    for (size_t c = 0; c < k.from.size(); c++) {
+        if (k.from[c] >= 0) continue;
+        const auto b = in.bytes(1);
+        if (in.bad || b[0] > 1) return damaged(Command::values);
+        places[c] = {b[0], types[b[0]].size()};
+        types[b[0]].push_back(t->cols[c].type);
+    }
+    const auto read = [&](size_t which, Row& row) -> Expected<void> {
+        row.resize(types[which].size());
+        if (row.empty()) return {};
+        const auto bytes = in.bytes(in.varint());
+        if (in.bad) return damaged(Command::values);
+        return dense::decode(types[which], bytes, row);
+    };
+    Row alike;
+    LOGOS_TRY_VOID(read(1, alike));
+    std::vector<Row> rows(types[0].empty() ? 0 : size_t(std::min<uint64_t>(n, in.in.size())));
+    if (!types[0].empty() && rows.size() != n) return damaged(Command::values);
+    for (auto& r: rows) { LOGOS_TRY_VOID(read(0, r)); }
+    if (!in.in.empty()) return damaged(Command::values);
+    return write_anew(size_t(n), [&](size_t i, size_t c) { return places[c].alike ? alike[places[c].at] : rows[i][places[c].at]; });
+}
+
+Expected<void> Follower::write_anew(size_t n, const std::function<Value (size_t i, size_t c)>& value_of)
+{
+    auto& k = *kept_;
+    LOGOS_TRY(auto t, table(k.table));
+    const size_t cols = k.from.size();
+    Row was(k.types.size());
+    const auto row_at = [&](size_t i, Row& row) {
+        k.rows.decode(k.at + i, was);
+        for (size_t c = 0; c < cols; c++) {
+            if (k.from[c] < 0) row[c] = value_of(i, c);
+            else {
+                row[c] = was[size_t(k.from[c])];
+                row[c].type = t->cols[c].type.id;
+            }
+        }
+    };
+    for (size_t i = 0; i < n; i++) {
+        k.rows.decode(k.at + i, was);
+        k.mark = mark_after(k.mark, uint64_t(k.rids[k.at + i]));
+        for (size_t c = 0; c < cols; c++) {
+            if (k.from[c] >= 0) k.marks[c] = dense::mark(k.marks[c], t->cols[c].type.id, was[size_t(k.from[c])]);
+        }
+    }
+    // A heap's rows stay at their RIDs, as Storage::rebuild has them.
+    if (k.heap && t->cluster < 0) {
+        for (size_t i = 0, j; i < n; i = j) {
+            const auto rid = [&](size_t x) { return k.rids[k.at + x]; };
+            for (j = i + 1; j < n && rid(j) == rid(j - 1) + 1;) j++;
+            LOGOS_TRY_VOID(next_is(*t, rid(i)));
+            LOGOS_TRY_VOID(s_.append(*t, j - i, [&](size_t x, Row& row) { row_at(i + x, row); }));
+        }
+    }
+    else { LOGOS_TRY_VOID(s_.append(*t, n, row_at)); }
+    k.at += n;
+    if (k.at < k.rows.size()) return {};
+    for (size_t c = 0; c < cols; c++) {
+        if (k.from[c] >= 0) k.mark = mark_after(k.mark, k.marks[c]);
+    }
+    found(k.mark);
+    kept_.reset();
+    return {};
 }
 
 Expected<void> Follower::append_rows(CommandReader& in)

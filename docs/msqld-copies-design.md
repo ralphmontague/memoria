@@ -1,6 +1,6 @@
 # msqld on several servers
 
-Status: 2026-12-30, draft; MC-a to MC-d built (sections 11, 13 and 16). Next are RD-e and RD-f. Steps RD-c and RD-d of [replication-ddl-design.md](replication-ddl-design.md), which is a part of RP6 of [replication-design.md](replication-design.md). It says how the parts that are there are put together: the commands of a transaction (RD-b), a group and its log (RP3, RP4), commits that are confirmed later (RP5).
+Status: 2026-12-30, draft; MC-a to MC-d built (sections 11, 13 and 16), and RD-e and RD-f. Steps RD-c and RD-d of [replication-ddl-design.md](replication-ddl-design.md), which is a part of RP6 of [replication-design.md](replication-design.md). It says how the parts that are there are put together: the commands of a transaction (RD-b), a group and its log (RP3, RP4), commits that are confirmed later (RP5).
 
 Decided before **(user)**: one group for all databases of a msqld, with three rules (section 6 of replication-design.md); what is not deterministic is computed once, on the leader; no two-phase commit in a group (QD5); LISTEN is refused on a follower (QD4).
 
@@ -169,7 +169,7 @@ Who uses it: `Copies::open_database()` for each database, `Copies::open()`, `att
 
 What a database's part does after `Copies::halt()`: it waits for `Copy::stop()`. A COMMIT that waits then gets 40003.
 
-**A difference between two copies is noticed only in part.** A follower stops if a piece can't be applied, if a RID is taken, or if a number is left out or has another term. A row with other contents is not noticed. `Follower::difference()` compares two whole databases, and only tests call it.
+**A difference between two copies is noticed only in part.** A follower stops if a piece can't be applied, if a RID is taken, or if a number is left out or has another term. A row with other contents is noticed when a transaction changes or removes it: the leader sends a number of the rows as they were (RD-e, **check**), and a copy that has others stops and gets the database from the leader. Rows that nobody touches are not compared. `Follower::difference()` compares two whole databases, and only tests call it.
 
 Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: servers stop, are killed and cut off, messages are lost, doubled and delayed, and each writer notes what it was told. `MEMORIA_COPIES_SEED` and `MEMORIA_COPIES_SECONDS` give another run or a longer one.
 
@@ -281,10 +281,9 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 
 1. MC-c, section 13.
 2. MC-d, section 16. Of it is left: a server whose `global/catalog.mdb` is damaged does not start (a database's file that is damaged is asked of the others). Copy that file from another server while both are stopped.
-3. RD-e and RD-f of [replication-ddl-design.md](replication-ddl-design.md).
+3. A comparison of whole databases between servers from time to time: only rows that a transaction touches are compared (section 11).
 4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
-5. The costs. What telling and applying a transaction costs is in section 15. For the group itself there is no benchmark yet.
-6. Connections with certificates: QUIC for `HrpcLinks`.
+5. Connections with certificates: QUIC for `HrpcLinks`.
 
 ## 15. Costs
 
@@ -292,15 +291,38 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 
 | | nobody is told | told | more | a follower applies it | bytes a row |
 |---|---|---|---|---|---|
-| insert, one | 207.0 | 211.1 | 2.0% | 134.0 | 54 |
-| update, one | 210.8 | 216.6 | 2.7% | 105.7 | 56 |
-| update of an indexed column, one | 253.9 | 257.2 | 1.3% | 141.1 | 56 |
-| delete, one | 219.2 | 224.1 | 2.2% | 146.4 | 5 |
-| insert, many | 11.95 | 11.97 | 0.2% | 9.4 | 50 |
-| update, many | 35.7 | 36.0 | 1.0% | 33.4 | 56 |
-| delete, many | 62.4 | 62.6 | 0.3% | 61.2 | 5 |
+| insert, one | 207.1 | 211.2 | 2.0% | 134.4 | 54 |
+| update, one | 211.6 | 222.2 | 5.0% | 108.0 | 58 |
+| update of an indexed column, one | 253.6 | 268.5 | 5.9% | 144.3 | 34 |
+| delete, one | 220.0 | 228.0 | 3.6% | 148.0 | 15 |
+| insert, many | 11.86 | 12.01 | 1.2% | 9.4 | 50 |
+| update, many | 35.6 | 36.6 | 2.6% | 30.5 | 42 |
+| delete, many | 62.3 | 62.5 | 0.4% | 59.1 | 1 |
+| a table of 8 columns: insert, many | 15.5 | 15.7 | 1.3% | 9.7 | 131 |
+| update of one column, one | 240.7 | 258.7 | 7.5% | 120.5 | 34 |
+| update of one column, many | 37.8 | 39.3 | 3.8% | 36.2 | 18 |
+| ADD COLUMN .. DEFAULT 1 | 9.6 | 12.6 | 31% | 9.8 | 4 |
+| ALTER COLUMN .. TYPE | 10.7 | 14.0 | 32% | 10.6 | 27 |
+| DROP COLUMN | 9.1 | 11.4 | 25% | 10.0 | 3 |
 
 A follower's work for small transactions is half of the leader's to two thirds, for large ones about as much: the writes to the store are what costs.
+
+Before RD-e an update cost 2% more and a delete 2.5%. What is new are the comparison with the row as it was and the number of it (**check**), about 6 thousand instructions for a statement of one row and 0.5 for each of many. A changed row of one column was as long as the whole row before. A table written anew is compared with the old one column by column, a quarter to a third more for the leader; its rows are not sent.
+
+**A group** (`benchmarks/msqld_copies_bench.py`, release; a server alone, and three of a group, all on one machine with 32 threads; files in `/dev/shm`, so a flush costs nothing; 3 s a line). The processors' time is of the server for each commit, reading and planning the statement included; of a group the leader's and that of each follower.
+
+| | clients | alone: commits/s | median, ms | CPU, µs | a group: commits/s | median, ms | CPU, µs | each follower |
+|---|---|---|---|---|---|---|---|---|
+| INSERT of a row | 1 | 2,861 | 0.35 | 623 | 2,851 | 0.35 | 755 | 380 |
+| | 8 | 9,629 | 0.81 | 207 | 9,381 | 0.83 | 295 | 150 |
+| | 32 | 13,306 | 2.39 | 123 | 11,586 | 2.67 | 223 | 131 |
+| UPDATE of a row | 1 | 2,925 | 0.34 | 619 | 2,737 | 0.36 | 990 | 385 |
+| | 8 | 10,445 | 0.75 | 207 | 9,438 | 0.82 | 299 | 141 |
+| | 32 | 12,837 | 2.45 | 131 | 10,935 | 2.79 | 240 | 133 |
+| INSERT of 1,000 rows | 1 | 616 | 1.57 | 1,938 | 556 | 1.71 | 2,552 | 1,260 |
+| | 8 | 137 | 61.6 | 7,902 | 135 | 60.9 | 8,424 | 7,670 |
+
+So a group commits as many small transactions as a server alone while there are few clients, and 13% to 15% fewer with 32. On a disk and between machines the flush and the network come on top; that is not measured.
 
 ## 16. MC-d in detail
 

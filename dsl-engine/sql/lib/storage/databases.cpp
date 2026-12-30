@@ -1259,7 +1259,7 @@ Expected<void> Storage::reparent_table(std::string_view key, std::shared_ptr<Tab
         rows.first.decode(i, r);
         out.assign(from.size(), Value{});
         for (size_t j = 0; j < from.size(); j++) out[j] = from[j] >= 0 ? r[size_t(from[j])] : Value{};
-    }, rows.second);
+    }, rows.second, false, [&](size_t i, Row& out) { rows.first.decode(i, out); });
 }
 
 Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt, bool partitions, const ColumnRename* renamed)
@@ -1348,7 +1348,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
 
 Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt, size_t n,
                                 const std::function<void (size_t, Row&)>& row_at,
-                                std::span<const int64_t> rids, bool values)
+                                std::span<const int64_t> rids, bool values, const std::function<void (size_t, Row&)>& was)
 {
     auto& m = *impl_;
     const bool tmp = temp_id(nt->oid);
@@ -1442,8 +1442,18 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
                     at[i] = column_at(*root_now, attnum_of(*nx, i));
                     same &= at[i] == int(i);
                 }
+                Row whole;
+                const auto before = [&, x, map = std::vector<int>()](size_t j, Row& row) mutable {
+                    if (map.empty()) {
+                        for (size_t i = 0; i < x->cols.size(); i++) map.push_back(column_at(*old, attnum_of(*x, i)));
+                    }
+                    whole.resize(old->cols.size());
+                    was(idx[j], whole);
+                    for (size_t i = 0; i < map.size(); i++) row[i] = map[i] >= 0 ? whole[size_t(map[i])] : Value{};
+                };
+                const auto was_here = was ? std::function<void (size_t, Row&)>(before) : std::function<void (size_t, Row&)>();
                 if (same) {
-                    LOGOS_TRY_VOID(rebuild(xk, std::move(nx), idx.size(), [&](size_t j, Row& row) { row_at(idx[j], row); }, locals, values));
+                    LOGOS_TRY_VOID(rebuild(xk, std::move(nx), idx.size(), [&](size_t j, Row& row) { row_at(idx[j], row); }, locals, values, was_here));
                 }
                 else {
                     const ColMap m{std::move(at)};
@@ -1452,11 +1462,17 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
                         rr.resize(root_now->cols.size());
                         row_at(idx[j], rr);
                         m.apply(rr, row);
-                    }, locals, values));
+                    }, locals, values, was_here));
                 }
             }
         }
         return {};
+    }
+    // Other servers read the rows before their container goes, as they are by the table's document.
+    const bool anew = was && n && rids.size() == n && m.telling(*nt) && !keys_given(*old);
+    if (anew) {
+        if (m.rec->waiting(old->oid)) { LOGOS_TRY_VOID(m.tell_waiting()); }
+        LOGOS_TRY_VOID(m.rec->keep_rows(old->oid));
     }
     // A heap's next RID, kept over the rebuild (T2: RIDs are not given again).
     int64_t old_next = 1;
@@ -1559,8 +1575,15 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         const bool was = std::exchange(on, true);
         ~Rebuilding() { on = was; }
     } rebuilding{m.rebuilding};
+    std::optional<Rebuilding> silent;
+    if (anew) silent.emplace(m.rows_told);
+    const auto tell_rows = [&]() -> Expected<void> {
+        silent.reset();
+        return anew ? m.tell_anew(*old, *nt, n, row_at, was, rids) : Expected<void>{};
+    };
     if (nt->cluster >= 0 || old->cluster >= 0 || rids.size() != n) {
         LOGOS_TRY_VOID(append_rows(*nt, n, row_at));
+        LOGOS_TRY_VOID(tell_rows());
         if (m.sh->keeper && !tmp) m.sh->keeper->rewritten(nt->oid, ViewKeeper::Rewritten::rids);
     }
     else {
@@ -1574,6 +1597,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
             LOGOS_TRY_VOID(append_rows(*nt, j - i, [&](size_t k, Row& row) { row_at(i + k, row); }));
             i = j;
         }
+        LOGOS_TRY_VOID(tell_rows());
         LOGOS_TRY(const int64_t new_next, m.next_rid(nt->ctr));
         if (old_next > new_next) {
             LOGOS_TRY_VOID(catch_as_error([&]{ h->advance_next_rid(uint64_t(old_next)); }));
@@ -1772,7 +1796,7 @@ Expected<void> Storage::index_to_key(std::string_view index, std::shared_ptr<Tab
         LOGOS_TRY(auto all, read(*m.cat().tables.find(key)->second));
         LOGOS_TRY_VOID(drop_index(std::string(index)));
         const auto& rows = all.first;
-        LOGOS_TRY_VOID(rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second));
+        LOGOS_TRY_VOID(rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second, false, [&](size_t i, Row& row) { rows.decode(i, row); }));
     }
     else {
         LOGOS_TRY_VOID(m.remove_object(ix.oid));

@@ -2354,7 +2354,25 @@ struct Storage::Impl {
     Expected<void> tell_waiting();
     Expected<void> tell_needed() { return rec->waiting() ? tell_waiting() : Expected<void>{}; }
     // A row written: its bytes in row_bytes, unless its large values were moved out of them.
-    Expected<void> tell_row(const Table& t, std::optional<int64_t> old, int64_t rid, const Row& row);
+    // `was`: the row it replaces, of the RID `old`.
+    Expected<void> tell_row(const Table& t, std::optional<int64_t> old, const Row* was, int64_t rid, const Row& row);
+    Expected<void> tell_gone(const Table& t, int64_t rid, const Row& was);
+    // rebuild() wrote the rows of `t`, that were those of `old`: `row_at` and `was` give one as it is and as it was.
+    Expected<void> tell_anew(const Table& old, const Table& t, size_t n, const std::function<void (size_t, Row&)>& row_at,
+                             const std::function<void (size_t, Row&)>& was, std::span<const int64_t> rids);
+    bool rows_told{};            // rebuild() tells of the rows that it writes
+    struct TellScratch {
+        std::vector<uint32_t> changed;
+        std::vector<SqlType> types;
+        Row values;
+        std::vector<uint8_t> bytes;
+    } tell_scratch;
+    static uint64_t row_mark(const Table& t, int64_t rid, RowRef row) noexcept
+    {
+        uint64_t h = uint64_t(rid);
+        for (size_t c = 0; c < t.cols.size() && c < row.size(); c++) h = dense::mark(h, t.cols[c].type.id, row[c]);
+        return h;
+    }
     // All of the transaction, before its commit.
     Expected<void> tell_end();
     void told(bool committed) noexcept
@@ -4750,8 +4768,12 @@ struct Storage::Impl {
         }
     }
 
-    // The catalog from the snapshot's container.
-    Expected<void> load();
+    // The catalog from the snapshot's container; of `only`: these objects as they are now, the rest of the draft as it is
+    // (none of them is what one that stays was made of).
+    using ObjDocs = std::map<uint64_t, ObjDoc>;
+    Expected<void> load(ObjDocs* only = nullptr);
+    // The objects out of the draft, before they are read again.
+    void forget(const ObjDocs& objs);
 };
 namespace storage_impl {
 

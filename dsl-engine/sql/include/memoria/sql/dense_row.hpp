@@ -72,6 +72,13 @@ void encode(std::span<const SqlType> types, std::span<const Value> row, std::vec
 // The size of the row's bytes, nothing moved out.
 size_t encoded_size(std::span<const SqlType> types, std::span<const Value> row);
 
+// Values of the two types are written alike: one may be read as the other's.
+bool same_form(TypeId a, TypeId b) noexcept;
+// The two are the same bytes in a row.
+bool same_cell(TypeId t, const Value& a, const Value& b) noexcept;
+// `h` with a value as it is in a row's bytes: the same for the same rows on every server of one build. Not for keys of a table.
+uint64_t mark(uint64_t h, TypeId t, const Value& v) noexcept;
+
 // The row's columns into `row` (its size the types'): a column the row does
 // not have reads `missing[c]` (NULL when none); `used` (null: all) the columns
 // decoded, the others NULL. Strings are views into `bytes`, moved values

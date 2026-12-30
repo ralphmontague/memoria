@@ -319,7 +319,7 @@ Expected<int64_t> Storage::put_row(Table& t, std::optional<int64_t> rid, const R
         LOGOS_TRY_VOID(m.drop_moved(t, old_moved));
         if (!old) t.size_hint++;
         done();
-        if (m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_row(t, rid, new_rid, row)); }
+        if (m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_row(t, rid, old, new_rid, row)); }
         return new_rid;
     }
     LOGOS_TRY(auto* h, m.heap(t.ctr));
@@ -337,7 +337,7 @@ Expected<int64_t> Storage::put_row(Table& t, std::optional<int64_t> rid, const R
         }
         LOGOS_TRY_VOID(m.drop_moved(t, old_moved));
         done();
-        if (m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_row(t, rid, new_rid, row)); }
+        if (m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_row(t, rid, old, new_rid, row)); }
         return *rid;
     }
     // A new row: the heap gives its RID, the one the indexes were given.
@@ -348,7 +348,7 @@ Expected<int64_t> Storage::put_row(Table& t, std::optional<int64_t> rid, const R
     m.rids_given(t.ctr, new_rid + 1);
     t.size_hint = new_rid + 1;
     done();
-    if (m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_row(t, std::nullopt, new_rid, row)); }
+    if (m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_row(t, std::nullopt, nullptr, new_rid, row)); }
     return new_rid;
 }
 
@@ -504,7 +504,7 @@ Expected<void> Storage::append(Table& t, size_t n, const std::function<void (siz
         LOGOS_TRY_VOID(m.tell_run(gins[x].ix, gins[x].ctr, gin_runs[x]));
     }
 
-    Recorder* const rec = m.telling(t) ? m.rec.get() : nullptr;
+    Recorder* const rec = m.telling(t) && !m.rows_told ? m.rec.get() : nullptr;
     if (rec) [[unlikely]] {
         LOGOS_TRY_VOID(m.tell_needed());
         rec->rows(t.oid);
@@ -805,19 +805,13 @@ Expected<void> Storage::remove(const Table& t, int64_t rowid, const Row& old)
         LOGOS_TRY(auto* c, m.clustered(t.ctr));
         LOGOS_TRY(bool there, catch_as_error([&]{ return c->remove(rowid); }));
         if (there) t.size_hint--;
-        if (there && m.telling(t)) [[unlikely]] {
-            LOGOS_TRY_VOID(m.tell_needed());
-            LOGOS_TRY_VOID(m.rec->drop_row(t.oid, rowid));
-        }
+        if (there && m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_gone(t, rowid, old)); }
         LOGOS_TRY_VOID(done());
         return m.drop_moved(t, moved);
     }
     LOGOS_TRY(auto* h, m.heap(t.ctr));
     LOGOS_TRY(const bool there, catch_as_error([&]{ return h->remove(uint64_t(rowid)); }));
-    if (there && m.telling(t)) [[unlikely]] {
-        LOGOS_TRY_VOID(m.tell_needed());
-        LOGOS_TRY_VOID(m.rec->drop_row(t.oid, rowid));
-    }
+    if (there && m.telling(t)) [[unlikely]] { LOGOS_TRY_VOID(m.tell_gone(t, rowid, old)); }
     LOGOS_TRY_VOID(done());
     return m.drop_moved(t, moved);
 }
@@ -840,9 +834,34 @@ Expected<void> Storage::Impl::tell_waiting()
     });
 }
 
-Expected<void> Storage::Impl::tell_row(const Table& t, std::optional<int64_t> old, int64_t rid, const Row& row)
+Expected<void> Storage::Impl::tell_gone(const Table& t, int64_t rid, const Row& was)
 {
     LOGOS_TRY_VOID(tell_needed());
+    rec->found(row_mark(t, rid, was));
+    return rec->drop_row(t.oid, rid);
+}
+
+Expected<void> Storage::Impl::tell_row(const Table& t, std::optional<int64_t> old, const Row* was, int64_t rid, const Row& row)
+{
+    if (rows_told) return {};
+    LOGOS_TRY_VOID(tell_needed());
+    if (was) rec->found(row_mark(t, *old, *was));
+    if (was && *old == rid) {
+        auto& s = tell_scratch;
+        s.changed.clear();
+        for (size_t c = 0; c < t.cols.size(); c++) {
+            if (!dense::same_cell(t.cols[c].type.id, (*was)[c], row[c])) s.changed.push_back(uint32_t(c));
+        }
+        s.types.clear();
+        s.values.clear();
+        for (const uint32_t c: rec->changes(t.oid, s.changed)) {
+            s.types.push_back(t.cols[c].type);
+            s.values.push_back(row[c]);
+        }
+        s.bytes.clear();
+        if (!s.types.empty()) dense::encode(s.types, s.values, s.bytes);
+        return rec->changed_row(rid, s.bytes);
+    }
     if (row_moved) {
         std::vector<SqlType> types;
         for (const auto& c: t.cols) types.push_back(c.type);
@@ -850,6 +869,85 @@ Expected<void> Storage::Impl::tell_row(const Table& t, std::optional<int64_t> ol
         dense::encode(types, row, row_bytes);
     }
     return rec->put_row(t.oid, old, rid, row_bytes);
+}
+
+Expected<void> Storage::Impl::tell_anew(const Table& old, const Table& t, size_t n, const std::function<void (size_t, Row&)>& row_at,
+                                        const std::function<void (size_t, Row&)>& was, std::span<const int64_t> rids)
+{
+    LOGOS_TRY_VOID(tell_needed());
+    // A column whose values are all as they were comes from the old one, whatever the statement was.
+    const size_t cols = t.cols.size();
+    std::vector<int> from(cols, -1);
+    for (size_t c = 0; c < cols; c++) {
+        const int o = old.find(t.cols[c].name);
+        if (o >= 0 && dense::same_form(old.cols[size_t(o)].type.id, t.cols[c].type.id)) from[c] = o;
+    }
+    Row before(old.cols.size()), row(cols);
+    std::vector<uint64_t> marks(cols, 0);
+    uint64_t mark = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i % 4096 == 4095) { LOGOS_TRY_VOID(self->poll()); }
+        was(i, before);
+        row_at(i, row);
+        mark = mark_after(mark, uint64_t(rids[i]));
+        for (size_t c = 0; c < cols; c++) {
+            if (from[c] < 0) continue;
+            const TypeId type = t.cols[c].type.id;
+            if (dense::same_cell(type, before[size_t(from[c])], row[c])) marks[c] = dense::mark(marks[c], type, row[c]);
+            else from[c] = -1;
+        }
+    }
+    std::vector<size_t> given;
+    for (size_t c = 0; c < cols; c++) {
+        if (from[c] < 0) given.push_back(c);
+        else mark = mark_after(mark, marks[c]);
+    }
+    rec->found(mark);
+    LOGOS_TRY_VOID(rec->rows_anew(t.oid, n, from));
+    if (given.empty()) return {};
+
+    constexpr size_t Most = 1024;
+    std::vector<Row> rows;
+    std::vector<uint8_t> body, one;
+    std::vector<SqlType> types;
+    Row values;
+    for (size_t i = 0; i < n; i += rows.size()) {
+        LOGOS_TRY_VOID(self->poll());
+        rows.clear();
+        for (size_t size = 0; i + rows.size() < n && rows.size() < Most && size < Recorder::RowsBytes; ) {
+            row_at(i + rows.size(), row);
+            values.clear();
+            for (const size_t c: given) values.push_back(row[c]);
+            size += 8 + 8 * given.size();
+            for (const auto& v: values) size += v.null ? 0 : v.s.size();
+            rows.push_back(values);
+        }
+        std::vector<uint8_t> alike(given.size(), 1);
+        for (size_t g = 0; g < given.size(); g++) {
+            for (size_t k = 1; alike[g] && k < rows.size(); k++) alike[g] = dense::same_cell(t.cols[given[g]].type.id, rows[0][g], rows[k][g]);
+        }
+        body.clear();
+        put_varint(body, rows.size());
+        put_bytes(body, alike);
+        const auto put = [&](const Row& r, uint8_t which) {
+            types.clear();
+            values.clear();
+            for (size_t g = 0; g < given.size(); g++) {
+                if (alike[g] != which) continue;
+                types.push_back(t.cols[given[g]].type);
+                values.push_back(r[g]);
+            }
+            if (types.empty()) return;
+            one.clear();
+            dense::encode(types, values, one);
+            put_varint(body, one.size());
+            put_bytes(body, one);
+        };
+        put(rows[0], 1);
+        for (const auto& r: rows) put(r, 0);
+        LOGOS_TRY_VOID(rec->values(body));
+    }
+    return {};
 }
 
 Expected<void> Storage::Impl::tell_end()
