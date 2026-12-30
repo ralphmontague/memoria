@@ -18,6 +18,7 @@
 #  - msqld.stress: mixed load with cancels and terminates (X-R3);
 #  - msqld.crash: SIGKILL under writers and DDL, recovery checked (X-R5);
 #  - msqld.views: incremental views under sessions, cancels, SIGKILL (R8 of docs/datalog-views-review.md);
+#  - msqld.names: the names of databases' files, flushed, and SIGKILL after each change of one;
 #  - msqld.clock: the incremental views' clock, with a writer in its way, errors, SIGKILL (docs/sql-views-time-design.md);
 #  - msqld.changes: changes_of, its listeners' replicas of relations, cancels, SIGKILL (docs/sql-changes-design.md);
 #  - msqld.actors: modules' actors in shards, over restarts, SIGKILL and DDL of databases;
@@ -102,6 +103,14 @@ if (MSQLD_PYTHON)
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/flushes_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msql> $<TARGET_FILE:mdatalog>
             $<TARGET_FILE:memoria_last_point> ${FLUSHES_LIBMSQL} ${CMAKE_CURRENT_BINARY_DIR}/flushes)
   set_tests_properties(msqld.flushes PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
+  # The names of databases' files after a power cut, and SIGKILL after each change of one. A sanitizer's runtime is to be the first library.
+  if (NOT (USE_ASAN OR USE_USAN OR USE_TSAN))
+    add_library(msqld_names_shim MODULE names_shim.cpp)
+    target_link_libraries(msqld_names_shim PRIVATE ${CMAKE_DL_LIBS})
+    add_test(NAME msqld.names
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/names_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msqld_names_shim> ${CMAKE_CURRENT_BINARY_DIR}/names)
+    set_tests_properties(msqld.names PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
+  endif()
   # changes_of: what listeners are told, under writers, cancels, clients that go and SIGKILL (docs/sql-changes-design.md).
   foreach (store oltp swmr memory)
     add_test(NAME msqld.changes_${store}

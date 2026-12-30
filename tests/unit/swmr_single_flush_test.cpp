@@ -34,11 +34,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -631,4 +633,271 @@ TEST_CASE("single flush: a device that fails once", "[store][swmr][oltp][single-
         again->close();
     }
     CHECK(refused == 1);
+}
+
+namespace {
+
+// Points of every kind, two-phase ones too, commits without one, readers, closes and cuts, in any order.
+struct AnyOrder {
+    using Reader = decltype(std::declval<StoreP>()->open());
+
+    std::mt19937_64 rnd;
+    Setup setup;
+    Disk disk{Raw(2 * MB, 0)};
+    uint64_t fails{};                   // the write or flush from now that fails
+    StoreP st;
+    Entries head;                       // the last commit
+    std::vector<Entries> allowed;       // what may be found after a cut now
+    uint64_t marks{};                   // of two-phase commits
+    uint64_t in_doubt{};                // the one that was not decided, 0: none
+    std::set<uint64_t> decided;
+    std::vector<std::pair<Reader, Entries>> readers;
+    size_t cuts{}, back{}, doubts{}, kept{}, failures{};
+
+    explicit AnyOrder(uint64_t seed): rnd(seed)
+    {
+        setup.cache = std::array<uint64_t, 3>{64 * MB, 0, 1 * MB}[seed % 3];
+        create_store(disk, params())->close();
+        disk.pending.clear();
+        disk.durable = disk.now;
+        allowed = {head};
+        open();
+    }
+
+    uint64_t up_to(uint64_t n) { return rnd() % (n + 1); }
+    bool chance(int percent) { return int(rnd() % 100) < percent; }
+
+    SWMRParams params()
+    {
+        SWMRParams p = setup.params(!chance(10));
+        p.resolve_in_doubt([this](const UUID& asked) {
+            doubts++;
+            if (decided.contains(asked.lo())) return true;
+            REQUIRE(asked.lo() == in_doubt);
+            const bool yes = chance(50);
+            allowed = {yes ? allowed.back() : allowed.front()};
+            in_doubt = 0;
+            if (yes) decided.insert(asked.lo());
+            kept += yes;
+            return yes;
+        });
+        return p;
+    }
+    void open()
+    {
+        fails = 0;
+        st = open_oltp_store(std::make_unique<FailingDevice>(disk, fails), params());
+        back += !st->dropped_point().is_empty();
+        head = read(st);
+        if (std::exchange(in_doubt, 0)) allowed = {allowed.front()};       // nobody asked: it was not prepared
+        INFO("found " << head.size() << " entries, " << allowed.size() << " states are allowed");
+        REQUIRE(is_one_of(head, allowed));
+        allowed = {head};
+        if (chance(25)) REQUIRE(check(st) == "");
+    }
+
+    template <typename Snp>
+    void work(Snp& snp, Entries& model)
+    {
+        auto map = find<MapT>(snp, map_id());
+        const int n = chance(5) ? 6000 : chance(20) ? 300 : 4;
+        const bool removes = chance(30);
+        const int64_t from = int64_t(up_to(20000));
+        for (int64_t k = 0; k < n; k++) {
+            const int64_t key = removes ? from + k : (from + k * 7919) % 30000;
+            if (removes) {
+                map->remove_key(key);
+                model.erase(key);
+            }
+            else {
+                const auto v = int64_t(up_to(1 << 20));
+                map->upsert_key(key, v);
+                model[key] = v;
+            }
+        }
+    }
+    // The head is durable from now on.
+    void point(Entries now)
+    {
+        head = std::move(now);
+        allowed = {head};
+    }
+    void flush_head()
+    {
+        allowed.push_back(head);
+        st->flush_head();
+        point(head);
+    }
+
+    void step()
+    {
+        namespace internal = ::memoria::store::internal;
+        const auto what = up_to(99);
+        if (what < 25) {
+            Entries next = head;
+            commit_of(ConsistencyPoint::NO, next);
+            head = std::move(next);
+        }
+        else if (what < 55) {
+            Entries next = head;
+            commit_of(chance(15) ? ConsistencyPoint::FULL : ConsistencyPoint::YES, next);
+            point(std::move(next));
+        }
+        else if (what < 65) {
+            auto snp = internal::begin(*st);
+            Entries next = head;
+            work(snp, next);
+            if (chance(40)) flush_head();
+            if (chance(50)) work(snp, next);
+            allowed.push_back(next);
+            internal::prepare(snp, chance(15) ? ConsistencyPoint::FULL : ConsistencyPoint::YES);
+            if (chance(50)) {
+                allowed = {next};
+                internal::commit(snp, ConsistencyPoint::YES);
+                point(std::move(next));
+            }
+            else {
+                internal::rollback(snp);
+                allowed.pop_back();
+            }
+        }
+        else if (what < 80) {
+            flush_head();
+            auto snp = internal::begin(*st);
+            Entries next = head;
+            work(snp, next);
+            in_doubt = ++marks;
+            allowed.push_back(next);
+            internal::prepare_two_phase(snp, UUID(1, in_doubt));
+            if (chance(60)) {
+                decided.insert(std::exchange(in_doubt, 0));
+                allowed = {next};
+                internal::commit(snp, ConsistencyPoint::YES);
+                point(std::move(next));
+            }
+            else if (chance(80)) {
+                internal::rollback(snp);
+                allowed.pop_back();
+                in_doubt = 0;
+            }
+            else {
+                die();
+            }
+        }
+        else if (what < 88) {
+            flush_head();
+        }
+        else if (what < 92) {
+            readers.emplace_back(st->open(), head);
+        }
+        else if (what < 96) {
+            if (!readers.empty()) {
+                for (auto& [snp, had]: readers) {
+                    Entries now;
+                    find<MapT>(snp, map_id())->for_each([&](auto k, auto v) { now[k] = v; });
+                    REQUIRE(now == had);
+                }
+                if (chance(50)) readers.clear();
+            }
+        }
+        else if (what < 98) {
+            readers.clear();
+            allowed.push_back(head);
+            st->close();
+            point(head);
+            open();
+        }
+        else {
+            const Entries now = read(st);
+            REQUIRE(now == head);
+        }
+    }
+    void commit_of(ConsistencyPoint cp, Entries& next)
+    {
+        value_or_throw(st->write([&](auto& snp) {
+            snp.set_consistency_point(cp);
+            work(snp, next);
+            if (cp != ConsistencyPoint::NO) allowed.push_back(next);
+        }));
+    }
+
+    struct Dead {};
+    // A writer that is let go would roll back, so nothing is written from here on.
+    [[noreturn]] void die()
+    {
+        disk.cut = true;
+        throw Dead();
+    }
+
+    // To the next cut, and what is found after it.
+    void life()
+    {
+        if (chance(70)) disk.cut_at = disk.operations + 1 + up_to(chance(50) ? 60 : 400);
+        if (chance(20)) fails = 1 + up_to(100);
+        bool died = false;
+        try {
+            for (int n = 0; n < 60; n++) step();
+        }
+        catch (const Dead&) {
+            died = true;
+        }
+        catch (const std::exception& e) {
+            INFO(e.what());
+            const std::string text = e.what();
+            REQUIRE((disk.cut || text.contains("a failure") || text.contains("takes no writers")));
+            failures += !disk.cut;
+        }
+        // The power goes, or the process alone.
+        readers.clear();
+        const bool power = (disk.cut && !died) || chance(70);
+        disk.cut = true;                                // nothing more is written, whoever lives
+        st.reset();
+        if (power) {
+            cuts++;
+            std::vector<char> left(disk.pending.size());
+            const int most = std::array{0, 30, 70, 95, 100}[up_to(4)];
+            for (char& k: left) k = chance(most);
+            Raw now = disk.after(left);
+            disk = Disk(std::move(now));
+        }
+        else {
+            disk.go_on();
+        }
+        disk.cut = false;
+        disk.cut_at = 0;
+        open();
+    }
+};
+
+}
+
+// Any order: SF1, SF2, SF4 where points of all kinds follow each other, also after an open that went back, and with decisions on a head in doubt.
+TEST_CASE("single flush: points of every kind in any order", "[store][swmr][oltp][single-flush]")
+{
+    introspect::store::init_memoria();
+    const char* const given = std::getenv("MEMORIA_TEST_SEED");
+    const uint64_t first = given ? std::strtoull(given, nullptr, 10) : 1, count = given ? 1 : 20;
+    size_t cuts = 0, back = 0, doubts = 0, kept = 0, failures = 0;
+    for (uint64_t seed = first; seed < first + count; seed++) {
+        INFO("seed " << seed);
+        AnyOrder a(seed);
+        for (int n = 0; n < 12; n++) {
+            INFO("life " << n);
+            a.life();
+        }
+        REQUIRE(check(a.st) == "");
+        a.st->close();
+        cuts += a.cuts;
+        back += a.back;
+        doubts += a.doubts;
+        kept += a.kept;
+        failures += a.failures;
+    }
+    if (given) return;
+    CAPTURE(cuts, back, doubts, kept, failures);
+    CHECK(cuts > 100);
+    if (!one_flush_is_forced_off()) CHECK(back > 20);
+    CHECK(doubts > 10);
+    CHECK(kept > 5);
+    CHECK(failures > 10);
 }

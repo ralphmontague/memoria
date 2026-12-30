@@ -490,6 +490,10 @@ Expected<void> Core::step(const Message& m)
         else if (m.kind == Kind::PRE_VOTE || m.kind == Kind::VOTE) {
             vote_answer(m, false);
         }
+        // What is confirmed stays so. A server that is out hears of no later term, and only it may know that its vote is not needed.
+        else if (m.kind == Kind::PRE_VOTE_ANSWER || m.kind == Kind::VOTE_ANSWER) {
+            on_vote_answer(m);
+        }
         return {};
     }
     if (m.term > kept_.term && m.kind != Kind::PRE_VOTE && !(m.kind == Kind::PRE_VOTE_ANSWER && m.yes)) {
@@ -560,8 +564,9 @@ Expected<void> Core::on_entries(const Message& m)
     if (!kept_.whole && m.opening == opening_) {
         whole_at_ = std::min(whole_at_, m.last);
         // Members of a lost entry that the leader does not have either: they
-        // were never confirmed.
-        add_members(m.last + 1, NEVER, {});
+        // were never confirmed. Those that are confirmed here stay: the message
+        // may be older than a state that came meanwhile.
+        add_members(std::max(m.last, confirmed_) + 1, NEVER, {});
     }
 
     if (end <= confirmed_ && m.index < confirmed_) {

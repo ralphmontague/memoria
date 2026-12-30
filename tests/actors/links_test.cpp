@@ -599,6 +599,36 @@ TEST_CASE("what waits is not for the next connection, and goes in parts", "[link
     CHECK(came < MANY + MANY * 3 / 4);
 }
 
+// It would never get there otherwise, however often it is sent again.
+TEST_CASE("an entry larger than all that may wait", "[links]")
+{
+    reactor_runs();
+    const auto at = ports(2);
+    std::atomic<size_t> came{};
+    auto s = settings(1, at);
+    s.waiting = 1 << 20;
+    const auto one = must(HrpcLinks::make(s));
+    const auto two = must(HrpcLinks::make(settings(2, at)));
+    must(one->start([](uint64_t, replication::Message) {}, [](uint64_t, uint64_t, actors::Bytes) {}));
+    must(two->start([&](uint64_t, replication::Message m) { came += static_cast<const Entries*>(m.data.get())->list[0].bytes.size(); }, [](uint64_t, uint64_t, actors::Bytes) {}));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    replication::Message m;
+    m.from = 1;
+    m.to = 2;
+    m.kind = Kind::ENTRIES;
+    m.count = 1;
+    auto e = std::make_shared<Entries>();
+    e->owned.assign(5 << 20, 7);
+    e->list.push_back({});
+    e->list[0].bytes = e->owned;
+    m.data = e;
+    one->send(0, m);
+    CHECK(in(10s, [&] { return came == 5 << 20; }));
+    CHECK(one->stats().lost == 0);
+    one->stop();
+    two->stop();
+}
+
 // Other addresses while the connections are there (docs/shard-copies-design.md, SC-e2).
 TEST_CASE("addresses that change", "[links]")
 {

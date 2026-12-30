@@ -412,7 +412,8 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         const size_t size = what.bytes;
         {
             const std::lock_guard guard(p.lock);
-            if (p.bytes + size > settings.waiting && (large || p.bytes > 2 * settings.waiting)) {
+            // One that is larger than all that may wait goes when nothing else does: it will not be smaller the next time.
+            if (p.bytes && p.bytes + size > settings.waiting && (large || p.bytes > 2 * settings.waiting)) {
                 lost++;
                 return;
             }

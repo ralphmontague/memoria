@@ -248,6 +248,21 @@ FileDevice::~FileDevice() noexcept {
     }
 }
 
+Expected<void> flush_directory(const std::filesystem::path& path)
+{
+    const std::filesystem::path dir = path.empty() ? std::filesystem::path(".") : path;
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        return make_io_error(errno, "directory {}: can't open", dir.string());
+    }
+    const int err = ::fsync(fd) == 0 ? 0 : errno;
+    ::close(fd);
+    if (err) {
+        return make_io_error(err, "directory {}: can't sync", dir.string());
+    }
+    return {};
+}
+
 bool is_block_device_path(const std::filesystem::path& path) noexcept
 {
     struct stat st;
@@ -344,18 +359,7 @@ Expected<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::pa
     }
     if (options.create && !options.no_sync) {
         // The new file's name survives a crash after the first barrier.
-        auto dir = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
-        int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dfd < 0) {
-            int err = errno;
-            return make_io_error(err, "file device {}: can't open its directory", path.string());
-        }
-        int res = ::fsync(dfd);
-        int err = errno;
-        ::close(dfd);
-        if (res != 0) {
-            return make_io_error(err, "file device {}: can't sync its directory", path.string());
-        }
+        LOGOS_TRY_VOID(flush_directory(path.parent_path()));
     }
     else {
         struct stat st;

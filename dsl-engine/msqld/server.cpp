@@ -31,6 +31,7 @@
 #include <memoria/sql/parser.hpp>
 #include <memoria/sql/regex.hpp>
 #include <memoria/sql/types.hpp>
+#include <memoria/store/device/block_device.hpp>
 
 #include <openssl/rand.h>
 
@@ -2294,7 +2295,7 @@ Expected<void> Server::open()
     }
     namespace fs = std::filesystem;
     std::error_code ec;
-    fs::create_directories(options_.data, ec);
+    if (fs::create_directories(options_.data, ec)) { LOGOS_TRY_VOID(store::flush_directory(fs::path(options_.data).parent_path())); }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
     // The directory's databases (D1); `postgres` in an empty one.
     std::vector<std::pair<std::string, std::string>> found;
@@ -2358,7 +2359,7 @@ Expected<void> Server::open_cluster()
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(options_.data) / "global";
     std::error_code ec;
-    fs::create_directories(dir, ec);
+    if (fs::create_directories(dir, ec)) { LOGOS_TRY_VOID(names_changed()); }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", dir.string(), ec.message());
     const std::string path = (dir / "catalog.mdb").string();
     const bool made = !fs::exists(path, ec);
@@ -2928,6 +2929,17 @@ void Server::run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host)
     places.wait_for_all();
 }
 
+// After each change of a name in the data directory, before the next one: what is there after a power cut is then one of the states between
+// them, as after a SIGKILL.
+Expected<void> Server::names_changed() const { return store::flush_directory(options_.data); }
+// Where the change can't be taken back.
+void Server::say_names_changed() const
+{
+    if (auto r = names_changed(); !r) {
+        std::fprintf(stderr, "msqld: a power cut may bring back the names that files of databases had: %s\n", to_string(r.error()).c_str());
+    }
+}
+
 void Server::end_actors(Hosted& h)
 {
     on(h.home, [&] {
@@ -2973,6 +2985,7 @@ void Server::recover_actors()
         else fs::rename(data / f, data / (back + std::string(Actors)), ec);
         std::fprintf(stderr, "msqld: %s: left by a crash, %s\n", (data / f).c_str(), ec ? ec.message().c_str() : back.empty() ? "removed" : ("now " + back + ".actors").c_str());
     }
+    if (!cut.empty()) say_names_changed();
 }
 
 void Server::unhost(Hosted& h)
@@ -3102,6 +3115,8 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
     if (made_file) {
         std::filesystem::rename(tmp, path, ec);
         if (ec) made_file = make_error(ErrorCode::IO, "{}: {}", path, ec.message());
+        // A start after a power cut would take it for a CREATE that was cut short, and remove what was committed in it since.
+        else if (made_file = names_changed(); !made_file) std::filesystem::remove(path, ec);
     }
     if (!made_file) {
         std::filesystem::remove(tmp, ec);
@@ -3158,8 +3173,10 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
     std::error_code ec, aec;
     const std::string actors = actors_dir(h->path), gone = actors.substr(0, actors.size() - Actors.size()) + std::string(Gone);
     std::filesystem::rename(actors, gone, aec);
+    if (!aec) say_names_changed();
     std::filesystem::remove(h->path, ec);
     if (ec) std::fprintf(stderr, "msqld: %s not removed: %s\n", h->path.c_str(), ec.message().c_str());
+    else say_names_changed();
     if (!aec) {
         if (ec) std::filesystem::rename(gone, actors, aec);
         else std::filesystem::remove_all(gone, aec);
@@ -3218,11 +3235,18 @@ Expected<void> Server::rename_database(const Hosted& from, const std::string& na
         // The actors' directory is between two names while the file gets its own (recover_actors()).
         const std::string between = actors.substr(0, actors.size() - Actors.size()) + std::string(To) + encode_name(target) + std::string(Actors);
         const bool has = std::filesystem::exists(actors, ec);
-        if (has) std::filesystem::rename(actors, between, ec);
+        if (has) {
+            std::filesystem::rename(actors, between, ec);
+            if (!ec) say_names_changed();
+        }
         if (!ec) {
             std::filesystem::rename(from_path, path, ec);
+            if (!ec) say_names_changed();
             std::error_code aec;
-            if (has) std::filesystem::rename(between, ec ? actors : target_actors, aec);
+            if (has) {
+                std::filesystem::rename(between, ec ? actors : target_actors, aec);
+                say_names_changed();
+            }
             if (aec) std::fprintf(stderr, "msqld: %s: %s\n", between.c_str(), aec.message().c_str());
         }
     }

@@ -49,7 +49,7 @@ SL3 of [shard-log-design.md](shard-log-design.md) holds for one program on one m
 - All messages for one server that wait at that moment go in one write. So heartbeats of 24 groups are one packet, and need nothing of their own.
 - It is a call of HRPC that never returns, with a channel each way. A message is a Writ document: the group's number, the fields of `replication::Message`, the entries' bytes.
 - A message has at most 1 MiB of entries (`Params::fit`), unless one entry is larger.
-- **Nothing is certain.** A message may be lost, come twice or late; the core is made for that. If a connection's queue is longer than 64 MiB, messages are thrown away, those with entries first.
+- **Nothing is certain.** A message may be lost, come twice or late; the core is made for that. If a connection's queue is longer than 64 MiB, messages are thrown away, those with entries first. A message that is larger by itself goes when no other waits.
 - The first message says: the directory's number, made by chance when it was made; who this is; the build. A server of another directory is refused, so a copied configuration can't mix two of them.
 - **Who may connect:** over QUIC the certificate's name is the server's name. Over TCP anybody can, which is for a closed network; it takes a setting to say so.
 

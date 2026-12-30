@@ -20,6 +20,9 @@ is the list of databases: no cluster store, no cluster catalog.
   directory is read. Files that are not `*.mdb` are ignored; a `*.mdb.new` (a
   `CREATE DATABASE` cut short by a crash) is removed at the start, with a note on stderr
   (A-R10).
+- A change of a name in the directory is flushed (`store::flush_directory()`) before the
+  next one and before the statement's answer: a power cut leaves what a SIGKILL would
+  (docs/replication-review.md, `ctest -R msqld.names`).
 - An empty (or new) directory gets the database `postgres` (PostgreSQL's `initdb` makes
   it; clients connect to it to create others).
 - `--db FILE` stays: one database, the startup's `database` ignored, `CREATE DATABASE`

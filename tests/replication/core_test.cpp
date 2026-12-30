@@ -1541,6 +1541,87 @@ TEST_CASE("core: a message from before a loss", "[replication]")
     CHECK(three.disk.end() == 4);
 }
 
+// It comes after the state, whose members are of a later entry than all that it knows of.
+TEST_CASE("core: a message from before a state", "[replication]")
+{
+    Opening o;
+    o.id = 3;
+    o.kept.members = {{0, {}}};
+    o.lost = true;
+    o.number = 77;
+    Core three(o, {});
+    const auto told = [&](const Message& m) {
+        value_or_throw(three.step(m));
+        for (const Write& w: three.take().writes) three.written(w.number);
+    };
+    Message early;
+    early.kind = Kind::ENTRIES;
+    early.from = 1;
+    early.to = 3;
+    early.term = 5;
+    early.index = early.last = 40;
+    early.index_term = 5;
+    early.opening = 77;
+    Message state = early;
+    state.kind = Kind::STATE;
+    state.index = 50;
+    const Members members{{1, 2}, {3}};
+    state.members = {{50, members}};
+    told(state);
+    REQUIRE(three.confirmed() == 50);
+    told(early);
+    REQUIRE(three.kept().members == state.members);
+    CHECK(three.members() == members);
+    CHECK(three.begin() == 51);
+}
+
+// Who was removed knows that this is confirmed, and refuses, since its log goes further. It is of a term long over, and nobody tells it of another one.
+TEST_CASE("core: a server that was removed, and is asked for its vote in a later term", "[replication]")
+{
+    Opening o;
+    o.id = 3;
+    o.kept.term = 4;
+    o.kept.terms = {{1, 3}};
+    o.kept.members = {{0, {{1, 2, 3}, {}}}, {42, {{2, 3}, {}}}};
+    o.end = 52;
+    o.applied = 40;
+    o.lost = true;
+    o.number = 77;
+    Core three(o, {});
+    const auto out = [&] {
+        Output now = three.take();
+        for (const Write& w: now.writes) three.written(w.number);
+        std::vector<Message> all = std::move(now.messages);
+        std::ranges::move(three.take().messages, std::back_inserter(all));
+        return all;
+    };
+    std::set<ServerID> asked;
+    for (int n = 0; n < 100 && three.role() != Role::PRE_CANDIDATE; n++) {
+        three.tick();
+        for (const Message& m: out()) asked.insert(m.to);
+    }
+    CHECK(asked == std::set<ServerID>{1, 2});
+    Message yes;
+    yes.kind = Kind::PRE_VOTE_ANSWER;
+    yes.from = 2;
+    yes.to = 3;
+    yes.term = 5;
+    yes.yes = true;                             // not whole
+    yes.index = 40;
+    yes.index_term = 3;
+    value_or_throw(three.step(yes));
+    CHECK(three.role() == Role::PRE_CANDIDATE); // server 1 may have a vote yet
+    Message no = yes;
+    no.from = 1;
+    no.term = 3;
+    no.yes = false;
+    no.whole = true;
+    no.index = 44;
+    value_or_throw(three.step(no));
+    CHECK(three.confirmed() == 44);
+    CHECK(three.role() == Role::CANDIDATE);
+}
+
 // The only voter once: it lost the entry that made another one, and does not
 // go on alone.
 TEST_CASE("core: a loss of a change of the members", "[replication]")

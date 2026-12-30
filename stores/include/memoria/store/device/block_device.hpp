@@ -285,6 +285,10 @@ private:
     bool parallel_writes_{};
 };
 
+// The names in `dir` as they are now, of files that were made, renamed or removed there, survive a crash of the machine. A flush of a file says
+// nothing of its name. Empty: the current directory.
+Expected<void> flush_directory(const std::filesystem::path& dir);
+
 // Whether `path` names a block device (a partition): the stores take one
 // where they take a file (docs/raw-device-design.md, R1).
 bool is_block_device_path(const std::filesystem::path& path) noexcept;

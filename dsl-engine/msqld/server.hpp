@@ -262,6 +262,8 @@ private:
     void end_actors(Hosted& h);
     // What a DROP or a RENAME that a crash cut short left of the actors' directories.
     void recover_actors();
+    Expected<void> names_changed() const;
+    void say_names_changed() const;
     // CREATE, DROP, ALTER DATABASE (ServerHooks; D3), from a session of `from`.
     Expected<void> create_database(const Hosted& from, int32_t pid, const std::string& name, const std::string& templ,
                                    const std::string& locale);

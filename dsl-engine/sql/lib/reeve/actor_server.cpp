@@ -26,6 +26,7 @@
 #include <memoria/fibers/scheduler.hpp>
 #include <memoria/sql/datetime.hpp>
 #include <memoria/sql/errors.hpp>
+#include <memoria/store/device/block_device.hpp>
 
 #include <algorithm>
 #include <array>
@@ -129,16 +130,6 @@ Expected<std::string> read_file(const fs::path& p)
     ::close(fd);
     return all;
 }
-// What was renamed to this name is there after a crash.
-Expected<void> flush_directory(const fs::path& p)
-{
-    const int dir = ::open(p.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0) return file_error(p.parent_path(), "open");
-    const bool ok = ::fsync(dir) == 0;
-    auto e = ok ? Expected<void>() : Expected<void>(file_error(p.parent_path(), "fsync"));
-    ::close(dir);
-    return e;
-}
 // All of it is there, or nothing.
 Expected<void> write_file(const fs::path& p, std::string_view bytes)
 {
@@ -162,12 +153,12 @@ Expected<void> write_file(const fs::path& p, std::string_view bytes)
         ::unlink(tmp.c_str());
         return done;
     }
-    return flush_directory(p);
+    return store::flush_directory(p.parent_path());
 }
 Expected<void> rename_file(const fs::path& from, const fs::path& to)
 {
     if (::rename(from.c_str(), to.c_str()) != 0) return file_error(to, "rename");
-    return flush_directory(to);
+    return store::flush_directory(to.parent_path());
 }
 
 std::string hex(std::span<const uint8_t> bytes)
@@ -480,6 +471,7 @@ public:
             std::string bytes;
             while (bytes.size() < KeyBytes) bytes += char(uint8_t(chance()));
             LOGOS_TRY_VOID(write_file(first, bytes + seal_of(bytes)));
+            LOGOS_TRY_VOID(store::flush_directory(directory_.parent_path()));
         }
         LOGOS_TRY(key_, read_file(fresh ? first : key));
         // Another key would make all identifiers those of nobody.

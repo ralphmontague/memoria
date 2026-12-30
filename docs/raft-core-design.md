@@ -111,6 +111,11 @@ What the schedules found in the first version, all of it corrected and in the te
 - a server that had left was asked for a vote for ever;
 - a server that was not whole kept members that had never been confirmed.
 
+Later (2026-12-29, [replication-review.md](replication-review.md)):
+
+- a server that was not whole and got a state forgot all members when a message from before that state came late;
+- the answer of a server that had left was not heard if its term was an older one, so others asked for its vote for ever.
+
 ## 7. The log on the disk
 
 `replication::Log` (`memoria/replication/log.hpp`) is an OLTP store with two containers of the kind `EntryLog` ([log-list-design.md](log-list-design.md)): the entries, and `Kept` as a log of one entry. `perform()` puts all writes of one `take()` into one commit, which is a point. After it the driver calls `written()`. A write with `promise` gets a second point. After an error the log writes nothing more, CONFLICT, until it is opened again: the store may be well, as when the disk is full, but the core counts on writes that are not there.

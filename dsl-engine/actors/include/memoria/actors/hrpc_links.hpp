@@ -47,7 +47,7 @@ public:
         std::string build;                      // none: build_of_this_program()
         int cpu{};                              // the reactor's thread that has the connections; the program has started it
         size_t batch{1 << 20};                  // bytes that go at once, about
-        size_t waiting{64 << 20};               // bytes for one server; what is more is lost, entries and notes first
+        size_t waiting{64 << 20};               // bytes for one server; what is more is lost, entries and notes first. One message may be larger if it is the only one
         std::chrono::milliseconds pause{100};   // before a connection is tried again, at first
         std::chrono::milliseconds longest{2000};
     };
