@@ -32,7 +32,9 @@
 //   first (crash-safe: its extent was free at the last consistency point,
 //   A4). The bound is exceeded while too much is pinned.
 // - flush() writes every dirty block in position order and makes them clean
-//   (step 1 of a consistency point; the barrier is the device's).
+//   (step 1 of a consistency point; the barrier is the device's). A block that
+//   somebody else has pinned then stays dirty, unless it is sealed or its
+//   holders mark what they change (BC20): it may be changed at any time.
 // - The write-back controller (docs/io-stack-design.md, I3 W2), off unless
 //   set_dirty_thresholds() turns it on: past dirty_background bytes not yet
 //   written, a call that dirtied a block starts writing the oldest dirty
@@ -57,7 +59,7 @@
 //   C2 get() after any evictions returns the bytes last written to the block
 //      (through the cache or before it was loaded) unless it was discarded;
 //   C3 after flush() the device holds every block's latest bytes, and no
-//      block is dirty;
+//      block is dirty but those pinned by holders that may change them (BC20);
 //   C4 resident_bytes() <= bound after shrink() returns with nothing pinned
 //      (get() and create() shrink too, around their own pin);
 //   C5 a write that ends never makes clean a block marked dirty after it
@@ -127,6 +129,8 @@ struct CacheEntry {
     // Sealed by the store since it was last marked dirty (the commit's M1):
     // its write does not seal it again.
     bool sealed{false};
+    // Its holders mark it dirty with each change (BC20).
+    bool marks_changes{false};
     // Checked against a parent's reference (E1, docs/merkle-design.md 2.4):
     // a block loaded by its ID alone is checked when first got through one.
     bool attested{false};
@@ -146,7 +150,7 @@ struct CacheEntry {
         pins = 0;
         state = LOADING;
         referenced = true;
-        redirtied = discarded = prefetched = from_domain = held = listed = sealed = attested = false;
+        redirtied = discarded = prefetched = from_domain = held = listed = sealed = attested = marks_changes = false;
         seal_kind = 0;
         dirty_prev = dirty_next = nullptr;
         ring_index = 0;
@@ -275,6 +279,10 @@ public:
     // The store sealed the block's bytes (M1) and changes them no more
     // without marking it dirty: its writes skip the sealer.
     void mark_sealed() const noexcept { entry_->sealed = true; }
+    // Whoever holds the block marks it dirty with each change, and does not
+    // wait between the two: a write while it is held can make it clean
+    // (BC20). Without this it stays dirty.
+    void set_marks_changes() const noexcept { entry_->marks_changes = true; }
     // The block was checked against a parent's reference (E1).
     bool attested() const noexcept { return entry_->attested; }
     void mark_attested() const noexcept { entry_->attested = true; }
@@ -385,7 +393,8 @@ public:
         bool outer_;
     };
 
-    // Writes every dirty block, in position order; they become clean.
+    // Writes every dirty block, in position order; they become clean (but
+    // see BC20, above).
     // `then`: a PREFLUSH write entered after them, only if all were written
     // (IoQueue::start_chain(), or one wait more). Its status is its own, by
     // its `done`; it never ran when this fails.

@@ -1225,3 +1225,92 @@ TEST_CASE("oltp confirmed: a crash at any write", "[store][swmr][oltp][confirmed
         }
     }
 }
+
+// BC20 (docs/msqld-concurrency-design.md, CC1), and of ordinary stores too:
+// the head is made a point beside an open writer, whose blocks the same flush
+// writes. The cache took them for clean, and what the writer did to them
+// while it held them was lost when they were evicted.
+TEST_CASE("oltp confirmed: flush_head() beside a writer, with a small cache", "[store][swmr][oltp][confirmed]")
+{
+    introspect::store::init_memoria();
+    const bool apart = GENERATE(false, true);
+    for (uint32_t seed = 1; seed <= 24; seed++)
+    {
+        INFO("seed " << seed << ", confirmed apart: " << apart);
+        std::mt19937 rnd(seed);
+        Disk disk(Raw(16 * MB, 0));
+        HookedDevice::Hooks hooks;
+        const auto p = params(64 * KB).confirmed_apart(apart);
+        auto st = create_oltp_store(std::make_unique<HookedDevice>(disk, hooks), p);
+        begin_store(st, apart);
+        Entries model;
+        const auto first = commit(st, YES, model, 1, 3000);
+        if (apart) REQUIRE(st->confirm(first));
+
+        hooks.before = [&](bool) {
+            for (int c = rnd() % 4; c; c--) fibers::this_fiber::yield();
+        };
+        bool done = false;
+        int points = 0;
+        std::string errors;
+        auto guard = [&](auto fn) {
+            return [&, fn] {
+                try { fn(); }
+                catch (const std::exception& e) { errors += e.what(); }
+                done = true;
+            };
+        };
+        fibers::fiber writer(guard([&] {
+            for (int c = 0; c < 40 && !done; c++) {
+                SnapshotID id;
+                value_or_throw(st->write([&](auto& snp) {
+                    snp.set_consistency_point(NO);
+                    // Blocks are split and merged: the writer holds some
+                    // while it waits for others.
+                    auto map = find<MapT>(snp, map_id());
+                    const int64_t base = rnd() % 100000;
+                    const bool removes = rnd() % 4 == 0;
+                    for (int64_t k = 0, n = rnd() % 8 ? 1 + rnd() % 60 : 700; k < n; k++) {
+                        const int64_t key = rnd() % 2 ? base + k : (base + k * 7919) % 100000;
+                        if (removes) { map->remove_key(key); model.erase(key); }
+                        else { map->upsert_key(key, c); model[key] = c; }
+                    }
+                    id = snp.snapshot_id();
+                }));
+                if (apart) value_or_throw(st->confirm(id));
+                fibers::this_fiber::yield();
+            }
+        }));
+        fibers::fiber flusher(guard([&] {
+            while (!done) {
+                for (int c = rnd() % 30; c; c--) fibers::this_fiber::yield();
+                try { points += st->flush_head(); }
+                catch (const std::exception& e) { if (!has(e.what(), "not confirmed")) throw; }
+                fibers::this_fiber::yield();
+            }
+        }));
+        // It has the writer's blocks evicted.
+        fibers::fiber reader(guard([&] {
+            while (!done) {
+                (void)head(st);
+                fibers::this_fiber::yield();
+            }
+        }));
+        REQUIRE(writer.join());
+        REQUIRE(flusher.join());
+        REQUIRE(reader.join());
+        hooks = {};
+        REQUIRE(errors == "");
+        CHECK(points > 3);
+        // A commit's own flush leaves nothing dirty: it sealed what it holds.
+        commit(st, apart ? NO : YES, model, 7, 50);
+        if (!apart) CHECK(st->cache_stats()->dirty_bytes == 0);
+        REQUIRE(check(st) == "");
+        REQUIRE(head(st) == model);
+        st->close();
+        auto again = open_store(disk, p);
+        REQUIRE(head(again) == model);
+        REQUIRE(check(again) == "");
+        again->close();
+    }
+}

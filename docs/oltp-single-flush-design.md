@@ -51,6 +51,8 @@ The last write can't be a FUA write alone: on a disk with FUA of its own it woul
 
 **A store is known by either slot** (F3). Step 3 leaves zeros in the slot, and a store closed before its next commit still has them. A program that asks whether a file is a store (`is_my_file()`) looked at the first slot only, and refused such a file.
 
+**A block that can't be read says nothing about the point.** The disk may give it the next time. Until 2026-12-30 such an error counted as a wrong block: the open went to the point before and made the slot invalid, and a commit that was whole was lost to an error that came once. Now the open fails with the disk's error and changes nothing. If the block never comes back, the owner drops the point by `SWMRParams::rollback_last_consistency_point()`.
+
 An open for reading writes nothing. It takes the point before and leaves the slot as it is.
 
 **A read context** (P3.1) reads the slots for the store's parameters only, and begins at the point the writer published. The newer slot may be of a point that is being written, its blocks not there yet.

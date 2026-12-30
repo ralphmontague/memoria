@@ -1089,3 +1089,117 @@ TEST_CASE("block cache: a block freed while it is being loaded", "[cache]")
     CHECK_FALSE(cache.get(8 * B, B));
     CHECK(cache.resident_bytes() == 0);
 }
+
+// BC20: a flush beside an open writer (IOLTPStore::flush_head()) wrote the
+// blocks that the writer held, and made them clean. The writer went on
+// changing them with no word to the cache, and an eviction dropped the last
+// changes.
+TEST_CASE("block cache: a block changed by its holder after a flush (BC20)", "[cache]")
+{
+    RamDevice dev(64 * B);
+    BlockCache cache(dev, 4 * B);
+    auto held = cache.create(0, B);
+    REQUIRE(held);
+    stamp(held->span(), 0, 1);
+    auto sealed = cache.create(B, B);
+    REQUIRE(sealed);
+    stamp(sealed->span(), B, 1);
+    sealed->mark_sealed();
+    auto marks = cache.create(2 * B, B);
+    REQUIRE(marks);
+    marks->set_marks_changes();
+    stamp(marks->span(), 2 * B, 1);
+    {
+        auto free = cache.create(3 * B, B);
+        REQUIRE(free);
+        stamp(free->span(), 3 * B, 1);
+    }
+    REQUIRE(cache.flush());
+    // All are on the device, and the one that may change is dirty still.
+    CHECK(held->dirty());
+    CHECK(!sealed->dirty());
+    CHECK(!marks->dirty());
+    CHECK(cache.dirty_count() == 1);
+    AlignedBuffer bytes(B);
+    for (uint64_t c = 0; c < 4; c++) {
+        REQUIRE(dev.read(c * B, bytes.span()));
+        CHECK(version_of(bytes.span(), c * B) == 1);
+    }
+
+    stamp(held->span(), 0, 2);
+    held->reset();
+    stamp(marks->span(), 2 * B, 2);
+    cache.mark_dirty(*marks);
+    marks->reset();
+    sealed->reset();
+    for (uint64_t c = 8; c < 40; c++) {
+        REQUIRE(cache.create(c * B, B));
+    }
+    CHECK(!cache.resident(0));
+    auto again = cache.get(0, B);
+    REQUIRE(again);
+    CHECK(version_of(again->span(), 0) == 2);
+    again->reset();
+    again = cache.get(2 * B, B);
+    REQUIRE(again);
+    CHECK(version_of(again->span(), 2 * B) == 2);
+    again->reset();
+    // Held by nobody it becomes clean.
+    REQUIRE(cache.flush());
+    CHECK(cache.dirty_count() == 0);
+}
+
+// BC20, C2: holders change their blocks before, during and after the flushes
+// of another fiber.
+TEST_CASE("block cache: holders beside a flushing fiber (BC20)", "[cache]")
+{
+    constexpr uint64_t BLOCKS = 48;
+    for (uint64_t seed = 1; seed <= 20; seed++)
+    {
+        INFO("seed " << seed);
+        RamDevice dev(BLOCKS * B);
+        tests::FiberDeviceDriver driver(dev, seed);
+        BlockCache cache(driver, 8 * B);
+        std::mt19937_64 rng(seed);
+        std::vector<uint64_t> last(BLOCKS, 1);
+        for (uint64_t c = 0; c < BLOCKS; c++) {
+            auto pin = cache.create(c * B, B);
+            REQUIRE(pin);
+            stamp(pin->span(), c * B, 1);
+        }
+        bool done = false;
+        int wrong = 0, flushes = 0;
+        fibers::fiber flusher([&] {
+            while (!done) {
+                if (!cache.flush()) wrong++;
+                flushes++;
+                fibers::this_fiber::yield();
+            }
+        });
+        fibers::fiber writer([&] {
+            for (int step = 0; step < 400; step++) {
+                const uint64_t c = rng() % BLOCKS;
+                auto pin = cache.get(c * B, B);
+                if (!pin || version_of(pin->span(), c * B) != int64_t(last[c])) { wrong++; break; }
+                // As a writer has a block: marked once, when it gets it.
+                cache.mark_dirty(*pin);
+                for (uint64_t k = rng() % 4; k; k--) {
+                    stamp(pin->span(), c * B, ++last[c]);
+                    for (uint64_t y = rng() % 6; y; y--) fibers::this_fiber::yield();
+                }
+            }
+            done = true;
+        });
+        CHECK(writer.join());
+        CHECK(flusher.join());
+        CHECK(wrong == 0);
+        CHECK(flushes > 5);
+        REQUIRE(cache.flush());
+        CHECK(cache.dirty_count() == 0);
+        AlignedBuffer bytes(B);
+        for (uint64_t c = 0; c < BLOCKS; c++) {
+            REQUIRE(dev.read(c * B, bytes.span()));
+            CHECK(version_of(bytes.span(), c * B) == int64_t(last[c]));
+        }
+    }
+}

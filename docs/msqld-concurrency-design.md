@@ -58,8 +58,10 @@ written:
 - COUNTERS: the store's counters are the committed ones (`do_commit` applies a writer's).
 
 It writes the dirty blocks and the barrier first, as `do_prepare`. An open writer's dirty
-blocks may go too. No durable header reaches them, and the cache redirties a block
-changed while its write is in flight (block_cache.hpp, C3). After the barrier and the
+blocks may go too. No durable header reaches them, and those that the writer holds stay
+dirty, for it changes them in place without telling the cache (block_cache.hpp, BC20;
+until 2026-12-30 they became clean, and such changes could be lost:
+[store-spec.md](store-spec.md), E-R15). After the barrier and the
 header write:
 - the history marks the head as consistency point 1 (the old one becomes 2);
 - the read contexts get the head (`reader_hub_`);

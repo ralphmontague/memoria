@@ -161,7 +161,7 @@ Invariants (C1-C8 of block_cache.hpp, and the store's use of them):
 - **BC2 (C2)** `get()` after any evictions returns the bytes last written to the block
   (through the cache or on the device) unless it was discarded.
 - **BC3 (C3)** After `flush()` the device holds every non-held dirty block's latest bytes, and
-  no non-held block is dirty.
+  no non-held block is dirty but those of BC20.
 - **BC4 (C4)** `resident_bytes() ≤ bound` after a shrink with nothing pinned or held (held
   blocks, BC14, stay until the commit or the rollback: at most the dirty set of the prepare); a shrink past
   the bound goes down to `bound - min(bound / 32, WRITE_BACK_BATCH blocks)` and writes its
@@ -220,6 +220,10 @@ Invariants (C1-C8 of block_cache.hpp, and the store's use of them):
   snapshot that has ended) ends for its loader alone: it leaves the map at once, who waits for
   it looks the position up again, and its bytes are not given to the domain's cache. So a read
   context that follows a later head keeps nothing of the blocks freed before it.
+- **BC20 a flush beside holders** A block that somebody else has pinned while `flush()` writes it
+  stays dirty, unless it is sealed (BC18: nobody changes it any more) or its holders mark it
+  dirty with each change (`CachePin::set_marks_changes()`: superblocks, counters blocks). A
+  writer marks a block once, when it gets it, and then changes it for as long as it holds it.
 
 ## A4. Store layout
 
@@ -1026,7 +1030,8 @@ Without compaction: every block the head reaches written at its position on a de
 head's size, the head's superblock, the queue (old + young) in the slot area, two headers
 (c and a fake c−1 without queue), barriers around them. With compaction: a new store, each
 container's blocks re-allocated in a walk by levels. Either copy is durable before return,
-written between the writer's steps.
+written between the writer's steps. The head is committed, so the copy's headers have no mark
+of a two-phase prepare: with it nobody could open the copy (CONFLICT, in doubt).
 
 With commits confirmed apart (B22) it is the last confirmed commit in place of the head.
 
@@ -1320,6 +1325,7 @@ Cow IDs:
 | BC16 | B4, B2 |
 | BC18 | B4, B2 |
 | BC19 | B7, B4 |
+| BC20 | B4, B7 |
 | LY1-LY4 | B6, B8, B2, B20 |
 | LY5 | B2 |
 | HS1-HS4 | B9, B1, B15, B19 |
@@ -1833,6 +1839,22 @@ estimate).
 - Tests: oltp_read_context_test.cpp, "a point being opened is announced while other fibers
   release and open" and "opened over a point that is rolled back"; `torn`, 84 runs of 84.
 
+## E-R15. A writer's changes lost beside flush_head() (2026-12-30)
+
+- BC20: `flush_head()` makes the head durable beside an open writer (CC1, since 2026-12-17), and
+  the flush writes the writer's own blocks too. It took them for clean then. The writer that
+  held one, waiting for another block or for room, changed it afterwards with no word to the
+  cache; once let go, it was evicted as clean, and the change was lost. The next read found the
+  block as the flush had written it: a commit with old contents in one of its blocks, an
+  error of a walk or of a seal, or a failed assertion in the allocation pool.
+- It takes a cache smaller than what the writer works on: with 64 and 256 KB some 4 % of random
+  schedules did it, with 64 MB none. msqld's group commit calls `flush_head()`, so its databases
+  could be hit, by a large transaction beside others' commits. The rule C3 had said that a
+  block changed during its write is dirty again; that is so for a change that is marked.
+- **What an open writer holds stays dirty.** Tests: BC20's; 1,140 random schedules after it, none
+  failed. The cost: under 0.1 % of a commit's instructions (`confirmed_bench`: 96,166 before,
+  96,208 after).
+
 ---
 
 # Part F. Conformance: law → tests (2026-12-08)
@@ -1876,6 +1898,7 @@ change of a law changes its row; a new test of a law adds itself here.
 | BC17 | block_cache_test.cpp: "block cache: reader fibers while a writer fiber creates and evicts" | partial |
 | BC18 | block_seal_test.cpp: "S2: every node an SWMR store wrote is sealed"; block_seal_test.cpp: "S3: a node whose bytes do not hash to its seal is CORRUPT_DATA when read"; swmr_damaged_image_test.cpp: "damaged images: counter blocks" | partial: superblock copies, write-back before the flush |
 | BC19 | block_cache_test.cpp: "block cache: a block freed while it is being loaded" | |
+| BC20 | block_cache_test.cpp: "block cache: a block changed by its holder after a flush (BC20)"; block_cache_test.cpp: "block cache: holders beside a flushing fiber (BC20)"; oltp_confirmed_test.cpp: "oltp confirmed: flush_head() beside a writer, with a small cache" | |
 | LY1 | allocator_test.cpp: "AllocationPool: load() refuses a pool that breaks an invariant" | partial |
 | LY2 | block_relations_test.cpp: "block_relations.allocation_map_runs_partition_the_file" | partial |
 | LY3 | block_relations_test.cpp: "block_relations.allocation_map_runs_partition_the_file" | |

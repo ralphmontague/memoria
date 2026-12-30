@@ -686,3 +686,99 @@ TEST_CASE("new blocks: a store of format 13 whose commits are confirmed later", 
     CHECK(check(again) == "");
     again->close();
 }
+
+namespace {
+
+// Reads of one block fail, `left` times.
+class UnreadableDevice final: public BlockDevice {
+    RamDevice device_;
+    uint64_t at_;
+    int& left_;
+public:
+    UnreadableDevice(Image& img, uint64_t at, int& left): device_(img.bytes.span()), at_(at), left_(left) {}
+    size_t alignment() const noexcept override { return DEVICE_ALIGNMENT; }
+    uint64_t size() const noexcept override { return device_.size(); }
+    std::string describe() const override { return "unreadable"; }
+    Expected<void> read(uint64_t pos, std::span<uint8_t> out) override {
+        if (left_ && pos <= at_ && at_ < pos + out.size()) {
+            left_--;
+            return make_error(ErrorCode::IO, "a bad sector");
+        }
+        return device_.read(pos, out);
+    }
+    Expected<void> write(uint64_t pos, std::span<const uint8_t> in) override { return device_.write(pos, in); }
+    Expected<void> barrier() override { return device_.barrier(); }
+    Expected<void> grow(uint64_t size) override { return device_.grow(size); }
+};
+
+}
+
+// A read that fails is no sign of a point that never ended: the open left the
+// last point for it, and the commit was gone with an error that came once.
+TEST_CASE("new blocks: a block of the last point can't be read at the open", "[store][swmr][oltp][new-blocks]")
+{
+    const bool apart = GENERATE(false, true);
+    INFO("confirmed apart: " << apart);
+    auto two = two_points();
+    Image img(two->second);
+    img.as_one_flush();
+    const auto list = img.list();
+    REQUIRE(list.size() > 2);
+    const auto params = SWMRParams().confirmed_apart(apart);
+    for (const auto& entry: list)
+    {
+        const uint64_t at = uint64_t(Alc::from_raw(entry.block).position()) * Slot;
+        INFO("the block at " << at);
+        Image now(img);
+        int left = 1;
+        std::string error;
+        try { open_oltp_store(std::make_unique<UnreadableDevice>(now, at, left), params); }
+        catch (const std::exception& e) { error = e.what(); }
+        CHECK(left == 0);
+        CHECK(error.find("a bad sector") != std::string::npos);
+        CHECK(error.find("nothing has been changed") != std::string::npos);
+        CHECK(std::memcmp(now.bytes.data(), img.bytes.data(), RegionSize) == 0);
+        // It can be read now.
+        auto st = open_oltp_store(std::make_unique<UnreadableDevice>(now, at, left), params);
+        CHECK(st->dropped_point().is_empty());
+        CHECK(read(st) == two->last);
+        st->close();
+    }
+    // It never can, and the owner does without that point.
+    int left = 1000;
+    const uint64_t at = uint64_t(Alc::from_raw(list[0].block).position()) * Slot;
+    auto st = open_oltp_store(std::make_unique<UnreadableDevice>(img, at, left),
+                              SWMRParams().rollback_last_consistency_point());
+    CHECK(read(st) == two->before);
+    left = 0;
+    CHECK(check(st) == "");
+    st->close();
+}
+
+// The head of a store is committed, and so is a copy's: the mark of its
+// two-phase prepare went with the copy, which nobody could open.
+TEST_CASE("new blocks: a copy of a point that was prepared in two phases", "[store][swmr][oltp][new-blocks]")
+{
+    introspect::store::init_memoria();
+    const bool compact = GENERATE(false, true);
+    INFO("compaction: " << compact);
+    Image img;
+    auto st = create_store(img);
+    create_map(st);
+    Entries model;
+    auto snp = ::memoria::store::internal::begin(*st);
+    find<MapT>(snp, map_id())->upsert_key(1, 2);
+    model[1] = 2;
+    ::memoria::store::internal::prepare_two_phase(snp, UUID(5, 6));
+    ::memoria::store::internal::commit(snp);
+    snp.reset();
+    const auto path = std::filesystem::temp_directory_path() / ("two-phase-copy-" + std::to_string(::getpid()));
+    std::filesystem::remove(path);
+    st->copy_to(U8String(path.string()), compact);
+    auto copy = open_oltp_store(U8String(path.string()));
+    CHECK(read(copy) == model);
+    CHECK(check(copy) == "");
+    copy->close();
+    copy.reset();
+    std::filesystem::remove(path);
+}

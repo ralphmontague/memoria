@@ -582,6 +582,10 @@ Expected<void> BlockCache::write_dirty(IoRequest* then, bool together)
     for (CacheEntry* e: dirty) {
         wait_out(queue_, e, CacheEntry::WRITING);
         if (e->state == CacheEntry::DIRTY && e->listed && !e->held) {
+            // BC20: an open writer beside a flush_head() holds its blocks and
+            // changes them in place with no word to the cache. Clean, such a
+            // block was evicted with its last changes lost.
+            e->redirtied = e->pins > 1 && !e->sealed && !e->marks_changes;
             e->state = CacheEntry::WRITING;
             writing_++;
             e->pins++;

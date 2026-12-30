@@ -840,7 +840,8 @@ public:
     virtual void invalidate_header_slot(uint64_t sb_slot) = 0;
     virtual SharedSBPtr<SuperblockT> get_superblock(uint64_t file_pos) = 0;
     // What is wrong with a block of a header's list, read from the device
-    // past the cache, or empty (docs/oltp-single-flush-design.md, 3).
+    // past the cache, or empty (docs/oltp-single-flush-design.md, 3). The
+    // device's error, thrown, if it can't be read.
     virtual U8String listed_block_problem(const SWMRNewBlocks::Entry& entry, bool is_superblock) = 0;
     // What the device has taken is durable when this returns.
     virtual void flush_device() = 0;
@@ -2454,8 +2455,10 @@ protected:
             header->consistency_point_sequence_id() != sequence || !blocks) {
             return;
         }
-        if (auto problem = listed_blocks_problem(header.get()); !problem.is_empty()) {
-            consumer(CheckSeverity::ERROR, format_u8("Consistency point {}: {}", sequence, problem));
+        const auto problem = catch_as_error([&]{ return listed_blocks_problem(header.get()); });
+        if (!problem || !problem->is_empty()) {
+            consumer(CheckSeverity::ERROR, format_u8("Consistency point {}: {}", sequence,
+                                                     problem ? *problem : U8String(memoria::to_string(problem.error()))));
             return;
         }
 
@@ -2951,7 +2954,20 @@ protected:
             return;
         }
         const bool writes = !read_only_;
-        if (auto problem = listed_blocks_problem(newer.get()); !problem.is_empty())
+        // A device that fails to read says nothing about the point: to leave
+        // it would lose a commit for an error that may be gone the next time.
+        auto listed = catch_as_error([&]{ return listed_blocks_problem(newer.get()); });
+        if (MMA_UNLIKELY(!listed))
+        {
+            if (open_rollback_last_cp_ && writes) {
+                return;     // it is dropped below, as asked, whatever it has
+            }
+            throw_error(with_context(std::move(listed.error()),
+                "Whether the last consistency point {} is whole can't be told, and nothing has been changed "
+                "(SWMRParams::rollback_last_consistency_point() opens the store at the one before it)",
+                newer->consistency_point_sequence_id()));
+        }
+        if (const U8String& problem = *listed; !problem.is_empty())
         {
             dropped_point_ = format_u8("consistency point {} is not whole: {}",
                                        newer->consistency_point_sequence_id(), problem);

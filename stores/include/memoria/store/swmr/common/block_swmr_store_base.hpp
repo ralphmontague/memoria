@@ -41,7 +41,9 @@ class CacheSBPtrShared final: public SBPtrSharedBase {
 public:
     CacheSBPtrShared(store::CachePin&& pin, store::BlockCache* cache) noexcept:
         pin_(std::move(pin)), cache_(cache)
-    {}
+    {
+        pin_.set_marks_changes();
+    }
 
     void release() noexcept override {
         delete this;
@@ -367,7 +369,8 @@ public:
         }
         store::AlignedBuffer bytes(size);
         if (auto status = cache_->queue().read(pos, bytes.span()); !status) {
-            return format_u8("{} at {} can't be read: {}", what, pos, memoria::to_string(status.error()));
+            // It says nothing about the block: not one of its problems.
+            throw_error(with_context(std::move(status.error()), "{} at {} can't be read", what, pos));
         }
         uint64_t stored, actual;
         if (is_superblock) {
@@ -595,6 +598,8 @@ public:
         auto header = this->copy_superblock(sb.get());
         header->set_metadata_doc(this->store_params_);
         header->set_clean_status();
+        // The head is committed: its transaction is no longer in doubt.
+        header->set_prepared_mark(UUID{});
 
         const uint64_t slot = header->consistency_point_sequence_id() % 2;
         const uint64_t cp = header->consistency_point_sequence_id();

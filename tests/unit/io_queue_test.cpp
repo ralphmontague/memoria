@@ -905,6 +905,8 @@ TEST_CASE("io queue: the cache's flush and write-backs are plugged and merged", 
             std::memset(pin->data(), static_cast<int>(c + 1), B);
             pins.push_back(std::move(*pin));
         }
+        // Held, they would stay dirty (BC20).
+        pins.clear();
         REQUIRE(cache.flush());
         REQUIRE(cache.queue().stats().writes == 1);
         REQUIRE(cache.queue().stats().requests == 32);
