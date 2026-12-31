@@ -464,7 +464,16 @@ def main():
     check(e.get("C") == "3D000" and e.get("M") == 'database "nosuch" does not exist', "ALTER ROLE ALL IN DATABASE: %s" % e)
     # CONNECTION LIMIT: a superuser not counted.
     q(er, "ALTER DATABASE erins CONNECTION LIMIT 1")
-    x = connect(s.port, "erins", "alice")
+    # The session before may be there for a moment more.
+    till = time.time() + 10
+    while True:
+        try:
+            x = connect(s.port, "erins", "alice")
+            break
+        except PgError as e:
+            if e.code != "53300" or time.time() > till:
+                raise
+            time.sleep(0.01)
     e = login_error(s.port, "erins", "erin")
     check(e.get("C") == "53300" and e.get("M") == 'too many connections for database "erins"', "CONNECTION LIMIT: %s" % e)
     check(login_error(s.port, "erins", "postgres") == {}, "a superuser past the limit")
