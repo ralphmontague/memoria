@@ -28,6 +28,9 @@
 
 #include <memoria/fibers/fibers.hpp>
 
+#include <memoria/profiles/impl/cow_lite_profile.hpp>
+#include <memoria/store/swmr/block/swmr_file_store.hpp>
+
 #include "read_context_pin_law.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -639,6 +642,39 @@ TEST_CASE("oltp read context: opened while the writer commits", "[oltp][read-con
     INFO(failure);
     CHECK(failure.empty());
     CHECK(opens.load() >= 400);
+    store->close();
+}
+
+// A context that begins looks how long the file is, and then reads its header. Between the two the writer may have made the file longer and a point in it: the
+// header names more than the context has seen, and that is no damage. The steps are those of OLTPReadContextImpl's constructor.
+TEST_CASE("oltp read context: the file grows while a context begins", "[oltp][read-context]")
+{
+    init_memoria();
+    TempDir dir;
+    const fs::path file = dir.path() / "store";
+    const U8String path = U8String(file.string());
+    const CtrID id{CtrID::make_random()};
+    auto store = create_oltp_store(path, SWMRParams(1));
+    value_or_throw(store->write([&](auto& snp) {
+        snp.set_consistency_point(ConsistencyPoint::YES);
+        create(snp, MapT(), id)->upsert_key(1, 1);
+    }));
+    const auto head = store->reader_hub()->head();
+
+    SWMRParams inspect;
+    inspect.read_context();
+    auto begins = MakeShared<FileSWMRStore<CowLiteProfile>>(path, inspect);
+    const auto size = fs::file_size(file);
+    value_or_throw(store->write([&](auto& snp) {
+        snp.set_consistency_point(ConsistencyPoint::YES);
+        auto map = find<MapT>(snp, id);
+        for (int64_t k = 2; k < 200000; k++) map->upsert_key(k, k);
+    }));
+    REQUIRE(fs::file_size(file) > size);
+    begins->set_context_head(head.superblock_pos);
+    begins->do_open_store();
+    CHECK(begins->head_sequence_id() == head.sequence);
+    begins->close();
     store->close();
 }
 

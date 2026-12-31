@@ -3222,8 +3222,10 @@ protected:
 
         // LY5 before any snapshot superblock is read: the header records the
         // consistency point's file size (a cut below a superblock failed
-        // with the device's read error).
-        {
+        // with the device's read error). A read context that begins at a published
+        // point does not need it: the writer may have made the file longer and a
+        // point in it since the context looked how long the file is.
+        if (!context_head_pos_) {
             const auto& header = sb0->consistency_point_sequence_id() > sb1->consistency_point_sequence_id() ? sb0 : sb1;
             if (header->file_size() > buffer_size()) {
                 throw_error(make_error(ErrorCode::CORRUPT_DATA,
