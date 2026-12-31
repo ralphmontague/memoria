@@ -1632,6 +1632,12 @@ struct Storage::Impl {
     uint64_t pending_term{};
     uint64_t term_to_prove() const noexcept { return copied() ? copied()->proves.load(std::memory_order_seq_cst) : 0; }
 
+    static Expected<void> leads_no_more()
+    {
+        return sql_error_detail("40001", "this server does not lead the group any more",
+                                "What the statement would have read may be old. The next one reads as on any server that does not lead.");
+    }
+
     // The snapshot was taken while this server led, as it thought. Another one may lead since, and have confirmed more. In a sound group there is a proof
     // of the opposite at any moment, so this does not wait.
     Expected<void> led_surely(uint64_t term)
@@ -1643,8 +1649,7 @@ struct Storage::Impl {
         StackSuspend suspend;
         while (!proof.holds(term, at)) {
             if (c.proves != term) {
-                return sql_error_detail("40001", "this server does not lead the group any more",
-                                        "What the statement would have read may be old. The next one reads as on any server that does not lead.");
+                return leads_no_more();
             }
             if (interrupt && interrupt->requested()) {
                 interrupt->clear();

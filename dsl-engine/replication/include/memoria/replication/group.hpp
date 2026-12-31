@@ -153,6 +153,8 @@ public:
     // Core::hand_over(). Not when the last entry may need another one: propose() is a CONFLICT from now on.
     Expected<void> hand_over(ServerID to);
     ServerID hands_to() const noexcept { return core_->hands_to(); }
+    // Core::tell().
+    Expected<void> tell(ServerID to);
     // Of a voter that could lead and answers: how many entries it lacks. `soon`: only if one message has them all, and nobody is given a state, which
     // would begin anew.
     std::optional<uint64_t> lacks(ServerID server, bool soon);

@@ -2904,10 +2904,10 @@ std::vector<sql::CopyRow> Server::copy_rows() const
 {
     std::vector<sql::CopyRow> r;
     const auto add = [&](const std::string& name, int home, const std::shared_ptr<sql::Copy>& copy) {
-        const auto there = on(home, [&] { return copy ? std::optional(copy->status()) : std::nullopt; });
+        // On its thread alone: with the state of another server it goes, and comes anew.
+        auto there = on(home, [&] { return copy ? std::optional(std::pair(copy->status(), copy->place())) : std::nullopt; });
         if (!there) return;
-        const auto& s = *there;
-        auto place = copy->place();
+        auto& [s, place] = *there;
         if (s.leads) place.behind_ms.reset();       // it is behind nobody
         r.push_back({.name = name, .state = !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
                      .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped, .place = place});
@@ -3175,6 +3175,16 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
                 p.behind_ms = p.behind_ms && s.behind_ms ? std::optional(std::max(*p.behind_ms, *s.behind_ms)) : std::nullopt;
             }
             return p;
+        };
+        hooks.fresh = [this, w = std::weak_ptr<Hosted>(h)](std::chrono::steady_clock::time_point until, std::function<bool ()> gives_up) -> Expected<bool> {
+            const auto own = w.lock();
+            if (!own || !own->copy) return true;
+            std::vector<uint32_t> of{own->oid};
+            {
+                const std::lock_guard lk(cluster_mutex_);
+                if (cluster_copy_) of.push_back(SystemDatabase);
+            }
+            return group_->copies->fresh(std::move(of), until, std::move(gives_up));
         };
         hooks.actors = [no_group_yet](bool make) -> Expected<std::shared_ptr<sql::ActorHost>> {
             if (make) return no_group_yet("an actor");

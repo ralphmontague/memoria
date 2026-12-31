@@ -92,21 +92,27 @@ private:
     struct Taker {
         std::mutex lock;
         actors::Links::Take take;
+        actors::Links::Hear hear;
+    };
+    struct Note {
+        uint64_t from{}, to{};
+        Raw bytes;
     };
     struct End final: actors::Links {
         Net& net;
         const uint64_t self;
         End(Net& n, uint64_t s): net(n), self(s) {}
-        Expected<void> start(Take take, Hear) override
+        Expected<void> start(Take take, Hear hear) override
         {
             auto t = std::make_shared<Taker>();
             t->take = std::move(take);
+            t->hear = std::move(hear);
             const std::lock_guard guard(net.lock_);
             net.ends_[self] = std::move(t);
             return {};
         }
         void send(uint64_t, replication::Message m) override { net.send(self, std::move(m)); }
-        void tell(uint64_t, uint64_t, Raw) override {}
+        void tell(uint64_t to, uint64_t, Raw note) override { net.tell({self, to, std::move(note)}); }
         void stop() noexcept override
         {
             std::shared_ptr<Taker> mine;
@@ -117,8 +123,33 @@ private:
             if (!mine) return;
             const std::lock_guard guard(mine->lock);
             mine->take = {};
+            mine->hear = {};
         }
     };
+    // Those that are late may come when the server that they are for, or from, is another life of it.
+    void tell(Note n)
+    {
+        std::vector<std::pair<std::shared_ptr<Taker>, Note>> out;
+        {
+            const std::lock_guard guard(lock_);
+            const auto there = [&](const Note& x) { const auto it = ends_.find(x.to); return it == ends_.end() ? nullptr : it->second; };
+            if (cut_.contains(n.from) || cut_.contains(n.to) || n.to == deaf_) return;
+            const unsigned k = unsigned(dice_() % 100), b = bad;
+            if (k < b) return;
+            if (k < 2 * b) late_.push_back(n);
+            if (k >= 2 * b && k < 3 * b) late_.push_back(std::move(n));
+            else out.emplace_back(there(n), std::move(n));
+            if (!late_.empty() && dice_() % 8 == 0) {
+                for (auto& x: late_) if (!cut_.contains(x.from) && !cut_.contains(x.to)) out.emplace_back(there(x), std::move(x));
+                late_.clear();
+            }
+        }
+        for (auto& [to, x]: out) {
+            if (!to) continue;
+            const std::lock_guard guard(to->lock);
+            if (to->hear) to->hear(x.from, 0, std::move(x.bytes));
+        }
+    }
     void send(uint64_t from, replication::Message m)
     {
         std::vector<std::pair<std::shared_ptr<Taker>, replication::Message>> out;
@@ -148,6 +179,7 @@ private:
     std::set<uint64_t> cut_;
     uint64_t deaf_{};
     std::vector<replication::Message> held_;
+    std::vector<Note> late_;
 };
 
 struct Dir {
@@ -243,6 +275,9 @@ struct Server {
             const auto copy = c.lock();
             return copy ? std::optional(copy->place()) : std::nullopt;
         };
+        std::vector<uint32_t> of;
+        for (const auto& [oid, x]: dbs) if (&x == &o || oid == System) of.push_back(oid);
+        h.fresh = [this, of](Clock::time_point until, std::function<bool ()> gives_up) { return copies->fresh(of, until, std::move(gives_up)); };
         o.db->set_server_hooks(std::move(h));
     }
     void take()
@@ -1366,6 +1401,78 @@ TEST_CASE("copies: a place in the log is waited for", "[sql][copies]")
     CHECK(ask(there, "select count(*) from t") == "2");
 }
 
+TEST_CASE("copies: a server that follows reads what is as fresh as on the one that leads", "[sql][copies]")
+{
+    Group g(3, {A, B}, "");
+    Server& l = g.led(A);
+    Server& f = *g.servers[l.id % 3];
+    Database own = f.db(A).session();
+    CHECK(ask(own, "show follower_reads") == "old");
+    CHECK(tried(own, "set follower_reads = never") == "22023");
+    REQUIRE(tried(own, "set follower_reads = fresh") == "ok");
+    // Each statement and each transaction, whatever the one before it did.
+    for (int i = 1; i <= 100; i++) {
+        REQUIRE(tried(l.db(A), std::format("insert into t values ({}, 'x')", i)) == "ok");
+        const std::string n = std::to_string(i);
+        if (i % 3 == 0) CHECK(ask(own, "select count(*) from t") == n);
+        else if (i % 3 == 1) {
+            REQUIRE(tried(own, "begin") == "ok");
+            CHECK(ask(own, "select count(*) from t") == n);
+            REQUIRE(tried(own, "commit") == "ok");
+        }
+    }
+    // A relation that this server hears of now, as a statement names it; and one that is nowhere.
+    for (int i = 0; i < 20; i++) {
+        REQUIRE(tried(l.db(A), std::format("create table u{} as select {} as a", i, i)) == "ok");
+        CHECK(ask(own, std::format("select a from u{}", i)) == std::to_string(i));
+        REQUIRE(tried(l.db(A), std::format("alter table u{} rename column a to b", i)) == "ok");
+        CHECK(ask(own, std::format("select b from u{}", i)) == std::to_string(i));
+    }
+    CHECK(tried(own, "select * from nowhere") == "42P01");
+    // Many at once share a question.
+    {
+        std::vector<fibers::fiber> all;
+        size_t right = 0;
+        for (int k = 0; k < 20; k++) {
+            all.emplace_back([&, k] {
+                Database db = f.db(A).session(), writer = l.db(A).session();
+                REQUIRE(tried(db, "set follower_reads = fresh") == "ok");
+                for (int i = 0; i < 20; i++) {
+                    const int id = 1000 + k * 100 + i;
+                    REQUIRE(tried(writer, std::format("insert into t values ({}, 'x')", id)) == "ok");
+                    right += ask(db, std::format("select count(*) from t where id = {}", id)) == "1";
+                }
+            });
+        }
+        for (auto& x: all) (void)x.join();
+        CHECK(right == 400);
+    }
+    // Where it is led nobody is asked; a write is one as ever.
+    {
+        Database there = l.db(A).session();
+        REQUIRE(tried(there, "set follower_reads = fresh; insert into t values (5000, 'x')") == "ok");
+        CHECK(ask(there, "select count(*) from t where id = 5000") == "1");
+    }
+    CHECK(tried(own, "insert into t values (5001, 'x')") == "25006");
+
+    // Nobody answers: as long as it thinks that somebody leads, the statement's own timeout; then an error of its own.
+    g.net.cut(f.id);
+    REQUIRE(tried(l.db(A), "insert into t values (6000, 'x')") == "ok");
+    REQUIRE(tried(own, "set statement_timeout = 40") == "ok");
+    CHECK(tried(own, "select count(*) from t") == "57014");
+    REQUIRE(tried(own, "set statement_timeout = 0") == "ok");
+    CHECK(tried(own, "select count(*) from t") == "57P03");
+    CHECK(tried(own, "begin") == "57P03");
+    CHECK(ask(own, "show follower_reads") == "fresh");
+    CHECK(ask(f.db(A), "select count(*) from t where id = 6000") == "0");
+    REQUIRE(tried(own, "set follower_reads = old") == "ok");
+    CHECK(ask(own, "select count(*) from t where id = 6000") == "0");
+    REQUIRE(tried(own, "set follower_reads = fresh") == "ok");
+    g.net.heal();
+    CHECK(until([&] { auto r = tried(own, "select 1"); return r == "ok"; }));
+    CHECK(ask(own, "select count(*) from t where id = 6000") == "1");
+}
+
 TEST_CASE("copies: a session that writes nothing for a while loses its transaction with the lead", "[sql][copies]")
 {
     Group g(3, {A}, "");
@@ -2435,9 +2542,47 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             }
         });
     }
+    // Whoever reads with follower_reads = fresh, on any server, sees all that anybody was told of before (RL15).
+    size_t fresh = 0, nobody = 0;
+    for (int n = 0; n < 2; n++) {
+        readers.emplace_back([&, oid = n % 2 ? A : B] {
+            while (!ends) {
+                pass(1ms);
+                Server& s = *g.servers[pick(3)];
+                if (!s.up() || s.closing || s.quiets || !s.sound(oid)) continue;
+                s.busy++, s.reading++;
+                {
+                    Database db = s.db(oid).session();
+                    must(db.exec("set follower_reads = fresh; set statement_timeout = 400"));
+                    for (int i = 0; i < 5 && !s.closing && !s.quiets && !ends; i++) {
+                        const size_t known = told.size();
+                        std::set<int> ids;
+                        auto q = db.prepare("select id from t where id < 1000000");
+                        Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
+                        for (; r && *r; r = q->step()) ids.insert(std::stoi(*format(q->column(0))));
+                        if (!r) {
+                            const std::string why = state(r.error());
+                            if (why != "40001" && why != "57P03" && why != "57014") old.push_back(to_string(r.error()));
+                            nobody++;
+                            continue;
+                        }
+                        fresh++;
+                        for (size_t k = 0; k < known; k++) {
+                            if (told[k].oid == oid && told[k].what == "ok" && !ids.contains(told[k].id)) {
+                                old.push_back(std::format("server {} was asked for what is fresh, and did not show {}", s.id, told[k].id));
+                            }
+                        }
+                    }
+                }
+                s.busy--, s.reading--;
+            }
+        });
+    }
     // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
-    while (Clock::now() < end) {
+    // On a machine that is full all of it takes longer.
+    const auto few = [&] { return waited <= 20 || fresh <= 20 || led_reads <= 20 || commits <= 20; };
+    while (Clock::now() < end || (few() && Clock::now() < end + 60s)) {
         pass(std::chrono::milliseconds(20 + pick(150)));
         Server& s = *g.servers[pick(3)];
         switch (pick(4)) {
@@ -2497,8 +2642,9 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     INFO(g.tell(A) << g.tell(B));
     REQUIRE(well);
     INFO(reads << " reads, " << led_reads << " where it was led, " << lost_leads << " lost the lead, " << overlaps << " commits beside an old leader, " << waited << " places reached, "
-              << in_vain << " not");
+              << in_vain << " not, " << fresh << " fresh reads, " << nobody << " got none");
     CHECK(waited > 20);
+    CHECK(fresh > 20);
     CHECK(old == std::vector<std::string>());
     CHECK(led_reads > 20);
     INFO(told.size() << " transactions, " << commits << " told that they are there");

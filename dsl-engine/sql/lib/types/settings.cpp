@@ -49,6 +49,7 @@ bool iequal(std::string_view a, std::string_view b)
 constexpr std::array<std::string_view, 5> DateStyles{"ISO, MDY", "ISO", "MDY", "ISO,MDY", "MDY, ISO"};
 constexpr std::array<std::string_view, 2> Utf8{"UTF8", "UNICODE"};
 constexpr std::array<std::string_view, 1> Postgres{"postgres"};
+constexpr std::array<std::string_view, 2> FollowerReads{"old", "fresh"};
 constexpr std::array<std::string_view, 3> On{"on", "true", "1"};
 constexpr std::array<std::string_view, 3> Off{"off", "false", "0"};
 constexpr std::array<std::string_view, 1> Hex{"hex"};
@@ -139,6 +140,7 @@ constexpr std::array Params{
     ParamDef{"enable_sort", "on", K::boolean, false},
     ParamDef{"enable_tidscan", "on", K::boolean, false},
     ParamDef{"extra_float_digits", "1", K::integer, false, {}, U::none, -15, 3},
+    ParamDef{"follower_reads", "old", K::enumeration, false, FollowerReads},     // docs/replica-reads-design.md, 7
     ParamDef{"from_collapse_limit", "8", K::integer, false, {}, U::none, 1, IntMax},
     ParamDef{"geqo_threshold", "12", K::integer, false, {}, U::none, 2, IntMax},
     ParamDef{"icu_validation_level", "warning", K::enumeration, false, IcuValidation},   // G15

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "copy.hpp"
+#include "fresh.hpp"
 #include "states.hpp"
 
 #include <memoria/replication/group.hpp>
@@ -106,6 +107,8 @@ struct Copies::Impl final: Confirmed, StateOf {
     uint64_t unlisted{};                // the entry of the statement whose database is not served yet as it says, 0: none
     bool no_statements{}, nobody{};     // nobody: the group's thread has ended
 
+    FreshReads fresh_reads;
+
     mutable std::mutex status_lock;
     Status status;
 
@@ -144,6 +147,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     Expected<void> keep(bool now);
     void broken(const Error& why);
     void show_status();
+    void tell_fresh(bool tick);
     void leave();
 };
 
@@ -373,6 +377,7 @@ Expected<void> Copies::Impl::goes(const DatabaseStatement& s) const
 void Copies::Impl::no_answers()
 {
     unknown("the server stops");
+    fresh_reads.end();
     if (auto a = std::exchange(kept_answer, std::nullopt)) a->set_value(Expected<void>{});
     const std::lock_guard guard(statements_lock);
     nobody = true;
@@ -658,6 +663,17 @@ void Copies::Impl::show_status()
                    : Status{0, status.term, status.confirmed, status.last, status.kept, trouble};
 }
 
+void Copies::Impl::tell_fresh(bool tick)
+{
+    const auto answered = fresh_reads.turn({.self = set.self, .leader = group ? group->leader() : 0, .term = group ? group->term() : 0, .confirmed = group ? group->confirmed() : 0,
+                      .leads = group && group->leads(), .proof = *proof, .links = set.links.get(), .databases = databases, .patience = 20 * set.tick, .tick = tick});
+    // Else they hear only with the next heartbeat what is confirmed.
+    for (const uint64_t to: answered) {
+        if (!group) break;
+        if (auto r = group->tell(to); !r) broken(r.error());
+    }
+}
+
 // Another server is to lead, and this one goes when it does: the others need not find out that it is gone.
 void Copies::Impl::leave()
 {
@@ -691,16 +707,17 @@ void Copies::Impl::run()
                 else trouble.clear();
             }
         }
+        const bool tick = Clock::now() >= next;
+        if (tick) next = Clock::now() + set.tick;
         if (group) {
-            const bool tick = Clock::now() >= next;
-            if (tick) next = Clock::now() + set.tick;
             auto r = step(tick);
             if (r && group) r = keep(false);
             if (!r) broken(r.error());
         }
         if (!group) tell_leader();
+        tell_fresh(tick);
         show_status();
-        bell->wait_until(group ? next : taking ? Clock::now() + set.tick : try_at);
+        bell->wait_until(std::min({next, group || taking ? next : try_at, fresh_reads.soonest()}));
     }
     unknown("the server stops");
     if (aborts || !group) return;
@@ -835,6 +852,11 @@ Expected<void> Copies::confirm(const DatabaseStatement& statement)
     }
     m.bell->ring();
     return answer_of(std::move(later));
+}
+
+Expected<bool> Copies::fresh(std::vector<uint32_t> of, std::chrono::steady_clock::time_point until, std::function<bool ()> gives_up)
+{
+    return impl_->fresh_reads.wait(*impl_->bell, std::move(of), until, std::move(gives_up));
 }
 
 bool Copies::takes_state() const noexcept { return impl_->taking; }
@@ -982,7 +1004,10 @@ Expected<void> Copies::start()
                 m.heard.push_back(std::move(message));
             }
             m.bell->ring();
-        }, [](uint64_t, uint64_t, std::vector<uint8_t>) {}));
+        }, [&m](uint64_t from, uint64_t, std::vector<uint8_t> note) {
+            m.fresh_reads.heard(from, note);
+            m.bell->ring();
+        }));
     }
     return {};
 }

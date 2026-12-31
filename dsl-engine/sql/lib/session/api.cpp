@@ -63,6 +63,7 @@ Storage::WaitHooks wait_hook(Engine& e)
         return timeout_of(it == e.settings.end() ? std::string_view("1s") : std::string_view(it->second));
     };
     h.tag = [&e]() -> const void* { return &session_of(e); };
+    h.fresh = [&e] { return wait_for_fresh(e); };
     return h;
 }
 
@@ -845,8 +846,16 @@ Expected<std::shared_ptr<Prepared>> prepare_parsed(Engine& e, const StmtP& s, st
         }
         return p;
     }
-    LOGOS_TRY(auto p, fresh());
-    return e.plans->keep(std::move(p), e.settings);
+    auto p = fresh();
+    if (!p && !e.st->in_transaction() && e.st->reads_fresh()) [[unlikely]] {
+        // What it names may be there, and this server not know of it yet.
+        const uint64_t version = e.st->version();
+        LOGOS_TRY_VOID(wait_for_fresh(e));
+        LOGOS_TRY_VOID(e.st->refresh());
+        if (e.st->version() != version) p = fresh();
+    }
+    if (!p) return std::unexpected(std::move(p.error()));
+    return e.plans->keep(std::move(*p), e.settings);
 }
 
 }   // namespace

@@ -42,6 +42,7 @@ public:
 
 private:
     friend class Group;
+    friend struct ProofTest;
     static uint64_t boot_time() noexcept;
     // The term first: who sees a new time sees its term.
     void set(uint64_t term, uint64_t proved, uint64_t until) noexcept;

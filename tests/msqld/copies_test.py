@@ -283,6 +283,21 @@ def sessions(g):
         for c in readers:
             check(q(c, "WAIT FOR LSN '%s' WITH (TIMEOUT '20s')" % place) == [["success"]], "WAIT FOR LSN")
             check(q(c, "SELECT count(*) FROM t WHERE id = %d" % (5000 + i)) == [["1"]], "row %d after its place" % i)
+    # The same without a place, by the setting; a driver's batch too, which is a transaction of its own.
+    for c in readers:
+        q(c, "SET follower_reads = fresh")
+    for i in range(50):
+        q(w, "INSERT INTO t VALUES (%d, 'fresh')" % (6000 + i))
+        for c in readers:
+            check(q(c, "SELECT count(*) FROM t WHERE id = %d" % (6000 + i)) == [["1"]], "row %d is fresh" % i)
+    q(w, "CREATE TABLE just_made AS SELECT 7 AS a")
+    for c in readers:
+        check(q(c, "SELECT count(*) FROM t; SELECT a FROM just_made") == [["7"]], "a relation that was just made")
+    q(w, "CREATE ROLE just_made; GRANT SELECT ON just_made TO just_made")
+    for c in readers:
+        check(q(c, "SELECT has_table_privilege('just_made', 'just_made', 'select')") == [["t"]], "a role that was just made")
+        q(c, "RESET follower_reads")
+    q(w, "DROP TABLE just_made; DROP ROLE just_made")
     q(w, "DELETE FROM t WHERE id >= 5000")
     for c in readers:
         e = refused(c, "WAIT FOR LSN 'FFFFFFFF/0' WITH (TIMEOUT 50)", "57014", "timed out while waiting")

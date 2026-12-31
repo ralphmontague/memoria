@@ -1352,6 +1352,20 @@ Expected<void> control_notify(Prepared& p)
     return {};
 }
 
+Expected<void> wait_for_fresh(Engine& e)
+{
+    if (!e.domains || !e.domains->fresh) return {};
+    const std::vector<Value> none;
+    TextPool pool;
+    Ctx ctx{e.st.get(), pool, none, {}, {}, {}};
+    LOGOS_TRY_VOID(arm_interrupt(e, ctx));
+    while (true) {
+        LOGOS_TRY(const bool reached, e.domains->fresh(ctx.deadline, [interrupt = ctx.interrupt] { return interrupt->requested(); }));   // on another thread
+        LOGOS_TRY_VOID(ctx.poll_interrupt());
+        if (reached) return {};
+    }
+}
+
 // WAIT FOR LSN (docs/replica-reads-design.md, 6): till what the next statement sees has all up to the place.
 Expected<void> wait_for_place(Prepared& p)
 {
@@ -1395,6 +1409,8 @@ Expected<void> wait_for_place(Prepared& p)
     LOGOS_TRY_VOID(arm_interrupt(e, ctx));
     const EngineSession session(e);
     const auto till = std::chrono::steady_clock::now() + timeout;
+    // What is confirmed already is here soon if it is asked for. What nobody knows of yet is asked for once more after a while.
+    auto ask_at = std::chrono::steady_clock::time_point::min();
     while (true) {
         const auto at = session.place();
         if (!at) return sql_error("55000", "there is no log: the database is not one of a group of servers");
@@ -1406,6 +1422,15 @@ Expected<void> wait_for_place(Prepared& p)
             }
             p.waited = "timeout";
             return {};
+        }
+        if (e.domains->fresh && std::chrono::steady_clock::now() >= ask_at) {
+            // Not longer than a moment: what is waited for may come without an answer, and without a leader.
+            auto until = std::min(ctx.deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(10));
+            if (timeout.count()) until = std::min(until, till);
+            const auto r = e.domains->fresh(until, [interrupt = ctx.interrupt] { return interrupt->requested(); });
+            ask_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(r && *r ? 10 : 100);
+            LOGOS_TRY_VOID(ctx.poll_interrupt());
+            continue;
         }
         {
             StackSuspend suspend;
@@ -1607,7 +1632,7 @@ Expected<void> execute_statement(Prepared& p)
     if (writes) set_writer_timeouts(*p.engine);
     // A statement of temporary relations only: the session store's writer,
     // taken at its first write (SS2b), not the database's.
-    LOGOS_TRY_VOID(st.begin_statement(writes && (p.cte_writes || !temp_only(st, s, p.writes_sequences))));
+    LOGOS_TRY_VOID(st.begin_statement(writes && (p.cte_writes || !temp_only(st, s, p.writes_sequences)), s.kind != SK::show));
     Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
     EngineSession session(*p.engine);
     session.listener(p);

@@ -302,8 +302,9 @@ void Copy::Impl::run()
         if (dirty && stopped.empty()) {
             // What comes within a moment is of the same point.
             const auto at = point_at + point_every;
-            while (std::chrono::steady_clock::now() < at && to->nothing_new()) fibers::this_fiber::sleep_for(1ms);
-            if (std::chrono::steady_clock::now() >= at) {
+            const auto wanted = [&] { return to->place < to->wanted; };
+            while (std::chrono::steady_clock::now() < at && !wanted() && to->nothing_new()) fibers::this_fiber::sleep_for(1ms);
+            if (std::chrono::steady_clock::now() >= at || (wanted() && to->nothing_new())) {
                 if (auto r = point(); !r) stop(std::format("what was applied can't be made durable: {}", to_string(r.error())));
             }
         }

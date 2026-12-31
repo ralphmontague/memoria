@@ -220,7 +220,15 @@ void Storage::follow() noexcept
 
 Expected<void> Storage::checkpoint() { return impl_->make_durable(); }
 
-Expected<void> Storage::begin_statement(bool write)
+bool Storage::reads_fresh() const
+{
+    const auto& m = *impl_;
+    if (!m.copied() || !m.settings) [[likely]] return false;
+    const auto it = m.settings->find("follower_reads");
+    return it != m.settings->end() && it->second == "fresh";
+}
+
+Expected<void> Storage::begin_statement(bool write, bool data)
 {
     auto& m = *impl_;
 #ifndef NDEBUG
@@ -233,8 +241,12 @@ Expected<void> Storage::begin_statement(bool write)
             if (MMA_UNLIKELY(m.sh->pinned)) return m.point_read_only();
             LOGOS_TRY_VOID(m.acquire_writer());
         }
+        // One that leads proves that its snapshot is not old. If it turns out that it led no more when that was taken, nobody has looked.
+        const bool fresh = !write && data && reads_fresh(), leads = fresh && m.term_to_prove();
+        if (fresh && !leads && m.hooks.fresh) { LOGOS_TRY_VOID(m.hooks.fresh()); }
         auto rf = refresh();
         auto r = rf ? m.open_view() : Expected<void>(std::unexpected(std::move(rf.error())));
+        if (r && leads && !m.pending_term) r = m.leads_no_more();
         if (!r) {
             if (m.open()) m.drop_branch(!explicit_);   // a view whose catalog was not read
             m.release_writer();

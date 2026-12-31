@@ -1951,6 +1951,7 @@ Expected<void> run_policy(Prepared& p);
 Expected<void> run_extension(Prepared& p);
 Expected<void> run_collation(Prepared& p, Ctx& ctx);
 // ---- servers.cpp (SV1, docs/reeve-services-design.md)
+Expected<void> wait_for_fresh(Engine& e);   // follower_reads = fresh: till this server shows all that the group had confirmed by now
 Expected<void> ask_services(Prepared& p);   // SV2: Prepared::asks_services, no transaction being held
 
 Expected<std::shared_ptr<const ForeignServer>> server_named(const Storage& st, std::string_view name);   // 42704

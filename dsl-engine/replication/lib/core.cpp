@@ -956,6 +956,12 @@ Expected<uint64_t> Core::read()
     return ticket;
 }
 
+void Core::tell(ServerID to)
+{
+    const auto it = peers_.find(to);
+    if (role_ == Role::LEADER && it != peers_.end()) send_entries(to, it->second, true);
+}
+
 // Each is a round: what a majority has answered proves that this server led when it went.
 void Core::heartbeat()
 {

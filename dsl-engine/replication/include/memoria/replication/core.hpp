@@ -204,6 +204,8 @@ public:
     std::optional<uint64_t> lacks(ServerID server) const noexcept;
     // A ticket. When the lead is lost its reads are never given out.
     Expected<uint64_t> read();
+    // On the leader: this server is to hear now what is confirmed, and not with the next heartbeat. Else it does nothing.
+    void tell(ServerID to);
 
     // By its own clock: at this moment the server surely led, and nobody else after it. 0: it does not lead, or nothing of its term is confirmed.
     uint64_t proved() const noexcept { return reads_well() ? proved_ : 0; }

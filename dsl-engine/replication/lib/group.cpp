@@ -348,6 +348,12 @@ Expected<void> Group::hand_over(ServerID to)
     return work();
 }
 
+Expected<void> Group::tell(ServerID to)
+{
+    core().tell(to);
+    return work();
+}
+
 std::optional<uint64_t> Group::lacks(ServerID server, bool soon)
 {
     if (!answers(server) || (soon && !giving_.empty())) {

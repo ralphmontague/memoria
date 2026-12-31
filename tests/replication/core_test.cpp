@@ -537,6 +537,7 @@ public:
                 s->reads_term = s->core->term();
                 const uint64_t ticket = value_or_throw(s->core->read());
                 s->reads[ticket] = truth.size() - 1;
+                if (chance(30)) s->core->tell(any().id);
                 after(*s);
             }
         }

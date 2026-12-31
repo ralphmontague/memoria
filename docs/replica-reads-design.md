@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, draft; RR-a to RR-d are built (section 11). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, draft; RR-a to RR-e are built (section 11). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -111,9 +111,16 @@ An entry with a statement on databases is given to nobody before this server has
 `SET follower_reads = fresh` (or in the connection's options); `old` is the default. Before a snapshot the follower asks the leader for its last confirmed entry, and waits until its own database shows that one.
 
 - The question goes to the leader over the group's connections, as a note (`actors::Links::tell()`, as shards pass on calls): the group's own messages stay as they are. The leader answers when it has a proof that it led after the question came: at once with a lease.
-- A statement takes a ticket, a number that goes up. A question has the last ticket that was taken before it went, and its answer is for all up to that one. So all statements that come while a question is under way share the next one.
-- A question or an answer may be lost, and the leader may be another one by then: with each tick the question goes again, to whoever leads now. An answer that comes late or twice does no harm: its place covers its ticket.
+- One question of a server is under way at a time. All statements that come meanwhile share the next one.
+- A question or an answer may be lost, and the leader may be another one by then: with each tick the question goes again, to whoever leads now. Any answer to it will do, the first or a late one: each was confirmed after the question had begun.
+- Questions are numbered, and have a random number of the server's life. An answer to an earlier life would else be taken for one to a new question, and its place may be old.
+- With the answer the leader tells that server what is confirmed (`Core::tell()`). Else a follower hears it with the next heartbeat, 100 ms later, if nobody writes any more. `WAIT FOR LSN` asks too, for the same reason.
+- A follower's sessions see points, which are made each 10 ms at most. If somebody waits, the next one is made as soon as all that came is applied (`Channel::wanted`).
 - If nobody answers within the statement's timeout it ends with 57014; if there is no leader known for 2 s, with 57P03, "no server leads the group".
+
+**Where.** Before the snapshot is taken, in `Storage::begin_statement()`: of a statement of its own, of BEGIN, and of the transaction that a driver's batch is. Within a transaction nothing is asked, since its snapshot is there. A statement that can't be bound is bound once more after a question: the relation that it names may be new. SHOW and SET ask nothing.
+
+**On the leader** nothing is asked: it has its proof (section 4). If it turns out that it led no more when the snapshot was taken, the statement is a 40001.
 
 It costs a way there and back, and the time that the follower is behind. It takes the work of reading from the leader, not the waiting.
 
@@ -145,7 +152,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 2. **RR-b. msqld's leader** (built): first a test that shows section 1.1, then the look in `open_view()`. RL14, RL16. The instructions of a SELECT of one row before and after.
 3. **RR-c. Actors** (built) read by the lease. `benchmarks/copies_bench` before and after.
 4. **RR-d. The place** (built): `pg_lsn`, the functions, `WAIT FOR LSN`, `msql_copies.entry` and `behind`. RL15.
-5. **RR-e. `follower_reads = fresh`.** RL15.
+5. **RR-e. `follower_reads = fresh`** (built). RL15.
 6. **RR-f.** Q4: measured, then decided.
 
 ## 11. What was built and found
@@ -165,6 +172,20 @@ After that 76,800 schedules went through, and each of 18 broken rules is found b
 **The place** (RR-d). The random test of `[copies]` asks the leader for a place, waits for it on any server and looks for all that anybody was told of before. `msqld.copies` does the same with rows and with statements on databases. Two mistakes were made on purpose: a place that says what a database was given and not what it shows is found by the first, one that does not wait for the list by the second, in 3 of 4 runs.
 
 `pg_lsn` is a type as any other: columns, keys, arrays, `min` and `max`. Its operators `+` and `-` are not there; `pg_wal_lsn_diff()` is. A session that waits looks once a millisecond.
+
+`msql_copies` read a database's place on the session's thread at first, and not on the database's: when the state of another server came at that moment there was no database, and msqld crashed. `msqld.copies` found it, once in some ten runs.
+
+**Fresh reads** (RR-e), `lib/copies/fresh.cpp`. The random test of `[copies]` reads so on any server and looks for all that anybody was told of before. Of four rules that were broken on purpose it found one: the others need messages that are late at just the right moment. `copies: questions for what is fresh, a model` runs the questions of three servers without databases, with notes that are lost, doubled, late, and from an earlier life of a server, and finds each of six: an answer without a proof, a statement that joins the question under way, lives or numbers that are not told apart, a place that is not waited for, a question that is not asked again.
+
+In msqld on one machine, in memory, a follower that reads right after a commit on the leader:
+
+| | |
+|---|---|
+| `old`, or nothing was written since | 0.03 ms |
+| `fresh`, nothing was written since | 0.09 ms |
+| `fresh`, after a commit | 0.25 ms |
+| the same before the leader told what is confirmed with its answer | 99.6 ms |
+| and before a follower made its point at once | 9.8 ms |
 
 **Costs**, 2026-12-30:
 

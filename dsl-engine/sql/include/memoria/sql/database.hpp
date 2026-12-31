@@ -321,6 +321,8 @@ public:
         std::function<std::vector<CopyRow>()> copies;
         // Of the calling session's database and the system database together: what both show. None: the database is not one of a group.
         std::function<std::optional<LogPlace>()> place;
+        // Returns when these two show all that was confirmed when it was called (docs/replica-reads-design.md, 7): Copies::fresh().
+        std::function<Expected<bool>(std::chrono::steady_clock::time_point until, std::function<bool ()> gives_up)> fresh;
         // The thread the calling statement runs on (msql_backend_thread()).
         std::function<int()> thread;
         // The domains given ("numa", "l3" or "CORES@NODE; ..."): the ones in

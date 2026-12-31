@@ -197,8 +197,8 @@ public:
     // A statement's bounds: outside a transaction a statement is one (its
     // branch committed at the end, dropped on an error).
     // A statement's start: the committed snapshot read; `write`: a statement
-    // that may write, the writer begun (P0.1).
-    Expected<void> begin_statement(bool write = false);
+    // that may write, the writer begun (P0.1). `data`: it reads some, which SHOW does not.
+    Expected<void> begin_statement(bool write = false, bool data = true);
     // The writer begun when it is not yet (a write outside a statement that
     // was known to write: ON COMMIT's actions).
     Expected<void> writing();
@@ -221,8 +221,12 @@ public:
         // The session (its registry's entry): a writer's holder as the
         // others' waits see it.
         std::function<const void* ()> tag;
+        // Before a snapshot, with follower_reads = fresh on a server that does not lead: till it will have all that was confirmed by now.
+        std::function<Expected<void> ()> fresh;
     };
     void set_wait_hooks(WaitHooks hooks);
+    // The database is one of a group's, and the session's reads are to be as fresh on each server as on the one that leads.
+    bool reads_fresh() const;
     // CC8: the sessions wait for the writer as fibers (Database::set_fiber_sessions).
     void set_fiber_sessions() noexcept;
     // A session holds or waits for a branch's writer.

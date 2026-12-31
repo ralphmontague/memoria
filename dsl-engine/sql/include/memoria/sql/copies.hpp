@@ -139,6 +139,12 @@ public:
     // `session`: one of the database's for nobody else; on the database's thread, before start().
     Expected<std::shared_ptr<Copy>> attach(uint32_t oid, const Database& session, Copy::Hooks hooks = {}, const std::string& name = {});
 
+    // Returns when the databases `of` show all that was confirmed when this was called, whatever server leads (docs/replica-reads-design.md, 7). In a fiber
+    // of any thread. False: it is `until`, or `gives_up`, which the group's thread asks with each tick, wants no more of it. 57P03: nobody has led for
+    // 20 ticks.
+    Expected<bool> fresh(std::vector<uint32_t> of, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max(),
+                         std::function<bool ()> gives_up = {});
+
     // ---- Statements on databases. In a fiber, any thread's.
     // Of the server that leads: returns when this server has done it. 25006: it does not lead, and nobody is told of it; 40003: nobody knows whether it
     // will be done.
