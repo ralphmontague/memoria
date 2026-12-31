@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, draft; RR-a, RR-b and RR-c are built (section 11). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, draft; RR-a to RR-d are built (section 11). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -96,23 +96,30 @@ Of the modes only `standby_replay` is there. The others tell of files that a cli
 
 **On the leader it returns at once**, where PostgreSQL has an error. A client that waits need not know whether the server that it is connected to has become the leader meanwhile.
 
-**Without a group** the functions and the command are errors, 55000: there is no place.
+**Without a group** `pg_current_wal_lsn()` and the command are errors, 55000: there is no place. The two `pg_last_wal_..` functions are NULL, as on a PostgreSQL that never was a standby.
 
-**How a follower knows.** The group's thread gives a database its entries in order (`Feed`). After the last one that is confirmed it gives a mark, "up to entry N", if somebody waits. The database's part shows what it has applied, as ever, and then says that it has reached N. Who does not wait costs nothing.
+**How a follower knows.** The group's thread gives a database its entries in order (`Feed`), and knows which of its transactions are not shown yet and where each ends: it keeps the log for them. So a database's place is the entry before the end of the first of those, or the last one that it was given (`Feed::shown()`). Nobody is woken for it, and nothing is added to what the two threads say to each other.
+
+An entry with a statement on databases is given to nobody before this server has done it, so the place stops before it by itself. It has to stop until the database is on the server's list again, and not only until the group's state says that the statement is done (section 11): msqld asks for the next statement (`Copies::next()`) when it has served the last one, and till then no place on this server passes it. `WAIT FOR LSN` looks at the session's database and at the system database, which has the roles.
+
+**On the leader** the place is the last confirmed entry. The group's thread writes it before it tells any database of the confirmation, so a COMMIT that has returned is never past it. The statement that asks for it has a proof of the lead (section 4), or an old leader would name a place that lacks commits which others have made.
+
+**What can't be reached** is waited for, as in PostgreSQL, until TIMEOUT or a cancel. A session whose database stops ends as ever.
 
 ## 7. A follower that is as fresh as the leader
 
 `SET follower_reads = fresh` (or in the connection's options); `old` is the default. Before a snapshot the follower asks the leader for its last confirmed entry, and waits until its own database shows that one.
 
-- The question goes to the leader over the group's connections, a new kind of message. It answers when it has a proof that it led after the question came: at once with a lease.
-- All statements that come while a question is under way share the next one.
+- The question goes to the leader over the group's connections, as a note (`actors::Links::tell()`, as shards pass on calls): the group's own messages stay as they are. The leader answers when it has a proof that it led after the question came: at once with a lease.
+- A statement takes a ticket, a number that goes up. A question has the last ticket that was taken before it went, and its answer is for all up to that one. So all statements that come while a question is under way share the next one.
+- A question or an answer may be lost, and the leader may be another one by then: with each tick the question goes again, to whoever leads now. An answer that comes late or twice does no harm: its place covers its ticket.
 - If nobody answers within the statement's timeout it ends with 57014; if there is no leader known for 2 s, with 57P03, "no server leads the group".
 
 It costs a way there and back, and the time that the follower is behind. It takes the work of reading from the leader, not the waiting.
 
 *Not taken: a lease for followers.* The leader would have to wait with each COMMIT until all that have one confirm it or have lost it, so one slow server would hold up all writes.
 
-**How old a follower's view is.** Each heartbeat says what is confirmed. When the database shows that entry its view is as young as that message. `msql_copies` gets two columns: `entry`, up to which it shows all, and `behind`, how long ago that was all there was, in milliseconds; empty on the leader.
+**How old a follower's view is.** Each heartbeat says what is confirmed. When the database shows that entry its view is as young as that message: by its arrival, since the clocks of two servers are not compared. `msql_copies` gets two columns: `entry`, up to which it shows all, and `behind`, how long ago that was all there was, in milliseconds; empty on the leader.
 
 ## 8. Laws
 
@@ -137,7 +144,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 1. **RR-a. The lease in the core** (built): the rules, the clocks in the simulation, `Proof`. RL13.
 2. **RR-b. msqld's leader** (built): first a test that shows section 1.1, then the look in `open_view()`. RL14, RL16. The instructions of a SELECT of one row before and after.
 3. **RR-c. Actors** (built) read by the lease. `benchmarks/copies_bench` before and after.
-4. **RR-d. The place**: `pg_lsn`, the functions, `WAIT FOR LSN`, `msql_copies.entry` and `behind`. RL15.
+4. **RR-d. The place** (built): `pg_lsn`, the functions, `WAIT FOR LSN`, `msql_copies.entry` and `behind`. RL15.
 5. **RR-e. `follower_reads = fresh`.** RL15.
 6. **RR-f.** Q4: measured, then decided.
 
@@ -153,7 +160,11 @@ After that 76,800 schedules went through, and each of 18 broken rules is found b
 
 **msqld.** Before RR-b a leader that was cut off showed the old number of rows in five of five tries, after another server had confirmed a new one (`copies: a leader that is cut off shows nothing old`). The random test of `[copies]` got readers that look for RL14 and RL16. It did not see the error at first, since all its writers waited for the server that was cut off and nobody committed at the next one; with a commit there it saw it in 7 of 9 runs. `msqld.copies` stops a leader by SIGSTOP and lets it wake up when another one has written.
 
-**Left for RR-d.** A server that does a statement on databases says that it is done before the database is on its list again (`Server::run_statements()`). For some milliseconds, as after a start, `pg_database` lacks a database that was renamed, though a role that was made later is there. It is from RP6 and was seen once in 12 runs of `msqld.copies`. A place that was waited for has to cover it.
+**The list of databases.** A server that does a statement on databases says that it is done before the database is on its list again (`Server::run_statements()`). For some milliseconds, as after a start, `pg_database` lacks a database that was renamed, though a role that was made later is there. It is from RP6 and was seen once in 12 runs of `msqld.copies`. It is so still for who does not wait; a place that was waited for covers it.
+
+**The place** (RR-d). The random test of `[copies]` asks the leader for a place, waits for it on any server and looks for all that anybody was told of before. `msqld.copies` does the same with rows and with statements on databases. Two mistakes were made on purpose: a place that says what a database was given and not what it shows is found by the first, one that does not wait for the list by the second, in 3 of 4 runs.
+
+`pg_lsn` is a type as any other: columns, keys, arrays, `min` and `max`. Its operators `+` and `-` are not there; `pg_wal_lsn_diff()` is. A session that waits looks once a millisecond.
 
 **Costs**, 2026-12-30:
 

@@ -449,7 +449,7 @@ Expected<void> execute_run(Prepared& p)
     if (st.in_transaction()) {
         switch (kind) {
             case SK::begin: case SK::commit: case SK::rollback: case SK::savepoint: case SK::rollback_to:
-            case SK::release: case SK::set: case SK::show: case SK::set_transaction: case SK::deallocate:
+            case SK::release: case SK::set: case SK::show: case SK::wait_for: case SK::set_transaction: case SK::deallocate:
             case SK::prepare: case SK::checkpoint: case SK::close_cursor: case SK::set_constraints:
             case SK::create_database: case SK::drop_database: case SK::alter_database:
                 break;
@@ -843,7 +843,7 @@ Expected<void> run_exec_target(Prepared& p, Prepared& t, std::span<const BExprP>
 bool may_write(SK k)
 {
     switch (k) {
-        case SK::select: case SK::explain: case SK::show: case SK::declare_cursor: case SK::fetch:
+        case SK::select: case SK::explain: case SK::show: case SK::wait_for: case SK::declare_cursor: case SK::fetch:
         case SK::maintenance: case SK::begin: case SK::commit: case SK::rollback: case SK::savepoint:
         case SK::rollback_to: case SK::release: case SK::set: case SK::checkpoint: case SK::deallocate:
         case SK::prepare: case SK::close_cursor: case SK::set_transaction: case SK::set_constraints: case SK::listen:
@@ -1352,6 +1352,71 @@ Expected<void> control_notify(Prepared& p)
     return {};
 }
 
+// WAIT FOR LSN (docs/replica-reads-design.md, 6): till what the next statement sees has all up to the place.
+Expected<void> wait_for_place(Prepared& p)
+{
+    Engine& e = *p.engine;
+    const UtilRef s(*p.stmt);
+    LOGOS_TRY(const Value to, parse_value(std::string_view(s.name()), SqlType{TypeId::pg_lsn}, p.run_pool));
+    std::chrono::milliseconds timeout{};
+    bool throws = true;
+    std::set<std::string, std::less<>> seen;
+    for (const TextRef o: s.values()) {
+        const std::string_view all(o);
+        const std::string name(all.substr(0, all.find('=')));
+        const std::string v(all.substr(name.size() + 1));
+        if (!seen.insert(name).second) return sql_error("42601", "conflicting or redundant options");
+        if (name == "timeout") {
+            timeout = timeout_of(v);
+            if (!timeout.count() && v.find_first_not_of("0") != std::string::npos) return sql_error("22023", std::format("invalid timeout value: \"{}\"", v));
+        }
+        else if (name == "no_throw") {
+            const auto b = lower_ascii(v);
+            if (b == "false" || b == "off" || b == "0") continue;
+            if (b != "true" && b != "on" && b != "1") return sql_error("42601", "no_throw requires a Boolean value");
+            throws = false;
+        }
+        else if (name == "mode") {
+            const auto m = lower_ascii(v);
+            if (m == "standby_write" || m == "standby_flush" || m == "primary_flush") {
+                return sql_error_detail("0A000", std::format("WAIT FOR LSN in mode \"{}\" is not supported", v),
+                                        "It is about files that no session reads. In mode \"standby_replay\" the next statement sees what was waited for.");
+            }
+            if (m != "standby_replay") return sql_error("22023", std::format("unrecognized value for WAIT option \"mode\": \"{}\"", v));
+        }
+        else return sql_error("42601", std::format("WAIT option \"{}\" not recognized", name));
+    }
+    if (e.st->in_block()) {
+        return sql_error_detail("25001", "WAIT FOR cannot run inside a transaction block", "What the transaction sees would not change.");
+    }
+    if (e.fn_depth > 0 || e.nested_stmts > 0) return sql_error("25001", "WAIT FOR cannot be executed from a function or procedure");
+    const std::vector<Value> none;
+    Ctx ctx{e.st.get(), p.run_pool, none, {}, {}, {}};
+    LOGOS_TRY_VOID(arm_interrupt(e, ctx));
+    const EngineSession session(e);
+    const auto till = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+        const auto at = session.place();
+        if (!at) return sql_error("55000", "there is no log: the database is not one of a group of servers");
+        if (at->shown >= uint64_t(to.i)) break;
+        if (timeout.count() && std::chrono::steady_clock::now() >= till) {
+            if (throws) {
+                const auto has = format(Value::of_int(TypeId::pg_lsn, int64_t(at->shown))).value_or("");
+                return sql_error("57014", std::format("timed out while waiting for {}: this server shows what is up to {}", s.name(), has));
+            }
+            p.waited = "timeout";
+            return {};
+        }
+        {
+            StackSuspend suspend;
+            fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+        }
+        LOGOS_TRY_VOID(ctx.poll_interrupt());
+    }
+    p.waited = "success";
+    return {};
+}
+
 // SET: before the statement's start.
 Expected<void> control_set(Prepared& p)
 {
@@ -1628,7 +1693,7 @@ bool lazy_kind(const Prepared& p)
 {
     if (!p.stmt || !p.plan) return false;
     const SK k = p.stmt->kind;
-    return k == SK::select || k == SK::explain || k == SK::show;
+    return k == SK::select || k == SK::explain || k == SK::show || k == SK::wait_for;
 }
 
 // The producer's full batch: it waits until the batch is taken (or it is

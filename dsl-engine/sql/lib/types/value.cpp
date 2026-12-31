@@ -161,6 +161,7 @@ const char* type_word(TypeId t)
         case TypeId::bytea: return "bytea";
         case TypeId::oid: return "oid";
         case TypeId::xid: return "xid";
+        case TypeId::pg_lsn: return "pg_lsn";
         case TypeId::name: return "name";
         case TypeId::record: return "record";
         case TypeId::regclass: return "regclass";
@@ -451,6 +452,7 @@ std::optional<std::string> format(const Value& v)
         case TypeId::array: return format_array(v.s);
         case TypeId::record: return format_record(v.s);
         case TypeId::oid: case TypeId::xid: return std::to_string(uint32_t(v.i));
+        case TypeId::pg_lsn: return std::format("{:X}/{:08X}", uint64_t(v.i) >> 32, uint32_t(v.i));
         case TypeId::name: return std::string(v.s);
         case TypeId::json: return std::string(v.s);
         case TypeId::jsonb: {
@@ -516,7 +518,7 @@ int compare(const Value& a, const Value& b) noexcept
         case TypeId::timestamp:
         case TypeId::timestamptz: return a.i < b.i ? -1 : a.i > b.i;
         case TypeId::interval: return compare_intervals(a.iv, b.iv);
-        case TypeId::ubigint: return uint64_t(a.i) < uint64_t(b.i) ? -1 : uint64_t(a.i) > uint64_t(b.i);
+        case TypeId::ubigint: case TypeId::pg_lsn: return uint64_t(a.i) < uint64_t(b.i) ? -1 : uint64_t(a.i) > uint64_t(b.i);
         case TypeId::float4:
         case TypeId::float8: {
             const bool an = std::isnan(a.f), bn = std::isnan(b.f);
@@ -578,7 +580,7 @@ uint64_t hash(const Value& v) noexcept
         case TypeId::time:
         case TypeId::timestamp:
         case TypeId::timestamptz:
-        case TypeId::oid: case TypeId::xid: return mix(uint64_t(v.i));
+        case TypeId::oid: case TypeId::xid: case TypeId::pg_lsn: return mix(uint64_t(v.i));
         case TypeId::interval: return hash_interval(v.iv);
         case TypeId::array: return hash_array(v.s);
         case TypeId::record: return hash_record(v.s);
@@ -795,6 +797,17 @@ Expected<Value> parse_value(std::string_view text, SqlType t, TextPool& pool)
         case TypeId::bytea: {
             LOGOS_TRY(auto b, parse_bytea(text));
             return Value::of_text(t.id, pool.keep(std::move(b)));
+        }
+        case TypeId::pg_lsn: {
+            // pg_lsn_in: two numbers of 1 to 8 hexadecimal digits.
+            uint32_t part[2]{};
+            const char *at = text.data(), *const end = at + text.size();
+            for (int k = 0; k < 2; k++) {
+                const auto [to, ec] = std::from_chars(at, std::min(end, at + 8), part[k], 16);
+                if (ec != std::errc{} || (k ? to != end : to == end || *to != '/')) return invalid_input(t.id, text);
+                at = to + 1;
+            }
+            return Value::of_int(t.id, int64_t(uint64_t(part[0]) << 32 | part[1]));
         }
         case TypeId::xid: {
             // PB5: xidin (strtoul's: decimal, 0x hex, 0 octal; the low 32 bits).

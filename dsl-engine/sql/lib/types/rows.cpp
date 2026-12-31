@@ -46,7 +46,7 @@ Kind kind_of(TypeId t) noexcept
         case TypeId::time:
         case TypeId::timestamp:
         case TypeId::timestamptz:
-        case TypeId::oid: case TypeId::xid: return Kind::integer;
+        case TypeId::oid: case TypeId::xid: case TypeId::pg_lsn: return Kind::integer;
         case TypeId::float4:
         case TypeId::float8: return Kind::real;
         case TypeId::numeric:
@@ -407,7 +407,7 @@ Rows::CellOrder Rows::order(size_t a, size_t b, size_t c) const noexcept
     switch (layout_.kinds[c]) {
         case Kind::boolean:
         case Kind::integer: {
-            if (layout_.types[c].id == TypeId::ubigint) {
+            if (layout_.types[c].id == TypeId::ubigint || layout_.types[c].id == TypeId::pg_lsn) {
                 return {0, sa[0] < sb[0] ? -1 : sa[0] > sb[0]};
             }
             const auto x = int64_t(sa[0]), y = int64_t(sb[0]);

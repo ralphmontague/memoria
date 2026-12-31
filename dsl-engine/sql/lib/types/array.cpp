@@ -33,7 +33,7 @@ Enc enc_of(TypeId t) noexcept
     switch (t) {
         case TypeId::boolean: return Enc::byte;
         case TypeId::int2: case TypeId::int4: case TypeId::int8: case TypeId::ubigint: case TypeId::float4: case TypeId::float8:
-        case TypeId::date: case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: case TypeId::oid: case TypeId::xid:
+        case TypeId::date: case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: case TypeId::oid: case TypeId::xid: case TypeId::pg_lsn:
             return Enc::word;
         case TypeId::numeric: return Enc::numeric;
         case TypeId::interval: return Enc::interval;
@@ -114,7 +114,7 @@ bool valid_array(std::string_view b) noexcept
     const size_t at = read_header(b, &shape);
     if (!at) return false;
     const auto elem = uint8_t(uint8_t(b[0]) & ArrayElemMask);
-    if (elem > uint8_t(TypeId::xid) || TypeId(elem) == TypeId::array) return false;   // xid: the last TypeId
+    if (elem > uint8_t(TypeId::last_) || TypeId(elem) == TypeId::array) return false;
     if ((uint8_t(b[0]) & ArrayVectorBit) && TypeId(elem) != TypeId::int2 && TypeId(elem) != TypeId::oid) return false;
     const uint32_t n = load<uint32_t>(b.data() + at);
     if (at != 1) {
@@ -1098,6 +1098,7 @@ uint32_t pg_array_oid(TypeId elem) noexcept
         case TypeId::float8: return 1022;
         case TypeId::oid: return 1028;
         case TypeId::xid: return 1011;   // PB5
+        case TypeId::pg_lsn: return 3221;
         case TypeId::name: return 1003;
         case TypeId::date: return 1182;
         case TypeId::time: return 1183;
@@ -1132,7 +1133,7 @@ std::optional<TypeId> elem_of_array_oid(uint32_t oid) noexcept
     for (TypeId t: {TypeId::boolean, TypeId::bytea, TypeId::int2, TypeId::int4, TypeId::text, TypeId::bpchar, TypeId::varchar,
                     TypeId::int8, TypeId::float4, TypeId::float8, TypeId::oid, TypeId::name, TypeId::date, TypeId::time,
                     TypeId::timestamp, TypeId::timestamptz, TypeId::interval, TypeId::numeric, TypeId::regclass,
-                    TypeId::regproc, TypeId::regtype, TypeId::regnamespace, TypeId::regprocedure, TypeId::regconfig, TypeId::regdictionary, TypeId::json, TypeId::jsonb, TypeId::jsonpath, TypeId::tsvector, TypeId::tsquery, TypeId::uuid, TypeId::aclitem, TypeId::char_, TypeId::bit, TypeId::varbit, TypeId::xid}) {
+                    TypeId::regproc, TypeId::regtype, TypeId::regnamespace, TypeId::regprocedure, TypeId::regconfig, TypeId::regdictionary, TypeId::json, TypeId::jsonb, TypeId::jsonpath, TypeId::tsvector, TypeId::tsquery, TypeId::uuid, TypeId::aclitem, TypeId::char_, TypeId::bit, TypeId::varbit, TypeId::xid, TypeId::pg_lsn}) {
         if (pg_array_oid(t) == oid) return t;
     }
     return std::nullopt;

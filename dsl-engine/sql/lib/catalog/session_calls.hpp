@@ -547,6 +547,7 @@ public:
     virtual std::vector<CacheRow> caches() const { return {}; }
     virtual std::vector<GroupRow> group() const { return {}; }
     virtual std::vector<CopyRow> copies() const { return {}; }
+    virtual std::optional<LogPlace> place() const { return std::nullopt; }
     virtual int32_t thread() const { return -1; }
     virtual Expected<std::string> set_domains(std::string_view) { return sql_error("0A000", "no session here"); }
     // memoria_branch_delete, memoria_branch_reset: a server closes its database of the branch, or says that it has

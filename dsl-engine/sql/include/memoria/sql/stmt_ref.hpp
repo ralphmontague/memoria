@@ -60,7 +60,7 @@ constexpr bool is_utility(SK k) noexcept
     using enum SK;
     switch (k) {
         case begin: case commit: case rollback: case savepoint: case rollback_to: case release: case checkpoint:
-        case maintenance: case close_cursor: case listen: case unlisten: case notify: case set: case show:
+        case maintenance: case close_cursor: case listen: case unlisten: case notify: case set: case show: case wait_for:
         case deallocate: case prepare: case execute: case set_constraints: case set_transaction:
         case declare_cursor: case fetch: case discard: case call: case explain: case truncate: case lock_table:
             return true;

@@ -532,6 +532,8 @@ Expected<void> Core::step(const Message& m)
         elapsed_ = 0;
         heard_ = now_;
         seen_ = std::max(seen_, m.round);
+        // One that says less is an old one, or of a leader that does not know yet.
+        if (m.kind == Kind::ENTRIES && m.confirmed >= said_.entry) said_ = {m.confirmed, now_};
     }
 
     switch (m.kind)

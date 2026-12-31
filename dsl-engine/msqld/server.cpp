@@ -113,7 +113,7 @@ std::string clip_name(std::string s)
 // A statement that changes nothing a checkpoint writes.
 bool reads_only(SK k)
 {
-    return k == SK::select || k == SK::show || k == SK::explain || k == SK::set || k == SK::begin || k == SK::rollback ||
+    return k == SK::select || k == SK::show || k == SK::wait_for || k == SK::explain || k == SK::set || k == SK::begin || k == SK::rollback ||
            k == SK::checkpoint || k == SK::deallocate || k == SK::declare_cursor || k == SK::fetch || k == SK::close_cursor ||
            k == SK::prepare || k == SK::maintenance || k == SK::set_transaction;
 }
@@ -144,7 +144,7 @@ bool ends_transaction(SK k) { return k == SK::commit || k == SK::rollback; }
 // block they run beside another session's transaction (docs/sql-notify-design.md).
 bool lock_free(SK k)
 {
-    return k == SK::set || k == SK::show || k == SK::deallocate || k == SK::listen || k == SK::unlisten || k == SK::notify;
+    return k == SK::set || k == SK::show || k == SK::wait_for || k == SK::deallocate || k == SK::listen || k == SK::unlisten || k == SK::notify;
 }
 
 // lock_timeout's text: a number with an optional unit (ms by default), as
@@ -2907,8 +2907,10 @@ std::vector<sql::CopyRow> Server::copy_rows() const
         const auto there = on(home, [&] { return copy ? std::optional(copy->status()) : std::nullopt; });
         if (!there) return;
         const auto& s = *there;
+        auto place = copy->place();
+        if (s.leads) place.behind_ms.reset();       // it is behind nobody
         r.push_back({.name = name, .state = !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
-                     .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped});
+                     .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped, .place = place});
     };
     add({}, main_, cluster_copy_);
     for (const auto& h: hosts()) add(h->name, h->home, h->copy);
@@ -3158,6 +3160,22 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
     if (options_.group.there()) {
         hooks.group = [this] { return group_ ? group_->rows() : std::vector<sql::GroupRow>(); };
         hooks.copies = [this] { return copy_rows(); };
+        hooks.place = [this, w = std::weak_ptr<Hosted>(h)]() -> std::optional<sql::LogPlace> {
+            const auto own = w.lock();
+            if (!own || !own->copy) return std::nullopt;
+            std::shared_ptr<sql::Copy> system;
+            {
+                const std::lock_guard lk(cluster_mutex_);
+                system = cluster_copy_;
+            }
+            auto p = own->copy->place();
+            if (system) {
+                const auto s = system->place();
+                p.shown = std::min(p.shown, s.shown);
+                p.behind_ms = p.behind_ms && s.behind_ms ? std::optional(std::max(*p.behind_ms, *s.behind_ms)) : std::nullopt;
+            }
+            return p;
+        };
         hooks.actors = [no_group_yet](bool make) -> Expected<std::shared_ptr<sql::ActorHost>> {
             if (make) return no_group_yet("an actor");
             return nullptr;

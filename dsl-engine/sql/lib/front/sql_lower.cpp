@@ -3461,6 +3461,16 @@ private:
             }
             return s;
         }
+        case T::WAIT_FOR: {
+            auto s = make(SK::wait_for, n);
+            s->name = str_value(get(n, T::VALUE));
+            for (AnyVal o: items_of(get(n, T::ITEMS))) {
+                std::string v = has(o, T::VALUE) ? std::string(text_of(get(o, T::VALUE))) : "true";
+                if (v.size() >= 2 && v.front() == '\'') v = string_value(v);
+                s->values.push_back(lower(text_of(get(o, T::NAME))) + "=" + v);
+            }
+            return s;
+        }
         case T::NOTIFY: {
             const auto w = lower(text_of(get(n, T::OP)));
             auto s = make(w == "listen" ? SK::listen : w == "unlisten" ? SK::unlisten : SK::notify, n);

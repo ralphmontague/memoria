@@ -3451,6 +3451,19 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             LOGOS_TRY(auto id, ctx.session->export_snapshot());
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(id)));
         }
+        case Fn::wal_place: {
+            const auto p = ctx.session ? ctx.session->place() : std::nullopt;
+            const bool follows = ctx.session && ctx.session->in_recovery();
+            if (a.i == 0) {
+                if (!p) return sql_error("55000", "there is no log: the database is not one of a group of servers");
+                if (follows) return sql_error_detail_hint("55000", "recovery is in progress", "Another server leads the group.",
+                                                          "Ask that one, or pg_last_wal_replay_lsn() for what is shown here.");
+                return Value::of_int(TypeId::pg_lsn, int64_t(p->confirmed));
+            }
+            // PostgreSQL's, on a server that never was a standby.
+            if (!p || !follows) return Value::null_of(TypeId::pg_lsn);
+            return Value::of_int(TypeId::pg_lsn, int64_t(a.i == 1 ? p->confirmed : p->shown));
+        }
         case Fn::in_recovery: return Value::of_bool(ctx.session && ctx.session->in_recovery());
         case Fn::reload_conf: {
             if (!ctx.session) return Value::of_bool(true);
@@ -4269,6 +4282,10 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             }
             if (!r) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(*r)));
+        }
+        case Fn::wal_diff: {
+            const uint64_t x = uint64_t(a.i), y = uint64_t(b.i);
+            return parse_value(std::format("{}{}", x < y ? "-" : "", x < y ? y - x : x - y), SqlType{TypeId::numeric}, ctx.pool);
         }
         case Fn::xid_age:   // PB5: TransactionIdIsNormal's (3 and on) 0, a permanent one's INT_MAX
             return Value::of_int(TypeId::int4, uint32_t(a.i) < 3 ? int64_t(INT32_MAX) : 0);

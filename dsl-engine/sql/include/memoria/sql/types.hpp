@@ -87,7 +87,10 @@ enum class TypeId: uint8_t {
     // PB5 (docs/sql-pgboss-design.md): i: a transaction number, unsigned 32 bits
     // (msqld numbers no transactions: the catalog's are NULL).
     xid,
-    // A new one last: array.cpp's valid_array checks an element's TypeId by xid.
+    // i: a place in the group's log, unsigned 64 bits (docs/replica-reads-design.md, 6).
+    pg_lsn,
+    // A new one last, and here: array.cpp's valid_array and the readers of stored types check by it.
+    last_ = pg_lsn,
 };
 
 // The reg types (P4, G17): one bit of a mask (compare's and hash's default

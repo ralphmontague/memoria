@@ -853,6 +853,41 @@ TEST_CASE("sql pgboss: PB5 pg_options_to_table is the options split at their fir
     CHECK(error_of(db, "SELECT * FROM pg_options_to_table(1)") == "42883");
 }
 
+TEST_CASE("sql pg_lsn: places in a log (docs/replica-reads-design.md, 6)", "[sql][pg_lsn]")
+{
+    auto db = Database::open().value();
+    const auto ask = [&](const std::string& text) {
+        INFO(text);
+        auto q = db.prepare(text);
+        if (!q) return std::string(sqlstate(q.error()));
+        auto r = q->step();
+        if (!r) return std::string(sqlstate(r.error()));
+        std::string line;
+        for (size_t c = 0; *r && c < q->column_count(); c++) line += (c ? "," : "") + format(q->column(c)).value_or("null");
+        return line;
+    };
+    CHECK(ask("select '16/b374d848'::pg_lsn, '0/0'::pg_lsn, 'ffffffff/ffffffff'::pg_lsn") == "16/B374D848,0/00000000,FFFFFFFF/FFFFFFFF");
+    for (const char* bad: {"", "1", "/", "1/", "/1", "1/2/3", "123456789/1", "1/123456789", "g/1", "-1/1", "1/ 1", " 1/1"}) CHECK(ask(std::format("select '{}'::pg_lsn", bad)) == "22P02");
+    // Numbers without a sign.
+    CHECK(ask("select '80000000/0'::pg_lsn > '7fffffff/ffffffff', '1/0'::pg_lsn = '00000001/00000000', '1/0'::pg_lsn <> '0/1'") == "t,t,t");
+    CHECK(ask("select string_agg(x::text, ' ' order by x) from (values ('80000000/0'::pg_lsn), ('0/1'), ('7fffffff/ffffffff'), ('0/0')) v(x)")
+          == "0/00000000 0/00000001 7FFFFFFF/FFFFFFFF 80000000/00000000");
+    CHECK(ask("select min(x), max(x), count(distinct x) from (values ('80000000/0'::pg_lsn), ('0/1'), ('0/1')) v(x)") == "0/00000001,80000000/00000000,2");
+    CHECK(ask("select pg_wal_lsn_diff('ffffffff/ffffffff', '0/0'), pg_wal_lsn_diff('0/0', 'ffffffff/ffffffff'), pg_wal_lsn_diff('0/1', null)")
+          == "18446744073709551615,-18446744073709551615,null");
+    CHECK(ask("select array['0/1'::pg_lsn, null]::text, pg_typeof('0/1'::pg_lsn), 'pg_lsn'::regtype::oid, array['0/a'::pg_lsn]::pg_lsn[] = '{0/A}'") == "{0/00000001,NULL},pg_lsn,3220,t");
+    REQUIRE(db.exec("create table w(at pg_lsn primary key, n int); insert into w values ('80000000/0', 1), ('0/1', 2), ('1/0', 3), ('0/ff', 4)").has_value());
+    CHECK(ask("select string_agg(n::text, '' order by at) from w where at > '0/1'") == "431");
+    CHECK(ask("select n from w where at = '80000000/0'") == "1");
+    CHECK(ask("select at from w order by at desc limit 1") == "80000000/00000000");
+    // Without a group there is no log.
+    CHECK(ask("select pg_last_wal_replay_lsn(), pg_last_wal_receive_lsn(), pg_is_in_recovery()") == "null,null,f");
+    CHECK(ask("select pg_current_wal_lsn()") == "55000");
+    CHECK(ask("wait for lsn '0/1'") == "55000");
+    // The new words are names as before.
+    CHECK(ask("select wait.lsn as wait from (select 1 as lsn) wait") == "1");
+}
+
 TEST_CASE("sql pgboss: PB5 xid, the autovacuum parameters, a text's bit(n)", "[sql][pgboss][pb5]")
 {
     auto db = open_db();

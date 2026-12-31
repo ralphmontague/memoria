@@ -146,6 +146,7 @@ public:
     Expected<Round> ask_round();
     // The same without a question, as a rule: Proof::holds() with the term in which it leads(), for any thread.
     const Proof& proof() const noexcept { return *proof_; }
+    Core::Said said() const noexcept { return core_->said(); }      // by the proof's clock
     bool is_there(const Round& round) const noexcept { return round.term == there_.term && round.number <= there_.number; }
     // Asked till it is known: once the log has dropped the entry it is taken for GONE.
     Fate fate(const Proposed& entry) const noexcept;

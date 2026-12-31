@@ -40,6 +40,7 @@ enum class SK: uint8_t {
     drop_schema,     // names, if_exists, cascade
     set,             // SET name TO values; RESET name, SET name TO DEFAULT: values empty
     show,            // SHOW name
+    wait_for,        // WAIT FOR LSN 'place' [WITH (options)]: name, values ("option=value")
     checkpoint,      // CHECKPOINT: the database written to its file
     deallocate,      // DEALLOCATE [PREPARE] name | ALL: name (empty: ALL)
     prepare,         // PREPARE name [(types)] AS statement: name, types, inner

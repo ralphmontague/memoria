@@ -41,7 +41,7 @@ char type_category(TypeId t)
         case TypeId::interval: return 'T';
         case TypeId::array: return 'A';
         case TypeId::record: return 'C';
-        case TypeId::json: case TypeId::jsonb: case TypeId::jsonpath: case TypeId::uuid: case TypeId::aclitem:
+        case TypeId::json: case TypeId::jsonb: case TypeId::jsonpath: case TypeId::uuid: case TypeId::aclitem: case TypeId::pg_lsn:
         case TypeId::tsvector: case TypeId::tsquery: return 'U';
         case TypeId::char_: return 'Z';
         case TypeId::enum_: return 'E';
@@ -1893,12 +1893,18 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if (name == "pg_export_snapshot" && arity(0, 0)) {
         return call(Fn::export_snapshot, SqlType{TypeId::text}, std::move(args));
     }
-    // There is no WAL: the replay's positions are NULL, PostgreSQL's on a primary.
     if (name == "pg_is_in_recovery" && arity(0, 0)) {
         return call(Fn::in_recovery, SqlType{TypeId::boolean}, std::move(args));
     }
-    if ((name == "pg_last_wal_receive_lsn" || name == "pg_last_wal_replay_lsn") && arity(0, 0)) {
-        return constant(Value::null_of(TypeId::text), SqlType{TypeId::text});
+    // Places in the log of a group of servers (docs/replica-reads-design.md, 6).
+    if (const int which = name == "pg_current_wal_lsn" || name == "pg_current_wal_flush_lsn" || name == "pg_current_wal_insert_lsn" ? 0
+            : name == "pg_last_wal_receive_lsn" ? 1 : name == "pg_last_wal_replay_lsn" ? 2 : -1; which >= 0 && arity(0, 0)) {
+        args.push_back(constant(Value::of_int(TypeId::int4, which), SqlType{TypeId::int4}));
+        return call(Fn::wal_place, SqlType{TypeId::pg_lsn}, std::move(args));
+    }
+    if (name == "pg_wal_lsn_diff" && arity(2, 2)) {
+        for (auto& a: args) { LOGOS_TRY(a, coerce(a, SqlType{TypeId::pg_lsn})); }
+        return call(Fn::wal_diff, SqlType{TypeId::numeric}, std::move(args));
     }
     if (name == "pg_last_xact_replay_timestamp" && arity(0, 0)) {
         return constant(Value::null_of(TypeId::timestamptz), SqlType{TypeId::timestamptz});

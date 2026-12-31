@@ -63,6 +63,8 @@ public:
     Status status() const;              // on the database's thread
     // On any thread: it is known what is confirmed, and it has not stopped. Before that nobody is to read the database.
     bool usable() const noexcept;
+    // Likewise. Places in the group's log, of which one that a COMMIT returned with is not past `confirmed` (docs/replica-reads-design.md, 6).
+    LogPlace place() const;
     // Likewise. The session that writes, by Database::set_session()'s number; those with a LISTEN.
     std::optional<int32_t> writer() const;
     std::vector<int32_t> listeners() const;

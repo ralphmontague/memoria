@@ -99,6 +99,11 @@ constexpr Handlers make_handlers()
         LOGOS_TRY_VOID(bind(p));   // the value now
         return false;
     }, .run = run_query, .ddl = false});
+    set({SK::wait_for}, {.control = [](Prepared& p) -> Expected<bool> {
+        LOGOS_TRY_VOID(wait_for_place(p));      // before the statement has a snapshot
+        LOGOS_TRY_VOID(bind(p));
+        return false;
+    }, .run = run_query, .ddl = false});
     set({SK::declare_cursor}, {.run = declare_cursor, .ddl = false});
     set({SK::fetch}, {.run = no_ctx<fetch_cursor>, .ddl = false});
     set({SK::insert}, {.run = [](Prepared& p, Ctx& ctx) {

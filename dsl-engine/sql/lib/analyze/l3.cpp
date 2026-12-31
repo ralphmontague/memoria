@@ -3612,7 +3612,7 @@ Expected<ir::ColType> col_type(lw::WritCtr& doc, SqlType t, const Catalog& c, st
 
 Expected<SqlType> col_type_of(const ir::ColType& r, const Catalog& c, std::string_view what)
 {
-    if (r.type_id() > uint8_t(TypeId::xid) || r.elem().value_or(0) > uint8_t(TypeId::xid)) {
+    if (r.type_id() > uint8_t(TypeId::last_) || r.elem().value_or(0) > uint8_t(TypeId::last_)) {
         return sql_error("XX000", std::format("{}: a type of no TypeId {}", what, r.type_id()));
     }
     SqlType t{TypeId(r.type_id()), r.mod().value_or(-1), TypeId(r.elem().value_or(0))};

@@ -316,6 +316,7 @@ namespace session_impl { struct MergeRun; }
 struct Prepared {
     ~Prepared();
     bool writes_sequences{};   // a SELECT that calls nextval or setval (it writes)
+    std::string waited;        // WAIT FOR: how it ended
     std::vector<std::string> asks_services;   // Binder::asks_services (SV2)
     bool listens{};            // changes_of: it does not end
     bool of_function{};        // a statement of a function's body: its rows are not a client's
@@ -1342,6 +1343,7 @@ public:
         if (!e_.domains || !e_.domains->copies) return {};
         return e_.domains->copies();
     }
+    std::optional<LogPlace> place() const override { return e_.domains && e_.domains->place ? e_.domains->place() : std::nullopt; }
     std::vector<Database::WorkerRow> workers() const override
     {
         if (!e_.domains || !e_.domains->workers) return {};
@@ -1907,6 +1909,7 @@ Expected<void> run_call(Prepared& p, Ctx& ctx);
 
 Expected<void> set_transaction_modes(Engine& e, const std::vector<std::string>& modes);
 Expected<void> set_constraints(Prepared& p);
+Expected<void> wait_for_place(Prepared& p);
 // ---- roles.cpp
 
 Expected<void> must_own(Engine& e, uint64_t rid, std::string_view what, std::string_view name);

@@ -346,6 +346,14 @@ Copy::Status Copy::status() const
     return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number};
 }
 
+LogPlace Copy::place() const
+{
+    const auto& c = *impl_->to;
+    LogPlace r{.confirmed = c.confirmed ? c.confirmed->load() : 0, .shown = c.place, .behind_ms = {}};
+    if (const uint64_t fresh = c.fresh; fresh && c.proof) r.behind_ms = int64_t((std::max(c.proof->now(), fresh) - fresh) / 1'000'000);
+    return r;
+}
+
 std::optional<int32_t> Copy::writer() const
 {
     const void* const holder = impl_->st().writer_holder();

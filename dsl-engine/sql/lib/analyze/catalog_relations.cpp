@@ -406,6 +406,7 @@ constexpr TypeFacts Types[] = {
     {TypeId::text, "text", 'S', true, false, 'i', 'x', 'b'},
     {TypeId::oid, "oid", 'N', true, true, 'i', 'p', 'b'},
     {TypeId::xid, "xid", 'U', false, true, 'i', 'p', 'b'},   // PB5
+    {TypeId::pg_lsn, "pg_lsn", 'U', false, true, 'd', 'p', 'b'},
     {TypeId::float4, "float4", 'N', false, true, 'i', 'p', 'b'},
     {TypeId::float8, "float8", 'N', true, true, 'd', 'p', 'b'},
     {TypeId::unknown, "unknown", 'X', false, false, 'c', 'p', 'p'},
@@ -2982,12 +2983,14 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
         return r;
     }));
     LOGOS_TRY_VOID(add(PgCatalogOid, "msql_copies",
-                       {{"datname", CT::name}, {"state", CT::text}, {"term", CT::i8}, {"last", CT::i8}, {"shown", CT::i8}, {"why", CT::text}},
+                       {{"datname", CT::name}, {"state", CT::text}, {"term", CT::i8}, {"last", CT::i8}, {"shown", CT::i8}, {"why", CT::text},
+                        {"entry", CT::i8}, {"behind", CT::i8}},
                        [](StoreAccess&, const SessionCatalog::Contents&) {
         CRows r;
         if (!tls_session) return r;
         for (auto& c: tls_session->copies()) {
-            r.push_back({c.name.empty() ? Cell{} : Cell{std::move(c.name)}, std::move(c.state), c.term, c.number, c.shown, c.stopped.empty() ? Cell{} : Cell{std::move(c.stopped)}});
+            r.push_back({c.name.empty() ? Cell{} : Cell{std::move(c.name)}, std::move(c.state), c.term, c.number, c.shown, c.stopped.empty() ? Cell{} : Cell{std::move(c.stopped)},
+                         int64_t(c.place.shown), c.place.behind_ms ? Cell{*c.place.behind_ms} : Cell{}});
         }
         return r;
     }));

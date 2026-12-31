@@ -152,7 +152,7 @@ void key_append(const Value& v, std::string& out)
         key_append_int(reg_oid(v.s), out);
         return;
     }
-    if (v.type == TypeId::ubigint) {
+    if (v.type == TypeId::ubigint || v.type == TypeId::pg_lsn) {
         key_append_int(__int128(uint64_t(v.i)), out);
         return;
     }

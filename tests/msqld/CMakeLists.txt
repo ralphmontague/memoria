@@ -143,7 +143,8 @@ if (MSQLD_PYTHON)
     endif()
     add_test(NAME msqld.services
       COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/services_test.py $<TARGET_FILE:msqld> $<TARGET_FILE:msqld_test_service> ${CMAKE_CURRENT_BINARY_DIR}/services)
-    set_tests_properties(msqld.services PROPERTIES LABELS "msqld;actors" TIMEOUT 300)
+    # Alone: it measures how long calls and streams take beside one another, and twenty other tests at once double that.
+    set_tests_properties(msqld.services PROPERTIES LABELS "msqld;actors" TIMEOUT 300 RUN_SERIAL TRUE)
     # Modules as services (SV5): two msqld that call each other, and a client that has their descriptions alone.
     add_executable(msqld_test_client client.cpp)
     target_include_directories(msqld_test_client PRIVATE ${PROJECT_SOURCE_DIR}/runtimes)

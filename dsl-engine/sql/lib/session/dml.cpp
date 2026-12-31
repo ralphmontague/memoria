@@ -448,13 +448,15 @@ Expected<void> bind(Prepared& p)
         p.types = v->types;
         p.param_types = p.declared;
     }
-    else if (s.kind == SK::show) {
-        const std::string name(UtilRef(s).name());   // B5a
-        LOGOS_TRY(std::string text, show_setting(*p.engine, name));
+    else if (s.kind == SK::show || s.kind == SK::wait_for) {
+        const bool waits = s.kind == SK::wait_for;
+        const std::string name(waits ? "status" : UtilRef(s).name());   // B5a
+        std::string text = p.waited;
+        if (!waits) { LOGOS_TRY(text, show_setting(*p.engine, name)); }
         auto v = std::make_shared<Plan>();
         v->kind = PK::values;
         v->types = {SqlType{TypeId::text}};
-        const ParamDef* def = find_param(name);
+        const ParamDef* def = waits ? nullptr : find_param(name);
         v->names = {def ? std::string(def->name) : name};
         auto c = std::make_shared<BExpr>();
         c->kind = BK::constant;

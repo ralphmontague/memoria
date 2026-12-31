@@ -90,6 +90,7 @@ std::string type_name(SqlType t)
         }
         case TypeId::oid: return "oid";
         case TypeId::xid: return "xid";
+        case TypeId::pg_lsn: return "pg_lsn";
         case TypeId::name: return "name";
         case TypeId::regclass: return "regclass";
         case TypeId::regproc: return "regproc";
@@ -159,6 +160,7 @@ std::optional<SqlType> type_of_name(std::string_view name, int32_t m1, int32_t m
     if (n == "bytea") return SqlType{TypeId::bytea};
     if (n == "oid") return SqlType{TypeId::oid};
     if (n == "xid") return SqlType{TypeId::xid};   // PB5
+    if (n == "pg_lsn") return SqlType{TypeId::pg_lsn};
     if (n == "name") return SqlType{TypeId::name};
     if (n == "int2vector") return SqlType::vector_of(TypeId::int2);   // docs/sql-pg-dump-design.md
     if (n == "oidvector") return SqlType::vector_of(TypeId::oid);
@@ -319,6 +321,7 @@ uint32_t pg_type_oid(TypeId t) noexcept
         case TypeId::record: return 2249;
         case TypeId::oid: return 26;
         case TypeId::xid: return 28;
+        case TypeId::pg_lsn: return 3220;
         case TypeId::name: return 19;
         case TypeId::regclass: return 2205;
         case TypeId::regproc: return 24;
@@ -376,7 +379,7 @@ int16_t pg_type_len(TypeId t) noexcept
         case TypeId::regprocedure: case TypeId::regconfig: case TypeId::regdictionary: return 4;
         case TypeId::char_: return 1;
         case TypeId::name: return 64;
-        case TypeId::int8: case TypeId::float8: case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: return 8;
+        case TypeId::int8: case TypeId::float8: case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: case TypeId::pg_lsn: return 8;
         case TypeId::interval: case TypeId::uuid: case TypeId::aclitem: return 16;
         default: return -1;
     }
@@ -415,7 +418,7 @@ constexpr TypeInput Inputs[] = {
     {TypeId::name, {34, "namein"}},         {TypeId::int8, {460, "int8in"}},
     {TypeId::int2, {38, "int2in"}},         {TypeId::int4, {42, "int4in"}},
     {TypeId::regproc, {44, "regprocin"}},   {TypeId::text, {46, "textin"}},
-    {TypeId::oid, {1798, "oidin"}},         {TypeId::xid, {50, "xidin"}},         {TypeId::float4, {200, "float4in"}},
+    {TypeId::oid, {1798, "oidin"}},         {TypeId::xid, {50, "xidin"}}, {TypeId::pg_lsn, {3229, "pg_lsn_in"}},         {TypeId::float4, {200, "float4in"}},
     {TypeId::float8, {214, "float8in"}},    {TypeId::unknown, {109, "unknownin"}},
     {TypeId::bpchar, {1044, "bpcharin"}},   {TypeId::varchar, {1046, "varcharin"}},
     {TypeId::date, {1084, "date_in"}},      {TypeId::time, {1143, "time_in"}},

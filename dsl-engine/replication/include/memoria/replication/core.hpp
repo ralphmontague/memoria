@@ -207,6 +207,11 @@ public:
 
     // By its own clock: at this moment the server surely led, and nobody else after it. 0: it does not lead, or nothing of its term is confirmed.
     uint64_t proved() const noexcept { return reads_well() ? proved_ : 0; }
+    // The last entry that a leader said is confirmed, and when it came here, by its own clock. This server may lack it yet.
+    struct Said {
+        uint64_t entry{}, at{};
+    };
+    const Said& said() const noexcept { return said_; }
     // Before this moment nobody else leads, as long as this says so: it is asked again after each call, and before the messages go. 0: it is not known.
     uint64_t leads_until() const noexcept;
 
@@ -282,6 +287,7 @@ private:
     uint64_t vote_write_{};             // CANDIDATE: its own vote is on the disk with this one
     std::mt19937_64 random_;
     uint64_t now_{};
+    Said said_;
     uint64_t heard_{};                  // when it heard a leader last, or was opened: it may have before
     uint64_t seen_{};                   // the last round of the leader of its term
 

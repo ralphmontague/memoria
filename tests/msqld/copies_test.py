@@ -275,6 +275,22 @@ def sessions(g):
         refused(c, "SELECT * FROM changes_of('t')", "25006")
         # A plan made here stays right when the lead comes and goes.
         c.terminate()
+    # What was written there is seen here by who waits for its place.
+    readers = [connect(g.servers[n], "app") for n in others]
+    for i in range(50):
+        q(w, "INSERT INTO t VALUES (%d, 'waited')" % (5000 + i))
+        place = q(w, "SELECT pg_current_wal_lsn()")[0][0]
+        for c in readers:
+            check(q(c, "WAIT FOR LSN '%s' WITH (TIMEOUT '20s')" % place) == [["success"]], "WAIT FOR LSN")
+            check(q(c, "SELECT count(*) FROM t WHERE id = %d" % (5000 + i)) == [["1"]], "row %d after its place" % i)
+    q(w, "DELETE FROM t WHERE id >= 5000")
+    for c in readers:
+        e = refused(c, "WAIT FOR LSN 'FFFFFFFF/0' WITH (TIMEOUT 50)", "57014", "timed out while waiting")
+        c.terminate()
+    rows = ask(g.servers[others[0]], "SELECT entry > 0, behind BETWEEN 0 AND 20000 FROM msql_copies")
+    check(rows == [["t", "t"]] * 4, "entry and behind: %s" % rows)
+    rows = ask(g.servers[lead], "SELECT entry > 0, behind FROM msql_copies")
+    check(rows == [["t", None]] * 4, "entry and behind of the leader: %s" % rows)
     # Roles and what the databases have in the system database.
     q(w, "CREATE ROLE ann LOGIN")
     q(w, "BEGIN; CREATE ROLE bob; CREATE TABLE bobs(a int); GRANT SELECT ON bobs TO bob; COMMIT")
@@ -329,6 +345,15 @@ def databases(g):
     others = [n for n in g.live() if n != lead]
     s = g.servers[lead]
     c = connect(s)
+    # Whoever waits for the place of a statement on databases sees at once what it did.
+    def listed(name, gone=None):
+        place = q(c, "SELECT pg_current_wal_lsn()")[0][0]
+        for n in others:
+            f = connect(g.servers[n])
+            q(f, "WAIT FOR LSN '%s' WITH (TIMEOUT '20s')" % place)
+            check(q(f, "SELECT datname FROM pg_database WHERE datname IN ('%s', '%s')" % (name, gone or name)) == [[name]], "%s is listed on server %d" % (name, n))
+            f.terminate()
+
     q(c, "CREATE ROLE owner_d LOGIN")
     q(c, "CREATE DATABASE made OWNER owner_d")
     m = connect(s, "made")
@@ -338,6 +363,7 @@ def databases(g):
     refused(c, "CREATE DATABASE two TEMPLATE made", "55006")
     m.terminate()
     q(c, "CREATE DATABASE two TEMPLATE made")
+    listed("two")
     m = connect(s, "two")
     q(m, "INSERT INTO t VALUES (301, 'two'); CREATE INDEX ON t (s); SELECT nextval('sq')")
     q(connect(s, "made"), "INSERT INTO t VALUES (301, 'made')")
@@ -355,6 +381,7 @@ def databases(g):
     m.terminate()
     watch = connect(g.servers[others[0]], "two")
     q(c, "ALTER DATABASE two RENAME TO deux")
+    listed("deux", "two")
     err = {}
     try:
         while True:

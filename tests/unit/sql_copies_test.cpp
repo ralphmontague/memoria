@@ -235,6 +235,16 @@ struct Server {
         return {.end_writers = [&o] { if (Database* w = std::exchange(o.idle, nullptr)) (void)w->exec("rollback"); },
                 .stopped = [&o](const std::string& why) { o.stopped = why; }};
     }
+    // What msqld tells its sessions.
+    void places(One& o)
+    {
+        Database::ServerHooks h;
+        h.place = [c = std::weak_ptr(o.copy)]() -> std::optional<LogPlace> {
+            const auto copy = c.lock();
+            return copy ? std::optional(copy->place()) : std::nullopt;
+        };
+        o.db->set_server_hooks(std::move(h));
+    }
     void take()
     {
         while (auto g = copies->next()) {
@@ -255,6 +265,7 @@ struct Server {
                 o.db.reset();
                 o.db.emplace(must(Copies::open_database(dir.file(g->statement.oid))));
                 o.copy = must(copies->attach_new(g->statement.oid, *o.db, hooks(o)));
+                places(o);
                 copies->done(*g, {{g->statement.oid, o.copy}});
                 o.runs = fibers::fiber([c = o.copy] { c->run(); });
                 continue;
@@ -282,6 +293,7 @@ struct Server {
                 o.db.emplace(must(Copies::open_database(dir.file(oid))));
                 if (const auto system = dbs.find(System); oid != System && system != dbs.end()) must(o.db->set_cluster(*system->second.db));
                 o.copy = must(copies->attach_new(oid, *o.db, hooks(o)));
+                places(o);
                 made.emplace_back(oid, o.copy);
             }
             copies->done(*g, made);
@@ -324,7 +336,9 @@ struct Server {
             }
         }
         for (auto& [oid, o]: dbs) {
-            if (o.db) { LOGOS_TRY(o.copy, copies->attach(oid, *o.db, hooks(o))); }
+            if (!o.db) continue;
+            LOGOS_TRY(o.copy, copies->attach(oid, *o.db, hooks(o)));
+            places(o);
         }
         LOGOS_TRY_VOID(copies->start());
         for (auto& [oid, o]: dbs) if (o.copy && !later.contains(oid)) o.runs = fibers::fiber([c = o.copy] { c->run(); });
@@ -1301,6 +1315,55 @@ TEST_CASE("copies: a leader that is cut off shows nothing old", "[sql][copies]")
     }
     CHECK(old_leads >= 3);
     CHECK(refused > 0);
+}
+
+TEST_CASE("copies: a place in the log is waited for", "[sql][copies]")
+{
+    Group g(3, {A, B}, "");
+    Server& l = g.led(A);
+    REQUIRE(until([&] { return l.leads(B); }));
+    Server& f = *g.servers[l.id % 3];
+    Database& there = f.db(A);
+    REQUIRE(tried(l.db(A), "insert into t values (1, 'x')") == "ok");
+    const std::string first = ask(l.db(A), "select pg_current_wal_lsn()");
+    CHECK(ask(there, "wait for lsn '" + first + "'") == "success");
+    CHECK(ask(there, "select count(*) from t") == "1");
+    CHECK(ask(there, "select pg_last_wal_replay_lsn() >= '" + first + "', pg_last_wal_receive_lsn() >= pg_last_wal_replay_lsn()") == "t,t");
+    CHECK(ask(l.db(A), "select pg_last_wal_replay_lsn() is null, pg_last_wal_receive_lsn() is null") == "t,t");
+    // On the leader too. And what another database gets moves the place of this one.
+    CHECK(ask(l.db(A), "wait for lsn '" + first + "'") == "success");
+    REQUIRE(tried(l.db(B), "insert into t values (1, 'x')") == "ok");
+    const std::string second = ask(l.db(B), "select pg_current_wal_lsn()");
+    CHECK(ask(l.db(A), "select pg_wal_lsn_diff('" + second + "', '" + first + "') > 0, pg_wal_lsn_diff('" + first + "', '" + second + "') < 0") == "t,t");
+    CHECK(ask(there, "wait for lsn '" + second + "' with (timeout '10s')") == "success");
+
+    // One that a server is cut off from.
+    CHECK(state(there.exec("select pg_current_wal_lsn()").error()) == "55000");
+    g.net.cut(f.id);
+    REQUIRE(tried(l.db(A), "insert into t values (2, 'x')") == "ok");
+    const std::string third = ask(l.db(A), "select pg_current_wal_lsn()");
+    CHECK(ask(there, "wait for lsn '" + third + "' with (timeout 50, no_throw)") == "timeout");
+    CHECK(tried(there, "wait for lsn '" + third + "' with (timeout '50ms')") == "57014");
+    CHECK(tried(there, "set statement_timeout = 50; wait for lsn '" + third + "'") == "57014");
+    CHECK(tried(there, "reset statement_timeout") == "ok");
+    CHECK(ask(there, "select count(*) from t") == "1");
+    fibers::fiber heals([&] { pass(200ms); g.net.heal(); });
+    CHECK(ask(there, "wait for lsn '" + third + "'") == "success");
+    CHECK(ask(there, "select count(*) from t") == "2");
+    (void)heals.join();
+
+    // What can't be asked for.
+    const auto last = "wait for lsn '" + third + "'";
+    CHECK(tried(there, "wait for lsn 'x'") == "22P02");
+    CHECK(tried(there, last + " with (mode 'standby_flush')") == "0A000");
+    CHECK(tried(there, last + " with (mode 'else')") == "22023");
+    CHECK(tried(there, last + " with (timeout 'soon')") == "22023");
+    CHECK(tried(there, last + " with (timeout 1, timeout 2)") == "42601");
+    CHECK(tried(there, last + " with (hurry)") == "42601");
+    CHECK(ask(there, last + " with (mode standby_replay, no_throw false)") == "success");
+    CHECK(tried(there, "begin; " + last) == "25001");
+    CHECK(tried(there, "rollback") == "ok");
+    CHECK(ask(there, "select count(*) from t") == "2");
 }
 
 TEST_CASE("copies: a session that writes nothing for a while loses its transaction with the lead", "[sql][copies]")
@@ -2319,6 +2382,59 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             }
         });
     }
+    // A place that the leader names covers what anybody was told of before, and whoever waited for it on any server sees that (RL15).
+    size_t waited = 0, in_vain = 0;
+    for (int n = 0; n < 2; n++) {
+        readers.emplace_back([&, oid = n % 2 ? A : B] {
+            const auto one = [&](Server& s, auto&& fn) {
+                s.busy++, s.reading++;
+                {
+                    Database own = s.db(oid).session();
+                    fn(own);
+                }
+                s.busy--, s.reading--;
+            };
+            const auto usable = [&](Server& s) { return s.up() && !s.closing && !s.quiets && s.sound(oid); };
+            const auto value = [](Database& db, const std::string& text) -> Expected<std::string> {
+                LOGOS_TRY(auto q, db.prepare(text));
+                LOGOS_TRY(const bool row, q.step());
+                return row ? format(q.column(0)).value_or("") : "";
+            };
+            while (!ends) {
+                pass(1ms);
+                Server* const l = g.leader(oid);
+                if (!l || !usable(*l)) continue;
+                const size_t known = told.size();
+                std::string place;
+                one(*l, [&](Database& db) {
+                    auto r = value(db, "select pg_current_wal_lsn()");
+                    if (r) place = *r;
+                    else if (state(r.error()) != "40001" && state(r.error()) != "55000") old.push_back(to_string(r.error()));
+                });
+                Server& s = *g.servers[pick(3)];
+                if (place.empty() || !usable(s)) continue;
+                one(s, [&](Database& db) {
+                    auto r = value(db, std::format("wait for lsn '{}' with (timeout '400ms', no_throw)", place));
+                    if (!r || *r != "success") {
+                        if (!r && state(r.error()) != "40001") old.push_back(to_string(r.error()));
+                        in_vain++;
+                        return;
+                    }
+                    std::set<int> ids;
+                    auto q = db.prepare("select id from t where id < 1000000");
+                    Expected<bool> more = q ? q->step() : std::unexpected(std::move(q.error()));
+                    for (; more && *more; more = q->step()) ids.insert(std::stoi(*format(q->column(0))));
+                    if (!more) return;
+                    waited++;
+                    for (size_t k = 0; k < known; k++) {
+                        if (told[k].oid == oid && told[k].what == "ok" && !ids.contains(told[k].id)) {
+                            old.push_back(std::format("server {} was waited for up to {}, and did not show {}", s.id, place, told[k].id));
+                        }
+                    }
+                });
+            }
+        });
+    }
     // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
     while (Clock::now() < end) {
@@ -2380,7 +2496,9 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     for (auto& r: readers) (void)r.join();
     INFO(g.tell(A) << g.tell(B));
     REQUIRE(well);
-    INFO(reads << " reads, " << led_reads << " where it was led, " << lost_leads << " lost the lead, " << overlaps << " commits beside an old leader");
+    INFO(reads << " reads, " << led_reads << " where it was led, " << lost_leads << " lost the lead, " << overlaps << " commits beside an old leader, " << waited << " places reached, "
+              << in_vain << " not");
+    CHECK(waited > 20);
     CHECK(old == std::vector<std::string>());
     CHECK(led_reads > 20);
     INFO(told.size() << " transactions, " << commits << " told that they are there");

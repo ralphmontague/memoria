@@ -68,7 +68,7 @@ bool Feed::give_entry(uint32_t oid, uint64_t index, const Confirmed::Entry& entr
         const bool open = !past.empty() && !past.back().whole;
         if (h.flags & (Piece::FIRST | Piece::GONE) && open) past.pop_back();
         if (h.flags & Piece::FIRST) past.push_back({h.number, index, false});
-        if (h.flags & Piece::LAST && !past.empty()) past.back().whole = true;
+        if (h.flags & Piece::LAST && !past.empty()) past.back().whole = true, past.back().end = index;
     }
     return true;
 }

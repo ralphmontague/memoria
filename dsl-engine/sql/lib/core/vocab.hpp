@@ -176,6 +176,8 @@ enum class Fn: uint16_t {
     // arguments; range_ctor (lower, upper[, flags]) and multirange_ctor (ranges...)
     // of the result's type (its mod), not strict.
     range_fn, range_ctor, multirange_ctor,
+    wal_place,           // args: 0: the last confirmed entry; 1: that this server knows of; 2: that the session's database shows
+    wal_diff,            // pg_wal_lsn_diff
     in_recovery,         // pg_is_in_recovery(): the database is led by another server (docs/msqld-copies-design.md)
     // A new one goes here, at the end: their numbers are in stored trees.
 };

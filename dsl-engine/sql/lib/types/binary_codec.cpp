@@ -232,7 +232,7 @@ std::optional<std::string> to_binary(const Value& v)
             return std::string(v.s);
         case TypeId::char_: return v.s.empty() ? std::string(1, '\0') : std::string(v.s);   // char_send: one byte
         case TypeId::date: return be32(int32_t(v.i));
-        case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: return be64(v.i);
+        case TypeId::time: case TypeId::timestamp: case TypeId::timestamptz: case TypeId::pg_lsn: return be64(v.i);
         case TypeId::interval: return be64(v.iv.us) + be32(v.iv.days) + be32(v.iv.months);
         case TypeId::numeric: case TypeId::ubigint: {
             auto t = format(v);
@@ -419,6 +419,7 @@ Expected<Value> from_binary(uint32_t oid, std::string_view bytes, std::string& k
             return Value::of_text(TypeId::unknown, keep);   // parsed as the parameter's type
         }
         case 26: return Value::of_int(TypeId::oid, int64_t(uint32_t(r.i32())));
+        case 3220: return Value::of_int(TypeId::pg_lsn, read64(r));
         case 28: return Value::of_int(TypeId::xid, int64_t(uint32_t(r.i32())));   // PB5: xidrecv
         case 19: {
             // namerecv: text shorter than NAMEDATALEN.

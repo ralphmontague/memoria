@@ -78,7 +78,7 @@ Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, boo
             case SK::begin: case SK::commit: case SK::rollback: case SK::savepoint: case SK::rollback_to: case SK::release:
             case SK::prepare: case SK::execute: case SK::deallocate: case SK::declare_cursor: case SK::fetch: case SK::close_cursor:
             case SK::copy: case SK::create_database: case SK::drop_database: case SK::alter_database: case SK::checkpoint:
-            case SK::maintenance: case SK::discard: case SK::listen: case SK::unlisten:
+            case SK::maintenance: case SK::discard: case SK::listen: case SK::unlisten: case SK::wait_for:
                 // At the call (functions.c's init_execution_state, K-R8).
                 if (!at_call) break;
                 return sql_error_fields("0A000", std::format("{} is not allowed in an SQL function", statement_word(*s)), "", "",
@@ -287,7 +287,7 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& 
             return sql_error("0A000", "transaction control in PL/pgSQL is not supported yet (docs/sql-functions-design.md, F6)");
         case SK::prepare: case SK::execute: case SK::deallocate: case SK::declare_cursor: case SK::fetch: case SK::close_cursor:
         case SK::copy: case SK::create_database: case SK::drop_database: case SK::alter_database: case SK::checkpoint:
-        case SK::discard: case SK::listen: case SK::unlisten:
+        case SK::discard: case SK::listen: case SK::unlisten: case SK::wait_for:
             return sql_error("0A000", std::format("{} is not supported in PL/pgSQL", statement_word(*s)));
         case SK::maintenance:   // PB5: ANALYZE and REINDEX run (REINDEX's own checks: CONCURRENTLY's 25001)
             if (UtilRef(*s).object_kind() == "vacuum") return sql_error("0A000", std::format("{} is not supported in PL/pgSQL", statement_word(*s)));

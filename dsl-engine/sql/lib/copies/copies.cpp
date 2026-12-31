@@ -103,12 +103,14 @@ struct Copies::Impl final: Confirmed, StateOf {
     std::optional<Given> to_do;
     std::optional<fibers::promise<void>> waits;
     std::optional<Done> was_done;
+    uint64_t unlisted{};                // the entry of the statement whose database is not served yet as it says, 0: none
     bool no_statements{}, nobody{};     // nobody: the group's thread has ended
 
     mutable std::mutex status_lock;
     Status status;
 
     const std::shared_ptr<replication::Proof> proof = std::make_shared<replication::Proof>();     // over all openings of the group
+    const std::shared_ptr<std::atomic<uint64_t>> confirmed = std::make_shared<std::atomic<uint64_t>>(0);
 
     Expected<void> open_group(bool make);
     Expected<void> begin();
@@ -126,6 +128,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     void begin_taking();
     void offer_state();
     void to_be_done(Given g);
+    void tell_places();
     void tell(uint64_t entry, Expected<void> r);
     Expected<void> goes(const DatabaseStatement& s) const;
     Expected<std::optional<Kept>> state_now() override;
@@ -292,6 +295,7 @@ void Copies::Impl::to_be_done(Given g)
     std::optional<fibers::promise<void>> wake;
     {
         const std::lock_guard guard(statements_lock);
+        unlisted = g.entry;
         to_do = std::move(g);
         wake = std::exchange(waits, std::nullopt);
     }
@@ -383,6 +387,7 @@ std::shared_ptr<Channel> Copies::Impl::channel_for() const
     c->most = set.queue_bytes;
     c->bell = bell;
     c->proof = proof;
+    c->confirmed = confirmed;
     return c;
 }
 
@@ -598,6 +603,7 @@ Expected<void> Copies::Impl::step(bool tick)
         open_bytes = 0;
         own_term = 0;
     }
+    if (group->confirmed() > *confirmed) *confirmed = group->confirmed();       // before a database is told
     LOGOS_TRY_VOID(statements());
     bool sound = true;
     for (auto& [oid, d]: databases) {
@@ -620,11 +626,27 @@ Expected<void> Copies::Impl::step(bool tick)
             LOGOS_TRY_VOID(d.give(oid, *this));
         }
     }
+    tell_places();
     own.erase(own.begin(), own.upper_bound(std::min(looked, group->confirmed())));     // all that are led here have been told
     tell_leader();
     group->has_all();
     LOGOS_TRY_VOID(propose());
     return {};
+}
+
+void Copies::Impl::tell_places()
+{
+    uint64_t most = looked;
+    {
+        const std::lock_guard guard(statements_lock);
+        if (unlisted) most = std::min(most, unlisted - 1);
+    }
+    const auto said = group->said();
+    for (auto& [oid, d]: databases) {
+        if (!d.stopped.empty()) continue;
+        if (const uint64_t at = std::min(most, d.shown()); at > d.to->place) d.to->place = at;
+        if (d.to->place >= said.entry && said.at) d.to->fresh = said.at;
+    }
 }
 
 void Copies::Impl::show_status()
@@ -826,6 +848,8 @@ std::optional<Copies::Given> Copies::next()
             const std::lock_guard guard(m.statements_lock);
             if (m.no_statements) return std::nullopt;
             if (m.to_do) return std::exchange(m.to_do, std::nullopt);
+            // Whoever asks for the next one has served what the last one was about.
+            if (std::exchange(m.unlisted, 0)) m.bell->ring();
             m.waits.emplace();
             later = m.waits->get_future();
         }

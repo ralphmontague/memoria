@@ -138,12 +138,19 @@ struct GroupRow {
     std::string trouble;
 };
 // A database of this server that has copies (msql_copies).
+// Of a database in a group (docs/replica-reads-design.md, 6): entries of the group's log.
+struct LogPlace {
+    uint64_t confirmed{};                       // the last one that this server knows to be
+    uint64_t shown{};                           // its sessions see all that this one and those before it did
+    std::optional<int64_t> behind_ms;           // how long ago that was all there was, as the leader said. None: it never was
+};
 struct CopyRow {
     std::string name;                           // empty: the system database, which has the roles
     std::string state;                          // leads, follows, waits, starts, stopped
     int64_t term{}, number{};                   // its last transaction's
     int64_t shown{};                            // the last one that sessions see
     std::string stopped;                        // why
+    LogPlace place;
 };
 // CL6 (docs/msqld-cluster-design.md, C5): a line of pg_hba.conf as
 // pg_hba_file_rules shows it (an error line: its file, line and error).

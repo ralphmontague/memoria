@@ -386,6 +386,7 @@
     SERVER_STMT         = 254   // SV1: OP (create, alter, rename, owner, drop), IF_EXISTS, NAME, TYPE (its TYPE), VALUE (its VERSION), TARGET (the wrapper; the
                                 //       new name; the owner), WITH (its options), ITEMS (drop: names), KIND (drop's behavior)
     MAPPING_STMT        = 255   // SV1: OP (create, alter, drop), IF_EXISTS, NAME (the role), TARGET (the server), WITH (its options)
+    WAIT_FOR            = 257   // VALUE: a place in the log, ITEMS: its options (GENERIC_OPT)
     FDW_OPT             = 256   // SV1: OP (SET, DROP; none: ADD), NAME, VALUE
     LOCK_TABLE          = 240   // CC4: LOCK [TABLE]: COLS (LIST of LISTs: VALUE a qname), OP (lock_level: VALUE a WORD of VALUE, OP, NAME)
     TYPE_ATTR_CMD       = 238   // H-R3: OP (add, drop, type, rename), NAME (the attribute's; add's: VALUE a COMP_ATTR),
@@ -738,6 +739,8 @@
     KW_EXCLUDE     = /[eE][xX][cC][lL][uU][dD][eE]/
     KW_AT          = /[aA][tT]/
     KW_OTHERS      = /[oO][tT][hH][eE][rR][sS]/
+    KW_WAIT        = /[wW][aA][iI][tT]/
+    KW_LSN         = /[lL][sS][nN]/
     KW_LISTEN      = /[lL][iI][sS][tT][eE][nN]/
     KW_UNLISTEN    = /[uU][nN][lL][iI][sS][tT][eE][nN]/
     KW_NOTIFY      = /[nN][oO][tT][iI][fF][yY]/
@@ -875,7 +878,7 @@
 
     stmt <- explain_stmt / dml_with / query / create_table / create_index / create_view / create_sequence / drop_stmt
           / insert_stmt / update_stmt / delete_stmt / merge_stmt / txn_stmt / truncate_stmt / alter_stmt
-          / create_schema / set_stmt / show_stmt / checkpoint_stmt / deallocate_stmt / discard_stmt / notify_stmt
+          / create_schema / set_stmt / show_stmt / checkpoint_stmt / deallocate_stmt / discard_stmt / notify_stmt / wait_stmt
           / declare_stmt / fetch_stmt / close_stmt / prepare_stmt / execute_stmt / maintenance_stmt / copy_stmt
           / database_stmt / function_stmt / trigger_stmt / type_stmt / server_stmt / role_stmt / comment_stmt / matview_stmt
           / collation_stmt / policy_stmt / lock_stmt / extension_stmt / ts_stmt / module_stmt
@@ -1562,6 +1565,9 @@
                     / KW_SHARE KW_ROW KW_EXCLUSIVE => { CODE: WORD, VALUE: $1, OP: $2, NAME: $3 }
                     / KW_SHARE => { CODE: WORD, VALUE: $1 }
                     / KW_EXCLUSIVE => { CODE: WORD, VALUE: $1 }
+    // docs/replica-reads-design.md, 6; PostgreSQL 19's.
+    wait_stmt <- KW_WAIT KW_FOR KW_LSN str_lit wait_opts? => { CODE: WAIT_FOR, VALUE: $4, ITEMS: $5 }
+    wait_opts <- KW_WITH LPAREN generic_opts RPAREN
     // LISTEN / NOTIFY (docs/sql-notify-design.md).
     notify_stmt <- KW_LISTEN name => { CODE: NOTIFY, OP: $1, NAME: $2 }
                  / KW_UNLISTEN STAR => { CODE: NOTIFY, OP: $1 }
@@ -1825,7 +1831,7 @@
              / KW_JSON / KW_JSON_OBJECT / KW_JSON_ARRAY / KW_JSON_OBJECTAGG / KW_JSON_ARRAYAGG / KW_JSON_SCALAR / KW_JSON_SERIALIZE / KW_FORMAT / KW_ENCODING / KW_ABSENT / KW_KEYS / KW_SCALAR / KW_VALUE / KW_OBJECT
              / KW_JSON_EXISTS / KW_JSON_VALUE / KW_JSON_QUERY / KW_PASSING / KW_WRAPPER / KW_CONDITIONAL / KW_UNCONDITIONAL / KW_KEEP / KW_OMIT / KW_QUOTES / KW_STRING / KW_ERROR / KW_EMPTY / KW_UNKNOWN
              / KW_JSON_TABLE / KW_COLUMNS / KW_NESTED / KW_PATH / KW_ROLLUP / KW_CUBE / KW_GROUPING / KW_SETS
-             / KW_PRESERVE / KW_DISCARD / KW_PLANS / KW_SEQUENCES / KW_LISTEN / KW_UNLISTEN / KW_NOTIFY
+             / KW_PRESERVE / KW_DISCARD / KW_PLANS / KW_SEQUENCES / KW_LISTEN / KW_UNLISTEN / KW_NOTIFY / KW_WAIT / KW_LSN
              / KW_TEXT / KW_SEARCH / KW_PARSER / KW_DICTIONARY / KW_TEMPLATE / KW_CONFIGURATION / KW_MAPPING / KW_SERVER / KW_OPTIONS
              / KW_COPY / KW_STDIN / KW_STDOUT / KW_PROGRAM / KW_CSV / KW_HEADER / KW_DELIMITER / KW_DELIMITERS
              / KW_QUOTE / KW_FORCE / KW_FREEZE / KW_DATABASE / KW_DATA

@@ -107,6 +107,10 @@ struct Channel {
     size_t most{};                  // bytes each way
     std::shared_ptr<Bell> bell;     // the group's thread's
     std::shared_ptr<const replication::Proof> proof;    // of the group; none: its readers ask nobody
+    // Places in the group's log (docs/replica-reads-design.md, 6), for any thread. The group's thread writes them.
+    std::shared_ptr<const std::atomic<uint64_t>> confirmed;     // the last entry that is known to be; no COMMIT that returned is past it
+    std::atomic<uint64_t> place{};      // the sessions see all that this entry and those before it did. It never goes back
+    std::atomic<uint64_t> fresh{};      // by the proof's clock: when that was all there was, as the leader said. 0: it never was
 
     std::mutex lock;
     std::deque<Event> events;
@@ -182,10 +186,13 @@ struct Feed {
     struct Transaction {
         uint64_t number{}, entry{};
         bool whole{};
+        uint64_t end{};                 // the entry with its last piece, if it is whole
     };
     std::deque<Transaction> past;
 
     uint64_t needs() const noexcept { return past.empty() ? cursor : past.front().entry - 1; }   // no entry up to this one
+    // The last entry of which its sessions see all: what is on its disk is what they see.
+    uint64_t shown() const noexcept { return past.empty() ? cursor : past.front().whole ? past.front().end - 1 : cursor; }
     std::string look();                                 // what the database has said since the last time. Not empty: why this server is to give up its lead
     Expected<void> give(uint32_t oid, Confirmed& log);  // the confirmed entries that it was not given
     void lose();

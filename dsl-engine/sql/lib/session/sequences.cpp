@@ -174,6 +174,7 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         case SK::select: return std::format("SELECT {}", rows);
         case SK::explain: return "EXPLAIN";
         case SK::show: return "SHOW";
+        case SK::wait_for: return "WAIT";
         case SK::insert: return std::format("INSERT 0 {}", changes);
         case SK::update: return std::format("UPDATE {}", changes);
         case SK::delete_: return std::format("DELETE {}", changes);
