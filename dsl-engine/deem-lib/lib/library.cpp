@@ -24,6 +24,9 @@ namespace memoria::deem {
 namespace {
 
 // Built in, each text of the directory above.
+constexpr char CASES[] = {
+#embed "../cases.dl"
+};
 constexpr char PRECEDENT[] = {
 #embed "../precedent.dl"
 };
@@ -38,6 +41,7 @@ struct Text {
     std::string_view name, text;
 };
 constexpr Text TEXTS[] = {
+    {"cases", {CASES, sizeof CASES}},
     {"precedent", {PRECEDENT, sizeof PRECEDENT}},
     {"time", {TIME, sizeof TIME}},
     {"tree", {TREE, sizeof TREE}},

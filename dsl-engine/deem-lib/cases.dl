@@ -1,0 +1,104 @@
+// Is it so whichever way the unknown turns out: a gap made smaller by work.
+
+// Cases<Q>(way, outcome):
+//   way(q, n, f)      what the question q turns on may be: f is one way for the unknown n. The ways of an unknown exclude each other and are all there
+//                     are, as fact paid(1) and fact !paid(1). Unknowns are taken by their numbers, the smaller first: those first that settle most
+//   outcome(q, o)     what the program says of q now. Where it is in the gap it is open
+//
+//   way(c, 1, fact paid(c)) :- gap paid(c).
+//   way(c, 1, fact !paid(c)) :- gap paid(c).
+//   out(c, fact ship(c, d)) :- ship(c, d).
+//   .init k = cases.Cases<number>(way, out)
+//   +k.ask(c, 5000) :- +order(c), gap ship(c, _).
+//   ask_whether_paid(c) :- k.turns_on(c, 1).
+//
+// The answer comes some steps later, at the same time. It is of the moment of the question, and stays until the next one.
+.comp Cases<Q>(way(q: Q, n: number, f: fact), outcome(q: Q, o: fact)) {
+    // The question, and the work for each unknown that is split, as for sys_suppose.
+    .decl ask(q: Q, work: number) event
+    // o comes out in every case.
+    .decl settled(q: Q, o: fact)
+    // There are two cases that differ in the unknown n alone, and in what comes out. True as soon as it is told.
+    .decl turns_on(q: Q, n: number)
+    // All that there is to be told has been.
+    .decl done(q: Q) state
+
+    // What was supposed one after the other, the last first; nil: nothing.
+    .type Path = [f: fact, up: Path]
+    // The cases that are decided, and what comes out in each.
+    .decl case(q: Q, p: Path) state
+    .decl so(q: Q, p: Path, o: fact) state
+    // Those that are still open: no way is left to split them, or no work.
+    .decl left(q: Q, p: Path) state
+
+    .decl unsure(q: Q)
+    // Of any row: `gap outcome(q, _)` would ask whether there is one at all.
+    unsure(q) :- gap outcome(q, o).
+    .decl next(q: Q, n: number, m: number)
+    next(q, n, m) :- way(q, n, _), m = min k : { way(q, k, _), k > n }.
+    .decl ways(q: Q, n: number, many: number)
+    ways(q, n, k) :- way(q, n, _), k = count : way(q, n, _).
+
+    // One case at work: the unknown split last, and what is supposed.
+    .decl try(q: Q, n: number, p: Path, work: number) event
+    .decl node(q: Q, p: Path) state
+    .decl told(q: Q, n: number, p: Path, work: number, how: symbol)
+    told(q, n, p, w, how) :- sys_supposed(fact try(q, n, p, w), how).
+
+    // In a step of its own, so that `+done(q)` is seen by who asks once more what was done before.
+    .decl ends(q: Q) event
+    +done(q) :- ends(q).
+
+    // A question that comes while one like it is at work waits for its end.
+    .decl busy(q: Q)
+    busy(q) :- try(q, _, _, _).
+    busy(q) :- told(q, _, _, _, _).
+    busy(q) :- ends(q).
+    +ask(q, w) :- ask(q, w), busy(q).
+    .decl begins(q: Q, work: number)
+    begins(q, w) :- ask(q, w), !busy(q), w = max v : ask(q, v).
+    -done(q) :- begins(q, _), done(q).
+    -case(q, p) :- begins(q, _), case(q, p).
+    -so(q, p, o) :- begins(q, _), so(q, p, o).
+    -left(q, p) :- begins(q, _), left(q, p).
+    -node(q, p) :- begins(q, _), node(q, p).
+
+    // With nothing supposed.
+    +case(q, nil) :- begins(q, _), !unsure(q).
+    +so(q, nil, o) :- begins(q, _), !unsure(q), outcome(q, o).
+    +left(q, nil) :- begins(q, _), unsure(q), !way(q, _, _).
+    +ends(q) :- begins(q, _), !unsure(q).
+    +ends(q) :- begins(q, _), !way(q, _, _).
+    +try(q, n, [f, nil], w / k) :- begins(q, w), unsure(q), n = min m : way(q, m, _), ways(q, n, k), way(q, n, f).
+
+    .decl within(p: Path, at: Path)
+    within(p, p) :- try(_, _, p, _).
+    within(p, up) :- within(p, [_, up]), up != nil.
+    +node(q, p) :- try(q, _, p, _).
+    +sys_suppose(fact try(q, n, p, w), f, w) :- try(q, n, p, w), within(p, [f, _]).
+    +sys_would(id, fact outcome(q, o)) :- sys_supposing(id), id = fact try(q, _, _, _), outcome(q, o).
+    +sys_would(id, fact unsure(q)) :- sys_supposing(id), id = fact try(q, _, _, _), unsure(q).
+
+    .decl open(q: Q, n: number, p: Path, work: number)
+    open(q, n, p, w) :- sys_would(fact try(q, n, p, w), fact unsure(_)).
+    +case(q, p) :- told(q, n, p, w, "done"), !open(q, n, p, w).
+    +so(q, p, o) :- told(q, n, p, w, "done"), !open(q, n, p, w), sys_would(fact try(q, n, p, w), fact outcome(_, o)).
+    +left(q, p) :- told(q, _, p, _, how), how != "done".
+    +left(q, p) :- open(q, n, p, _), !next(q, n, _).
+    .decl goes_on(q: Q)
+    goes_on(q) :- open(q, n, _, _), next(q, n, _).
+    +try(q, m, [f, p], w / k) :- open(q, n, p, w), next(q, n, m), ways(q, m, k), way(q, m, f).
+    +ends(q) :- told(q, _, _, _, _), !goes_on(q).
+
+    .decl lacks(q: Q, o: fact)
+    lacks(q, o) :- so(q, _, o), case(q, p), !so(q, p, o).
+    settled(q, o) :- done(q), so(q, _, o), !lacks(q, o), !left(q, _).
+
+    // Two cases, or what they were split from, that differ in the unknown n alone.
+    .decl apart(q: Q, n: number, a: Path, b: Path)
+    apart(q, n, [f, up], [g, up]) :- node(q, [f, up]), node(q, [g, up]), f != g, way(q, n, f).
+    apart(q, n, [f, a], [f, b]) :- apart(q, n, a, b), node(q, [f, a]), node(q, [f, b]).
+    apart(q, n, a, [f, b]) :- apart(q, n, a, b), case(q, a), node(q, [f, b]).
+    apart(q, n, [f, a], b) :- apart(q, n, a, b), case(q, b), node(q, [f, a]).
+    turns_on(q, n) :- apart(q, n, a, b), so(q, a, o), case(q, b), !so(q, b, o).
+}

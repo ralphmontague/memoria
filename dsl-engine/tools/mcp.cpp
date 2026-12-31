@@ -146,7 +146,7 @@ constexpr mcp::Tool tool_list[] = {
      R"({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":10000,"default":200}},"additionalProperties":false})",
      true},
     {"library", "Components that are ready to use",
-     "Texts of components, brought in by .use NAME: how long something has been so, trees with defaults, decisions by precedent. Returns "
+     "Texts of components, brought in by .use NAME: how long something has been so, trees with defaults, decisions by precedent, what comes out in every case that an unknown may be. Returns "
      "{texts: [{name, about}]}. With name: that text, {name, text}. A text begins with what its components take and give; .init makes an instance.",
      R"({"type":"object","properties":{"name":{"type":"string","description":"One of the texts"}},"additionalProperties":false})",
      true},

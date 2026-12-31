@@ -3,7 +3,7 @@
   id: "event-rules",
   title: "Rules over events and state, kept up to date, that say why",
   status: "works",
-  reviewed: "2026-12-30",
+  reviewed: "2026-12-31",
 
   problem: "Facts and events come over time, and rules say what follows from them and what is to be done: what has been so for how long, what holds for a kind of thing, what was decided in a like case. Each action is to be explained afterwards, and rules come and go while the program runs.",
   forces: ["a step costs by what changed, not by how many facts and rules there are", "the same events give the same actions", "every row and action has its reasons, by rule and fact", "what is not known is told apart from what is false", "rules are data: given, taken out and tried by a program or a model"],
@@ -39,9 +39,9 @@
     "circuit.machine.step": "2972b2a3a5c866a1",
     "circuit.machine.why": "0decccd5b0595a63",
     "deem.library": "69633b07d6bc77f9",
-    "docs.deem.library": "f0b7c4e860ba221e"
+    "docs.deem.library": "ca582d9ceb22326c"
   },
-  stamped_at: "a9d7c3dbf",
+  stamped_at: "80d6fa3ad",
   docs: ["docs/deem-language-design.md", "docs/deem-components-design.md", "docs/datalog-events-design.md", "docs/datalog-why-design.md", "docs/datalog-state-design.md"],
   examples: ["kb/examples/event-rules/house.cpp"],
   related: ["embedded-sql"]

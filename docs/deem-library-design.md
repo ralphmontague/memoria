@@ -60,7 +60,7 @@ held(m) :- due(_, m, s), since(m, s).
 
 **Intervals** with Allen's relations (before, meets, overlaps, during). An interval is covered by paths, at most two for each power of two, and two intervals meet when a path of one is above or equal to a path of the other. So "which intervals does this one meet" is a number of equalities, a lookup each, kept up to date as any join.
 
-**Two times.** When a thing was so, a column of the author's; and when the machine learned it, the step's number of a `dated` state. "What did we know on Monday about March" needs both.
+**Two times.** When a thing was so, a column of the author's; and when the machine learned it, the step's time of a `dated` state. "What did we know on Monday about March" needs both.
 
 ### `tree`
 
@@ -93,14 +93,20 @@ A context inherits from the one it is in and keeps only what differs: an excepti
 Makes a gap smaller by work. For an open fact on which a question rests, the rules are evaluated for each way it can be, and what comes out the same every time is certain.
 
 ```
-.init k = Cases<consent, outcome>
+way(c, 1, fact consent(c)) :- gap consent(c).
+way(c, 1, fact !consent(c)) :- gap consent(c).
+out(c, fact verdict(c, v)) :- verdict(c, v).
+.init k = cases.Cases<symbol>(way, out)
++k.ask(c, 5000) :- +act(c), gap verdict(c, _).
 k.settled(c, o)              // the same outcome for every answer
-k.turns_on(c)                // the outcome depends on the answer
+k.turns_on(c, 1)             // the outcome depends on the answer to the unknown 1
 ```
+
+Built 2026-12-30: [deem-components-design.md](deem-components-design.md), 5.
 
 **Not by rules alone** (seen 2026-12-30): the program's own rules have to be evaluated once for each answer, and a component does not have them. So a rule may ask for a supposition as it asks for a trace **(user, 2026-12-30)**: `+sys_suppose(id, fact, budget)`, Q5. `forecast` uses the same.
 
-The work grows by the product of the unknown facts of a question, so there is a bound on how many are split, those first that could settle most. When it is reached the rest stays in the gap. More work, a smaller gap, and a true answer at every moment.
+The work grows by the product of the unknown facts of a question. So they are split one after another, in the order of their numbers, and only where the outcome is still open; the work for each is divided among the cases. When it is used up the rest stays in the gap. More work, a smaller gap, and a true answer at every moment.
 
 ## 3. Uncertainty
 
@@ -313,7 +319,7 @@ The smallest program that uses the parts together, and the test of the first ste
 
 ## 8. Steps and questions
 
-1. **LB1.** `.use`, definitions that a machine keeps, relations as parameters; then `time`, `tree`, `precedent`: rules, after DL1 and DL2. `cases` after `sys_suppose`.
+1. **LB1.** `.use`, definitions that a machine keeps, relations as parameters; then `time`, `tree`, `precedent`: rules, after DL1 and DL2. `cases` after `sys_suppose`. Built.
 2. **LB2.** `need`, `question`, `commit`, and the first agent up to its step 3.
 3. **LB3.** `forecast`, `observer`, after DL3. The whole of the first agent.
 4. **LB4.** `measure`, `code`, `learn`, after DL4 and the first structures.

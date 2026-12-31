@@ -1,0 +1,46 @@
+act("a"). act("b"). act("c").
+!harm("b"). harm("c").
+@1 look("a", 3000). look("b", 3000). look("c", 3000).
+? k.case
+? k.so
+? k.turns_on
+? k.apart
+// Too little work: nothing is settled.
+@2 look("b", 30).
+? k.left
+? k.settled
+// The question once more while it is at work, by more work; and one more unknown is known by then.
+@@3 look("a", 200).
+@@3
+@@3 look("a", 5000).
+@3
+? k.done
+consent("a").
+@4 look("a", 3000).
+? k.case
+? k.node
+// Another rule, and what was open is settled.
+sorry: verdict(c, "no") :- act(c), !consent(c), !harm(c).
+.over sorry ask
+no2: verdict(c, "no") :- act(c), consent(c), !harm(c).
+.over no2 yes
+? verdict
+@5 look("b", 3000).
+? k.settled
+// Nothing to split it by.
+.decl other(c: symbol) state open
+may other(c) :- act(c).
+late: verdict(c, "later") :- act(c), other(c).
+.over late no2
+.over late sorry
+.over late no
+@6 look("c", 3000).
+? k.left
+consent("c"). urgent("c").
+@7 look("c", 3000).
+? k.left
+// The same once more is told once more.
+@8 look("c", 3000).
+@9 look("a", 3000).
+? k.settled
+@10 look("a", 3000).

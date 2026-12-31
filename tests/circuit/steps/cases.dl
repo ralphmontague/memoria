@@ -1,0 +1,36 @@
+// The library's cases: is it so whichever way the unknown turns out, and is it worth asking.
+.use cases
+.decl act(c: symbol) input
+.decl harm(c: symbol) state open
+.decl consent(c: symbol) state open
+.decl urgent(c: symbol) state open
+may harm(c) :- act(c).
+may consent(c) :- act(c).
+may urgent(c) :- act(c).
+.decl verdict(c: symbol, v: symbol) key c
+.output verdict
+no: verdict(c, "no") :- act(c), harm(c).
+yes: verdict(c, "yes") :- act(c), consent(c), !harm(c).
+ask: verdict(c, "ask") :- act(c), !consent(c), !harm(c).
+.decl way(c: symbol, n: number, f: fact)
+way(c, 1, fact harm(c)) :- gap harm(c).
+way(c, 1, fact !harm(c)) :- gap harm(c).
+way(c, 2, fact consent(c)) :- gap consent(c).
+way(c, 2, fact !consent(c)) :- gap consent(c).
+way(c, 3, fact urgent(c)) :- gap urgent(c).
+way(c, 3, fact !urgent(c)) :- gap urgent(c).
+.decl out(c: symbol, o: fact)
+out(c, fact verdict(c, v)) :- verdict(c, v).
+.init k = cases.Cases<symbol>(way, out)
+.decl look(c: symbol, work: number) event
++k.ask(c, w) :- look(c, w).
+
+// What is worth asking somebody, and what is so whatever the answer.
+.decl name(n: number, what: symbol) input
+name(1, "harm"). name(2, "consent"). name(3, "urgent").
+.decl ask(c: symbol, what: symbol) action
+ask(c, what) :- +k.done(c), k.turns_on(c, n), name(n, what).
+.decl say(c: symbol, o: fact) action
+say(c, o) :- +k.done(c), k.settled(c, o).
+.decl open(c: symbol) action
+open(c) :- +k.done(c), k.left(c, _).

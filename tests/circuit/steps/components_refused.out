@@ -8,7 +8,7 @@ refused: components_refused.steps:7:11: component 'Held' takes 1 type argument, 
 refused: components_refused.steps:8:11: component 'Hold' is not defined
 refused: components_refused.steps:9:11: component 'time.Held' is not defined: '.use time' brings it in
 refused: components_refused.steps:10:11: component 'time.Hold' is not defined: '.use time' brings it in
-refused: components_refused.steps:11:1: the library has no text 'tme'; it has precedent, time, tree
+refused: components_refused.steps:11:1: the library has no text 'tme'; it has cases, precedent, time, tree
 refused: components_refused.steps:12:26: component 'A' writes into 'on', which it is given: it reads that, and has relations of its own for what it says
 refused: components_refused.steps:13:27: component 'A' writes into 'on', which it is given: it reads that, and has relations of its own for what it says
 refused: components_refused.steps:14:26: component 'A' has a budget for 'on', which it is given: it reads that, and has relations of its own for what it says

@@ -555,3 +555,135 @@ TEST_CASE("the library: precedent.Precedent", "[machine][components][library]")
     CHECK(conflicts > 100);
     CHECK(open > 500);
 }
+
+TEST_CASE("the library: cases.Cases", "[machine][components][library]")
+{
+    // Rules over open facts u0 .. u3 of a question say what comes out; the same said by a table of all the ways they can be.
+    struct Rule {
+        std::vector<std::pair<int, bool>> on;
+        int says;
+        bool operator()(unsigned way) const { return std::ranges::all_of(on, [&](const auto& l) { return bool(way >> l.first & 1) == l.second; }); }
+    };
+    size_t settled = 0, turns = 0, left = 0, at_once = 0, several = 0;
+    for (const uint64_t seed: seeds(300)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        const int unknown = 1 + int(dice(4));
+        std::string text = ".use cases\n.decl q(c: number) input\n.decl out(c: number, n: number)\n.decl also(c: number, n: number)\n.decl way(c: number, n: number, f: fact)\n"
+                           ".decl outcome(c: number, f: fact)\noutcome(c, fact out(c, n)) :- out(c, n).\n";
+        // The numbers say in which order they are split, and need not follow each other.
+        std::vector<int> number(static_cast<size_t>(unknown));
+        for (int u = 0; u < unknown; u++) {
+            number[size_t(u)] = u ? number[size_t(u) - 1] + 1 + int(dice(3)) : int(dice(3));
+        }
+        std::ranges::shuffle(number, dice.rnd);
+        for (int u = 0; u < unknown; u++) {
+            text += std::format(".decl u{0}(c: number) state open\nmay u{0}(c) :- q(c).\nway(c, {1}, fact u{0}(c)) :- q(c), gap u{0}(c).\nway(c, {1}, fact !u{0}(c)) :- q(c), gap u{0}(c).\n", u, number[size_t(u)]);
+        }
+        std::vector<Rule> rules;
+        for (size_t i = 1 + dice(5); i-- > 0;) {
+            Rule r{{}, int(dice(3))};
+            for (int u = 0; u < unknown; u++) {
+                if (dice(3) == 0) r.on.emplace_back(u, dice(2));
+            }
+            // By a relation between, at times.
+            text += std::format("{}(c, {}) :- q(c)", dice(3) ? "out" : "also", r.says);
+            for (const auto& [u, is]: r.on) text += std::format(", {}u{}(c)", is ? "" : "!", u);
+            text += ".\n";
+            rules.push_back(std::move(r));
+        }
+        text += "out(c, n) :- also(c, n).\n.init k = cases.Cases<number>(way, outcome)\n";
+        INFO(text);
+        Kept k(text);
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        constexpr int QUESTIONS = 3;
+        for (int c = 0; c < QUESTIONS; c++) k.give(std::format("q({}).", c));
+        std::map<std::pair<int, int>, bool> known;      // of a question and an unknown
+        for (int64_t time = 1; time < 6; time++) {
+            std::string facts;
+            for (size_t i = dice(4); i-- > 0;) {
+                const int c = int(dice(QUESTIONS)), u = int(dice(size_t(unknown)));
+                known[{c, u}] = dice(2);
+                facts += std::format("{}u{}({}).\n", known[{c, u}] ? "" : "!", u, c);
+            }
+            std::map<int, int> asked;
+            for (size_t i = 1 + dice(3); i-- > 0;) {
+                const int c = int(dice(QUESTIONS));
+                const int work = std::array{100'000, 100'000, 300, 60}[dice(4)];
+                asked[c] = std::max(asked[c], work);
+                facts += std::format("k.ask({}, {}).\n", c, work);
+            }
+            INFO(facts);
+            // At times the question comes once more while it is at work.
+            size_t steps = 0;
+            const size_t again = dice(3) ? 100 : dice(4);
+            for (const auto& line: std::views::split(facts, '\n')) {
+                if (const std::string l(std::string_view(line.begin(), line.end())); !l.empty()) k.give(l);
+            }
+            // What is derived in a step is of the states as they were before it.
+            auto were = told(k.m, false).at("k.done");
+            std::set<int> anew;
+            do {
+                if (steps == again) k.give(std::format("k.ask({}, {}).", asked.begin()->first, asked.begin()->second));
+                k.step(time);
+                REQUIRE(++steps < 100);
+                const auto now = told(k.m, false);
+                for (const auto& row: now.at("k.settled")) REQUIRE(std::ranges::contains(were, row.substr(0, 2)));
+                were = now.at("k.done");
+                for (const auto& [c, work]: asked) if (!std::ranges::contains(were, std::format("{} ", c))) anew.insert(c);
+                // What comes out is told of the cases that are decided, and of no others.
+                for (const auto& row: now.at("k.so")) {
+                    REQUIRE(std::ranges::any_of(now.at("k.case"), [&](const auto& c) { return row.starts_with(c); }));
+                }
+            } while (k.m.waiting());
+            const auto is_now = told(k.m, false);
+            const auto rows = [&](const char* rel) { return std::set<std::string>(std::from_range, is_now.at(rel)); };
+            const auto done = rows("k.done"), settles = rows("k.settled"), on = rows("k.turns_on"), open = rows("k.left"), cases = rows("k.case");
+            for (const auto& [c, work]: asked) {
+                INFO("of " << c << ", work " << work);
+                REQUIRE(done.contains(std::format("{} ", c)));
+                // It came to be done, though it had been: who asks waits for `+done`.
+                REQUIRE(anew.contains(c));
+                const auto say = [&](unsigned way) {
+                    std::set<int> s;
+                    for (const auto& r: rules) if (r(way)) s.insert(r.says);
+                    return s;
+                };
+                std::vector<unsigned> ways;
+                std::set<int> all{0, 1, 2}, turning;
+                for (unsigned way = 0; way < 1u << unknown; way++) {
+                    bool can = true;
+                    for (int u = 0; u < unknown; u++) can &= !known.contains({c, u}) || known[{c, u}] == bool(way >> u & 1);
+                    if (!can) continue;
+                    ways.push_back(way);
+                    for (int o = 0; o < 3; o++) if (!say(way).contains(o)) all.erase(o);
+                    for (int u = 0; u < unknown; u++) if (!known.contains({c, u}) && say(way) != say(way ^ 1u << u)) turning.insert(u);
+                }
+                const std::string of = std::to_string(c) + " ";
+                const bool part = std::ranges::any_of(open, [&](const auto& l) { return l.starts_with(of); });
+                REQUIRE((!part || work < 100'000));
+                left += part;
+                at_once += ways.size() > 1 && cases.contains(of + "nil ");
+                for (int o = 0; o < 3; o++) {
+                    INFO("outcome " << o);
+                    const bool is = settles.contains(std::format("{} fact out({}, {}) ", c, c, o));
+                    REQUIRE((is ? all.contains(o) : part || !all.contains(o)));
+                    settled += is;
+                }
+                several += all.size() > 1;
+                for (int u = 0; u < unknown; u++) {
+                    INFO("unknown " << u);
+                    const bool is = on.contains(std::format("{} {} ", c, number[size_t(u)]));
+                    REQUIRE((is ? turning.contains(u) : part || !turning.contains(u)));
+                    turns += is;
+                }
+            }
+        }
+    }
+    CAPTURE(settled, turns, left, at_once, several);
+    CHECK(settled > 500);
+    CHECK(turns > 500);
+    CHECK(left > 100);
+    CHECK(at_once > 100);
+}

@@ -14,11 +14,12 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
-// decided ones.
+// decided ones. cases: whether the outcome of a matter is the same whatever one, two or three open facts are, each of which leaves one more outcome; KEPT
+// matters are open.
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/deem/library.hpp>
@@ -103,8 +104,17 @@ int main(int argc, char** argv)
                ".init j = precedent.Precedent<number>(level, favours, decided, asked)\n.output j.outcome\n.output j.closest\n"
                "favours(\"f0\", \"yes\"). favours(\"f1\", \"yes\"). favours(\"f2\", \"yes\"). favours(\"f3\", \"no\"). favours(\"f4\", \"no\"). favours(\"f5\", \"no\").\n";
     }
+    else if (way == "cases") {
+        text = ".use cases\n.decl q(c: number) input\n.decl out(c: number, n: number)\n.decl way(c: number, n: number, f: fact)\n.decl outcome(c: number, f: fact)\n"
+               "outcome(c, fact out(c, n)) :- out(c, n).\n.decl told(c: number, n: number) action\n.init k = cases.Cases<number>(way, outcome)\n"
+               "told(c, n) :- k.turns_on(c, n), +k.done(c).\n"
+               "out(c, 0) :- q(c), !u0(c).\nout(c, 1) :- q(c), u0(c), !u1(c).\nout(c, 2) :- q(c), u0(c), u1(c), !u2(c).\nout(c, 3) :- q(c), u0(c), u1(c), u2(c).\n";
+        for (const char* const u: {"u0", "u1", "u2"}) {
+            text += fmt::format(".decl {0}(c: number) state open\nmay {0}(c) :- q(c).\nway(c, {1}, fact {0}(c)) :- gap {0}(c).\nway(c, {1}, fact !{0}(c)) :- gap {0}(c).\n", u, u[1]);
+        }
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -127,7 +137,10 @@ int main(int argc, char** argv)
         const uint64_t a = counter.now();
         must(m.step(at));
         m.actions([&](size_t, auto) { acted++; });
-        while (m.waiting()) must(m.step(at));
+        while (m.waiting()) {
+            must(m.step(at));
+            m.actions([&](size_t, auto) { acted++; });
+        }
         return counter.now() - a;
     };
     std::vector<uint64_t> first, second;
@@ -161,6 +174,21 @@ int main(int argc, char** argv)
             back.push_back(run(3 + 3 * i));
         }
         fmt::print("  a leaf at depth {}: median {} instr; a value at a node: {}, and back: {}\n", depth, median(first), median(second), median(back));
+    }
+    else if (way == "cases") {
+        for (int c = 0; c < kept; c++) change("q", {n(c)}, 1);
+        run(0);
+        std::vector<uint64_t> of[3];
+        for (int i = 0; i < 3 * steps; i++) {
+            const int64_t c = kept + i;
+            change("q", {n(c)}, 1);
+            if (i % 3 < 2) change("u2", {n(c)}, 1);
+            if (i % 3 < 1) change("u1", {n(c)}, 1);
+            run(1 + 2 * i);
+            change("k.ask", {n(c), n(100'000)}, 1);
+            of[i % 3].push_back(run(2 + 2 * i));
+        }
+        fmt::print("  of one open fact: median {} instr; of two: {}; of three: {}; {} acts\n", median(of[0]), median(of[1]), median(of[2]), acted);
     }
     else {
         const Word f[] = {s("f0"), s("f1"), s("f2"), s("f3"), s("f4"), s("f5")}, yes = s("yes"), no = s("no");

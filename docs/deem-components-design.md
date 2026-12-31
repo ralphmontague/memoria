@@ -1,4 +1,4 @@
-# Deem: components and the first three of the library (LB1)
+# Deem: components and the first four of the library (LB1)
 
 **Status:** built 2026-12-30, but for what section 7 puts off. The first step of [deem-library-design.md](deem-library-design.md), its section 1 made precise. The user left the decisions here to the author; they can be changed.
 
@@ -79,7 +79,7 @@ To take an instance out, its rules are taken out, by number or text. A single co
     held(x, s)       a state: it has been so for s seconds or longer
 ```
 
-A break between two steps is a break. A `span` that comes while something is so counts from its `since`. Intervals with Allen's relations wait for `path` (DL4), and "since when known" for `dated` (DL3).
+A break between two steps is a break. A `span` that comes while something is so counts from its `since`. Intervals with Allen's relations wait for `path` (DL4). Since when the machine knows a thing needs no component: `dated r(x, t, by)`.
 
 ### `tree`
 
@@ -113,6 +113,26 @@ A factor speaks for one outcome, and more of it speaks for it more. A factor tha
 
 `outcome` has a key. Two precedents that decide the case differently are rivals that nothing decides between, and both outcomes are in the gap. Where no precedent decides, every outcome that the factors know is a candidate, and they are in the gap for the same reason. So "not decided" is one thing for whoever reads it: `gap p.outcome(c, _)`.
 
+### `cases`
+
+```
+.comp Cases<Q>(way(q: Q, n: number, f: fact), outcome(q: Q, o: fact))
+    ask(q, work)     an event, wished by the program: the question, and the work for each unknown
+    settled(q, o)    o comes out in every case
+    turns_on(q, n)   two cases differ in the unknown n alone, and in what comes out
+    done(q)          a state: the answer is whole
+    case(q, p)       a state: the case p is decided; so(q, p, o): o comes out in it
+    left(q, p)       a state: the case p is still open: nothing is left to split, or no work
+```
+
+`way(q, n, f)` says what the outcome may turn on: `f` is one way for the unknown `n`, mostly `fact r(..)` and `fact !r(..)` of an open state. `outcome` is what the program says of `q`, and it is open where it is in the gap.
+
+The component supposes each way of the first unknown (`sys_suppose`). Where the outcome is certain then, the case is decided. Where it is not, the case is split by the next unknown. So two steps go by for each unknown, at the same time, and an unknown that no longer matters is not split. A case is a list of what was supposed, `[fact consent(1), [fact !harm(1), nil]]`.
+
+- **The answer is of the moment of the question** and stays until the next one of the same `q`. A question that comes while one is at work waits for its end. `+done(q)` comes for every question, also where the answer was there before: a rule that acts reads `+k.done(q), k.settled(q, o)`.
+- **Work.** `work` is for all the cases of one unknown together, in the measure of `sys_suppose`. With `k` unknowns no more than `k` times that is spent. What it did not suffice for is in `left`, and nothing is `settled` then. `turns_on` holds as soon as two cases show it.
+- **For questions**: an answer is worth asking for only if the outcome turns on it.
+
 ### Costs
 
 `benchmarks/library_bench`, `build/release`, median user instructions for a change and the steps that it leads to, with so many rows there before: things that are so, nodes of a tree with eight below each, decided cases of six factors.
@@ -124,8 +144,10 @@ A factor speaks for one outcome, and more of it speaks for it more. A factor tha
 | `Tree`, `Default`: a leaf comes | 625,597 | 699,595 | 795,747 |
 | `Default`: a value is given at a node with some 70 nodes below it | 1,587,222 | 1,646,052 | 2,028,712 |
 | `Precedent`: a case is asked about | 2,970,600 | 23,372,768 | 167,252,281 |
+| `Cases`: a question with one open fact | 5,491,253 | 5,527,904 | 5,615,968 |
+| `Cases`: with two, and with three | 12,920,646 and 23,449,709 | 13,026,870 and 23,670,192 | 13,155,431 and 23,852,634 |
 
-`Held` and `Tree` cost by what changes. `Precedent` compares the case with every decided one, 17,000 to 30,000 instructions for each: with ten thousand precedents a question takes some 15 ms. An event of `Held` takes some 25 µs. To look at a part of them only, `decided` is given a relation with that part.
+`Held`, `Tree` and `Cases` cost by what changes. A question of `Cases` takes some 2.7 million instructions for each case that it supposes, 0.3 ms, whatever else the machine keeps: the supposed steps, and its own rules. `Precedent` compares the case with every decided one, 17,000 to 30,000 instructions for each: with ten thousand precedents a question takes some 15 ms. An event of `Held` takes some 25 µs. To look at a part of them only, `decided` is given a relation with that part.
 
 To read `.use tree` and two instances takes 1.5 million instructions, to add their ten rules 2.5 million, once. A program without components costs what it did: `exceptions_bench` gives 173,301, 392,908 and 579,197 with 1,000 orders before, between its numbers for 100 and for 10,000 of the day before.
 
@@ -135,10 +157,10 @@ To read `.use tree` and two instances takes 1.5 million instructions, to add the
 - **C2. Definitions keep.** A program in one text, and the same in two with the definitions in the first, and with the machine opened again between them: the same.
 - **C3. A parameter reads in place**: the same rows as with the relation's name written in, and no row more.
 - **C4. A rule's text is the rule**: every rule of an instance can be taken out and put in again by its text in `sys_rule`.
-- **Each component against a plain model**, with random events: `Held` against a table of times, `Tree` and `Default` against walks up (circles among them), `Precedent` against a comparison of every pair.
-- Scripts in `tests/circuit/steps`: `components`, `components_refused`, `time`, `tree`, `precedent`. They run on machines of a type and on machines opened again after each line, as all scripts there.
+- **Each component against a plain model**, with random events: `Held` against a table of times, `Tree` and `Default` against walks up (circles among them), `Precedent` against a comparison of every pair, `Cases` against a table of all the ways that up to four unknowns can be.
+- Scripts in `tests/circuit/steps`: `components`, `components_refused`, `time`, `tree`, `precedent`, `cases`. They run on machines of a type and on machines opened again after each line, as all scripts there.
 - **An entry in `kb/`**, [event-rules](../kb/event-rules.md): rules over events with the three components, when and when not, and an example that runs as a test.
-- **Mutants**: 63 single changes to the reader, to what the machine keeps and to the rules of the three components, each to be caught by these tests.
+- **Mutants**: 63 single changes to the reader, to what the machine keeps and to the rules of the first three components, and 40 to the rules of `cases`, each to be caught by these tests.
 
 ## 7. Steps
 
@@ -150,4 +172,4 @@ Put off:
 - a type argument found from the relation that is given (section 2);
 - `.use` in views and in modules of Reeve, which need the text stored with the program (section 5);
 - one command that takes an instance out (section 4), with DL5;
-- Allen's relations, with DL4, and "since when known", with DL3.
+- Allen's relations, with DL4.
