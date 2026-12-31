@@ -176,7 +176,7 @@ public:
     void set_holder(Holder holder);
     // Whoever calls sees to it himself that `why` and `why_not` are not asked while something waits.
     void trust(bool on) noexcept;
-    // With limits or a history: a rule that comes again before the step it was to go with has its old number, and nothing changes.
+    // A rule that comes again before the step it was to go with has its old number, and nothing changes.
     // Without it, it has a new one: its rows go with the old and come with the new.
     void revive(bool on) noexcept;
     // The rule of this number, which is gone, was never there: the one of the same text that comes again has the number before it.

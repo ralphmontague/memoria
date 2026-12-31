@@ -766,10 +766,45 @@ TEST_CASE("a step that changes the program is gone back over: nothing was given 
     }
 }
 
+TEST_CASE("a rule that comes and goes before a step is no change of it, with a history and without", "[machine][budget]")
+{
+    // w is read by the recursion, and is in it while the rule is there.
+    const auto p = read(".decl i(x: number)\n.input i\n.decl up(x: number)\n.budget up 1\n.output up\n.decl w(x: number)\nup(x) :- i(x).\nup(x) :- w(x).\nup(x + 1) :- up(x), x < 8.\n"
+                        "w(x) :- up(x), x > 100.\n");
+    std::vector<uint64_t> work;
+    for (const bool history: {false, true}) {
+        for (const bool comes: {false, true}) {
+            Machine m;
+            if (history) m.set_history(10);
+            REQUIRE(m.declare(p));
+            for (size_t n = 0; n < 3; n++) REQUIRE(m.add(p.rules[n], "t.dl"));
+            const auto give = [&](int x) {
+                const Word row[] = {flow::word_of_int(x)};
+                REQUIRE(m.change(size_t(m.declared().find_rel("i")), row, 1));
+            };
+            give(0);
+            for (int t = 1; t < 12; t++) REQUIRE(m.step(t));
+            CHECK(m.circuit().finished());
+            if (comes) {
+                REQUIRE(m.add(p.rules[3], "t.dl"));
+                REQUIRE(m.remove(p.rules[3], "t.dl"));
+            }
+            give(8);
+            REQUIRE(m.step(12));
+            CHECK(m.circuit().finished());
+            CHECK(told(m, false)["up"].size() == 9);
+            work.push_back(m.circuit().stats().rows);
+        }
+    }
+    CHECK(work[1] == work[0]);
+    CHECK(work[2] == work[0]);
+    CHECK(work[3] == work[0]);
+}
+
 TEST_CASE("a budget of a row is as `.budget` from outside (S4)", "[machine][program][budget]")
 {
-    size_t rows = 0, no = 0, cut = 0, changed = 0, backs = 0, supposed = 0, compared = 0;
-    for (const uint64_t seed: seeds(200)) {
+    size_t rows = 0, no = 0, cut = 0, changed = 0, backs = 0, supposed = 0;
+    for (const uint64_t seed: seeds(200, {150716})) {
         INFO("seed " << seed);
         Story story(2 * seed + 1, false);
         story.programmed = story.budgeted = false;
@@ -854,9 +889,6 @@ TEST_CASE("a budget of a row is as `.budget` from outside (S4)", "[machine][prog
                 INFO(rel);
                 REQUIRE(a->budget(relation(*a, rel)) == n);
             }
-            // Where a budget cuts rests on what the machine has been through (docs/deem-program-design.md, 9), and what comes after is another story.
-            if (a->circuit().finished() != b->circuit().finished()) break;
-            compared++;
             {
                 const auto x = alike(told(*a, true)), y = alike(told(*b, true));
                 INFO(apart(x, y, "by rows ", "by .budget "));
@@ -884,8 +916,7 @@ TEST_CASE("a budget of a row is as `.budget` from outside (S4)", "[machine][prog
             }
         }
     }
-    CAPTURE(rows, no, cut, changed, backs, supposed, compared);
-    CHECK(compared > 2700);
+    CAPTURE(rows, no, cut, changed, backs, supposed);
     CHECK(rows > 500);
     CHECK(no > 100);
     CHECK(changed > 500);

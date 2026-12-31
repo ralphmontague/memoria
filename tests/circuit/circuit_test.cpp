@@ -3217,6 +3217,54 @@ TEST_CASE("symbols and records that no table holds are freed", "[circuit]")
     CHECK(most < 5'000);
 }
 
+TEST_CASE("a rule that comes again before a step has its number, with a history and without", "[circuit]")
+{
+    const std::string decls = ".decl e(x: number, y: number)\n.decl r(x: number, y: number)\n.decl s(x: number, y: number)\n";
+    const auto rule = [&](const std::string& text) { return analysed(decls + text).program.rules.at(0); };
+    for (const bool history: {false, true}) {
+        INFO("history " << history);
+        Subject c(decls);
+        c->set_history(history);
+        c.rule("r(x, y) :- e(x, y).", 1);
+        c.rule("s(x, y) :- r(x, y).", 1);
+        const auto on = rule("r(x, z) :- s(x, y), e(y, z).");
+        const uint64_t number = must(c->change_rule(on, 1)).rule;
+        for (int x = 0; x < 5; x++) {
+            const Word row[] = {flow::word_of_int(x), flow::word_of_int(x + 1)};
+            must(c->change(0, row, 1));
+        }
+        c.step();
+        c->revive(true);
+        // Its recursion is not closed when it comes, and so its form is another; the rule that closes it comes after.
+        must(c->change_rule(on, -1));
+        c.rule("s(x, y) :- r(x, y).", -1);
+        CHECK(must(c->change_rule(on, 1)).rule == number);
+        c.rule("s(x, y) :- r(x, y).", 1);
+        // One that somebody gave meanwhile, and that was refused, was never there.
+        must(c->change_rule(on, -1));
+        c->revive(false);
+        const uint64_t other = must(c->change_rule(on, 1)).rule;
+        CHECK(other != number);
+        must(c->change_rule(on, -1));
+        c->never(other);
+        c->revive(true);
+        CHECK(must(c->change_rule(on, 1)).rule == number);
+        const uint64_t rows = c->stats().rows;
+        const Lines were = c.rows(1);
+        CHECK(were.size() == 15);
+        c.step();
+        CHECK(c.rows(1) == were);
+        CHECK(c->stats().rows <= rows);
+        // The step is done: what it took out is gone for good.
+        must(c->change_rule(on, -1));
+        c.step();
+        CHECK(c.rows(1).size() == 5);
+        CHECK(must(c->change_rule(on, 1)).rule != number);
+        c.step();
+        CHECK(c.rows(1) == were);
+    }
+}
+
 TEST_CASE("a step asks whether to go on, and what the tables take is told", "[circuit]")
 {
     Subject c(".decl e(x: number, y: number)\n.decl r(x: number, y: number)\n.decl s(t: symbol)\n");

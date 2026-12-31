@@ -366,6 +366,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 4. **DL4.** Built. `bits`, `lot` for `draw`, `path` ([deem-values-design.md](deem-values-design.md)). B9. `pick` came with a table that has sums ([deem-pick-design.md](deem-pick-design.md)).
 5. **DL5.** Rules in and out by rules, budgets by rules (built, DL5a and DL5b), budgets in time to come ([deem-program-design.md](deem-program-design.md)).
 6. **DL6.** `circular`; `min` and `max` in a recursion. B3.
+7. **Reeve.** What Deem has got since DL1, in the modules of Reeve (asked by the user, 2026-12-31), after DL6 and with a design of its own. Today `rules { .. }` and actors take the Datalog of before. An actor's rules run in a machine that can do all of it, so there it is a matter of words: a state that is `open`, `dated` or has a `key`, `may` and `gap`, labels and `.over`, `.budget`, traces and suppositions, and a reader for `sys_program`. `.use` needs the library's text kept with the module. `rules` outside an actor run in the batch engine, which has no steps, and what of this has a meaning there is the first question.
 
 ## 14. Questions
 

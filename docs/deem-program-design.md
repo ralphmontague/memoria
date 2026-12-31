@@ -121,7 +121,7 @@ The last row grows since every one of the N rules lies on that circle, with some
 - **A text of the store that cannot be read** in the middle of a replacement left the machine without the old rule. The whole step is taken back now, and a machine that cannot take it back is of no use and says so.
 - **A budget cut what was no recursion any more.** A rule went, its relation stopped being recursive, and the rows it had by level were to go. The budget put that off, and an image made then could not be opened. They go at once now.
 - **`.budget` does not go back.** `Machine::back` takes back rows and rules; a budget declared from outside stays, and steps made again are made with it. A row of `sys_budget` goes back as any other.
-- **Open: a rule that comes and goes between two steps.** It joins relations into one recursion and parts them again, and the rules of these relations are put in anew. The next step takes their rows out and puts them back. A budget may cut it between the two, so where a step is cut can rest on what the machine has been through, and a wish may be gone for a step that a machine without that history has. When the recursion is finished the rows are the same. This is older than budgets of rows (K3 with K5c). It matters to copies of an actor, where one was opened from an image and the other was not.
+- **A rule that came and went between two steps** could change where a budget cut the next one. It joined relations into one recursion and parted them again, and all their rules were put in anew. Only a machine with a history knew their edges by the numbers they had, and in every other the step took the rows out and put them back. A budget cut it between the two. Now every machine keeps the numbers till the next step, so what comes and goes before it is no change. This was older than budgets of rows (K3 with K5c), and mattered to copies of an actor.
 
 What is told here from the wish that stands to the budget that cut was found by stories with other seeds than the tests run by default.
 
@@ -137,7 +137,7 @@ What is told here from the wish that stands to the budget that cut was found by 
 
 A step costs 0.3 % more at most. A rule that is added costs 3 to 5 % more, since it keeps its places.
 
-With 0, 100 and 1000 texts in force a text of one rule comes for 340,565, 340,856 and 348,588 instructions, and another takes its place for 596,212, 596,536 and 610,524. The rule from outside costs 232,741, 234,794 and 235,461, which is 3 % more than in DL5a.
+With 0, 100 and 1000 texts in force a text of one rule comes for 340,565, 340,856 and 348,588 instructions, and another takes its place for 596,212, 596,536 and 610,524. The rule from outside costs 232,741, 234,794 and 235,461, which is 3 % more than in DL5a. A rule that goes costs some 18,000 more since its numbers are kept till the next step: another text in its place is then 615,438, and 628,049 among 1000.
 
 `library_bench budget`: a row that sets another budget, with the rule that takes the old row away, costs 181,356; `.budget` from outside, read, and a step 31,876. The row is a wish of a dated state, and a second step looks at it.
 

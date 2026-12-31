@@ -688,8 +688,9 @@ struct Circuit::Impl {
     OverVector<PatHas> pat_has;
     OverHashMap<std::string, size_t> pattern_of;
     Edges edges;
-    // With a log: the numbers that edges had, and rules by their plain steps, which go with the next step, the last at the end; and those
-    // that no rule has had, for the one that got it was refused or taken back.
+    // The numbers that edges had, and rules by their plain steps, which go with the next step, the last at the end; and those that no rule
+    // has had, for the one that got it was refused or taken back. What goes and comes before a step is no change by this: a rule that came
+    // and went may have joined relations into one recursion and parted them again, and all the edges of their rules with them.
     struct Went {
         using Numbers = std::unordered_map<std::string, std::vector<uint64_t>>;
         Numbers edges, rules;
@@ -3327,14 +3328,14 @@ struct Circuit::Impl {
         // A rule that comes again has its number, though its recursion is not closed yet, and so its form another.
         std::optional<uint64_t> number;
         std::string is;
-        if (weight > 0 ? !fresh && !went.rules.empty() : keeps()) {
+        if (weight < 0 || (!fresh && !went.rules.empty())) {
             is = text_of(steps);
             if (weight > 0) {
                 number = had(went.rules, is);
             }
         }
         LOGOS_TRY(const RuleChange change, change_steps(form(std::move(steps), head), head, weight, number, fresh));
-        if (weight < 0 && change.times == 0 && keeps()) {
+        if (weight < 0 && change.times == 0) {
             went.rules[std::move(is)].push_back(change.rule);
         }
         return change;
@@ -3342,9 +3343,7 @@ struct Circuit::Impl {
 
     void never(uint64_t number)
     {
-        if (keeps()) {
-            went.never.insert(number);
-        }
+        went.never.insert(number);
     }
 
     static std::string text_of(const std::vector<PlanStep>& steps)
@@ -3502,9 +3501,7 @@ struct Circuit::Impl {
                     if (edges.erase(*e) && touched_edges) {
                         touched_edges->push_back(to);
                     }
-                    if (keeps()) {
-                        went.edges[edge_key(id, b, s.consts)].push_back(to);
-                    }
+                    went.edges[edge_key(id, b, s.consts)].push_back(to);
                     if (expected) {
                         naming().gone(to);
                     }
