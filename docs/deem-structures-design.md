@@ -116,7 +116,7 @@ Four matters that need care:
 
 ## 7. Order
 
-1. **ST1. A table with sums**: `pick`, frequencies, entropy. The most uses for the least new. Tables of SQL can have it as well: `WITH (sample_by = w)`.
+1. **ST1. A table with sums**: `pick`. Built in the circuit: [deem-pick-design.md](deem-pick-design.md). Frequencies and entropy did not need it: `count` and `sum` cost a step by the rows that changed. Tables of SQL can have it as well: `WITH (sample_by = w)`.
 2. **ST2. Counts on a tree of paths**, then the mixture over depths. After the trial of `code` ([deem-library-design.md](deem-library-design.md), 8), which may change what is counted.
 3. **ST3. Filters in front of tables**, which change no meaning; then Count-Min with its side.
 4. **ST4. Compressed sequences** over larger alphabets.

@@ -381,7 +381,14 @@ inline std::string some_rule(Dice& dice, size_t phases, bool open = false)
         more(sign + rel + args(true));
     }
     if (dice(4) == 0) more("!" + (dice(2) ? dice.of(own) : dice.of(others)) + args(false));
-    if (dice(6) == 0) {
+    bool drawn = false;
+    if (const size_t k = dice(9); k == 1) {
+        const std::string by = bound.empty() || dice(3) == 0 ? std::to_string(dice(9)) : *std::next(bound.begin(), ptrdiff_t(dice(bound.size())));
+        more("n = pick p by " + by + " : { " + (dice(4) ? dice.of(own) : "s") + (dice(3) ? "(u, p)" : "(p, u)") + (dice(2) ? ", " + dice.of(own) + args(false) : "") + " }");
+        bound.insert("n");
+        drawn = true;
+    }
+    else if (k == 0) {
         more("n = count : { " + dice.of(own) + args(false) + (dice(2) ? ", " + dice.of(own) + "(_, v)" : "") + " }");
         bound.insert("n");
     }
@@ -391,7 +398,7 @@ inline std::string some_rule(Dice& dice, size_t phases, bool open = false)
         const std::string v = *std::next(bound.begin(), ptrdiff_t(dice(bound.size())));
         return dice(6) == 0 ? "(" + v + " + 1) % 4" : v;
     };
-    const std::string head = "(" + value() + ", " + value() + ")";
+    const std::string first = value(), head = "(" + first + ", " + (drawn ? "u" : value()) + ")";
     if (open && dice(4) == 0) {
         static const std::vector<std::string> says{"+o", "+!o", "-o", "may o", "may o"};
         return ".phase " + PHASES[dice(phases)] + "\n" + dice.of(says) + head + " :- " + body + ".";

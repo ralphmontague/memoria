@@ -1,0 +1,21 @@
+// A row by its weight, by one search (docs/deem-pick-design.md).
+.decl offer(y: symbol, w: number) state
+.decl put(y: symbol, w: number) event
+.decl take(y: symbol) event
++offer(y, w) :- put(y, w).
+-offer(y, w) :- take(y), offer(y, w).
+// A choice at an event, among what was not chosen yet, and it is kept.
+.decl go(n: number) event
+.decl chosen(n: number, y: symbol, w: number) state
++chosen(n, y, w) :- go(n), w = pick v by n : { offer(y, v), !chosen(_, y, _) }.
+// The same row for as long as the offers are the same.
+.decl first(seed: symbol, y: symbol)
+first(s, y) :- ask(s), _ = pick w by s, 7 : offer(y, w).
+.decl ask(s: symbol) input
+// Weights of equal rows add up: a taste comes by all that is offered with it.
+.decl taste(y: symbol, t: symbol) input
+.decl kind(seed: symbol, t: symbol, w: number)
+kind(s, t, n) :- ask(s), n = pick w by s : { offer(y, w), taste(y, t) }.
+.output chosen
+.output first
+.output kind

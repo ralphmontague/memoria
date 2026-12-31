@@ -33,7 +33,7 @@ namespace memoria::circuit {
 
 using flow::Word;
 
-enum class AggFn: uint8_t { count, sum, mean, min, max };
+enum class AggFn: uint8_t { count, sum, mean, min, max, pick };
 
 // An aggregate apart from the rule it stands in. Its group: the rule's variables that it reads
 // and its own constants, in their order in it. Equal texts are one aggregate, whatever the rules.
@@ -42,13 +42,18 @@ struct Aggregate {
     AggFn fn{};
     std::vector<ee::Kind> group;
     std::optional<ee::Kind> target;
-    std::vector<ee::Kind> witnesses;     // of min and max: values taken from the row that has it
+    std::vector<ee::Kind> witnesses;     // of min, max and pick: values taken from the row that has it
     // found(group.., target, witnesses..) :- asked(group..), the body. Both relations' ids are
-    // the circuit's to give: asked is body[0].
+    // the circuit's to give: asked is body[0]. Of a pick the group is here without its last column, the number that it is drawn by: the
+    // rows are the same for all of these, and body[0] is the relation of `bare`.
     ee::Rule rule;
+    ee::Rule bare;                       // of a pick: groups(group..) :- asked(group.., by)
 
     // Whether a change of rows is a change of totals; else the rows themselves are kept.
     bool adds() const noexcept { return fn == AggFn::count || fn == AggFn::sum || fn == AggFn::mean; }
+    bool draws() const noexcept { return fn == AggFn::pick; }
+    // The columns of the group that the rows found have.
+    size_t shared() const noexcept { return group.size() - draws(); }
     // Whether a group without rows has a value.
     bool of_none() const noexcept { return fn == AggFn::count || fn == AggFn::sum; }
     ee::Kind result() const noexcept

@@ -88,8 +88,8 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
         std::string s;
         if (r.relation) s = std::string(ee::sign_text(change)) + machine_.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
         if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
-            const size_t group = r.cells.size() - 1 - r.witnesses;
-            s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
+            const size_t group = r.cells.size() - 1 - r.witnesses, by = r.what == "pick";
+            s = r.what + " = " + cells(r, group, r.cells.size()) + (group > by ? " for " + cells(r, 0, group - by) : "") + (by ? ", by " + cells(r, group - 1, group) : "");
         }
         const std::string label = r.what.empty() ? "" : "'" + r.what + "', ";       // of a rule for a relation with a key
         switch (r.kind) {

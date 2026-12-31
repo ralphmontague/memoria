@@ -19,8 +19,8 @@
 
 #include "../front/dl_state.hpp"
 #include "exec.hpp"
+#include "dl_pick.hpp"
 
-#include <memoria/ee/chance.hpp>
 #include <memoria/ee/path.hpp>
 
 #include <bit>
@@ -382,13 +382,7 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
             }
             else {
                 ee::Lot lot;
-                for (size_t i = 1; i < n; i++) {
-                    const Value& x = arg(i);
-                    if (x.type == TypeId::text) lot.text(x.s);
-                    else if (x.type == TypeId::float8) lot.real(x.f);
-                    else if (x.type == TypeId::ubigint) lot.unsigned_(uint64_t(x.i));
-                    else lot.number(x.i);
-                }
+                for (size_t i = 1; i < n; i++) lot_of(lot, arg(i));
                 v = lot.of(a[0].i);
             }
             return v ? Value::of_int(TypeId::int8, *v) : fail();

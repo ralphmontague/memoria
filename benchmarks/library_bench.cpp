@@ -14,7 +14,7 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
@@ -24,7 +24,8 @@
 // asked what will be decided, and then it is. observer: a decision that rests on an event and a state is traced and looked at, and then one that
 // follows it. KEPT matters are there from before. measure: something is seen at a place eight steps deep, and what it would cost there is asked, of KEPT
 // places. alike: what has facts in common with a thing of five facts, among KEPT others. worth: a case comes, and eight rules are measured by it and by
-// KEPT others. clash: the same case is compared with them.
+// KEPT others. clash: the same case is compared with them. pick, draw: of a group of KEPT rows one is drawn by its weight for a new seed, by a search
+// and by a look at each; and a row comes into the group. No components, beside each other here.
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/deem/library.hpp>
@@ -42,6 +43,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -160,8 +162,13 @@ int main(int argc, char** argv)
                 ".decl price(r: number, b: number)\nprice(r, 200000) :- r = range(0, 8).\n.init w = learn.Worth<number, number, number>(covers, says, outcome, price)\n"
                 ".output w.worth\n.output w.unshown\n";
     }
+    else if (way == "pick" || way == "draw") {
+        // One group: a seed comes, a row comes while there is a seed (docs/deem-pick-design.md).
+        text = ".decl offer(y: number, w: number) input\n.decl ask(s: number) input\n.decl won(s: number, y: number)\n.output won\n";
+        text += way == "pick" ? "won(s, y) :- ask(s), _ = pick w by s : { offer(y, w) }.\n" : "won(s, y) :- ask(s), _ = min n : { offer(y, w), n = lot(w, s, y) }.\n";
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -307,6 +314,22 @@ int main(int argc, char** argv)
         }
         if (second.empty()) fmt::print("  a case comes: median {} instr\n", median(first));
         else fmt::print("  something is seen: median {} instr; and is asked about: {}\n", median(first), median(second));
+    }
+    else if (way == "pick" || way == "draw") {
+        for (int y = 0; y < kept; y++) change("offer", {n(y), n(1 + y % 100)}, 1);
+        change("ask", {n(-1)}, 1);
+        run(0);
+        for (int i = 0; i < steps; i++) {
+            change("offer", {n(kept + i), n(1 + i % 100)}, 1);
+            first.push_back(run(1 + 3 * i));
+            change("ask", {n(i)}, 1);
+            second.push_back(run(2 + 3 * i));
+            change("ask", {n(i)}, -1);
+            run(3 + 3 * i);
+        }
+        change("ask", {n(-1)}, -1);
+        run(3 * steps + 1);
+        fmt::print("  a row comes: median {} instr, mean {}; a seed comes: {}\n", median(first), std::accumulate(first.begin(), first.end(), uint64_t(0)) / first.size(), median(second));
     }
     else if (way == "commit") {
         const auto decide = [&](int64_t c, int64_t a) { change("m.decide", {n(c), n(a)}, 1); };

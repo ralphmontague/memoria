@@ -55,7 +55,8 @@ pub schema IntConst : code(0x000100000000001B) { value: &str = 3, span: i64 = 51
 pub schema UintConst : code(0x000100000000001C) { value: &str = 3, span: i64 = 51 }
 pub schema FloatConst : code(0x000100000000001D) { value: &str = 3, span: i64 = 51 }
 pub schema StrConst : code(0x000100000000001E) { value: &str = 3, span: i64 = 51 }
-pub schema Aggregate : code(0x000100000000001F) { name: &str = 1, value: Option<WRef<Expr>> = 3, body: WRef<AggBody> = 10, span: i64 = 51 }
+// op: the word between them, of a pick; args: what it is drawn by, Exprs.
+pub schema Aggregate : code(0x000100000000001F) { name: &str = 1, value: Option<WRef<Expr>> = 3, op: Option<&str> = 4, args: Option<WRef<List>> = 7, body: WRef<AggBody> = 10, span: i64 = 51 }
 // params: NameRefs; bases: CompRefs; given: Formals.
 pub schema CompDef : code(0x0001000000000020) { name: &str = 1, items: WSeq<WRef<Item>> = 2, params: Option<WRef<List>> = 9, bases: Option<WRef<List>> = 13, given: Option<WRef<List>> = 14, span: i64 = 51 }
 // args, types, and given, relations: QNames.

@@ -96,7 +96,8 @@ makes an instance over a relation of one's own. `deem --library` lists them.
 
 **Lengths, draws, places.** `bits(w, s)` is the length of a code for what was seen `w` times of
 `s`, in 1/65536 bit. `n = lot(w, seed, y)` with `min n` draws a `y` by its weight, the same for the
-same seed. A `path` is a place in a tree in one cell: `path("0110")`, `up(p, n)`, `common(p, q)`
+same seed, and keeps its winner when others come and go. `_ = pick w by seed : { offer(y, w) }`
+draws by one search, for a group that is large ([deem-pick-design.md](../docs/deem-pick-design.md)). A `path` is a place in a tree in one cell: `path("0110")`, `up(p, n)`, `common(p, q)`
 ([deem-values-design.md](../docs/deem-values-design.md)).
 
 **What is not known.** A relation with `key` has one value a key. Where rules disagree and

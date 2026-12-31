@@ -427,7 +427,7 @@ ExprPtr DatalogState::negate(Loc minus, ExprPtr e)
     return functor("neg", {}, {std::move(e)});
 }
 
-ExprPtr DatalogState::aggregate(std::string_view fn, Loc at, ExprPtr target, std::vector<Literal> body)
+ExprPtr DatalogState::aggregate(std::string_view fn, Loc at, ExprPtr target, std::vector<Literal> body, std::vector<ExprPtr> by)
 {
     auto e = std::make_shared<Expr>();
     e->op = ExprOp::aggregate;
@@ -436,6 +436,7 @@ ExprPtr DatalogState::aggregate(std::string_view fn, Loc at, ExprPtr target, std
     if (target) {
         e->args.push_back(std::move(target));
     }
+    std::ranges::move(by, std::back_inserter(e->args));
     e->body = std::move(body);
     return e;
 }
@@ -2012,7 +2013,14 @@ private:
                     },
                 });
                 const auto target = x.value();
-                return st_.aggregate(x.name(), at(x), target ? expr(*target) : ExprPtr{}, std::move(lits));
+                std::vector<ExprPtr> by;
+                if (const auto word = x.op()) {
+                    if (word->empty()) {
+                        st_.add_error(at(x), "a pick says by what it draws: `pick w by seed : {...}`");
+                    }
+                    by = exprs(x.args());
+                }
+                return st_.aggregate(x.name(), at(x), target ? expr(*target) : ExprPtr{}, std::move(lits), std::move(by));
             },
         });
     }

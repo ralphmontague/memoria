@@ -15,12 +15,14 @@
 #include <memoria/circuit/circuit.hpp>
 
 #include "edges.hpp"
+#include "sums.hpp"
 #include "pattern.hpp"
 #include "levels.hpp"
 #include "ranks.hpp"
 #include "search.hpp"
 #include "rows.hpp"
 
+#include <memoria/ee/chance.hpp>
 #include <memoria/ee/over.hpp>
 #include <memoria/ee/packed.hpp>
 
@@ -108,6 +110,7 @@ struct Circuit::Impl {
         std::vector<size_t> asked_by;   // aggregates, whose groups they are
         std::optional<Cut> cut{};       // what it is of its relation
         std::optional<size_t> found_for{}, values_of{};         // the aggregate whose rows, whose values they are
+        std::optional<size_t> bare_for{};                       // the pick whose groups they are, without what each is drawn by
         std::optional<size_t> grouped_for{}, groups_of{};       // the grouping whose rows, whose groups' they are
         std::optional<size_t> id;       // among those of `outside`; none: made here, for an absence or an aggregate
         size_t stage{};                 // turns are taken by it first
@@ -126,7 +129,7 @@ struct Circuit::Impl {
         static Rel on(const Rel& base)
         {
             Rel r{.is = base.is, .orders = base.orders, .readings = base.readings, .keyless = base.keyless, .absences = base.absences,
-                  .asked_by = base.asked_by, .cut = base.cut, .found_for = base.found_for, .values_of = base.values_of,
+                  .asked_by = base.asked_by, .cut = base.cut, .found_for = base.found_for, .values_of = base.values_of, .bare_for = base.bare_for,
                   .grouped_for = base.grouped_for, .groups_of = base.groups_of, .id = base.id, .stage = base.stage, .budget = base.budget,
                   .asks = base.asks, .node = base.node, .rules = ee::OverIds::on(base.rules), .leveled = base.leveled,
                   .recursive = base.recursive, .plain = base.plain, .group = base.group};
@@ -326,11 +329,13 @@ struct Circuit::Impl {
         std::shared_ptr<const Aggregate> is;
         ee::Rule rule;                  // with the relations' ids
         size_t asked, found, values;
+        std::optional<size_t> bare{};   // of a pick
     };
     struct AggHas {
         Arrangement table;              // (group, part) of a Total, or the rows found
         Rows change;                    // of the rows found, in this step
         Rows touched;                   // the groups asked for, or no more, since the last turn
+        Sums sums{};                    // of a pick's table
 
         static AggHas on(const AggHas& base) { return {Arrangement::on(base.table), Rows(base.change.columns()), Rows(base.touched.columns())}; }
     };
@@ -1255,8 +1260,8 @@ struct Circuit::Impl {
                 text = (x.cut->at_once ? "cut now " : "cut ") + Pattern{.relation = x.cut->relation, .columns = x.cut->columns}.text(names_);
             }
             else {
-                const size_t a = x.found_for ? *x.found_for : x.values_of ? *x.values_of : x.asked_by.at(0);
-                text = (x.found_for ? "found " : x.values_of ? "values " : "asked ") + aggregate(a).to_string();
+                const size_t a = x.found_for ? *x.found_for : x.values_of ? *x.values_of : x.bare_for ? *x.bare_for : x.asked_by.at(0);
+                text = (x.found_for ? "found " : x.values_of ? "values " : x.bare_for ? "groups " : "asked ") + aggregate(a).to_string();
             }
             return relations_.emplace(r, hash(text)).first->second;
         }
@@ -1723,7 +1728,10 @@ struct Circuit::Impl {
             }
         });
         read_has.each_own([&](size_t, const ReadHas& g) { table(g.waiting); });
-        agg_has.each_own([&](size_t, const AggHas& a) { table(a.table); });
+        agg_has.each_own([&](size_t, const AggHas& a) {
+            table(a.table);
+            n += a.sums.bytes() / sizeof(Word);
+        });
         grp_has.each_own([&](size_t, const GrpHas& g) {
             table(g.table);
             std::ranges::for_each(g.extremes, table);
@@ -2378,10 +2386,10 @@ struct Circuit::Impl {
         const size_t id = known ? *known : aggs.size();
         if (fresh) {
             agg_of.emplace(a->text, id);
-            static constexpr std::string_view NAMES[] = {"count", "sum", "mean", "min", "max"};
             const std::string name = std::format("{} {}", NAMES[size_t(a->fn)], id);
             const size_t g = a->group.size();
-            Relation asked{name + " asked", a->group}, found{name + " found", a->group}, values{name, a->group};
+            const std::vector<ee::Kind> shared(a->group.begin(), a->group.begin() + ptrdiff_t(a->shared()));
+            Relation asked{name + " asked", a->group}, found{name + " found", shared}, values{name, a->group};
             if (a->target) {
                 found.kinds.push_back(*a->target);
             }
@@ -2391,10 +2399,15 @@ struct Circuit::Impl {
             }
             const size_t columns = found.kinds.size(), k = add_relation(std::move(asked)), m = add_relation(std::move(found)),
                          v = add_relation(std::move(values));
+            std::optional<size_t> bare;
+            if (a->draws()) {
+                bare = add_relation({name + " groups", shared});
+                rels.change(*bare).bare_for = id;
+            }
             ee::Rule rule = a->rule;
-            rule.body[0].atom.rel_id = own_id(k);
+            rule.body[0].atom.rel_id = own_id(bare.value_or(k));
             rule.head.rel_id = own_id(m);
-            aggs.push_back({a, std::move(rule), k, m, v});
+            aggs.push_back({a, std::move(rule), k, m, v, bare});
             agg_has.push_back({table(a->adds() ? g + 1 : columns), Rows(columns), Rows(g)});
             rels.change(k).asked_by.push_back(id);
             rels.change(m).found_for = id;
@@ -2403,8 +2416,15 @@ struct Circuit::Impl {
         }
         // Of the least stage that asks: later ones find it done, or give it another turn. So are the
         // aggregates inside it, by the rule that is applied.
-        for (const size_t r: {aggs[id].asked, aggs[id].found, aggs[id].values}) {
+        for (const size_t r: {aggs[id].asked, aggs[id].bare.value_or(aggs[id].asked), aggs[id].found, aggs[id].values}) {
             set_stage(r, fresh ? stage : std::min(stage, rels[r].stage));
+        }
+        if (const auto bare = aggs[id].bare) {
+            ee::Rule groups = aggs[id].is->bare;
+            groups.head.rel_id = own_id(*bare);
+            groups.body[0].atom.rel_id = own_id(aggs[id].asked);
+            LOGOS_TRY(const RuleChange change, apply(groups, weight));
+            (void)change;
         }
         const ee::Rule rule = aggs[id].rule;
         LOGOS_TRY(const RuleChange change, apply(rule, weight));
@@ -2923,7 +2943,7 @@ struct Circuit::Impl {
             }
         }
     }
-    static constexpr const char* NAMES[] = {"count", "sum", "mean", "min", "max"};
+    static constexpr const char* NAMES[] = {"count", "sum", "mean", "min", "max", "pick"};
 
     // What a rule's body met, as children of `parent`; of those that hold only.
     void add_met(Why& w, size_t parent, std::span<const PlanStep> steps, const Search::Met& met, const std::vector<uint8_t>* holds = nullptr) const
@@ -2934,7 +2954,7 @@ struct Circuit::Impl {
                 continue;
             }
             const Rel& r = rels[p.relation];
-            if (!r.asked_by.empty()) {
+            if (!r.asked_by.empty() || r.bare_for) {
                 continue;                               // the group that an aggregate's body is asked for
             }
             if (p.kind == Pattern::absent) {
@@ -3150,7 +3170,7 @@ struct Circuit::Impl {
     {
         const size_t agg = *rels[w.relations[node]].values_of;
         const Aggregate& is = *aggs[agg].is;
-        const size_t group = is.group.size();
+        const size_t group = is.shared();
         LOGOS_TRY(auto steps, plan(aggs[agg].rule, symbols, outside));
         resolve(steps);
         Cells head = w.out.nodes[node].cells;
@@ -3158,8 +3178,14 @@ struct Circuit::Impl {
             head.assign(rels[aggs[agg].found].is.kinds.size(), {});
             std::copy_n(w.out.nodes[node].cells.begin(), group, head.begin());
         }
+        if (is.draws()) {
+            // The rows of what was drawn, whatever each weighs.
+            head.erase(head.begin() + ptrdiff_t(group));
+            head[group].reset();
+        }
         // Each match counts, also those that give the same values.
-        const size_t most = is.adds() ? w.limits.members : 1;
+        const bool all = is.adds() || is.draws();
+        const size_t most = all ? w.limits.members : 1;
         size_t shown = 0;
         Search search = search_of(w, steps);
         LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
@@ -3169,7 +3195,7 @@ struct Circuit::Impl {
             }
             const size_t n = add_reason(w, Reason::member, node, w.relations[node], Cells(found.begin() + ptrdiff_t(group), found.end()));
             add_met(w, n, steps, met);
-            return is.adds();
+            return all;
         }));
         w.out.nodes[node].more |= search.cut();
         w.out.looked += search.looked();
@@ -4269,6 +4295,9 @@ struct Circuit::Impl {
     Expected<void> reduce(size_t id, size_t relation)
     {
         const Agg& a = aggs[id];
+        if (a.is->draws()) {
+            return draw(id, relation);
+        }
         AggHas& h = agg_has.change(id);
         RelHas& values = has.change(relation);
         AggNodes& nodes = agg_nodes(id);
@@ -4337,6 +4366,82 @@ struct Circuit::Impl {
         LOGOS_TRY(auto all, run.join(nodes.parts, there, h.table, g, range(g, g + h.table.columns())));
         LOGOS_TRY(const auto rows, run.sort(std::move(all)));
         return a.is->adds() ? totals(a, there, rows, values) : by_text(a, rows, values);
+    }
+
+    // A pick's values: for the groups whose rows changed what each number draws, and what the numbers that are new draw. The table's rows are
+    // (group, hash, witnesses), the weights to draw by their weights, which add up as a relation's do (docs/deem-pick-design.md, 3).
+    Expected<void> draw(size_t id, size_t relation)
+    {
+        const Agg& a = aggs[id];
+        AggHas& h = agg_has.change(id);
+        RelHas& values = has.change(relation);
+        AggNodes& nodes = agg_nodes(id);
+        const size_t g = a.is->shared(), n = rels[relation].is.kinds.size(), own = a.is->witnesses.size();
+        const Rows change = std::exchange(h.change, Rows(h.change.columns()));
+        Rows touched = std::exchange(h.touched, Rows(g + 1)), groups(g);
+        LOGOS_TRY_VOID(groups_in(change, g, groups));
+        LOGOS_TRY(auto numbers, run.join(nodes.parts, groups, rows_of(a.asked), g, range(g, g + g + 1)));
+        touched.take(std::move(numbers));
+        LOGOS_TRY(touched, run.sort(std::move(touched)));
+        touched.once();
+        LOGOS_TRY(auto old, run.join(nodes.before, touched, values.orders[0].rows, g + 1, range(g + 1, g + 1 + n)));
+        old.negate();
+        values.change.take(std::move(old));
+
+        Rows more(h.table.columns());
+        std::vector<Word> row(h.table.columns());
+        for (const auto& f: change.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows(); i++) {
+                const int64_t weight = flow::int_of_word(v.column(g)[i]);
+                if (!ee::pick_weighs(weight)) {
+                    continue;
+                }
+                for (size_t c = 0; c < g; c++) {
+                    row[c] = v.column(c)[i];
+                }
+                ee::Lot lot;
+                for (size_t c = 0; c < own; c++) {
+                    const Word w = row[g + 1 + c] = v.column(g + 1 + c)[i];
+                    switch (a.is->witnesses[c]) {
+                        case ee::Kind::symbol: lot.text(symbols.text(w)); break;
+                        case ee::Kind::float_: lot.real(flow::real_of_word(w)); break;
+                        case ee::Kind::unsigned_: lot.unsigned_(w); break;
+                        default: lot.number(flow::int_of_word(w));
+                    }
+                }
+                row[g] = lot.hash();
+                LOGOS_TRY_VOID(more.append(row, weight * v.weights()[i]));
+            }
+        }
+        LOGOS_TRY(const auto sorted, run.sort(std::move(more)));
+        LOGOS_TRY_VOID(add_to(At{At::group, uint32_t(id)}, sorted));
+
+        LOGOS_TRY(auto met, run.join(nodes.there, touched, rows_of(a.asked), g + 1, range(0, g + 1)));
+        LOGOS_TRY(const auto there, run.sort(std::move(met)));
+        if (there.empty()) {
+            return {};
+        }
+        h.sums.take(h.table);
+        std::vector<Word> group(g + 1), value(n);       // and the number
+        for (const auto& f: there.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows(); i++) {
+                for (size_t c = 0; c <= g; c++) {
+                    group[c] = v.column(c)[i];
+                }
+                const uint64_t sum = h.sums.group(std::span(group).first(g));
+                if (!sum) {
+                    continue;
+                }
+                const auto found = h.sums.at(ee::pick_below(flow::int_of_word(group[g]), sum));
+                std::ranges::copy(group, value.begin());
+                value[g + 1] = flow::word_of_int(found.weight);
+                std::copy_n(found.cells.begin() + 1, own, value.begin() + ptrdiff_t(g + 2));
+                LOGOS_TRY_VOID(values.change.append(value, 1));
+            }
+        }
+        return {};
     }
 
     // The groups' values from their parts, both in the groups' order.

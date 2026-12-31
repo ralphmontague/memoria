@@ -363,9 +363,26 @@ std::string some_rule(Random& r, bool wild = false)
         body.push_back(std::format("{} = {} {}: {{ {} }}", v, fn, fn == "count" ? "" : r.one_in(4) && target == own ? own + " * 2 " : target + " ", l));
         (target == text && fn != "count" ? symbols : numbers).push_back(v);
     }
+    // One row chosen by its weight: what it is goes into the head and stands nowhere else.
+    size_t chosen = size_t(-1);
+    if (const auto& [name, kinds] = RELS[r.below(limit)]; r.one_in(5) && kinds.size() > 1) {
+        const std::string& to = RELS[head].second;
+        const size_t weight = kinds.find('n'), what = (weight + 1 + r.below(kinds.size() - 1)) % kinds.size();
+        if (const size_t at = r.one_in(2) ? to.find(kinds[what]) : to.rfind(kinds[what]); at != std::string::npos) {
+            std::string l = name + "(";
+            for (size_t c = 0; c < kinds.size(); c++) {
+                l += (c ? ", " : "") + (c == weight ? "w" : c == what ? "c" : r.one_in(3) ? "_" : value(kinds[c]));
+            }
+            const auto by = [&] { return value(r.one_in(3) ? 's' : 'n'); };
+            body.push_back(std::format("b = pick w{} by {}{} : {{ {}){} }}", r.one_in(4) ? " + 1" : "", by(), r.one_in(4) ? ", " + by() : "", l,
+                                       r.one_in(4) ? ", !u(w)" : ""));
+            numbers.push_back("b");
+            chosen = at;
+        }
+    }
     std::string s = RELS[head].first + "(";
     for (size_t c = 0; c < RELS[head].second.size(); c++) {
-        const std::string v = value(RELS[head].second[c]);
+        const std::string v = c == chosen ? "c" : value(RELS[head].second[c]);
         s += (c ? ", " : "") + (!r.one_in(5) ? v : RELS[head].second[c] == 'n' ? v + " * 3" : "cat(" + v + ", \"!\")");
     }
     s += ") :- ";

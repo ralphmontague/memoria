@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <format>
+#include <functional>
 #include <set>
 
 namespace memoria::circuit {
@@ -258,6 +259,45 @@ private:
     }
 };
 
+// The variables that the body has in aggregates alone. In the head they are taken from the row that a `min`, a `max` or a `pick` chooses, and have a
+// value by that alone: if one was asked for, the choice would be among the rows that have this value.
+Names chosen_in(const std::vector<Literal>& body)
+{
+    Names outside, inside;
+    const std::function<void(const Expr&, Names&)> look = [&](const Expr& e, Names& to) {
+        if (e.op == ExprOp::var) {
+            to.insert(e.name);
+        }
+        Names& of = e.op == ExprOp::aggregate ? inside : to;
+        for (const auto& a: e.args) {
+            look(*a, of);
+        }
+        for (const auto& l: e.body) {
+            if (l.cond) {
+                look(*l.cond, of);
+            }
+            for (const auto& a: l.atom.args) {
+                look(*a, of);
+            }
+        }
+    };
+    for (const auto& l: body) {
+        if (l.cond) {
+            look(*l.cond, outside);
+        }
+        for (const auto& a: l.atom.args) {
+            look(*a, outside);
+        }
+    }
+    std::erase_if(inside, [&](const auto& n) { return outside.contains(n); });
+    return inside;
+}
+
+bool reads(const Expr& e, const Names& of)
+{
+    return (e.op == ExprOp::var && of.contains(e.name)) || std::ranges::any_of(e.args, [&](const auto& a) { return reads(*a, of); });
+}
+
 }
 
 Expected<OnDemand> on_demand(const ee::Rule& given, size_t stage, const std::optional<Form>& head, const Demand& demand)
@@ -267,6 +307,7 @@ Expected<OnDemand> on_demand(const ee::Rule& given, size_t stage, const std::opt
     Rewriting w(stage, demand);
     std::vector<Literal> first;
     if (head) {
+        const Names chosen = chosen_in(r.body);
         LOGOS_TRY(const FormNames names, demand.form(*head));
         Literal asked;
         asked.kind = LitKind::atom;
@@ -278,6 +319,14 @@ Expected<OnDemand> on_demand(const ee::Rule& given, size_t stage, const std::opt
                 continue;
             }
             ExprPtr& a = r.head.args[c];
+            if (reads(*a, chosen)) {
+                // All that it may be; who asks takes what it asked for.
+                auto any = std::make_shared<Expr>();
+                any->op = ExprOp::unnamed;
+                any->loc = a->loc;
+                asked.atom.args.push_back(std::move(any));
+                continue;
+            }
             if (a->op == ExprOp::var || a->op == ExprOp::constant) {
                 asked.atom.args.push_back(copy_of(a));
                 continue;

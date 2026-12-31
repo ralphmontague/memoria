@@ -1,0 +1,39 @@
+taste("soup", "salt"). taste("fish", "salt"). taste("rice", "plain"). taste("cake", "sweet").
+put("soup", 1). put("fish", 2). put("rice", 5). put("cake", 0).
+ask("monday").
+@1
+@2
+? first
+? kind
+go(1).
+@3
+@4
+? chosen
+? why first("monday", "rice")
+// Each choice is of what is left; the cake has no weight, so the fourth has nothing.
+go(2).
+@5
+go(3).
+@6
+go(4).
+@7
+@8
+? chosen
+? why not chosen(4, "cake", 0)
+// All other seeds: each by itself.
+ask("tuesday"). ask("wednesday"). ask("thursday"). ask("friday"). ask("saturday"). ask("sunday").
+@9
+? first
+? kind
+? why kind("tuesday", "salt", 3)
+take("rice").
+@10
+@11
+? first
+? kind
+// Nothing to draw from.
+take("soup"). take("fish").
+@12
+@13
+? first
+? kind

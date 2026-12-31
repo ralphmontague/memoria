@@ -20,6 +20,7 @@
 // beyond a call of a sink is kept in Writ batches (6.3): `Rows`, `RowSet`.
 
 #include "compile.hpp"
+#include "dl_pick.hpp"
 #include "spill.hpp"
 #include "external_sort.hpp"
 #include "gin.hpp"
@@ -120,6 +121,7 @@ struct AggState {
     Row witness;        // dl_min, dl_max: the extremum's row's witnesses, their bytes in witness_buf
     std::unique_ptr<std::string> best_buf;
     std::vector<std::unique_ptr<std::string>> witness_buf;
+    std::unique_ptr<Picking> picking;       // dl_pick
     std::unique_ptr<std::string> nsum_buf, nsum2_buf;   // a long numeric's digits
     // Q6's (6.5, R6)
     __int128 isum2{};   // variances of integers: the sum of squares (past 127 bits, the rest in nsum2)
@@ -692,6 +694,7 @@ Expected<Value> result(const AggSpec& a, const AggState& s, TextPool& pool)
             return Value::of_float(TypeId::float8, fmean_result(s.fparts, s.fspecial, s.count));
         case AggFn::dl_min:
         case AggFn::dl_max:
+        case AggFn::dl_pick:
             return s.count ? s.best : Value::null_of(a.type.id);
         case AggFn::count_star:
         case AggFn::count:
@@ -2289,6 +2292,21 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
                 LOGOS_TRY_VOID(ordered[a]->append(okeys));
                 continue;
             }
+            if (spec.fn == AggFn::dl_pick) {
+                if (v.null || v2.null || !ee::pick_weighs(v.i)) continue;       // it is never drawn
+                if (!st[a].picking) st[a].picking = std::make_unique<Picking>();
+                Picking::Drawn d{0, v.i, Row(spec.witnesses.size()), std::vector<std::unique_ptr<std::string>>(spec.witnesses.size())};
+                ee::Lot lot;
+                for (size_t w = 0; w < spec.witnesses.size(); w++) {
+                    LOGOS_TRY(auto x, eval(*spec.witnesses[w], r, ctx));
+                    lot_of(lot, x);
+                    d.is[w] = hold(d.bytes[w], x);
+                }
+                d.hash = lot.hash();
+                st[a].picking->by = v2.i;
+                st[a].picking->rows.push_back(std::move(d));
+                continue;
+            }
             if (spec.fn >= AggFn::dl_count) {
                 LOGOS_TRY(const int best, accumulate_dl(spec, st[a], v, ctx.pool));
                 if (best >= 0 && !spec.witnesses.empty()) {
@@ -2406,7 +2424,14 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
         if (!p.exprs.empty()) groups.rows().decode(g, out_keys);
         size_t at = p.exprs.size();
         for (size_t a = 0; a < na; a++) {
-            const AggState& st = states[g * na + a];
+            AggState& st = states[g * na + a];
+            if (st.picking) {
+                if (const auto* const d = st.picking->draw()) {
+                    st.best = Value::of_int(TypeId::int8, d->weight);
+                    st.count = 1;
+                    st.witness = d->is;
+                }
+            }
             LOGOS_TRY(out[at++], result(p.aggs[a], st, ctx.pool));
             for (size_t w = 0; w < p.aggs[a].witnesses.size(); w++) {
                 out[at++] = w < st.witness.size() ? st.witness[w] : Value::null_of(p.aggs[a].witnesses[w]->type.id);

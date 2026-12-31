@@ -367,9 +367,10 @@ private:
 
         const std::string& fn = e->name;
         const AggFn f = fn == "count" ? AggFn::dl_count : fn == "sum" ? AggFn::dl_sum : fn == "min" ? AggFn::dl_min
-                      : fn == "max" ? AggFn::dl_max : AggFn::dl_mean;
-        Ex arg;
+                      : fn == "max" ? AggFn::dl_max : fn == "pick" ? AggFn::dl_pick : AggFn::dl_mean;
+        Ex arg, by;
         if (!e->args.empty()) arg = expr(e->args[0], in);
+        if (f == AggFn::dl_pick) by = expr(e->args[1], in);
         const SqlType type = f == AggFn::dl_count ? SqlType{TypeId::int8}
                            : f == AggFn::dl_mean ? SqlType{TypeId::float8}
                            : e->args.empty() ? SqlType{TypeId::int8} : type_of(e->args[0]->kind);
@@ -393,6 +394,9 @@ private:
             LOGOS_TRY_VOID(a.set_ty(l4::pack(type)));
             if (arg) {
                 LOGOS_TRY_VOID(a.set_arg(arg.node));
+            }
+            if (by) {
+                LOGOS_TRY_VOID(a.set_arg2(by.node));
             }
             if (!witnesses.empty()) {
                 LOGOS_TRY(auto ws, scalars(witnesses));

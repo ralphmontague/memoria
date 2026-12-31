@@ -15,7 +15,7 @@
 //   expr       := Soufflé's precedence: lor, lxor, land, bor, bxor, band,
 //                 shifts, + -, * / %, ^, unary - bnot lnot, primary
 //   primary    := aggregate | functor(args) | fact !? atom | var | _ | constant | '(' expr ')'
-//   aggregate  := (count | sum e | min e | max e | mean e) ':' (atom | '{' literals '}')
+//   aggregate  := (count | sum e | min e | max e | mean e | pick e by e, ..) ':' (atom | '{' literals '}')
 //
 // Soufflé's keywords (the operators' words, match, contains, true, false, the
 // aggregates) are tokens, as in Soufflé's lexer. A token captured is its text as
@@ -86,7 +86,7 @@
     UINT_CONST  = 28    // VALUE: with its u
     FLOAT_CONST = 29    // VALUE
     STR_CONST   = 30    // VALUE: with its quotes
-    AGGREGATE   = 31    // NAME, VALUE: the target or null, BODY: ATOM or CONJ
+    AGGREGATE   = 31    // NAME, VALUE: the target or null, BODY: ATOM or CONJ; of a pick OP: the word `by`, ARGS
     COMP_DEF    = 32    // V7.1: NAME, PARAMS: LIST of NAME_REF or null, GIVEN: LIST of FORMAL or null, BASES: LIST of COMP_REF or null, ITEMS
     COMP_REF    = 33    // NAME: QNAME, ARGS: LIST of QNAME or null, types; GIVEN: LIST of QNAME or null, relations
     INIT        = 34    // NAME, VALUE: COMP_REF
@@ -179,6 +179,8 @@
     KW_MEAN    = "mean"
     KW_NIL     = "nil"
     KW_MAY     = "may"
+    KW_PICK    = "pick"
+    KW_BY      = "by"
     DENY       = "+!"
     STRING     = /"([^"\\]|\\.)*"/
     FLOAT      = /[0-9]+\.[0-9]+([eE][-+]?[0-9]+)?/
@@ -251,7 +253,7 @@
     rel_names <- rel_name (COMMA rel_name)* => { CODE: LIST, ITEMS: $... }
     rel_name <- name => { CODE: NAME_REF, VALUE: $1 }
     // `may` is a word before an atom only.
-    name <- IDENT / KW_MAY
+    name <- IDENT / KW_MAY / KW_PICK / KW_BY
     attrs <- attr (COMMA attr)* => { CODE: LIST, ITEMS: $... }
     attr <- name COLON IDENT => { CODE: ATTR, NAME: $1, TYPE: $3 }
     // `btree`, `output`, ...: an IDENT not opening an atom (the next clause's head).
@@ -350,7 +352,7 @@
              / DOLLAR IDENT => { CODE: CTOR, NAME: $2 }
              / IDENT LPAREN args? RPAREN => { CODE: FUNCTOR, NAME: $1, ARGS: $3 }
              // `fact r(..)`; the word is none elsewhere, so the reader looks for it.
-             / IDENT BANG? atom => { CODE: FACT, NAME: $1, OP: $2, VALUE: $3 }
+             / IDENT !KW_BY BANG? atom => { CODE: FACT, NAME: $1, OP: $3, VALUE: $4 }
              / minmax LPAREN args? RPAREN => { CODE: FUNCTOR, NAME: $1, ARGS: $3 }
              / name     => { CODE: VAR, NAME: $1 }
              / FLOAT    => { CODE: FLOAT_CONST, VALUE: $1 }
@@ -363,6 +365,9 @@
     minmax <- KW_MIN / KW_MAX
 
     aggregate <- agg_kw expr? COLON agg_body => { CODE: AGGREGATE, NAME: $1, VALUE: $2, BODY: $4 }
+              // The two words are names elsewhere.
+              / KW_PICK expr KW_BY args COLON agg_body => { CODE: AGGREGATE, NAME: $1, VALUE: $2, OP: $3, ARGS: $4, BODY: $6 }
+              / KW_PICK expr COLON agg_body => { CODE: AGGREGATE, NAME: $1, VALUE: $2, OP: "", BODY: $4 }
     agg_kw <- KW_COUNT / KW_SUM / KW_MIN / KW_MAX / KW_MEAN
     agg_body <- atom
               / LBRACE literals RBRACE

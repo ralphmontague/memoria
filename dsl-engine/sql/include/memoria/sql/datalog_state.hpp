@@ -124,7 +124,8 @@ public:
     ee::ExprPtr variable(std::string_view name, ee::Loc loc);
     ee::ExprPtr constant(std::string_view text, ConstForm form, ee::Loc loc);
     ee::ExprPtr negate(ee::Loc minus, ee::ExprPtr e);
-    ee::ExprPtr aggregate(std::string_view fn, ee::Loc loc, ee::ExprPtr target, std::vector<ee::Literal> body);
+    ee::ExprPtr aggregate(std::string_view fn, ee::Loc loc, ee::ExprPtr target, std::vector<ee::Literal> body,
+                          std::vector<ee::ExprPtr> by = {});
     // `[e, ...]`; nil.
     ee::ExprPtr record(ee::Loc loc, std::vector<ee::ExprPtr> fields);
     ee::ExprPtr nil(ee::Loc loc);

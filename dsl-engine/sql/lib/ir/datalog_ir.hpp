@@ -965,6 +965,12 @@ struct Aggregate {
     /// `value: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.Expr>>` (key 3).
     std::optional<::memoria::sql::ir::datalog::Expr> value() const noexcept;
     ::logos::expected<void> set_value(const std::optional<::memoria::sql::ir::datalog::Expr>& v) noexcept;
+    /// `op: logos.lang.option.Option<&str>` (key 4).
+    std::optional<std::string_view> op() const noexcept;
+    ::logos::expected<void> set_op(const std::optional<std::string_view>& v) noexcept;
+    /// `args: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.List>>` (key 7).
+    std::optional<::memoria::sql::ir::datalog::List> args() const noexcept;
+    ::logos::expected<void> set_args(const std::optional<::memoria::sql::ir::datalog::List>& v) noexcept;
     /// `body: logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.AggBody>` (key 10, required).
     ::memoria::sql::ir::datalog::AggBody body() const noexcept;
     ::logos::expected<void> set_body(const ::memoria::sql::ir::datalog::AggBody& v) noexcept;
@@ -2798,6 +2804,10 @@ struct Aggregate::Ref {
     ::logos::idl::WireRef<std::string_view>::type name() const noexcept;
     /// `value: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.Expr>>` (key 3), borrowed.
     ::logos::idl::WireRef<std::optional<::memoria::sql::ir::datalog::Expr>>::type value() const noexcept;
+    /// `op: logos.lang.option.Option<&str>` (key 4), borrowed.
+    ::logos::idl::WireRef<std::optional<std::string_view>>::type op() const noexcept;
+    /// `args: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.List>>` (key 7), borrowed.
+    ::logos::idl::WireRef<std::optional<::memoria::sql::ir::datalog::List>>::type args() const noexcept;
     /// `body: logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.AggBody>` (key 10), borrowed.
     ::logos::idl::WireRef<::memoria::sql::ir::datalog::AggBody>::type body() const noexcept;
     /// `span: i64` (key 51), borrowed.
@@ -5181,7 +5191,7 @@ inline auto ::memoria::sql::ir::datalog::Ctor::set_span(const int64_t& v) noexce
     return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::datalog::Aggregate::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::datalog::Aggregate> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(4));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(6));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::datalog::Aggregate{std::move(m)};
 }
@@ -5215,6 +5225,24 @@ inline auto ::memoria::sql::ir::datalog::Aggregate::Ref::value() const noexcept 
 }
 inline auto ::memoria::sql::ir::datalog::Aggregate::set_value(const std::optional<::memoria::sql::ir::datalog::Expr>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<::memoria::sql::ir::datalog::Expr>>(idl_map_, 3, v);
+}
+inline auto ::memoria::sql::ir::datalog::Aggregate::op() const noexcept -> std::optional<std::string_view> {
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(4), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Aggregate::Ref::op() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(4), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Aggregate::set_op(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 4, v);
+}
+inline auto ::memoria::sql::ir::datalog::Aggregate::args() const noexcept -> std::optional<::memoria::sql::ir::datalog::List> {
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::datalog::List>>::read(idl_map_.at(7), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Aggregate::Ref::args() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::datalog::List>>::type {
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::datalog::List>>::read(idl_map_.at(7), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Aggregate::set_args(const std::optional<::memoria::sql::ir::datalog::List>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::datalog::List>>(idl_map_, 7, v);
 }
 inline auto ::memoria::sql::ir::datalog::Aggregate::body() const noexcept -> ::memoria::sql::ir::datalog::AggBody {
     return ::logos::idl::Wire<::memoria::sql::ir::datalog::AggBody>::read(idl_map_.at(10), idl_map_.holder());

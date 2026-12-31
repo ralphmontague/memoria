@@ -505,9 +505,11 @@ private:
         LOGOS_TRY(AggSpec spec, agg((*as)[0]));
         std::vector<BExprP> after;
         if (spec.arg) after.push_back(spec.arg);
+        if (spec.arg2) after.push_back(spec.arg2);
         after.insert(after.end(), spec.witnesses.begin(), spec.witnesses.end());
         LOGOS_TRY(auto d, dl_block(*j, true, after, &frame));
         if (spec.arg) spec.arg = remap(reframe(spec.arg, &frame), d.col);
+        if (spec.arg2) spec.arg2 = remap(reframe(spec.arg2, &frame), d.col);
         for (auto& w: spec.witnesses) w = remap(reframe(w, &frame), d.col);
         auto p = std::make_shared<Plan>();
         common(*p, red);

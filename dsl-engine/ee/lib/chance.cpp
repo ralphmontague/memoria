@@ -100,4 +100,11 @@ std::optional<int64_t> Lot::of(int64_t w) const noexcept
     return int64_t(std::min<uint64_t>(length / uint64_t(w), uint64_t(std::numeric_limits<int64_t>::max())));
 }
 
+uint64_t pick_below(int64_t by, uint64_t sum) noexcept
+{
+    Lot l;
+    l.number(by);
+    return uint64_t((Wide(l.hash()) * sum) >> 64);
+}
+
 }

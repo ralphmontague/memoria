@@ -36,7 +36,7 @@ won(q, y) :- ask(q, seed), _ = min n : { offer(q, y, w), n = lot(w, seed, y) }.
 
 **Where the seed comes from is the program's matter.** It is a column: the matter's name, the time, a number from an event. So a draw is repeated by a replay without anything being recorded for it (law B9). Who can guess the seed can foresee the draw, and may choose what to ask. Where that matters, the seed comes from outside with the event, drawn by somebody who is trusted with it. The function is no cipher: a secret among the values does not stay one if the numbers can be seen. There is no `seed()`: it would be a source of what no input explains.
 
-**`pick`** is put off to the structure that makes it worth having, a table with sums (ST1): one descent instead of a look at the group. Its draw is of the same probability and another row.
+**`pick`** was put off to the structure that makes it worth having, a table with sums (ST1): one descent instead of a look at the group. Its draw is of the same probability and another row.
 
 ## 3. `path`
 
@@ -110,6 +110,6 @@ Two components, since how they lie costs more than that they meet, and a clash o
 
 ## 7. Left for later
 
-- `pick`, with ST1.
+- `pick`: built with ST1, [deem-pick-design.md](deem-pick-design.md).
 - Pieces of regions of two and three dimensions: a path takes a step of each in turn. When somebody needs it.
 - A join by a range in the circuit. It would serve intervals and order, and is a new kind of pattern; the lookups above do without.

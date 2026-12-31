@@ -138,6 +138,9 @@ public:
 
     std::optional<std::string> run()
     {
+        if (auto e = lift_seeds(r_.body)) {
+            return e;
+        }
         number_vars();
         if (auto e = resolve_atoms()) {
             return e;
@@ -161,6 +164,67 @@ private:
     std::string err(Loc l, const std::string& what) const
     {
         return std::format("{}:{}:{}: {}", file_, l.line, l.column, what);
+    }
+
+    // `_ = pick w by a, b : {..}` is `s = lot(1, a, b), _ = pick w by s : {..}`: what it is drawn by is one number, bound outside.
+    std::optional<std::string> lift_seeds(std::vector<Literal>& body)
+    {
+        std::vector<Literal> more;
+        std::optional<std::string> error;
+        std::function<void(const ExprPtr&)> look = [&](const ExprPtr& e) {
+            if (!e || error) {
+                return;
+            }
+            for (const auto& a: e->args) {
+                look(a);
+            }
+            if (e->op != ExprOp::aggregate) {
+                return;
+            }
+            error = lift_seeds(e->body);
+            if (error || e->name != "pick") {
+                return;
+            }
+            if (e->args.size() < 2) {
+                error = err(e->loc, "a pick says by what it draws: `pick w by seed : {...}`");
+                return;
+            }
+            if (e->args.size() == 2 && e->args[1]->op == ExprOp::var && e->args[1]->name.starts_with('@')) {
+                return;                                 // done
+            }
+            const auto made = [&](ExprOp op, std::string name) {
+                auto x = std::make_shared<Expr>();
+                x->op = op;
+                x->loc = e->loc;
+                x->name = std::move(name);
+                return x;
+            };
+            auto one = made(ExprOp::constant, "");
+            one->text = "1";
+            auto lot = made(ExprOp::functor, "lot");
+            lot->text = "pick .. by";                   // as errors have it
+            lot->args.push_back(std::move(one));
+            lot->args.insert(lot->args.end(), e->args.begin() + 1, e->args.end());
+            const auto by = made(ExprOp::var, std::format("@{}:{}", e->loc.line, e->loc.column));
+            Literal l;
+            l.kind = LitKind::constraint;
+            l.cond = made(ExprOp::functor, "=");
+            l.cond->args = {by, std::move(lot)};
+            more.push_back(std::move(l));
+            e->args.resize(1);
+            e->args.push_back(by);
+        };
+        for (auto& l: body) {
+            if (l.kind == LitKind::constraint) {
+                look(l.cond);
+                continue;
+            }
+            for (const auto& a: l.atom.args) {
+                look(a);
+            }
+        }
+        std::ranges::move(more, std::back_inserter(body));
+        return error;
     }
 
     void number_vars()
@@ -338,6 +402,13 @@ private:
             }
             const auto target_expected = e->name == "mean" ? std::optional<Kind>{} : expected;
             auto tk = type(e->args[0], target_expected);
+            if (e->name == "pick") {
+                type(e->args[1], Kind::number);
+                if (tk && *tk != Kind::number) {
+                    error_ = err(e->loc, std::format("the weight of a pick is a number, and this one is a {}", to_string(*tk)));
+                    return std::nullopt;
+                }
+            }
             if (tk && e->name != "min" && e->name != "max" && !numeric(*tk)) {
                 error_ = err(e->loc, std::format("{} of a {}", e->name, to_string(*tk)));
                 return std::nullopt;
@@ -751,7 +822,7 @@ private:
             for (const auto& a: e->args) {
                 const auto type = is_pack(*a) ? std::optional(a->text) : known(*a);
                 if (type && (is_pack(*a) || !type->empty()) && !p_.is_enum(*type)) {
-                    error = err(a->loc, std::format("{} is a record, and '{}' is not of records", a->op == ExprOp::var ? "variable " + a->name : "it", e->name));
+                    error = err(a->loc, std::format("{} is a record, and '{}' is not of records", a->op == ExprOp::var ? "variable " + a->name : "it", e->text.empty() ? e->name : e->text));
                     return;
                 }
             }
@@ -760,6 +831,7 @@ private:
             for_each_expr(a, counted);
         }
         for_each_expr(r_.body, counted);
+        records_ = std::move(is);
         return error;
     }
 
@@ -879,7 +951,7 @@ private:
         for (int v: mine) {
             if (outside_count(e.get(), containing, v, chain) == 0) {
                 e->locals.push_back(v);
-                if ((e->name == "min" || e->name == "max") && head.contains(v)) {
+                if ((e->name == "min" || e->name == "max" || e->name == "pick") && head.contains(v)) {
                     e->witnesses.push_back(v);
                 }
             }
@@ -953,8 +1025,8 @@ private:
                 for (int side = 0; side < 2; side++) {
                     const auto& v = l.cond->args[size_t(side)];
                     const auto& other = l.cond->args[size_t(1 - side)];
-                    // `_ = min x : {...}`: only the witnesses are bound.
-                    if (v->op == ExprOp::unnamed && other->op == ExprOp::aggregate) {
+                    // `_ = min x : {...}`: only the witnesses are bound. So it is if the value is known already.
+                    if ((v->op == ExprOp::unnamed || (v->op == ExprOp::var && g.contains(v->var))) && other->op == ExprOp::aggregate) {
                         auto need = needed(other);
                         if (std::includes(g.begin(), g.end(), need.begin(), need.end())) {
                             for (int w: other->witnesses) {
@@ -1133,6 +1205,9 @@ private:
                     from_outside.erase(v);
                 }
                 inner = check_scope(e->body, from_outside, e->args, e->loc);
+                if (!inner && e->name == "pick") {
+                    inner = check_drawn(*e);
+                }
                 if (inner || e->witnesses.empty()) {
                     return;
                 }
@@ -1175,6 +1250,21 @@ private:
         }
     }
 
+    // What a pick gives is told of the row by what it says, and that a record's number does not.
+    std::optional<std::string> check_drawn(const Expr& e) const
+    {
+        if (e.witnesses.empty()) {
+            return err(e.loc, "a pick gives a row by the variables of its body that the head has, and that are nowhere else in the rule's body: there are none");
+        }
+        for (const int v: e.witnesses) {
+            if (const auto i = size_t(v); i < records_.size() && records_[i] && !records_[i]->empty() && !p_.is_enum(*records_[i])) {
+                return err(e.loc, std::format("variable {} is of the type '{}': what is drawn is told by what it says, and a record is a number in a table. Give its fields",
+                                              r_.var_names[i], *records_[i]));
+            }
+        }
+        return std::nullopt;
+    }
+
     std::optional<std::string> check_grounded()
     {
         find_locals();
@@ -1188,6 +1278,7 @@ private:
     std::vector<std::optional<Kind>> kinds_;
     std::unordered_map<const Expr*, Kind> done_;    // in this pass, those that say their kind whatever is expected
     std::vector<ExprPtr> head_;
+    std::vector<std::optional<std::string>> records_;       // by variable: its type of records, "" a number, if check_records looked
     bool changed_{};
     bool strict_{}, defaults_{};
     std::optional<std::string> error_;

@@ -94,7 +94,7 @@ enum class ExprOp: uint8_t {
     unnamed,    // _
     constant,   // text: its literal text; kind: number, unsigned, float or symbol
     functor,    // name ("+", "cat", "<", "match", ...); args
-    aggregate,  // name ("count", "sum", "min", "max", "mean"); args: [target]; body
+    aggregate,  // name ("count", "sum", "min", "max", "mean", "pick"); args: [target], of a pick what it is drawn by too; body
     record,     // [args...], or nil (name "nil"): the reader's; lowered to pack/unpack
                 // functors before analysis (docs/sql-engine-design.md, 5.2.1, V7.2)
 };
@@ -115,7 +115,7 @@ struct Expr {
     int var{-1};
     Word value{};                   // a constant's
     std::vector<int> locals;        // an aggregate's own variables
-    std::vector<int> witnesses;     // of min, max: locals the head reads
+    std::vector<int> witnesses;     // of min, max, pick: locals the head reads
 };
 
 struct Atom {

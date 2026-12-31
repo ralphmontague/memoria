@@ -62,6 +62,7 @@ constexpr std::string_view instructions =
     "fast: ship(i, \"today\") :- paid(i).            a rule with a label; .over fast slow says that it wins over rules labeled slow\n"
     "ask(i) :- order(i, _), gap ship(i, _).         r(..) is what is certain, may r(..) what may be so, gap r(..) what may be and is not certain\n"
     "won(q, y) :- ask(q), _ = min n : { offer(q, y, w), n = lot(w, q, y) }.  a draw: y comes up as often as its weight w says, and for q always the same;\n"
+    "won(q, y) :- ask(q), _ = pick w by q : { offer(q, y, w) }.  the same by one search, for a large group; another row may win when the group changes\n"
     "    bits(w, s) is log2(s / w) in 1/65536 bit, the length of a code for what was seen w times of s\n"
     "+doubt(fact ship(i, d)) :- ship(i, d), odd(i).  a row as a value, of the type fact; doubt(fact ship(i, _)) takes it apart\n"
     ".decl verdict(i: number, v: symbol) event said  rows from somebody who cannot say why, such as a model\n"

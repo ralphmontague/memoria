@@ -1,0 +1,77 @@
+@1
+@2
+first
+  first("monday", "rice")
+kind
+  kind("monday", "plain", 5)
+@3
+@4
+chosen
+  chosen(1, "rice", 5)
+why
+  first("monday", "rice")  by pick.dl:13:1
+    ask("monday")  by pick.steps:3:1
+    pick = 5, "rice", by 127638694047425887
+      of 5, "rice"
+        offer("rice", 5)  given
+@5
+@6
+@7
+@8
+chosen
+  chosen(1, "rice", 5)
+  chosen(2, "soup", 1)
+  chosen(3, "fish", 2)
+why not
+  no chosen(4, "cake", 0)
+    by pick.dl:10:1  lacks more than one condition, the first:
+      MISSING  go(4)
+@9
+first
+  first("friday", "soup")
+  first("monday", "rice")
+  first("saturday", "rice")
+  first("sunday", "soup")
+  first("thursday", "rice")
+  first("tuesday", "rice")
+  first("wednesday", "rice")
+kind
+  kind("friday", "plain", 5)
+  kind("monday", "plain", 5)
+  kind("saturday", "plain", 5)
+  kind("sunday", "plain", 5)
+  kind("thursday", "plain", 5)
+  kind("tuesday", "salt", 3)
+  kind("wednesday", "plain", 5)
+why
+  kind("tuesday", "salt", 3)  by pick.dl:18:1
+    ask("tuesday")  by pick.steps:24:1
+    pick = 3, "salt", by 172616700752655388
+      of 1, "salt"
+        offer("soup", 1)  given
+        taste("soup", "salt")  by pick.steps:1:1
+      of 2, "salt"
+        offer("fish", 2)  given
+        taste("fish", "salt")  by pick.steps:1:24
+@10
+@11
+first
+  first("friday", "soup")
+  first("monday", "fish")
+  first("saturday", "fish")
+  first("sunday", "soup")
+  first("thursday", "fish")
+  first("tuesday", "fish")
+  first("wednesday", "fish")
+kind
+  kind("friday", "salt", 3)
+  kind("monday", "salt", 3)
+  kind("saturday", "salt", 3)
+  kind("sunday", "salt", 3)
+  kind("thursday", "salt", 3)
+  kind("tuesday", "salt", 3)
+  kind("wednesday", "salt", 3)
+@12
+@13
+first
+kind

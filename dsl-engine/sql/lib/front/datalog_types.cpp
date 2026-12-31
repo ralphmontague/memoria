@@ -263,6 +263,7 @@ private:
             const auto t = of(*e.args[0]);
             if (t && *t && ((e.name != "min" && e.name != "max") || (*t)->kind == Kind::symbol)) return cannot(e, **t);
             is(*e.args[0], t.value_or(nullptr));
+            for (size_t i = 1; i < e.args.size(); i++) is(*e.args[i], of(*e.args[i]).value_or(nullptr));   // what a pick is drawn by
             return;
         }
         if (e.op != ExprOp::functor || e.name == "@text") return;

@@ -70,7 +70,7 @@ std::map<std::string, Lines> told_of(Machine& m, const std::string& prefix, cons
 TEST_CASE("a component is its text (C1, C3, C4)", "[machine][components]")
 {
     size_t rows = 0, gaps = 0, actions = 0, moved = 0, second = 0, in_place = 0, taken = 0;
-    for (const uint64_t seed: seeds(1200)) {
+    for (const uint64_t seed: seeds(1400)) {
         INFO("seed " << seed);
         Story story(seed * 2 + 1, seed % 10 == 0);
         // 0: alone; 1: another instance beside it; 2: what it does not write is given to it.

@@ -329,6 +329,12 @@ const std::map<std::string, std::string> Programs = {
     {"value", ".table n(id, v not null) .decl m(v: float) .output m m(v) :- v = max x : { n(_, x) }. m(0.5)."},
     {"parts", ".table p(x, k) .table e(a, b, w not null) .decl q(k: number, w: number) .output q q(k, w) :- p(x, k), e(x, _, w). q(k, -1) :- p(_, k), k > 15."},
     {"twice", ".table e(a, b) .table e as f(b as x, w not null) .decl t(a: number, w: number) .output t t(a, w) :- e(a, b), f(b, w), a != b."},
+    // A row by its weight: what it is may be asked for, and is not what the choice is made among.
+    {"drawn", ".table e(a, b, w or 0) .decl g(a: number, b: number, n: number) .output g "
+              "g(a, b, n) :- e(a, _, _), n = pick w by a, \"x\" : { e(a, b, w) }. g(b, a, -n) :- n(b, _), n = pick v by 7 : { e(a, v, _), a != 3 }. "
+              ".table n(id, name not null)"},
+    {"lucky", ".table t(d, u not null) .table e(a, w or 1) .decl l(d: date, u: uuid, n: number) .output l "
+              "l(d, u, n) :- t(d, _), n = pick a + w by d : { t(_, u), e(a, w) }."},
     // Over other views: one that is kept, and one that is computed.
     {"round", ".table reach(b, a) .decl c(x: number) .output c c(x) :- reach(x, x)."},
     {"degree", ".table links(a) .decl d(a: number, n: number) .output d d(a, n) :- links(a), n = count : { links(_) }."},

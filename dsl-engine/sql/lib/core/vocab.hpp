@@ -273,7 +273,7 @@ enum class AggFn: uint8_t {
     // `order`, their direct arguments `direct`; no `arg`.
     percentile_cont, percentile_disc, mode,
     hyp_rank, hyp_dense_rank, hyp_percent_rank, hyp_cume_dist,   // hypothetical-set
-    dl_count, dl_sum, dl_min, dl_max, dl_mean,   // Datalog's: last (accumulate_dl from dl_count on)
+    dl_count, dl_sum, dl_min, dl_max, dl_mean, dl_pick,   // Datalog's: last (accumulate_dl from dl_count on)
 };
 
 inline constexpr uint8_t JsonAggStrict = 1, JsonAggUnique = 2;
@@ -292,7 +292,7 @@ template <class E> struct AggSpecT {
     // json_agg, json_object_agg with DISTINCT: the arguments before to_json,
     // compared and sorted as PostgreSQL's (Q-R23: not their JSON texts).
     E raw, raw2;
-    // dl_min, dl_max: values of the extremum's row, output after the aggregate's.
+    // dl_min, dl_max: values of the extremum's row, output after the aggregate's; dl_pick: of the row drawn, by the number `arg2`.
     std::vector<E> witnesses;
     // G18: an ordered-set aggregate's direct arguments (a percentile's fraction, a
     // hypothetical row's keys), their values the group's first row's.

@@ -641,7 +641,7 @@ public:
     {
         auto a = std::make_shared<Aggregate>();
         a->fn = e_.name == "count" ? AggFn::count : e_.name == "sum" ? AggFn::sum : e_.name == "mean" ? AggFn::mean
-              : e_.name == "min" ? AggFn::min : AggFn::max;
+              : e_.name == "min" ? AggFn::min : e_.name == "max" ? AggFn::max : AggFn::pick;
         text_ = e_.name + " ";
         locals_ = {e_.locals.begin(), e_.locals.end()};
         Rule& r = a->rule;
@@ -674,6 +674,17 @@ public:
         asked.atom.args = group_;
         r.body.insert(r.body.begin(), std::move(asked));
         r.vars = next_;
+        if (a->draws()) {
+            // The number is in no row: only who asks has it.
+            const Expr& by = *e_.args.at(1);
+            const auto x = own(by.var, by.kind);
+            a->group.push_back(x->kind);
+            a->bare.loc = a->bare.head.loc = e_.loc;
+            a->bare.head.args = r.body[0].atom.args;
+            a->bare.body = {r.body[0]};
+            a->bare.body[0].atom.args = group_;
+            a->bare.vars = next_;
+        }
         a->text = std::move(text_);
         return a;
     }
