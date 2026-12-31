@@ -1,0 +1,85 @@
+@1
+@2
+@2
+@2
+p.foretold
+  p.foretold(1, "brief", fact act(1, "on"))
+  p.foretold(1, "whole", fact act(1, "on"))
+p.unsaid
+  p.unsaid(1, "poor", "cost")
+p.came
+@2
+act
+  act(1, "on")
+p.came
+  p.came(1, fact act(1, "on"))
+p.right
+  p.right(1, "brief")
+  p.right(1, "whole")
+p.missed
+  p.missed(1, "poor", "self")
+@3
+act
+  act(1, "on")
+  act(2, "back")
+p.missed
+  p.missed(1, "poor", "self")
+  p.missed(2, "brief", "self")
+  p.missed(2, "poor", "self")
+p.share
+  p.share("brief", 500)
+  p.share("poor", 1000)
+  p.share("whole", 0)
+p.does
+p.curved
+  p.curved(500)
+@4
+  p.late(2)
+p.missed
+  p.missed(1, "poor", "self")
+  p.missed(2, "brief", "self")
+  p.missed(2, "poor", "self")
+  p.missed(3, "brief", "self")
+  p.missed(3, "poor", "self")
+  p.missed(4, "poor", "self")
+p.tried
+  p.tried("brief", 4)
+  p.tried("poor", 4)
+  p.tried("whole", 4)
+p.wrong
+  p.wrong("brief", 2)
+  p.wrong("poor", 4)
+  p.wrong("whole", 0)
+p.share
+  p.share("brief", 500)
+  p.share("poor", 1000)
+  p.share("whole", 0)
+p.does
+p.curved
+  p.curved(500)
+why
+  p.missed(2, "brief", "self")  by library/forecast.dl:86:5
+    p.other(2, "brief")  by library/forecast.dl:83:5
+      p.told(2, "brief")  by library/forecast.dl:80:5
+        p.foretold(2, "brief", fact act(2, "on"))  given
+      p.came(2, fact act(2, "back"))  given
+      no p.foretold(2, "brief", fact act(2, "back"))
+    p.right(2, "whole")  by library/forecast.dl:85:5
+      p.told(2, "whole")  by library/forecast.dl:80:5
+        p.foretold(2, "whole", fact act(2, "back"))  given
+      no p.other(2, "whole")
+      p.came(2, fact act(2, "back"))  given
+@5
+@5
+@5
+@5
+p.missed(5, _, _)
+  p.missed(5, "brief", "world")
+  p.missed(5, "poor", "world")
+  p.missed(5, "whole", "world")
+@6
+p.came
+  p.came(1, fact act(1, "on"))
+  p.came(2, fact act(2, "back"))
+  p.came(3, fact act(3, "back"))
+  p.came(4, fact act(4, "on"))

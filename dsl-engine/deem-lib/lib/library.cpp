@@ -30,8 +30,14 @@ constexpr char CASES[] = {
 constexpr char COMMIT[] = {
 #embed "../commit.dl"
 };
+constexpr char FORECAST[] = {
+#embed "../forecast.dl"
+};
 constexpr char NEED[] = {
 #embed "../need.dl"
+};
+constexpr char OBSERVER[] = {
+#embed "../observer.dl"
 };
 constexpr char PRECEDENT[] = {
 #embed "../precedent.dl"
@@ -52,7 +58,9 @@ struct Text {
 constexpr Text TEXTS[] = {
     {"cases", {CASES, sizeof CASES}},
     {"commit", {COMMIT, sizeof COMMIT}},
+    {"forecast", {FORECAST, sizeof FORECAST}},
     {"need", {NEED, sizeof NEED}},
+    {"observer", {OBSERVER, sizeof OBSERVER}},
     {"precedent", {PRECEDENT, sizeof PRECEDENT}},
     {"question", {QUESTION, sizeof QUESTION}},
     {"time", {TIME, sizeof TIME}},

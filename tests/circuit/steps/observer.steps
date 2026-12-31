@@ -1,0 +1,78 @@
+learn("wary").
+@1
+// Too little work: the event may be behind the end.
+work(2).
+ice("a"). trip("a").
+@2
+? o.rest
+? o.open_to_me
+? o.mine
+? m.bound
+// The same with enough: what is not traced is in the machine.
+- ice("a").
+- trip("a").
+@3
+- work(2).
+work(100). ice("a"). trip("a").
+@4
+? o.rest
+? o.open_to_me
+? o.mine
+? o.stands
+? m.bound
+// It follows the first, and has under it what the first had.
+trip("b").
+@5
+? o.rest
+? o.upon
+? o.mine
+? why o.mine(fact act("b", "stay"))
+// It turns out that it would have foretold otherwise.
+blind(fact act("b", "stay"), "forecast", "self").
+@7
+? o.rest(fact act("b", "stay"), _, _, _)
+? o.mine
+- blind(fact act("b", "stay"), "forecast", "self").
+blind(fact act("b", "stay"), "forecast", "world").
+@8
+? o.mine
+? o.strange
+o.forget(fact act("b", "stay")).
+@9
+? o.looked
+? o.stands
+// Without the parts, one by one.
+o.off("acts").
+@10
+? o.mine
+? o.stands
+- o.off("acts").
+o.off("concludes").
+@11
+? o.rest
+? o.open_to_me
+? o.stands
+- o.off("concludes").
+o.off("meets"). trip("d").
+@12
+? o.looked
+- o.off("meets").
+// Once by another decision, and once more by itself.
+again("a").
+@13
+? o.upon
+- m.bound("a", "stay").
+again("a").
+@14
+? o.upon
+? o.mine
+// A mood that nobody taught it, and a decision that it did not make.
+mood("sad"). m.bound("e", "stay").
+@15
+trip("e").
+@16
+? o.rest
+? o.mine
+ice("f"). trip("f").
+@17
+? o.rest

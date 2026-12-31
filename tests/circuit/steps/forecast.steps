@@ -1,0 +1,43 @@
+@1
+case(1, 1).
+@@2
+@@2
+@@2
+? p.foretold
+? p.unsaid
+? p.came
+@2
+? act
+? p.came
+? p.right
+? p.missed
+// There is a hole that the brief one does not see.
+case(2, 11).
+@3
+? act
+? p.missed
+? p.share
+? p.does
+? p.curved
+// It is decided already.
+p.foresee(2).
+case(3, 12). case(4, 1).
+@4
+? p.missed
+? p.tried
+? p.wrong
+? p.share
+? p.does
+? p.curved
+? why p.missed(2, "brief", "self")
+// A hole comes while it walks: not even the whole one knew of it.
+case(5, 1).
+@@5
+@@5
+@@5
+hole(4).
+@5
+? p.missed(5, _, _)
+p.forget(5).
+@6
+? p.came

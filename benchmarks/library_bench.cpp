@@ -14,14 +14,15 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent|cases|need|question|commit [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
 // decided ones. cases: whether the outcome of a matter is the same whatever one, two or three open facts are, each of which leaves one more outcome; KEPT
 // matters are open. need: a matter with three acts and two needs comes, and an open fact on which its choice rests is told. question: a question goes
-// out, and its answer comes back. commit: a matter that is like the one before is decided as that was, and is pressed to be decided otherwise. KEPT matters
-// are there from before.
+// out, and its answer comes back. commit: a matter that is like the one before is decided as that was, and is pressed to be decided otherwise. forecast: by two models it is
+// asked what will be decided, and then it is. observer: a decision that rests on an event and a state is traced and looked at, and then one that
+// follows it. KEPT matters are there from before.
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/deem/library.hpp>
@@ -132,8 +133,20 @@ int main(int argc, char** argv)
         text = ".use commit\n.decl like(c: number, p: number) input\n.decl r(c: number, n: number) input\n.decl reason(c: number, f: fact)\n"
                "reason(c, fact r(c, n)) :- r(c, n).\n.init m = commit.Commit<number, number>(like, reason)\n.output m.follows\n";
     }
+    else if (way == "forecast") {
+        text = ".use forecast\n.decl q(c: number) input\n.decl put(c: number, a: number) event\n.decl act(c: number, a: number) state\n+act(c, a) :- put(c, a).\n"
+               ".decl out(c: number, o: fact)\nout(c, fact act(c, a)) :- act(c, a).\n.decl model(s: symbol, work: number) input\nmodel(\"one\", 1000). model(\"two\", 1000).\n"
+               ".decl under(c: number, s: symbol, f: fact)\nunder(c, \"one\", fact put(c, 1)) :- q(c).\nunder(c, \"two\", fact put(c, 2)) :- q(c).\n"
+               ".init p = forecast.Forecast<number>(model, under, out)\np.bar(100, 20).\n.output p.curved\n";
+    }
+    else if (way == "observer") {
+        text = ".use observer\n.decl q(c: number) event\n.decl after(c: number, p: number) event\n.decl mood(m: number) state\n+mood(1) :- q(0).\n.decl bound(c: number) state\n"
+               ".decl act(c: number)\nact(c) :- q(c), mood(1).\nact(c) :- after(c, p), bound(p).\n+sys_trace(fact act(c), 200) :- act(c).\n"
+               ".decl own(f: fact)\nown(f) :- sys_end(f, _, _, _), f = fact act(_).\n.decl mark(f: fact, g: fact)\nmark(fact act(c), fact bound(c)) :- bound(c).\n"
+               ".decl blind(f: fact, why: symbol, place: symbol) input\n.init o = observer.Observer(own, mark, blind)\n+bound(c) :- +o.stands(fact act(c)).\n.output o.mine\n";
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -206,6 +219,42 @@ int main(int argc, char** argv)
         }
         fmt::print("  {}: median {} instr; {}: {}; {} acts\n", way == "need" ? "a matter comes" : "a question goes out", median(first),
                    way == "need" ? "the open fact is told" : "the answer comes", median(second), acted);
+    }
+    else if (way == "forecast") {
+        // By fifty: each supposition goes through all that the step that asked for it brought.
+        for (int from = 0; from < kept; from += 50) {
+            for (int c = from; c < std::min(kept, from + 50); c++) {
+                change("q", {n(c)}, 1);
+                change("p.foresee", {n(c)}, 1);
+            }
+            run(0);
+            for (int c = from; c < std::min(kept, from + 50); c++) change("put", {n(c), n(1)}, 1);
+            run(0);
+        }
+        for (int i = 0; i < steps; i++) {
+            const int64_t c = kept + i;
+            change("q", {n(c)}, 1);
+            run(1 + 3 * i);
+            change("p.foresee", {n(c)}, 1);
+            first.push_back(run(2 + 3 * i));
+            change("put", {n(c), n(1)}, 1);
+            second.push_back(run(3 + 3 * i));
+        }
+        fmt::print("  what will be decided, by two models: median {} instr; it is decided: {}\n", median(first), median(second));
+    }
+    else if (way == "observer") {
+        change("q", {n(0)}, 1);
+        run(0);
+        for (int c = 0; c < kept; c++) change("q", {n(c)}, 1);
+        run(1);
+        for (int i = 0; i < steps; i++) {
+            const int64_t c = kept + 2 * i;
+            change("q", {n(c)}, 1);
+            first.push_back(run(2 + 2 * i));
+            change("after", {n(c + 1), n(c)}, 1);
+            second.push_back(run(3 + 2 * i));
+        }
+        fmt::print("  a decision that is looked at: median {} instr; one that follows it: {}\n", median(first), median(second));
     }
     else if (way == "commit") {
         const auto decide = [&](int64_t c, int64_t a) { change("m.decide", {n(c), n(a)}, 1); };

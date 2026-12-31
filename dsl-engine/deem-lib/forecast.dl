@@ -1,0 +1,106 @@
+// What would I decide, with less work? And how often was that so?
+
+// Forecast<C>(model, under, outcome):
+//   model(s, work)     a way to foresee, and the work it may take, as for sys_suppose
+//   under(c, s, f)     what s supposes of the matter c, that makes it cheaper: nothing will be found, a search is off, the matter itself before it came
+//   outcome(c, o)      what is decided of c, where it is certain
+//
+//   .init p = forecast.Forecast<number>(model, under, out)
+//   model("hope", 300). p.bar(100, 20).
+//   under(c, "hope", fact !danger(c)) :- gap danger(c).
+//   out(c, fact go(c, a)) :- act(c, a).
+//   +p.foresee(c) :- +case(c).
+//   hedge(c) :- p.missed(c, "hope", _).
+.comp Forecast<C>(model(s: symbol, work: number), under(c: C, s: symbol, f: fact), outcome(c: C, o: fact)) {
+    // What would I decide of c? While an answer is still to be held against what comes, asking again changes nothing.
+    .decl foresee(c: C) event
+    // By the model s it would be o; or it did not say: "open", "cost", "refused".
+    .decl foretold(c: C, s: symbol, o: fact) state
+    .decl unsaid(c: C, s: symbol, how: symbol) state
+    // It was decided already.
+    .decl late(c: C) action
+    // What was decided then.
+    .decl came(c: C, o: fact) state
+    // The model said that. Or it did not: if another one of the same moment did, the difference is in the machine, "self". Else it may have come from
+    // outside in between, "world".
+    .decl right(c: C, s: symbol)
+    .decl missed(c: C, s: symbol, place: symbol)
+    // How often in all, and the part that was wrong, in thousands.
+    .decl tried(s: symbol, n: number) state
+    .decl wrong(s: symbol, n: number) state
+    .decl share(s: symbol, p: number)
+    // A model does if fewer than p in a thousand are wrong, after n tries at least.
+    .decl bar(p: number, n: number) input
+    // A model that takes as much work as the decision. It is there to place what the others miss, and nobody asks whether it does.
+    .decl whole(s: symbol) input
+    .decl does(s: symbol)
+    // None that was tried does, and p is the least part that was wrong. That there is none is not said.
+    .decl curved(p: number)
+    // What is kept of c goes.
+    .decl forget(c: C) event
+
+    // Decided for certain; what is in the gap is not.
+    .decl unsure(c: C, o: fact)
+    unsure(c, o) :- gap outcome(c, o).
+    .decl is(c: C, o: fact)
+    is(c, o) :- may outcome(c, o), !unsure(c, o).
+
+    .decl waits(c: C) state
+    .decl begins(c: C)
+    begins(c) :- foresee(c), !is(c, _), !waits(c).
+    late(c) :- foresee(c), is(c, _), !waits(c).
+    +waits(c) :- begins(c).
+    .decl goes(c: C)
+    goes(c) :- begins(c).
+    goes(c) :- forget(c).
+    -foretold(c, s, o) :- goes(c), foretold(c, s, o).
+    -unsaid(c, s, how) :- goes(c), unsaid(c, s, how).
+    -came(c, o) :- goes(c), came(c, o).
+    -waits(c) :- forget(c), waits(c).
+
+    // Still to be held against what comes.
+    .decl open(c: C)
+    open(c) :- waits(c), !forget(c).
+    // Nobody reads `run`: a model that supposes nothing more is the machine as it is.
+    .decl run(c: C, s: symbol) event
+    +sys_suppose(fact run(c, s), fact run(c, s), w) :- begins(c), model(s, w).
+    +sys_suppose(fact run(c, s), f, w) :- begins(c), model(s, w), under(c, s, f).
+    +sys_would(id, fact outcome(c, o)) :- sys_supposing(id), id = fact run(c, _), outcome(c, o).
+    .decl says(c: C, s: symbol, o: fact)
+    says(c, s, o) :- sys_would(fact run(c, s), fact outcome(_, o)), open(c).
+    +foretold(c, s, o) :- says(c, s, o).
+    +unsaid(c, s, how) :- sys_supposed(fact run(c, s), how), how != "done", open(c).
+    +unsaid(c, s, "open") :- sys_supposed(fact run(c, s), "done"), !says(c, s, _), open(c).
+
+    // The first that is decided settles it.
+    +came(c, o) :- open(c), is(c, o).
+    -waits(c) :- waits(c), is(c, _).
+
+    .decl told(c: C, s: symbol)
+    told(c, s) :- foretold(c, s, _).
+    told(c, s) :- unsaid(c, s, how), how != "refused".
+    .decl other(c: C, s: symbol)
+    other(c, s) :- told(c, s), came(c, o), !foretold(c, s, o).
+    other(c, s) :- foretold(c, s, o), came(c, _), !came(c, o).
+    right(c, s) :- told(c, s), came(c, _), !other(c, s).
+    missed(c, s, "self") :- other(c, s), right(c, _).
+    missed(c, s, "world") :- other(c, s), !right(c, _).
+
+    .decl counts(c: C, s: symbol, bad: number)
+    counts(c, s, 0) :- +came(c, _), right(c, s).
+    counts(c, s, 1) :- +came(c, _), missed(c, s, _).
+    -tried(s, n) :- counts(_, s, _), tried(s, n).
+    +tried(s, n + k) :- counts(_, s, _), tried(s, n), k = count : counts(_, s, _).
+    +tried(s, k) :- counts(_, s, _), !tried(s, _), k = count : counts(_, s, _).
+    -wrong(s, n) :- counts(_, s, _), wrong(s, n).
+    +wrong(s, n + k) :- counts(_, s, _), wrong(s, n), k = count : counts(_, s, 1).
+    +wrong(s, k) :- counts(_, s, _), !wrong(s, _), k = count : counts(_, s, 1).
+    share(s, 1000 * m / n) :- tried(s, n), wrong(s, m).
+
+    .decl enough(s: symbol)
+    enough(s) :- tried(s, n), bar(_, k), n >= k.
+    does(s) :- enough(s), share(s, p), bar(b, _), p < b, !whole(s).
+    .decl few(s: symbol)
+    few(s) :- model(s, _), !enough(s), !whole(s).
+    curved(p) :- bar(_, _), !does(_), !few(_), p = min x : { share(s, x), model(s, _), !whole(s) }.
+}

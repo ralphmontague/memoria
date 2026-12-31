@@ -1,0 +1,39 @@
+// Where does the trace of a decision end, and is that part the machine's own (docs/deem-observer-design.md, 4)?
+.use observer
+.use commit
+.decl trip(c: symbol) input
+.decl ice(c: symbol) input
+.decl mood(m: symbol) state
+.decl learn(m: symbol) event
++mood(m) :- learn(m).
+.decl best(c: symbol, a: symbol)
+best(c, "stay") :- trip(c), ice(c), mood("wary").
+best(c, "go") :- trip(c), !ice(c).
+.decl like(c: symbol, p: symbol)
+like(c, p) :- trip(c), trip(p), c != p.
+.decl reason(c: symbol, f: fact)
+reason(c, fact ice(c)) :- ice(c).
+.init m = commit.Commit<symbol, symbol>(like, reason)
+.decl act(c: symbol, a: symbol) key c
+kept: act(c, a) :- m.follows(c, a).
+now: act(c, a) :- best(c, a).
+.over kept now
+.decl work(n: number) input
++sys_trace(fact act(c, a), n) :- +act(c, a), work(n).
+.decl own(f: fact)
+own(f) :- sys_end(f, _, _, _), f = fact act(_, _).
+.decl mark(f: fact, g: fact)
+mark(fact act(c, a), fact m.bound(c, a)) :- m.bound(c, a).
+.decl blind(f: fact, why: symbol, place: symbol) input
+.init o = observer.Observer(own, mark, blind)
++m.decide(c, a) :- +o.stands(fact act(c, a)).
+// What is so again because it was decided.
+.decl again(c: symbol) event
+.decl twice(c: symbol)
+twice(c) :- again(c), m.bound(c, _).
+twice(c) :- again(c), kept(c).
+.decl kept(c: symbol) state
++kept(c) :- +o.stands(fact twice(c)).
++sys_trace(fact twice(c), 100) :- twice(c).
+own(f) :- sys_end(f, _, _, _), f = fact twice(_).
+mark(fact twice(c), fact kept(c)) :- kept(c).

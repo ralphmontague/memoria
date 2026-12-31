@@ -1230,3 +1230,518 @@ TEST_CASE("the library: commit.Commit (N4)", "[machine][components][library]")
     CHECK(in_gap > 200);
     CHECK(shaky > 50);
 }
+
+TEST_CASE("the library: forecast.Forecast (F1)", "[machine][components][library]")
+{
+    constexpr int MATTERS = 3, ACTS = 2;
+    const std::vector<std::string> MODELS{"a", "b", "none", "poor", "bad"};     // supposes something; nothing; has no work; supposes what cannot be
+    // `op` may be so of every matter, for all that is known: it is no outcome until somebody says so.
+    const std::string text = ".use forecast\n.decl mat(c: number) input\n.decl put(c: number, a: number) event\n.decl dec(c: number, a: number) state\n+dec(c, a) :- put(c, a).\n.decl undo(c: number) event\n"
+                             "-dec(c, a) :- undo(c), dec(c, a).\n.decl op(c: number) state open\nmay op(c) :- mat(c).\n.decl act(c: number) action\nact(c) :- put(c, 7).\n"
+                             ".decl out(c: number, o: fact)\nout(c, fact dec(c, a)) :- dec(c, a).\nout(c, fact op(c)) :- op(c).\n.decl model(s: symbol, work: number) input\n.decl guess(c: number, s: symbol, a: number) input\n"
+                             ".decl under(c: number, s: symbol, f: fact)\nunder(c, s, fact put(c, a)) :- guess(c, s, a).\nunder(c, \"bad\", fact act(c)) :- mat(c).\n"
+                             ".init p = forecast.Forecast<number>(model, under, out)\np.whole(\"none\").\nmat(0). mat(1). mat(2).\n";
+    size_t foretold_ = 0, open_ = 0, cost_ = 0, refused_ = 0, late_ = 0, right_ = 0, self_ = 0, world_ = 0, does_ = 0, curved_ = 0, forgot = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(text);
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        using Set = std::set<std::string>;
+        std::map<std::string, int> models;
+        std::set<std::tuple<int, std::string, int>> guess;
+        std::map<int, std::set<int>> dec;
+        std::set<int> op, waits, fresh;
+        std::map<int, Set> came;
+        std::map<std::pair<int, std::string>, Set> foretold;
+        std::map<std::pair<int, std::string>, std::string> unsaid;
+        std::map<std::pair<int, std::string>, std::pair<std::string, Set>> answers;
+        std::map<std::string, std::pair<int, int>> counts;
+        std::optional<std::pair<int, int>> bar;
+        int64_t time = 0;
+        std::string story;
+        for (int step = 0; step < 60; step++) {
+            time += int64_t(dice(2));
+            std::string come, gone;
+            for (const auto& s: MODELS) {
+                if (dice(step ? 15 : 2) == 0) {
+                    const int work = s == "poor" ? 5 : 1000;
+                    if (models.erase(s)) gone += std::format("model(\"{}\", {}). ", s, work);
+                    else { models[s] = work; come += std::format("model(\"{}\", {}). ", s, work); }
+                }
+            }
+            if (dice(3) == 0) {
+                const std::tuple g{int(dice(MATTERS)), std::string(dice(3) ? "a" : "b"), int(dice(ACTS))};
+                const bool there = guess.erase(g);
+                if (!there) guess.insert(g);
+                (there ? gone : come) += std::format("guess({}, \"{}\", {}). ", std::get<0>(g), std::get<1>(g), std::get<2>(g));
+            }
+            if (dice(12) == 0) {
+                if (bar) gone += std::format("p.bar({}, {}). ", bar->first, bar->second);
+                bar = {std::array{1, 400, 700}[dice(3)], 1 + int(dice(4))};
+                come += std::format("p.bar({}, {}). ", bar->first, bar->second);
+            }
+            std::set<int> foresee, forget;
+            std::map<int, std::set<int>> puts;
+            std::set<int> undo;
+            for (int c = 0; c < MATTERS; c++) {
+                if (dice(4) == 0) foresee.insert(c);
+                if (dice(14) == 0) forget.insert(c);
+                if (dice(6) == 0) puts[c].insert(int(dice(ACTS)));
+                if (dice(20) == 0) puts[c].insert(int(dice(ACTS)));
+                if (dice(6) == 0) undo.insert(c);
+                if (dice(15) == 0) {
+                    const bool there = op.erase(c);
+                    if (!there) op.insert(c);
+                    (there ? gone : come) += std::format("op({}). ", c);
+                }
+            }
+            for (const int c: foresee) come += std::format("p.foresee({}). ", c);
+            for (const int c: forget) come += std::format("p.forget({}). ", c);
+            for (const int c: undo) come += std::format("undo({}). ", c);
+            for (const auto& [c, acts]: puts) for (const int a: acts) come += std::format("put({}, {}). ", c, a);
+            story += std::format("at {}: {} gone {}\n", time, come, gone);
+            INFO(story);
+            const auto out = [&](int c) {
+                Set s;
+                for (const int a: dec[c]) s.insert(std::format("fact dec({}, {})", c, a));
+                if (op.contains(c)) s.insert(std::format("fact op({})", c));
+                return s;
+            };
+            // What is derived, of the states as the step began.
+            Set right, missed, share, does, curved, late;
+            std::map<std::string, std::pair<int, int>> more;
+            for (int c = 0; c < MATTERS; c++) {
+                if (!came.contains(c)) continue;
+                std::map<std::string, bool> was;
+                for (const auto& s: MODELS) {
+                    const std::pair at{c, s};
+                    if (foretold.contains(at)) was[s] = foretold[at] == came[c];
+                    else if (unsaid.contains(at) && unsaid[at] != "refused") was[s] = false;
+                }
+                const bool some = std::ranges::any_of(was, [](const auto& w) { return w.second; });
+                for (const auto& [s, is]: was) {
+                    if (is) right.insert(std::format("{} {} ", c, s));
+                    else missed.insert(std::format("{} {} {} ", c, s, some ? "self" : "world"));
+                    if (fresh.contains(c)) {
+                        more[s].first++;
+                        more[s].second += !is;
+                        (is ? right_ : some ? self_ : world_)++;
+                    }
+                }
+            }
+            bool few = false, any = false;
+            std::optional<int> least;
+            for (const auto& [s, n]: counts) {
+                share.insert(std::format("{} {} ", s, 1000 * n.second / n.first));
+                if (bar && n.first >= bar->second && 1000 * n.second / n.first < bar->first && s != "none") { does.insert(s + " "); any = true; }
+            }
+            for (const auto& [s, w]: models) {
+                if (s == "none") continue;
+                const auto n = counts.find(s);
+                few = few || !bar || n == counts.end() || n->second.first < bar->second;
+                if (n != counts.end()) least = std::min(least.value_or(9999), 1000 * n->second.second / n->second.first);
+            }
+            if (bar && !any && !few && least) curved.insert(std::format("{} ", *least));
+            does_ += any;
+            curved_ += !curved.empty();
+            // And what the step does.
+            for (const auto& [s, n]: more) {
+                counts[s].first += n.first;
+                counts[s].second += n.second;
+            }
+            const auto waited = waits;
+            const auto said = std::exchange(answers, {});
+            fresh.clear();
+            std::set<int> begins;
+            for (int c = 0; c < MATTERS; c++) {
+                const auto is = out(c);
+                const bool open = waited.contains(c) && !forget.contains(c);
+                if (foresee.contains(c) && !waited.contains(c)) {
+                    if (is.empty()) begins.insert(c);
+                    else { late.insert(std::format("{} ", c)); late_++; }
+                }
+                if (begins.contains(c) || forget.contains(c)) {
+                    std::erase_if(foretold, [&](const auto& f) { return f.first.first == c; });
+                    std::erase_if(unsaid, [&](const auto& f) { return f.first.first == c; });
+                    came.erase(c);
+                    waits.erase(c);
+                    forgot += forget.contains(c) && waited.contains(c);
+                }
+                if (begins.contains(c)) waits.insert(c);
+                if (!open) continue;
+                for (const auto& [at, answer]: said) {
+                    if (at.first != c) continue;
+                    if (answer.first == "done" && !answer.second.empty()) { foretold[at] = answer.second; foretold_++; }
+                    else {
+                        unsaid[at] = answer.first == "done" ? "open" : answer.first;
+                        (answer.first == "done" ? open_ : answer.first == "cost" ? cost_ : refused_)++;
+                    }
+                }
+                if (!is.empty()) {
+                    came[c] = is;
+                    waits.erase(c);
+                    fresh.insert(c);
+                }
+            }
+            for (const int c: undo) dec[c].clear();
+            for (const auto& [c, acts]: puts) dec[c].insert_range(acts);
+            for (const int c: begins) {
+                for (const auto& [s, work]: models) {
+                    auto& [how, set] = answers[{c, s}];
+                    how = s == "bad" ? "refused" : s == "poor" ? "cost" : "done";
+                    if (how != "done") continue;
+                    set = out(c);
+                    for (const auto& [d, of, a]: guess) if (d == c && of == s) set.insert(std::format("fact dec({}, {})", c, a));
+                }
+            }
+            k.step(time, come, gone);
+            const auto is = told(k.m, false);
+            const auto rows = [&](const char* rel) { return Set(std::from_range, is.at(rel)); };
+            Set f, u, m, w, t, n;
+            for (const auto& [at, all]: foretold) for (const auto& o: all) f.insert(std::format("{} {} {} ", at.first, at.second, o));
+            for (const auto& [at, how]: unsaid) u.insert(std::format("{} {} {} ", at.first, at.second, how));
+            for (const auto& [c, all]: came) for (const auto& o: all) m.insert(std::format("{} {} ", c, o));
+            for (const int c: waits) w.insert(std::format("{} ", c));
+            for (const auto& [s, of]: counts) {
+                t.insert(std::format("{} {} ", s, of.first));
+                n.insert(std::format("{} {} ", s, of.second));
+            }
+            REQUIRE(rows("p.late") == late);
+            REQUIRE(rows("p.foretold") == f);
+            REQUIRE(rows("p.unsaid") == u);
+            REQUIRE(rows("p.waits") == w);
+            REQUIRE(rows("p.came") == m);
+            REQUIRE(rows("p.right") == right);
+            REQUIRE(rows("p.missed") == missed);
+            REQUIRE(rows("p.tried") == t);
+            REQUIRE(rows("p.wrong") == n);
+            REQUIRE(rows("p.share") == share);
+            REQUIRE(rows("p.does") == does);
+            REQUIRE(rows("p.curved") == curved);
+        }
+        REQUIRE(!k.m.has_sides(size_t(k.m.declared().find_rel("p.is"))));
+    }
+    CAPTURE(foretold_, open_, cost_, refused_, late_, right_, self_, world_, does_, curved_, forgot);
+    CHECK(foretold_ > 500);
+    CHECK(open_ > 200);
+    CHECK(cost_ > 200);
+    CHECK(refused_ > 200);
+    CHECK(late_ > 200);
+    CHECK(right_ > 200);
+    CHECK(self_ > 100);
+    CHECK(world_ > 100);
+    CHECK(does_ > 100);
+    CHECK(curved_ > 100);
+    CHECK(forgot > 20);
+}
+
+TEST_CASE("the library: a forecast is what the machine does, unless it acts against it (F2, F3)", "[machine][components][library]")
+{
+    // A way with holes, one place at a step. `brief` takes it that behind the next place there are none.
+    const std::string walk = ".use forecast\n.decl case(c: number, from: number) input\n.decl road(x: number, y: number) input\n.decl hole(x: number) input\n.decl at(c: number, x: number) state\n"
+                             ".decl brief(n: number) state\n.decl act(c: number, a: symbol) state\n+at(c, x) :- +case(c, x).\n.decl next(c: number, y: number)\nnext(c, y) :- at(c, x), road(x, y), !hole(x), !act(c, _).\n"
+                             "-at(c, x) :- next(c, _), at(c, x).\n+at(c, y) :- next(c, y).\n+act(c, \"back\") :- at(c, x), hole(x).\n+act(c, \"on\") :- at(c, x), !hole(x), !road(x, _).\n"
+                             "+act(c, \"on\") :- at(c, x), !hole(x), brief(_).\n.decl out(c: number, o: fact)\nout(c, fact act(c, a)) :- act(c, a).\n.decl model(s: symbol, work: number) input\n"
+                             ".decl under(c: number, s: symbol, f: fact)\nunder(c, \"brief\", fact brief(1)) :- case(c, _).\n.init p = forecast.Forecast<number>(model, under, out)\n"
+                             "model(\"brief\", 1000). model(\"whole\", 9000). p.whole(\"whole\"). p.bar(100, 5).\n+p.foresee(c) :- +case(c, _).\n";
+    size_t foreseen = 0, short_of = 0;
+    for (const uint64_t seed: seeds(40)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(walk);
+        REQUIRE(k.refused == 0);
+        std::string road;
+        for (int x = 0; x < 40; x++) {
+            if (x % 8 != 7) road += std::format("road({}, {}). ", x, x + 1);
+            if (dice(8) == 0) road += std::format("hole({}). ", x);
+        }
+        k.step(1, road);
+        for (int c = 0; c < 12; c++) {
+            k.step(c + 2, std::format("case({}, {}).", c, dice(40)));
+            while (k.m.waiting()) k.step(c + 2);
+        }
+        k.step(20);
+        std::set<std::string> misses = k.rows("p.missed");
+        for (const std::string& r: misses) REQUIRE(r.ends_with(" brief self"));
+        size_t whole = 0;
+        for (const std::string& r: k.rows("p.right")) whole += r.ends_with(" whole");
+        REQUIRE(whole == k.rows("p.came").size());
+        REQUIRE(whole > 5);
+        foreseen += k.rows("p.right").size() - whole;
+        short_of += misses.size();
+    }
+    CHECK(foreseen > 50);
+    CHECK(short_of > 20);
+    // Who does the other thing than foretold is not foreseen, however much work there is for it.
+    Kept k(".use forecast\n.decl turn(c: number) event\n.decl act(c: number, a: symbol) state\n.decl model(s: symbol, work: number) input\nmodel(\"small\", 200). model(\"great\", 90000).\n"
+           ".decl under(c: number, s: symbol, f: fact)\nunder(c, s, fact turn(c)) :- c = 1, s = \"small\".\nunder(c, s, fact turn(c)) :- c = 1, s = \"great\".\nunder(c, s, fact turn(c)) :- c = 2, s = \"small\".\n"
+           "under(c, s, fact turn(c)) :- c = 2, s = \"great\".\n.decl out(c: number, o: fact)\nout(c, fact act(c, a)) :- act(c, a).\n.init p = forecast.Forecast<number>(model, under, out)\np.bar(1000, 2).\n"
+           ".decl avoids(c: number)\navoids(c) :- p.foretold(c, _, f), f = fact act(_, \"yes\").\n+act(c, \"yes\") :- turn(c), !avoids(c).\n+act(c, \"no\") :- turn(c), avoids(c).\n");
+    INFO(k.last);
+    REQUIRE(k.refused == 0);
+    k.step(1, "p.foresee(1). p.foresee(2).");
+    while (k.m.waiting()) k.step(1);
+    REQUIRE(k.rows("p.foretold").size() == 4);
+    k.step(2, "turn(1). turn(2).");
+    while (k.m.waiting()) k.step(2);
+    k.step(3);
+    CHECK(k.rows("act") == std::set<std::string>{"1 no", "2 no"});
+    CHECK(k.rows("p.missed") == std::set<std::string>{"1 great world", "1 small world", "2 great world", "2 small world"});
+    CHECK(k.rows("p.curved") == std::set<std::string>{"1000"});
+}
+
+TEST_CASE("the library: observer.Observer (O1 to O4)", "[machine][components][library]")
+{
+    // An act rests on some of the sources: places of states, some through several rules; an event; what nobody knows; and earlier acts, by the row that
+    // keeps each of them. `st` is a state, `dt` a dated one, and a hand may write into either past the rules.
+    constexpr int ACTS = 4, PLACES = 3;
+    const auto text = [](int work) {
+        return ".use observer\n.decl uses(c: number, s: symbol, k: number) input\n.decl go(c: number) event\n.decl in(k: number) input\n.decl w(s: symbol, k: number) event\n.decl u(s: symbol, k: number) event\n"
+               ".decl st(k: number) state\n.decl dt(k: number) state dated\n.decl op(k: number) state open\n.decl num(k: number) input\nnum(0). num(1). num(2).\nmay op(k) :- num(k).\n"
+               "+st(k) :- w(\"st\", k).\n-st(k) :- u(\"st\", k).\n+dt(k) :- w(\"dt\", k).\n-dt(k) :- u(\"dt\", k).\n.decl bound(c: number) state\n-bound(c) :- u(\"bound\", c).\n"
+               ".decl src(s: symbol, k: number)\n.decl far(k: number)\nfar(k) :- st(k), num(k).\n.decl farther(k: number)\nfarther(k) :- far(k).\nsrc(\"st\", k) :- farther(k).\nsrc(\"dt\", k) :- dt(k).\nsrc(\"in\", k) :- in(k).\n"
+               "src(\"op\", k) :- gap op(k), num(k).\nsrc(\"bound\", c) :- bound(c).\n"
+               ".decl both(c: number)\nboth(c) :- go(c), uses(c, s, k), src(s, k), uses(c, t, j), src(t, j), uses(c, x, i), src(x, i), s < t, t < x.\n+sys_trace(fact both(c), " + std::to_string(work) + ") :- both(c).\n"
+               ".decl own(f: fact)\nown(f) :- sys_end(f, _, _, _), f = fact both(_).\n.decl mark(f: fact, g: fact)\nmark(fact both(c), fact bound(c)) :- bound(c).\n.decl blind(f: fact, why: symbol, place: symbol)\n"
+               ".decl failed(c: number, place: symbol) input\nblind(fact both(c), \"forecast\", p) :- failed(c, p).\n.init o = observer.Observer(own, mark, blind)\n+bound(c) :- +o.looked(fact both(c)).\n";
+    };
+    size_t looked_ = 0, mine_ = 0, strange_ = 0, closed_ = 0, through = 0, less_mine = 0, moved_in = 0, tainted_ = 0, off_ = 0, itself = 0;
+    for (const uint64_t seed: seeds(150)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(text(1000)), small(text(1 + int(dice(9))));
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        using Set = std::set<std::string>;
+        using Rest = std::set<std::array<std::string, 3>>;                      // where, kind, place
+        std::map<int, std::array<int, 3>> uses;                                 // places of st, dt or in, bound or op
+        std::map<int, std::array<std::string, 3>> of;
+        std::set<int> in, op;
+        std::map<std::string, std::map<int, bool>> rows{{"st", {}}, {"dt", {}}, {"bound", {}}};   // and whether a hand put it there
+        std::map<std::string, bool> by_hand, by_rule;
+        std::map<int, Rest> left;
+        std::map<int, bool> tainted;                                            // by what is true and not by what the machine can see
+        std::map<int, bool> kept_tainted;
+        std::map<int, std::set<int>> upon;
+        std::map<int, std::string> failed;
+        std::set<std::string> off;
+        std::string facts;
+        for (int c = 0; c < ACTS; c++) {
+            std::array<std::string, 3> s{dice(2) ? "bound" : "dt", dice(2) ? "in" : "op", "st"};
+            of[c] = s;
+            for (int i = 0; i < 3; i++) {
+                uses[c][size_t(i)] = int(dice(s[size_t(i)] == "bound" ? ACTS : PLACES));
+                facts += std::format("uses({}, \"{}\", {}). ", c, s[size_t(i)], uses[c][size_t(i)]);
+            }
+        }
+        k.give(facts);
+        small.give(facts);
+        int64_t time = 0;
+        std::string story = facts + "\n";
+        for (int turn = 0; turn < 25; turn++) {
+            time++;
+            std::string come, gone;
+            std::set<int> go, forget;
+            const auto hand = [&](const std::string& s, int n) {
+                come += std::format("{}({}). ", s, n);
+                by_hand[s] = true;
+                if (!rows[s].contains(n)) rows[s][n] = true;
+            };
+            // First what the world and hands do, and the rules' own writing; then, in a step of their own, the acts.
+            for (int n = 0; n < PLACES; n++) {
+                for (const std::string s: {"st", "dt"}) {
+                    if (rows[s].contains(n) ? dice(6) == 0 : dice(2)) {
+                        const bool there = rows[s].contains(n);
+                        come += std::format("{}(\"{}\", {}). ", there ? "u" : "w", s, n);
+                        if (there) rows[s].erase(n);
+                        else rows[s][n] = false;
+                        by_rule[s] = true;
+                    }
+                    else if (dice(60) == 0) hand(s, n);
+                }
+                if (dice(5) == 0) {
+                    const bool there = in.erase(n);
+                    if (!there) in.insert(n);
+                    (there ? gone : come) += std::format("in({}). ", n);
+                }
+                if (dice(20) == 0) {
+                    const bool there = op.erase(n);
+                    if (!there) op.insert(n);
+                    (there ? gone : come) += std::format("op({}). ", n);
+                }
+            }
+            for (int c = 0; c < ACTS; c++) {
+                if (dice(12) == 0 && rows["bound"].erase(c)) come += std::format("u(\"bound\", {}). ", c);
+                else if (dice(80) == 0) hand("bound", c);
+                if (of[c][0] == "bound" && dice(6) == 0) {                   // else none rests on itself: it would have had to be there before
+                    const int to = int(dice(ACTS));
+                    if (to != uses[c][0]) {
+                        gone += std::format("uses({}, \"bound\", {}). ", c, uses[c][0]);
+                        come += std::format("uses({}, \"bound\", {}). ", c, uses[c][0] = to);
+                    }
+                }
+                if (dice(12) == 0) {
+                    if (failed.contains(c)) gone += std::format("failed({}, \"{}\"). ", c, failed[c]);
+                    const std::string p = dice(3) ? "self" : "world";
+                    if (failed.contains(c) && dice(2)) failed.erase(c);
+                    else come += std::format("failed({}, \"{}\"). ", c, failed[c] = p);
+                }
+            }
+            if (dice(10) == 0) {
+                const std::string part = std::array{"meets", "concludes", "acts"}[dice(3)];
+                const bool there = off.erase(part);
+                if (!there) off.insert(part);
+                (there ? gone : come) += std::format("o.off(\"{}\"). ", part);
+            }
+            const auto both = [&](const std::string& facts, const std::string& less) {
+                k.step(time, facts, less);
+                small.step(time, facts, less);
+                while (k.m.waiting() || small.m.waiting()) {
+                    k.step(time);
+                    small.step(time);
+                }
+            };
+            both(come, gone);
+            for (int c = 0; c < ACTS; c++) {
+                if (dice(2)) go.insert(c);
+                else if (dice(10) == 0) forget.insert(c);
+            }
+            std::string turns;
+            for (const int c: go) turns += std::format("go({}). ", c);
+            story += std::format("{}: {} gone {}\n   {}\n", time, come, gone, turns);
+            INFO(story);
+            k.step(time, turns);
+            small.step(time, turns);
+            const auto old = left;
+            const auto rest_of = [&](int c, const auto& from) {
+                Rest r;
+                if (const auto it = from.find(c); it != from.end()) r = it->second;
+                if (failed.contains(c)) r.insert({"nil", "forecast", failed[c]});
+                return r;
+            };
+            std::map<int, Rest> now;
+            std::map<int, std::set<int>> now_upon;
+            std::map<int, bool> now_tainted;
+            for (const int c: go) {
+                Rest r;
+                bool all = true, dirty = false;
+                std::set<int> through_;
+                for (size_t i = 0; i < 3; i++) {
+                    const std::string s = of[c][i], g = std::format("fact {}({})", s, uses[c][i]);
+                    const int n = uses[c][i];
+                    if (s == "in") { all &= in.contains(n); continue; }
+                    if (s == "op") { all &= !op.contains(n); r.insert({g, "open", "world"}); continue; }
+                    if (!rows[s].contains(n)) { all = false; continue; }
+                    const bool hand_ = rows[s][n];
+                    dirty |= hand_ || (s == "bound" && old.contains(n) && kept_tainted[n]);
+                    if (s == "dt") r.insert(hand_ ? std::array<std::string, 3>{g, "given", "unseen"} : std::array<std::string, 3>{g, "lost", "self"});
+                    else if (by_hand[s]) r.insert({g, by_rule[s] ? "lost" : "given", "unseen"});
+                    else if (s == "bound" && old.contains(n)) {
+                        r.insert_range(rest_of(n, old));
+                        through_.insert(n);
+                        itself += n == c;
+                        through++;
+                    }
+                    else r.insert({g, "lost", "self"});
+                }
+                if (!all || off.contains("meets")) continue;
+                now[c] = r;
+                now_upon[c] = through_;
+                now_tainted[c] = dirty;
+            }
+            Set foreign, was_told;
+            for (const auto& [c, r]: now) {
+                left[c] = r;
+                upon[c] = now_upon[c];
+                tainted[c] = now_tainted[c];
+                looked_++;
+                tainted_ += tainted[c];
+            }
+            const auto is_strange = [&](const std::array<std::string, 3>& r) { return r[2] == "unseen" || (r[2] == "world" && r[1] != "open"); };
+            for (const auto& [c, r]: now) {
+                const Rest before = old.contains(c) ? old.at(c) : Rest{};
+                std::set<std::string> where;
+                for (const auto& one: rest_of(c, left)) if (is_strange(one)) where.insert(one[0]);
+                for (const auto& one: r) {
+                    if (!before.contains(one) && where.contains(one[0]) && !off.contains("concludes") && !off.contains("acts")) foreign.insert(std::format("fact both({}) {} {} {} ", c, one[0], one[1], one[2]));
+                }
+                if (!old.contains(c) || !rows["bound"].contains(c)) {
+                    if (!old.contains(c) && !rows["bound"].contains(c)) {
+                        rows["bound"][c] = false;
+                        by_rule["bound"] = true;
+                    }
+                }
+                kept_tainted[c] = tainted[c];
+            }
+            while (k.m.waiting() || small.m.waiting()) {
+                k.step(time);
+                small.step(time);
+                const auto is = told(k.m, false);
+                was_told.insert_range(is.at("o.foreign"));
+            }
+            REQUIRE(was_told == foreign);
+            std::string drop;
+            for (const int c: forget) {
+                drop += std::format("o.forget(fact both({})). ", c);
+                left.erase(c);
+                upon.erase(c);
+                tainted.erase(c);
+            }
+            if (!drop.empty()) story += "   " + drop + "\n";
+            both(drop, "");
+            k.step(time);
+            small.step(time);
+            Set l, u, looked, open, mine, stands, rest;
+            const auto put = [&](Set& to, int c, const Rest& r) { for (const auto& one: r) to.insert(std::format("fact both({}) {} {} {} ", c, one[0], one[1], one[2])); };
+            for (int c = 0; c < ACTS; c++) {
+                const std::string f = std::format("fact both({}) ", c);
+                if (left.contains(c)) { looked.insert(f); put(l, c, left[c]); }
+                for (const int p: upon[c]) u.insert(f + std::format("fact both({}) ", p));
+                const Rest r = rest_of(c, left);
+                put(rest, c, r);
+                const bool strange = std::ranges::any_of(r, is_strange);
+                if (off.contains("concludes")) continue;
+                if (!r.empty()) open.insert(f);
+                if (!r.empty() && !strange) mine.insert(f);
+                if (left.contains(c) && !strange && !off.contains("acts")) stands.insert(f);
+                strange_ += strange;
+                closed_ += r.empty() && left.contains(c);
+            }
+            const auto is = told(k.m, false), less = told(small.m, false);
+            const auto all = [](const auto& from, const char* rel) { return Set(std::from_range, from.at(rel)); };
+            REQUIRE(all(is, "bound") == all(less, "bound"));
+            REQUIRE(all(is, "o.looked") == looked);
+            REQUIRE(all(is, "o.left") == l);
+            REQUIRE(all(is, "o.upon") == u);
+            REQUIRE(all(is, "o.rest") == rest);
+            REQUIRE(all(is, "o.open_to_me") == open);
+            REQUIRE(all(is, "o.mine") == mine);
+            REQUIRE(all(is, "o.stands") == stands);
+            off_ += !off.empty();
+            mine_ += mine.size();
+            // O2, by what is true.
+            for (int c = 0; c < ACTS; c++) {
+                const std::string f = std::format("fact both({}) ", c);
+                if (left.contains(c) && tainted[c]) REQUIRE((!mine.contains(f) && !stands.contains(f)));
+            }
+            // O3: less work concludes no more than more of it, and takes nothing for its own that is not.
+            const auto less_stands = all(less, "o.stands"), of_less = all(less, "o.mine");
+            REQUIRE(std::ranges::includes(stands, less_stands));
+            less_mine += of_less.size();
+            for (const auto& f: of_less) REQUIRE((mine.contains(f) || !open.contains(f)));
+            moved_in += stands.size() - less_stands.size();
+        }
+    }
+    CAPTURE(looked_, mine_, strange_, closed_, through, less_mine, moved_in, tainted_, off_, itself);
+    CHECK(looked_ > 1000);
+    CHECK(mine_ > 1000);
+    CHECK(strange_ > 500);
+    CHECK(through > 200);
+    CHECK(less_mine > 100);
+    CHECK(moved_in > 100);
+    CHECK(tainted_ > 50);
+    CHECK(itself > 10);
+    CHECK(off_ > 100);
+}

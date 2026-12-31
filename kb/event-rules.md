@@ -41,7 +41,7 @@
     "deem.library": "69633b07d6bc77f9",
     "docs.deem.library": "ca582d9ceb22326c"
   },
-  stamped_at: "61c18e1d9",
+  stamped_at: "76962441b",
   docs: ["docs/deem-language-design.md", "docs/deem-components-design.md", "docs/deem-decisions-design.md", "docs/datalog-events-design.md", "docs/datalog-why-design.md", "docs/datalog-state-design.md"],
   examples: ["kb/examples/event-rules/house.cpp"],
   related: ["embedded-sql"]
@@ -87,6 +87,8 @@ makes an instance over a relation of one's own. `deem --library` lists them.
 | `need.Choice(weight, serves, never)` | the act that serves the needs best among those allowed; a conflict, if that is not known or the lead is small | needs that cannot be measured by numbers against each other: a rule with labels |
 | `question.Question(way, worth, wrong)` | which question goes out next, how long it waits, which answers are taken | the asking itself: an action goes out, and somebody answers |
 | `commit.Commit(like, reason)` | a decision binds it and like cases, until there is a reason that was not known then | what is to be weighed anew each time |
+| `forecast.Forecast(model, under, outcome)` | what the program would decide with less work; how often that was so, and whether a miss was the machine's own | what others will do: it is the program itself that is run, under a supposition |
+| `observer.Observer(own, mark, blind)` | where the trace of a decision ended, whether what is not traced is the machine's own, and whether it can stand by the decision | decisions of which no trace was asked for as they were made |
 
 **What is not known.** A relation with `key` has one value a key. Where rules disagree and
 no label is over the other, no value is certain, and the candidates are in the relation's
@@ -113,6 +115,8 @@ without them.
 | `precedent`: a case is asked about | 2,970,600 | 167,252,281 |
 | `need`: a matter with three acts comes | 2,269,065 | 2,444,830 |
 | `question`: an answer is tried and taken | 3,406,716 | 3,521,542 |
+| `forecast`: a matter is foreseen by two models | 4,386,060 | 4,501,419 |
+| `observer`: a decision is traced and looked at | 1,301,607 | 1,318,770 |
 | `commit`: a decision that rests on another | 1,753,841 | 1,820,923 |
 
 So an event costs some tens to some hundreds of microseconds, whatever is there already. `precedent` compares a

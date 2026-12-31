@@ -111,7 +111,7 @@ A courier with two needs, to arrive and to stay safe: `tests/circuit/steps/couri
 | by the ford, the next day | follows the decision, without a search for more and without a question |
 | | the answer comes, too late, "no ice": news for the first trip, which is decided anew. The second rests on it, and is `shaken` |
 
-Step 4, the trace of the two rivals, belongs to `observer` (LB3).
+Step 4, the trace of the two rivals, came with `observer` ([deem-observer-design.md](deem-observer-design.md), 5).
 
 **A budget is no bound of a search.** The first draft let `.budget` cut the search for ice and took the rest for unknown. But a recursion that was cut goes on with the next step, and a machine makes steps as long as something waits. So a budget spreads the work over steps, and the gap closes by itself at the same time. How far to look is a decision of the program: here a state, `look(c, 3)`, and a rule that doubles it in a conflict. An open state says what was not looked at.
 
@@ -143,4 +143,4 @@ In a rule for a wish that reads `now(t)` and a relation without a column in comm
 
 ## 7. Steps
 
-LB2 is built. Next is LB3, `forecast` and `observer`, and with them step 4 of the first agent.
+LB2 is built, and LB3 after it: `forecast` and `observer`, and with them step 4 of the first agent.

@@ -1,0 +1,104 @@
+note: observer.dl:22:1: nothing joins act(c, a) with work(n): each match of the one meets each of the other
+@1
+@2
+@2 +2
+  o.foreign(fact act("a", "stay"), fact ice("a"), "cost", "world")
+  o.foreign(fact act("a", "stay"), fact trip("a"), "cost", "world")
+o.rest
+  o.rest(fact act("a", "stay"), fact ice("a"), "cost", "world")
+  o.rest(fact act("a", "stay"), fact mood("wary"), "cost", "self")
+  o.rest(fact act("a", "stay"), fact trip("a"), "cost", "world")
+o.open_to_me
+  o.open_to_me(fact act("a", "stay"))
+o.mine
+m.bound
+@3
+@4
+o.rest
+  o.rest(fact act("a", "stay"), fact mood("wary"), "lost", "self")
+o.open_to_me
+  o.open_to_me(fact act("a", "stay"))
+o.mine
+  o.mine(fact act("a", "stay"))
+o.stands
+  o.stands(fact act("a", "stay"))
+m.bound
+  m.bound("a", "stay")
+@5
+o.rest
+  o.rest(fact act("a", "stay"), fact mood("wary"), "lost", "self")
+  o.rest(fact act("b", "stay"), fact mood("wary"), "lost", "self")
+o.upon
+  o.upon(fact act("b", "stay"), fact act("a", "stay"))
+o.mine
+  o.mine(fact act("a", "stay"))
+  o.mine(fact act("b", "stay"))
+why
+  o.mine(fact act("b", "stay"))  by library/observer.dl:67:5
+    o.open_to_me(fact act("b", "stay"))  by library/observer.dl:63:5
+      no o.off("concludes")
+      o.rest(fact act("b", "stay"), fact mood("wary"), "lost", "self")  by library/observer.dl:61:5
+        o.left(fact act("b", "stay"), fact mood("wary"), "lost", "self")  given
+    no o.strange(fact act("b", "stay"), _)
+@7
+o.rest(fact act("b", "stay"), _, _, _)
+  o.rest(fact act("b", "stay"), fact mood("wary"), "lost", "self")
+  o.rest(fact act("b", "stay"), nil, "forecast", "self")
+o.mine
+  o.mine(fact act("a", "stay"))
+  o.mine(fact act("b", "stay"))
+@8
+o.mine
+  o.mine(fact act("a", "stay"))
+o.strange
+  o.strange(fact act("b", "stay"), nil)
+@9
+o.looked
+  o.looked(fact act("a", "stay"))
+o.stands
+  o.stands(fact act("a", "stay"))
+@10
+o.mine
+  o.mine(fact act("a", "stay"))
+o.stands
+@11
+o.rest
+  o.rest(fact act("a", "stay"), fact mood("wary"), "lost", "self")
+  o.rest(fact act("b", "stay"), nil, "forecast", "world")
+o.open_to_me
+o.stands
+@12
+o.looked
+  o.looked(fact act("a", "stay"))
+@13
+o.upon
+  o.upon(fact twice("a"), fact act("a", "stay"))
+@14
+o.upon
+  o.upon(fact twice("a"), fact twice("a"))
+o.mine
+  o.mine(fact act("a", "stay"))
+  o.mine(fact twice("a"))
+@15
+@15 +2
+  o.foreign(fact act("e", "stay"), fact m.bound("e", "stay"), "lost", "unseen")
+@16
+o.rest
+  o.rest(fact act("a", "stay"), fact mood("wary"), "lost", "self")
+  o.rest(fact act("b", "stay"), nil, "forecast", "world")
+  o.rest(fact act("e", "stay"), fact m.bound("e", "stay"), "lost", "unseen")
+  o.rest(fact twice("a"), fact mood("wary"), "lost", "self")
+o.mine
+  o.mine(fact act("a", "stay"))
+  o.mine(fact twice("a"))
+@17
+@17 +2
+  o.foreign(fact act("f", "stay"), fact m.bound("b", "stay"), "lost", "unseen")
+  o.foreign(fact act("f", "stay"), fact m.own("f"), "absent", "unseen")
+o.rest
+  o.rest(fact act("a", "stay"), fact mood("wary"), "lost", "self")
+  o.rest(fact act("b", "stay"), nil, "forecast", "world")
+  o.rest(fact act("e", "stay"), fact m.bound("e", "stay"), "lost", "unseen")
+  o.rest(fact act("f", "stay"), fact m.bound("b", "stay"), "lost", "unseen")
+  o.rest(fact act("f", "stay"), fact m.own("f"), "absent", "unseen")
+  o.rest(fact twice("a"), fact mood("wary"), "lost", "self")

@@ -10,7 +10,7 @@ h.choice
   ? h.choice("sat", "river")
   ? h.choice("sat", "stay")
 @2
-@2 +3
+@2 +5
   go("sat", "stay")
 look
   look("sat", 12)
@@ -19,6 +19,7 @@ danger
   danger("sat")
 @10
 @10 +9
+  basis("mon", fact h.choice("mon", "river"))
   q.put("mon", 1)
 h.conflict
   h.conflict("mon")
@@ -34,7 +35,7 @@ q.waits
   q.against("mon", 1, fact danger("mon"), fact danger("mon"))
   q.refused("mon", 1, fact danger("mon"), "wrong")
 @80
-@80 +3
+@80 +5
   go("mon", "stay")
 m.bound
   m.bound("mon", "stay")
@@ -44,7 +45,7 @@ danger
   danger("sat")
   ? danger("mon")
 @100
-@100 +2
+@100 +4
   go("tue", "stay")
 act
   act("mon", "stay")
@@ -54,7 +55,7 @@ act
 m.rests
   m.rests("tue", "mon")
 @110
-@110 +5
+@110 +7
   go("mon", "river")
 m.heard
   m.heard("mon", fact !danger("mon"))
@@ -79,3 +80,57 @@ h.choice
   h.choice("wed", "stay")
   ? h.choice("tue", "river")
   ? h.choice("tue", "stay")
+o.mine
+  o.mine(fact act("sat", "stay"))
+  o.mine(fact act("tue", "stay"))
+  o.mine(fact h.conflict("mon"))
+  o.mine(fact h.conflict("sat"))
+  o.mine(fact h.conflict("tue"))
+  o.mine(fact last("mon", "stay"))
+o.rest
+  o.rest(fact act("sat", "stay"), nil, "forecast", "self")
+  o.rest(fact act("tue", "stay"), fact h.choice("mon", "river"), "open", "world")
+  o.rest(fact act("tue", "stay"), fact q.closed("mon", 1, "late"), "lost", "self")
+  o.rest(fact h.conflict("mon"), fact h.choice("mon", "river"), "open", "world")
+  o.rest(fact h.conflict("sat"), fact h.choice("sat", "river"), "open", "world")
+  o.rest(fact h.conflict("tue"), fact h.choice("tue", "river"), "open", "world")
+  o.rest(fact last("mon", "stay"), fact h.choice("mon", "river"), "open", "world")
+  o.rest(fact last("mon", "stay"), fact q.closed("mon", 1, "late"), "lost", "self")
+o.upon
+  o.upon(fact act("tue", "stay"), fact last("mon", "stay"))
+p.missed
+  p.missed("mon", "hope", "world")
+  p.missed("mon", "whole", "world")
+  p.missed("sat", "hope", "self")
+p.share
+  p.share("hope", 666)
+  p.share("whole", 333)
+@300
+@300 +9
+  basis("fri", fact h.choice("fri", "river"))
+  q.put("fri", 1)
+@310
+@310 +2
+  o.foreign(fact act("fri", "stay"), fact h.beaten("fri", "stay"), "absent", "unseen")
+act
+  act("fri", "stay")
+  act("mon", "river")
+  act("sat", "stay")
+  act("sun", "river")
+  act("tue", "stay")
+  act("wed", "stay")
+m.bound
+  m.bound("mon", "river")
+  m.bound("sat", "stay")
+  m.bound("sun", "river")
+  m.bound("tue", "stay")
+  m.bound("wed", "stay")
+o.stands
+  o.stands(fact act("sat", "stay"))
+  o.stands(fact act("tue", "stay"))
+  o.stands(fact h.choice("mon", "river"))
+  o.stands(fact h.conflict("fri"))
+  o.stands(fact h.conflict("mon"))
+  o.stands(fact h.conflict("sat"))
+  o.stands(fact h.conflict("tue"))
+  o.stands(fact last("mon", "stay"))

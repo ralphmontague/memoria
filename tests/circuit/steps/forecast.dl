@@ -1,0 +1,28 @@
+// What would the machine do, with less work (docs/deem-observer-design.md, 3)? A walk goes to the end of its way and turns back at a hole.
+.use forecast
+.decl case(c: number, from: number) input
+.decl road(x: number, y: number) input
+.decl hole(x: number) input
+.decl at(c: number, x: number) state
+.decl brief(n: number) state
++at(c, x) :- +case(c, x).
+.decl next(c: number, y: number)
+next(c, y) :- at(c, x), road(x, y), !hole(x), !act(c, _).
+-at(c, x) :- next(c, y), at(c, x).
++at(c, y) :- next(c, y).
+.decl act(c: number, a: symbol) state
++act(c, "back") :- at(c, x), hole(x), case(c, _).
++act(c, "on") :- at(c, x), !hole(x), !road(x, _).
++act(c, "on") :- at(c, x), !hole(x), brief(_).
+.decl out(c: number, o: fact)
+out(c, fact act(c, a)) :- act(c, a).
+.decl model(s: symbol, work: number) input
+.decl under(c: number, s: symbol, f: fact)
+// The next place is taken for the last. A model without a row here is the machine as it is, and `poor` has no work for that.
+under(c, "brief", fact brief(1)) :- case(c, _).
+.init p = forecast.Forecast<number>(model, under, out)
+model("brief", 300). model("poor", 25). model("whole", 5000). p.whole("whole").
+p.bar(100, 2).
++p.foresee(c) :- +case(c, _).
+road(1, 2). road(2, 3). road(3, 4). road(4, 5).
+road(11, 12). road(12, 13). road(13, 14). hole(14).

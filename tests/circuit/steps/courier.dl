@@ -1,9 +1,11 @@
 // The first agent (docs/deem-library-design.md, 7): a courier with two needs, to arrive and to stay safe. A conflict of the two is taken to work, to a
-// question, and to a decision that is kept.
+// question, and to a decision that is kept. It looks at how it decided a hard case, and stands by what is its own.
 .use need
 .use cases
 .use question
 .use commit
+.use forecast
+.use observer
 
 .decl trip(c: symbol, from: symbol) input
 .decl road(x: symbol, y: symbol) input
@@ -20,7 +22,7 @@ ahead(c, z, n + 1) :- ahead(c, y, n), road(y, z), look(c, far), n < far.
 more(c) :- look(c, far), ahead(c, y, far), road(y, _).
 .decl found(c: symbol)
 found(c) :- ahead(c, y, _), ice(y).
-.decl danger(c: symbol) state open
+.decl danger(c: symbol) state open dated
 may danger(c) :- trip(c, _).
 +danger(c) :- found(c).
 +!danger(c) :- look(c, _), !found(c), !more(c).
@@ -47,8 +49,19 @@ reason(c, fact !danger(c)) :- trip(c, _), !danger(c).
 kept: act(c, a) :- m.follows(c, a).
 best: act(c, a) :- h.choice(c, a).
 .over kept best
-+m.decide(c, a) :- +act(c, a).
-+m.decide(c, a) :- +h.choice(c, a), m.news(c, _).
+// A conflict that the first search leaves makes a trip hard: what is decided of it then is looked at first, and binds if it can stand.
+// So is what follows another decision.
+.decl hard(c: symbol) state
++hard(c) :- h.conflict(c), more(c).
+.decl tough(c: symbol)
+tough(c) :- hard(c).
+tough(c) :- h.conflict(c), more(c).
+tough(c) :- m.follows(c, _).
++m.decide(c, a) :- +act(c, a), !tough(c).
++sys_trace(fact act(c, a), 300) :- +act(c, a), tough(c), !m.bound(c, a).
++m.decide(c, a) :- +o.stands(fact act(c, a)).
++sys_trace(fact h.choice(c, a), 300) :- +h.choice(c, a), m.news(c, _).
++m.decide(c, a) :- +o.stands(fact h.choice(c, a)).
 .decl go(c: symbol, a: symbol) action
 go(c, a) :- +m.bound(c, a).
 
@@ -77,7 +90,37 @@ q.limit(60).
 +!danger(c) :- q.said(_, _, fact !danger(c)).
 
 // Nobody said anything: the act that can be taken back.
-+m.decide(c, "stay") :- +q.closed(c, _, "late"), h.conflict(c).
+.decl last(c: symbol, a: symbol)
+last(c, "stay") :- +q.closed(c, _, "late"), h.conflict(c).
++sys_trace(fact last(c, a), 300) :- last(c, a).
++m.decide(c, a) :- +o.stands(fact last(c, a)).
+
+// What of a decision is not traced, and is it mine? What an earlier one left goes on through the row that keeps it.
+.decl own(f: fact)
+own(f) :- sys_end(f, _, _, _), f = fact act(_, _).
+own(f) :- sys_end(f, _, _, _), f = fact last(_, _).
+own(f) :- sys_end(f, _, _, _), f = fact h.choice(_, _).
+own(f) :- sys_end(f, _, _, _), f = fact h.conflict(_).
+.decl mark(f: fact, g: fact)
+mark(f, fact m.bound(c, a)) :- o.looked(f), f = fact act(c, a), m.bound(c, a).
+mark(f, fact m.bound(c, a)) :- o.looked(f), f = fact last(c, a), m.bound(c, a).
+mark(f, fact m.bound(c, a)) :- o.looked(f), f = fact h.choice(c, a), m.bound(c, a).
+.decl blind(f: fact, why: symbol, place: symbol)
+blind(fact act(c, a), "forecast", "self") :- act(c, a), p.missed(c, "hope", "self").
+.init o = observer.Observer(own, mark, blind)
+// The two rivals of a conflict: what is not known of them goes out with the question.
++sys_trace(fact h.conflict(c), 300) :- +hard(c), h.conflict(c).
+.decl basis(c: symbol, g: fact) action
+basis(c, g) :- +q.waits(c, _, _), o.rest(fact h.conflict(c), g, "open", _).
+
+// What would I do, if no search finds anything? Somebody asks as the trip comes. Nothing is traced in a supposition, so it is asked what comes before that.
+.decl model(s: symbol, work: number) input
+model("hope", 500). model("whole", 5000). p.whole("whole"). p.bar(100, 3).
+.decl under(c: symbol, s: symbol, f: fact)
+under(c, "hope", fact !danger(c)) :- trip(c, _).
+.decl does(c: symbol, o: fact)
+does(c, fact act(c, a)) :- act(c, a).
+.init p = forecast.Forecast<symbol>(model, under, does)
 
 road("ford", "p1"). road("p1", "p2"). road("p2", "p3"). road("p3", "p4"). road("p4", "p5"). road("p5", "p6"). road("p6", "p7"). road("p7", "p8").
 road("p8", "p9"). road("p9", "p10"). road("p10", "p11"). road("p11", "p12"). road("p12", "p13"). road("p13", "p14"). road("p14", "p15").

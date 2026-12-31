@@ -1,8 +1,8 @@
 // No conflict: the way is short.
-trip("sun", "bridge").
+trip("sun", "bridge"). p.foresee("sun").
 @1
 // The search goes further once, and finds it.
-trip("sat", "lake").
+trip("sat", "lake"). p.foresee("sat").
 @@2
 @@2
 ? danger
@@ -11,7 +11,7 @@ trip("sat", "lake").
 ? look
 ? danger
 // It goes as far as it may, and the question goes out.
-trip("mon", "ford").
+trip("mon", "ford"). p.foresee("mon").
 @10
 ? h.conflict
 ? act
@@ -38,3 +38,17 @@ trip("tue", "ford").
 trip("wed", "old ford"). road("old ford", "town"). shut("old ford").
 @200
 ? h.choice
+// What it stands by, and what of it was not traced.
+? o.mine
+? o.rest
+? o.upon
+? p.missed
+? p.share
+// Somebody writes danger into its state while it waits. It has not heard of it, and does not bind itself by it.
+trip("fri", "moor"). road("moor", "p1").
+@300
+danger("fri").
+@310
+? act
+? m.bound
+? o.stands

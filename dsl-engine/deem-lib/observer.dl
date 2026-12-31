@@ -1,0 +1,70 @@
+// Where did the trace of what I did end, and is that part mine?
+
+// Observer(own, mark, blind):
+//   own(f)                 f, of which a trace came, is something that the machine decided
+//   mark(e, g)             the row g of the state is there because e was decided
+//   blind(f, why, place)   what else shows that f is not fixed by what I know of myself: a forecast that failed. "self": the reason is in the machine
+//
+//   .init o = observer.Observer(own, mark, blind)
+//   +sys_trace(fact act(c, a), 200) :- +act(c, a), hard(c).
+//   own(f) :- sys_end(f, _, _, _), f = fact act(_, _).
+//   mark(fact act(c, a), fact m.bound(c, a)) :- m.bound(c, a).
+//   blind(fact act(c, a), "forecast", p) :- act(c, a), p.missed(c, _, p).
+//   +m.decide(c, a) :- act(c, a), o.stands(fact act(c, a)).
+//
+// The program asks for the trace as it decides: a step later the reasons are gone.
+.comp Observer(own(f: fact), mark(f: fact, g: fact), blind(f: fact, why: symbol, place: symbol)) {
+    // Something in f is not fixed by anything that I could trace.
+    .decl open_to_me(f: fact)
+    // And what is not traced is in me.
+    .decl mine(f: fact)
+    // g may be from outside, and nobody saw it come; or the work ended before it was seen.
+    .decl strange(f: fact, g: fact)
+    // I can stand by it: it was looked at, and nothing is strange.
+    .decl stands(f: fact)
+    // Something strange was found.
+    .decl foreign(f: fact, g: fact, kind: symbol, place: symbol) action
+    // What is not traced: where the trace ended and there is more, by kinds and places of sys_end; and with nil what `blind` says.
+    .decl rest(f: fact, g: fact, kind: symbol, place: symbol)
+    // The record of f goes.
+    .decl forget(f: fact) event
+    // To see what a part does: without "meets" no boundary is kept, without "concludes" nothing is made of it, without "acts" nothing is done by that.
+    .decl off(part: symbol) input
+
+    .decl looked(f: fact) state
+    .decl left(f: fact, g: fact, kind: symbol, place: symbol) state
+    // The trace of f came through what was decided earlier, e; that may be f itself, decided once more.
+    .decl upon(f: fact, e: fact) state
+
+    .decl reads(f: fact)
+    reads(f) :- sys_end(f, _, _, _), own(f), !off("meets").
+    // An end at a row that I put there when I decided e: what was left of e is left here. As it was then: e may be decided anew.
+    .decl by(f: fact, g: fact, e: fact)
+    by(f, g, e) :- reads(f), sys_end(f, g, "lost", "self"), mark(e, g), looked(e).
+    by(f, g, e) :- reads(f), sys_end(f, g, "cost", "self"), mark(e, g), looked(e).
+    .decl more(kind: symbol)
+    more("cost"). more("lost"). more("moved"). more("open").
+    .decl finds(f: fact, g: fact, kind: symbol, place: symbol)
+    finds(f, g, k, p) :- reads(f), sys_end(f, g, k, p), more(k), !by(f, g, _).
+    finds(f, g, k, "unseen") :- reads(f), sys_end(f, g, k, "unseen").
+    finds(f, h, k, p) :- by(f, _, e), rest(e, h, k, p).
+    .decl goes(f: fact)
+    goes(f) :- reads(f).
+    goes(f) :- forget(f).
+    -left(f, g, k, p) :- goes(f), left(f, g, k, p).
+    -upon(f, e) :- goes(f), upon(f, e).
+    -looked(f) :- forget(f), looked(f).
+    +left(f, g, k, p) :- finds(f, g, k, p).
+    +upon(f, e) :- by(f, _, e).
+    +looked(f) :- reads(f).
+
+    rest(f, g, k, p) :- left(f, g, k, p).
+    rest(f, nil, why, p) :- blind(f, why, p).
+    open_to_me(f) :- rest(f, _, _, _), !off("concludes").
+    strange(f, g) :- rest(f, g, _, "unseen"), !off("concludes").
+    // That something is not known I went by, wherever it is that one could learn it.
+    strange(f, g) :- rest(f, g, k, "world"), k != "open", !off("concludes").
+    mine(f) :- open_to_me(f), !strange(f, _).
+    stands(f) :- looked(f), !strange(f, _), !off("concludes"), !off("acts").
+    foreign(f, g, k, p) :- +left(f, g, k, p), strange(f, g), !off("acts").
+}
