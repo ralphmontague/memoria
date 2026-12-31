@@ -158,7 +158,7 @@ std::string Program::circle(const Known& rule) const
                 all.push_back({{read, at.second || how != How::plain}, k, how});
             }
         }
-        const auto said = [&](const From& x) { return std::tuple(x.before, x.how, std::string_view(files_[x.by->file]), x.by->loc.line, x.by->loc.column); };
+        const auto said = [&](const From& x) { return std::tuple(std::string_view(program_.rels[x.before.first].name), x.before.second, x.how, std::string_view(files_[x.by->file]), x.by->loc.line, x.by->loc.column); };
         std::ranges::sort(all, {}, said);
         for (const From& x: all) {
             if (x.before != start && from.emplace(x.before, From{at, x.by, x.how}).second) {
@@ -189,14 +189,17 @@ std::string Program::circle(const Known& rule) const
             const From& f = from.at(at);
             negated = negated || f.how == How::negated;
             if (f.by->loc.line == 0 && name(at.first) == name(f.before.first)) {
-                // Rules of the machine's own, between relations of ours that stand for one of the user's.
+                // Rules of the machine's own, between relations of ours that stand for one of the user's: a negation there is of the rivals.
+                if (f.how != How::negated) {
+                    continue;
+                }
                 const std::string key = std::format("\n  '{}' has a key: whether a row of it stays rests on every other one with that key", name(at.first));
                 edges = edges.starts_with(key) ? edges : key + edges;
                 continue;
             }
-            edges = std::format("\n  {} reads {}{} ({})", name(f.before.first), name(at.first),
+            edges = std::format("\n  {} reads {}{}{}", name(f.before.first), name(at.first),
                                 f.how == How::negated ? ", negated" : f.how == How::aggregated ? " in an aggregate" : "",
-                                place(f.by->file, f.by->loc)) + edges;
+                                f.by->loc.line ? std::format(" ({})", place(f.by->file, f.by->loc)) : "") + edges;
         }
     }
     return std::format("{}: the rule closes a circle through {}:{}", place(rule.file, rule.loc), negated ? "a negation" : "an aggregate",

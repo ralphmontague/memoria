@@ -215,6 +215,9 @@ struct Circuit::Impl {
     {
         std::optional<size_t> budget;
         for (const size_t m: groups[group].members) {
+            if (!rels[*rels[m].plain].recursive) {
+                return true;                // it is in no recursion any more: the rows that it had by level go
+            }
             if (const auto b = rels[*rels[m].plain].budget; b && (!budget || *b < *budget)) {
                 budget = b;
             }
@@ -5391,12 +5394,17 @@ size_t Circuit::stage(size_t relation) const noexcept { return impl_->rels[impl_
 std::optional<size_t> Circuit::budget(size_t relation) const noexcept { return impl_->rels[impl_->outside[relation]].budget; }
 Expected<void> Circuit::set_budget(size_t relation, std::optional<size_t> levels)
 {
-    const Impl::Lease lease(*impl_);
-    if (levels && !impl_->budgets) {
-        LOGOS_TRY_VOID(impl_->ask_copies());
+    if (levels) {
+        LOGOS_TRY_VOID(have_budgets());
     }
     impl_->rels.change(impl_->outside[relation]).budget = levels;
     return {};
+}
+bool Circuit::budgeted() const noexcept { return impl_->budgets; }
+Expected<void> Circuit::have_budgets()
+{
+    const Impl::Lease lease(*impl_);
+    return impl_->budgets ? Expected<void>{} : impl_->ask_copies();
 }
 void Circuit::tails(const std::function<void(size_t, uint64_t, uint64_t)>& fn) const
 {

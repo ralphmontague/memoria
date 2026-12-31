@@ -75,7 +75,7 @@ rule
   rule("sensing", "", "sys_over(\"p.here\", \"p.one.full\").")
   rule("sensing", "", "sys_over(\"p.one.half\", \"p.one.full\").")
   rule("sensing", "", "sys_over(\"p.two.half\", \"p.two.full\").")
-  rule("telling", "", "rule(p, l, t) :- sys_rule(_, p, _, t, l).")
+  rule("telling", "", "rule(p, l, t) :- sys_rule(_, p, _, t, l, _).")
   rule("telling", "", "tell(\"second\", m, q) :- reads(m, _), p.both(m, _, q).")
   rule("telling", "", "tell(\"speed\", m, n) :- reads(m, _), a.speed(m, n).")
 @3

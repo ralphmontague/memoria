@@ -139,7 +139,7 @@ why
   ends(fact now(9), fact now(9), "given", "world")
   ends(fact sys_over("late", "usual"), fact sys_over("late", "usual"), "given", "world")
   ends(fact sys_over("storm", "late"), fact rule_of_thumb("walk"), "given", "world")
-  ends(fact sys_rule(1, "", "", "", ""), fact sys_rule(1, "", "", "", ""), "absent", "self")
+  ends(fact sys_rule(1, "", "", "", "", ""), fact sys_rule(1, "", "", "", "", ""), "absent", "self")
 why
   why(fact sys_over("late", "usual"), fact sys_over("late", "usual"), nil)
   why(fact sys_over("storm", "late"), fact sys_over("storm", "late"), fact rule_of_thumb("walk"))

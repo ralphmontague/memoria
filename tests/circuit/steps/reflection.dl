@@ -14,5 +14,5 @@ path(x, z) :- path(x, y), edge(y, z).
 .phase look
 say("nobody took", id, s) :- sys_unanswered_order(id, s).
 tell("changed", r, c, w) :- sys_changed(_, r, c, w).
-tell("rule", t, c, w) :- sys_fired(_, r, c, w), sys_rule(r, "work", _, t, _).
+tell("rule", t, c, w) :- sys_fired(_, r, c, w), sys_rule(r, "work", _, t, _, _).
 tell("rounds", r, n, 0) :- sys_rounds(_, r, n).

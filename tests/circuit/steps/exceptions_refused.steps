@@ -20,7 +20,7 @@ n(y) :- s(_, _), y = count : d(_, _).
 sys_over("one", "two") :- o(1).
 sys_over("one", "two") :- d(1, _).
 sys_over("one", 1).
-sys_rule(1, "", "", "", "").
+sys_rule(1, "", "", "", "", "").
 two: d(x, 5) :- e(x).
 a(x) :- e(x), d(x, 5).
 // What rests on it lasts if its rows do.

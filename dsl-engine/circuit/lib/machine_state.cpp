@@ -32,7 +32,8 @@ using flow::Word;
 namespace {
 
 // Raised by hand when the values are others: such a state is refused.
-constexpr uint64_t FORMAT = 3;
+constexpr uint64_t FORMAT = 4;
+// 3: that there had been a budget was not told: a machine that has none any more is derived again.
 // 2: rules that act had no conditions for recursions that were cut.
 // 1: a machine of a type could not be kept, and all that the type may have is told without its numbers.
 constexpr uint64_t OLDEST = 1;
@@ -266,6 +267,7 @@ struct MachineState::Saving {
             w.number(c.stage(i));
             put_maybe(w, c.budget(i));
         }
+        w.byte(c.budgeted());
         w.number(m.phases_.size());
         for (const auto& p: m.phases_) {
             w.text(p);
@@ -286,7 +288,12 @@ struct MachineState::Saving {
         pack_definitions(w, own);
         program.insert(program.end(), w.out.begin(), w.out.end());
     }
-    static Expected<void> program(PackReader& r, Machine& m, const Of& of)
+    // The budgets are for later: the first one may change how rules of a type are in the circuit, whose numbers have to be known by then.
+    struct Budgets {
+        bool asked{};                           // there has been one, maybe of a relation that has none now
+        std::vector<std::pair<size_t, std::optional<size_t>>> are;
+    };
+    static Expected<void> program(PackReader& r, Machine& m, const Of& of, Budgets& budgets)
     {
         ee::Program user = unpack_program(r), inner;
         inner.records = user.records;
@@ -319,6 +326,7 @@ struct MachineState::Saving {
                 alike = alike && i < below;
             });
         }
+        budgets.asked = of.format > 3 && r.byte();
         std::vector<std::string> phases;
         times(r, [&] { phases.emplace_back(r.text()); });
         unpack_definitions(r, user);
@@ -335,7 +343,7 @@ struct MachineState::Saving {
             c.set_key(i, m.program_.declared().rels[i].name);
             c.set_stage(i, stages[n].first);
             if (stages[n].second) {
-                LOGOS_TRY_VOID(c.set_budget(i, stages[n].second));
+                budgets.are.emplace_back(i, stages[n].second);
             }
         }
         for (const Altered& a: altered) {
@@ -343,7 +351,7 @@ struct MachineState::Saving {
                 c.set_stage(a.relation, a.stage);
             }
             if (c.budget(a.relation) != a.budget) {
-                LOGOS_TRY_VOID(c.set_budget(a.relation, a.budget));
+                budgets.are.emplace_back(a.relation, a.budget);
             }
         }
         for (const auto& [name, fields]: user.records) {
@@ -391,7 +399,7 @@ struct MachineState::Saving {
                 wish(w, x);
             }
             by_phase(w, k.versions);
-            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2 | k.outside << 3 | k.written << 4));
+            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2 | k.outside << 3 | k.written << 4 | (m.row_budgets_ && k.budget ? 32 : 0)));
             put_maybe(w, k.phase);
             w.byte(uint8_t(k.sys));
             w.number(k.of);
@@ -404,6 +412,9 @@ struct MachineState::Saving {
                 w.number(phase);
                 w.number(both.first);
                 w.number(both.second);
+            }
+            if (m.row_budgets_ && k.budget) {
+                w.number(*k.budget);
             }
         }
         auto busy = m.busy_;
@@ -526,7 +537,10 @@ struct MachineState::Saving {
             const Kept& k = m.kept_.at(id);
             w.number(id);
             w.number(k.times);
-            w.byte(k.momentary);
+            w.byte(uint8_t(k.momentary | (k.places.size() ? 2 : 0)));
+            if (k.places.size()) {
+                put_places(w, m, k);
+            }
         }
         return std::move(w.out);
     }
@@ -536,6 +550,7 @@ struct MachineState::Saving {
         struct One {
             uint64_t times;
             bool momentary;
+            ee::Few<Machine::Where, 0> places;
         };
         std::map<uint64_t, One> own{};
     };
@@ -628,6 +643,9 @@ struct MachineState::Saving {
                     k.sides.emplace(phase, std::pair{must, in(r.number())});
                 });
                 fits = fits && (!k.may || *k.may < inner);
+            }
+            if (flags & 32) {
+                k.budget = r.number();
             }
             for (const auto* const numbers: {&k.versions, &k.sights, &k.answered}) {
                 for (const auto& [phase, relation]: *numbers) {
@@ -749,7 +767,8 @@ struct MachineState::Saving {
             times(r, [&] { rules.stirred.push_back(r.number()); });
             times(r, [&] {
                 const uint64_t id = r.number(), times = r.number();
-                rules.own.emplace(id, Rules::One{times, bool(r.byte())});
+                const uint8_t flags = r.byte();
+                rules.own.emplace(id, Rules::One{times, bool(flags & 1), flags & 2 ? places_of(r, m) : ee::Few<Machine::Where, 0>()});
             });
         }
         if (!r.ok || r.more() || !fits || m.known_.size() != user) {
@@ -769,6 +788,15 @@ struct MachineState::Saving {
         }
         if (const int texts = m.user_.find_rel(Machine::TEXTS); texts >= 0) {
             m.program_texts_ = size_t(texts);
+        }
+        if (const int budgets = m.user_.find_rel(Machine::BUDGETS); budgets >= 0) {
+            m.row_budgets_ = size_t(budgets);
+        }
+        // Without rows for them the budgets that hold are the program's own, which the image has with the relations.
+        for (size_t i = 0; !m.row_budgets_ && i < m.known_.size(); i++) {
+            if (const auto is = m.program_.circuit().budget(m.known_[i].base); m.known_[i].budget != is) {
+                m.known_.change(i).budget = is;
+            }
         }
         if (!m.type_) {
             m.special_ = {};
@@ -790,6 +818,26 @@ struct MachineState::Saving {
         return true;
     }
 
+    // Where a rule was read that is there more than once.
+    static void put_places(PackWriter& w, const Machine& m, const Kept& k)
+    {
+        w.number(k.places.size());
+        for (const Machine::Where& at: k.places) {
+            w.text(m.files_[at.file]);
+            w.number(at.loc.line);
+            w.number(at.loc.column);
+        }
+    }
+    static ee::Few<Machine::Where, 0> places_of(PackReader& r, Machine& m)
+    {
+        std::vector<Machine::Where> all;
+        times(r, [&] {
+            const uint32_t file = m.file_id(std::string(r.text()));
+            const uint64_t line = r.number(), column = r.number();
+            all.push_back({file, ee::Loc{uint32_t(line), uint32_t(column), 0}});
+        });
+        return ee::Few<Machine::Where, 0>(all);
+    }
     static Expected<void> rule(PackWriter& w, const Machine& m, uint64_t id)
     {
         const Kept& k = m.kept_.at(id);
@@ -814,8 +862,11 @@ struct MachineState::Saving {
         put_numbers(w, numbers([](const Kept::Read& r) { return r.aside; }));
         const std::string* const product = m.products_.get(id);
         w.text(product ? *product : std::string());
-        if (const auto apart = numbers([](const Kept::Read& r) { return r.apart; }); !apart.empty()) {
+        if (const auto apart = numbers([](const Kept::Read& r) { return r.apart; }); !apart.empty() || k.places.size()) {
             put_numbers(w, apart);
+        }
+        if (k.places.size()) {
+            put_places(w, m, k);
         }
         return {};
     }
@@ -871,6 +922,9 @@ struct MachineState::Saving {
         std::string product(r.text());
         if (r.more()) {
             times(r, [&] { reads[r.number()].apart = 1; });
+        }
+        if (r.more()) {
+            k.places = places_of(r, m);
         }
         const auto wrong = [&](uint64_t relation) { return relation >= m.known_.size(); };
         if (!r.ok || r.more() || text.empty() || k.times == 0 || phase >= m.phases_.size() || wrong(head) || (!reads.empty() && wrong(reads.rbegin()->first))) {
@@ -1200,7 +1254,8 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
     }
     LOGOS_TRY(const auto program, bytes_of(shelf, PROGRAM));
     PackReader p(program);
-    LOGOS_TRY_VOID(Saving::program(p, m, of));
+    Saving::Budgets budgets;
+    LOGOS_TRY_VOID(Saving::program(p, m, of, budgets));
     if (!derive && of.stepped) {
         Numbers numbers;
         LOGOS_TRY(const auto patterns, bytes_of(shelf, PATTERNS));
@@ -1220,6 +1275,12 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
             return cannot_be_read("numbers");
         }
         LOGOS_TRY_VOID(c.expect(std::move(numbers)));
+    }
+    if (budgets.asked) {
+        LOGOS_TRY_VOID(c.have_budgets());
+    }
+    for (const auto& [relation, levels]: budgets.are) {
+        LOGOS_TRY_VOID(c.set_budget(relation, levels));
     }
     LOGOS_TRY(const auto memory, bytes_of(shelf, MEMORY));
     PackReader b(memory);
@@ -1253,6 +1314,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
             auto& k = m.kept_.change(id);
             k.times = one.times;
             k.momentary = one.momentary;
+            k.places = one.places;
         }
     }
     ok = ok && std::ranges::all_of(read.stirred, [&](uint64_t id) { return m.type_ && m.type_->machine().kept_.contains(id); });
@@ -1399,7 +1461,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
         m.log_->need_image();
     }
     m.texts_ = std::move(later);
-    if (!m.cuts_ && of.format < FORMAT) {
+    if (!m.cuts_ && of.format < 3) {
         bool budget = false;
         for (size_t i = 0; i < m.program_.declared().rels.size(); i++) {
             budget |= c.budget(i).has_value();

@@ -1,6 +1,6 @@
 # Deem: a program that its rules change, budgets that rules set (DL5)
 
-**Status:** DL5a built 2026-12-31 (`+sys_program(name, text)`, `sys_refused`, `sys_noted`, `Machine::set_reader`, `[program]`, `tests/circuit/steps/program`), DL5b and DL5c to come. Step DL5 of [deem-language-design.md](deem-language-design.md) (sections 6 and 8), on a program that changes from outside ([datalog-program-design.md](datalog-program-design.md)). The user left the decisions to the author; they can be changed.
+**Status:** DL5a built 2026-12-31 (`+sys_program(name, text)`, `sys_refused`, `sys_noted`, `Machine::set_reader`, `[program]`, `tests/circuit/steps/program`); DL5b built the same day (`+sys_budget(relation, levels)`, the name of a text in `sys_rule` and in traces, `tests/circuit/steps/program_budget`); DL5c to come. Step DL5 of [deem-language-design.md](deem-language-design.md) (sections 6 and 8), on a program that changes from outside ([datalog-program-design.md](datalog-program-design.md)). The user left the decisions to the author; they can be changed.
 
 A machine can take rules in and out between steps since K3, but only from outside. Here a rule does it: `learn` finds a rule worth having ([deem-measure-design.md](deem-measure-design.md)), and the program takes it.
 
@@ -23,7 +23,7 @@ The first design had `+sys_rule(name, text)` and `-sys_rule(name)`, commands to 
 
 **A name has one text, and changes whole or not at all.** To replace a text, one wish takes the old one away and another puts the new one there, in one step. If the new one is refused, the old one stays in force. A second text for a name that keeps its first is refused.
 
-**What a text may have**: what a program may, read after what the machine has declared: rules, labels, `.over`, `.phase`, `.decl`, `.type`, `.use` and `.init`. What was declared stays when the text goes, as it does from outside, and may be declared again in the same way. A text without rules is refused, and so is a fact of a state, an event or a timer: that is a wish.
+**What a text may have**: what a program may, read after what the machine has declared: rules, labels, `.over`, `.phase`, `.decl`, `.type`, `.use` and `.init`. What was declared stays when the text goes, as it does from outside, and may be declared again in the same way. An instance (`.init h = ..`) is there while a rule fills what its own rules fill: till then no other text can make one of that name, and after it any can. A state that a text declared keeps its rows while the text is away. A text without rules is refused, and so is a fact of a state, an event or a timer: that is a wish.
 
 **In what order.** At the beginning of a step the texts that go are taken out, then those that come are put in, in the order of their names. If a name keeps its old text because the new one was refused, all is done again with the old one there, since another text may have gone in only because it was away.
 
@@ -35,7 +35,7 @@ A text that cannot be read, a rule that closes a circle through a negation, a ty
 sys_refused(f: fact, why: symbol)
 ```
 
-`f` is `fact sys_program(name, text)`, and `why` what somebody outside would have been told, with the place in the text: `<late>:1:23: relation 'ordr' is not declared; did you mean 'order'?` A rule can hand it to the model that wrote the text.
+`f` is `fact sys_program(name, text)`, and `why` what somebody outside would have been told, with the place in the text: `{late}:1:23: relation 'ordr' is not declared; did you mean 'order'?` A rule can hand it to the model that wrote the text.
 
 Notes (a relation that nothing fills, a product) come in the same way as `sys_noted(f, what)`. The text is in force.
 
@@ -49,10 +49,10 @@ Notes (a relation that nothing fills, a product) come in the same way as `sys_no
 
 ## 3. Whose a rule is
 
-- **Its place** is `<name>:line:column`.
+- **Its place** is `{name}:line:column`, and of a rule that the text has from the library `{name}/library/time.dl:line:column`. Whose it is follows from its place, so nothing else is kept.
 - **`sys_rule`** has a column more, the last one: the `name`, and `""` for a rule from outside.
 - **A trace goes on through it.** What was derived by a rule of a text rests on that text as well: `sys_step(f, g, rule, fact sys_program(name, text))`. The text is a row of a state, so its end is `lost`, `self` if a rule wrote it, and `world` or `unseen` if it came from outside. An agent that decided by a rule it gave itself finds that in the trace, and `observer` counts it as its own.
-- **A rule that is there twice**, from outside and by a text, is one rule, and whose it is follows from who gave it first.
+- **A rule that is there twice**, from outside and by a text or by two texts, is one rule with two places. The one from outside is told, if there is one, for the rule would be there without the text; of several texts the first by its name. The order in which they came does not count. Who takes the rule away takes the place that is named, and a text takes its own alone.
 
 ## 4. Budgets
 
@@ -60,7 +60,11 @@ Notes (a relation that nothing fills, a product) come in the same way as `sys_no
 +sys_budget("reach", 100) :- hurry(_).
 ```
 
-`sys_budget(relation: symbol, levels: number)` is a state as well. A row holds for the recursion of this relation from the next step on; of several the least one does. Without a row the program's own `.budget` holds, or none. A name that is no relation, a number below 1 and a relation without a recursion that can have a budget are refused as above, with `fact sys_budget(..)`.
+`sys_budget(relation: symbol, levels: number)` is a state as well, and dated. A row holds for the recursion of this relation from the next step on; of several the least one does. As long as there is a row, the program's own `.budget` does not count; without one it does, if there is one. So a rule can give more than the program did as well as less.
+
+What `.budget` refuses is refused here: a name that is no relation, a relation on demand, one that no rule derives, and a number below 1. It is told by `sys_refused(fact sys_budget(..), why)`, if the program names that relation, and the row does not come in. A relation without a recursion may have a budget. It counts when a rule closes the recursion.
+
+In a step that brings both, the texts come first: a budget can be for a relation that a text declares.
 
 A recursion that a smaller budget has cut goes on when the budget grows, in the step that has it. That more budget never widens a gap is law B4 already.
 
@@ -105,8 +109,40 @@ A recursion that a smaller budget has cut goes on when the budget grows, in the 
 
 The last row grows since every one of the N rules lies on that circle, with some hundreds that the run itself puts in: each is read again and put into the machine that finds it. Of rules with one head that read the same relations the first by its place would do, if this ever matters.
 
-## 9. Steps
+## 9. What DL5b showed
 
-1. **DL5a.** `sys_program`, `sys_refused`, `sys_noted`, the reader. S1 to S3.
-2. **DL5b.** `sys_budget`; whose a rule is, in `sys_rule` and in traces. S4, S5.
+- **A rule can have more places than one.** It was taken for the text that brought it first, and went when that text did, though another text still said it. Now it has all its places, and goes with the last of them.
+- **An instance outlived its text.** A text with `.init` could not go: it is read again to find what its rules are, and the reader refused the instance as there already. A text that is read again is now told what it says once more, and the machine decides by the rules in force whether that is allowed.
+- **A machine of a type** begins with the budgets of the type. One that its rules changed later was lost when the machine was opened again.
+- **A wish that stands** and was refused is told of once. One that somebody had unsaid from outside, and then not, was looked at again and refused again.
+- **The first budget changes the circuit for good**: each negation has a copy of what it asks from then on. The image did not say so, and a machine that had no budget any more was derived again when it was opened. It is in the image now (format 4).
+- **The message about a circle** said that a state had a key where several phases write it, and gave the machine's own rules the place `:0:0`. Both are gone.
+- **A step that changes the program** said of itself that something was given since it, though nothing was, and a machine that had gone back over it differed in this from one that had not.
+- **A text of the store that cannot be read** in the middle of a replacement left the machine without the old rule. The whole step is taken back now, and a machine that cannot take it back is of no use and says so.
+- **A budget cut what was no recursion any more.** A rule went, its relation stopped being recursive, and the rows it had by level were to go. The budget put that off, and an image made then could not be opened. They go at once now.
+- **`.budget` does not go back.** `Machine::back` takes back rows and rules; a budget declared from outside stays, and steps made again are made with it. A row of `sys_budget` goes back as any other.
+- **Open: a rule that comes and goes between two steps.** It joins relations into one recursion and parts them again, and the rules of these relations are put in anew. The next step takes their rows out and puts them back. A budget may cut it between the two, so where a step is cut can rest on what the machine has been through, and a wish may be gone for a step that a machine without that history has. When the recursion is finished the rows are the same. This is older than budgets of rows (K3 with K5c). It matters to copies of an actor, where one was opened from an image and the other was not.
+
+What is told here from the wish that stands to the budget that cut was found by stories with other seeds than the tests run by default.
+
+**Costs**, as in section 8, before DL5a and now. A program that uses neither texts nor budgets of rows:
+
+| | before | now |
+|---|---|---|
+| `held`: a thing begins to be so | 256,577 | 257,193 |
+| `cases` of three open facts | 23,273,230 | 23,288,131 |
+| `need`: a matter comes | 2,280,064 | 2,280,640 |
+| `observer`: a decision that is looked at | 1,297,138 | 1,298,088 |
+| an order with keys (`exceptions_bench key`) | 393,698 | 394,096 |
+
+A step costs 0.3 % more at most. A rule that is added costs 3 to 5 % more, since it keeps its places.
+
+With 0, 100 and 1000 texts in force a text of one rule comes for 340,565, 340,856 and 348,588 instructions, and another takes its place for 596,212, 596,536 and 610,524. The rule from outside costs 232,741, 234,794 and 235,461, which is 3 % more than in DL5a.
+
+`library_bench budget`: a row that sets another budget, with the rule that takes the old row away, costs 181,356; `.budget` from outside, read, and a step 31,876. The row is a wish of a dated state, and a second step looks at it.
+
+## 10. Steps
+
+1. **DL5a** (built). `sys_program`, `sys_refused`, `sys_noted`, the reader. S1 to S3.
+2. **DL5b** (built). `sys_budget`; whose a rule is, in `sys_rule` and in traces. S4, S5.
 3. **DL5c.** Budgets in time, with a design of their own.

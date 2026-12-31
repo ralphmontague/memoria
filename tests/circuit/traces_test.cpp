@@ -335,11 +335,12 @@ std::optional<bool> gives(const Story& story, const std::string& text, size_t ph
 
 TEST_CASE("a trace is true, has its ends where they are said to be, and more work finds more (T2, T3, T5)", "[machine][traces]")
 {
-    size_t asked = 0, truths = 0, others = 0, deep = 0, told_by = 0;
+    size_t asked = 0, truths = 0, others = 0, deep = 0, told_by = 0, by_text = 0;
     std::map<std::string, size_t> kinds;
     for (const uint64_t seed: seeds(300)) {
         INFO("seed " << seed);
         Story story(seed, true);
+        story.programmed = story.programmed || seed % 4 == 3;
         const bool full = seed % 2;                     // work enough for all, and nobody reads the answers
         Machine m, less;
         story.begin(m);
@@ -347,6 +348,8 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
         std::string log = story.decls;
         std::set<std::string> given, wrote, before, writers;    // writers: what the rules of the last step wish
         std::map<uint64_t, std::pair<std::string, size_t>> rules;
+        std::map<uint64_t, std::string> text_of_rule;           // the name of the text that it came with
+        std::map<std::string, std::string> texts_then;          // those in force in the step that is told of
         std::map<std::string, Traced> of_less;
         std::set<std::string> now, sure;
         Dates dates(m, story);
@@ -358,6 +361,12 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                 for (const char* const text: {"may o(x, y) :- i(x, y).", "d0(x, y) :- i(x, y), !o(x, y).", "d1(x, y) :- o(x, y), i(x, _)."}) {
                     g.rules.emplace_back(".phase " + story.phase(0) + "\n" + text, 1);
                 }
+            }
+            if (story.programmed && i % 3 == 0) {
+                const std::string d = story.demand ? "d0" : "d", phase = ".phase " + story.phase(0) + "\n";
+                const std::string one = phase + d + "(x, y) :- s(x, y), i(_, x).\n", two = one + phase + "+s(y, x) :- " + d + "(x, y), e(x, _).\n" + phase + d + "(x, x) :- e(x, _), !i(x, 0).\n";
+                if (i > 0) g.programs.emplace_back("own", i % 2 ? one : two, -1);
+                g.programs.emplace_back("own", i % 2 ? two : one, 1);
             }
             // Of rows that the last step left, those of rules first.
             std::vector<std::string> made(now.begin(), now.end());
@@ -378,6 +387,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                 log += (w > 0 ? "+ " : "- ") + text + "\n";
                 if (const size_t at = text.find('\n') + 1; text[at] == '+') wrote.insert(text.substr(at + 1, text.find('(') - at - 1));
             }
+            for (const auto& [rel, levels, w]: g.budgets) log += std::format("{}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
             for (const auto& [n, text, w]: g.programs) {
                 log += std::format("{}program {}: {}\n", w > 0 ? "+" : "-", n, text);
                 for (size_t at = text.find("\n+"); at != text.npos; at = text.find("\n+", at + 1)) wrote.insert(text.substr(at + 2, text.find('(', at) - at - 2));
@@ -439,6 +449,21 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                     const auto rule = rules.find(std::stoull(by.first));
                     REQUIRE(rule != rules.end());
                     INFO(what << " by " << rule->second.first);
+                    // It rests on the text that the rule came with, and on no other (S5 of docs/deem-program-design.md).
+                    std::set<std::string> rows, texts;
+                    for (const auto& h: by.second) (h.starts_with("fact sys_program(") ? texts : rows).insert(h);
+                    if (const auto of = text_of_rule.find(rule->first); of != text_of_rule.end()) {
+                        REQUIRE(texts_then.contains(of->second));
+                        const std::string body = rule->second.first.substr(rule->second.first.find(" :- ") + 1);
+                        REQUIRE(texts_then.at(of->second).contains(body));
+                        REQUIRE(texts.size() == 1);
+                        REQUIRE(texts.begin()->starts_with("fact sys_program(\"" + of->second + "\", "));
+                        REQUIRE(t.ends.contains(*texts.begin()));
+                        by_text++;
+                    }
+                    else {
+                        REQUIRE(texts.empty());
+                    }
                     const bool part = t.ends.contains(what);         // not all of an aggregate
                     // A rule that read of a cut recursion what it was before: no moment has all of that.
                     const bool old = story.decls.contains(".budget") && std::ranges::any_of(by.second, [&](const auto& h) {
@@ -456,7 +481,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                         if (no) without.insert(h);
                     }
                     if (part || old || either) continue;
-                    const auto is = gives(story, rule->second.first, rule->second.second, what, by.second, without, then);
+                    const auto is = gives(story, rule->second.first, rule->second.second, what, rows, without, then);
                     truths += is.value_or(false);
                     others += !is;
                     REQUIRE(is.value_or(true));
@@ -472,9 +497,9 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                             REQUIRE((place == *by || (place == "unseen" && *by == "world")));
                             told_by++;
                         }
-                        const bool sys = rel.starts_with("sys_") && rel != "sys_over", from_rules = wrote.contains(rel);
+                        const bool sys = rel.starts_with("sys_") && rel != "sys_over" && rel != "sys_program", from_rules = wrote.contains(rel);
                         if (kind == "given") {
-                            REQUIRE((sys || rel == "now" || rel == "sys_over" || given.contains(what)));
+                            REQUIRE((sys || rel == "now" || rel == "sys_over" || rel == "sys_program" || given.contains(what)));
                             // Past the rules, if there is one that writes the state.
                             const bool state = rel == "s" || rel == "r" || rel == "o" || rel == "!o";
                             REQUIRE((place == (sys ? "self" : "world") || (state && place == "unseen")));
@@ -510,8 +535,9 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                 // With less work.
                 if (full) {
                     REQUIRE(lesser.contains(f));
-                    for (const auto& [what, by]: lesser.at(f).steps) {
+                    for (auto [what, by]: lesser.at(f).steps) {
                         REQUIRE(t.steps.contains(what));
+                        std::erase_if(by.second, [](const auto& h) { return h.starts_with("fact sys_program("); });     // another text: it asks with less work
                         REQUIRE(t.steps.at(what).first == by.first);
                         REQUIRE(std::ranges::includes(t.steps.at(what).second, by.second));
                     }
@@ -521,18 +547,25 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
             sure = all_facts(m, false);
             then = time;
             rules.clear();
+            text_of_rule.clear();
+            texts_then.clear();
+            if (const int texts = m.declared().find_rel("sys_program"); texts >= 0) {
+                m.rows(size_t(texts), [&](auto row) { texts_then[std::string(m.symbols().text(row[0]))] = m.symbols().text(row[1]); });
+            }
             writers.clear();
             for (const uint64_t n: m.numbers(0)) {
                 const auto told = m.rule(n);
                 if (std::smatch at; std::regex_search(told->text, at, std::regex("^[+-](!?\\w+)\\("))) writers.insert(at[1]);
                 rules[n] = {told->text, told->phase};
+                if (told->place[0] == '{') text_of_rule[n] = told->place.substr(1, told->place.find('}') - 1);
             }
         }
     }
     std::string count;
     for (const auto& [k, n]: kinds) count += std::format("{} {}, ", k, n);
-    INFO(asked << " asked, " << truths << " steps true, " << others << " not asked of, " << deep << " deep; " << count);
+    INFO(asked << " asked, " << truths << " steps true, " << others << " not asked of, " << deep << " deep, " << by_text << " by rules of texts; " << count);
     CHECK(asked > 1000);
+    CHECK((seeds(300).size() < 300 || by_text > 100));
     CHECK(truths > 1000);
     CHECK(truths > others);
     CHECK(deep > 4);
@@ -633,7 +666,7 @@ TEST_CASE("a trace looks at so many rows for a fact, and no further", "[machine]
 
 TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6)", "[machine][supposed]")
 {
-    size_t asked = 0, answers = 0, longer = 0, refused = 0, refused_itself = 0;
+    size_t asked = 0, answers = 0, longer = 0, refused = 0, refused_itself = 0, alone = 0;
     std::map<std::string, size_t> ways;
     for (const uint64_t seed: seeds(300)) {
         INFO("seed " << seed);
@@ -749,6 +782,7 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
             for (auto& [id, what]: asks) {
                 asked++;
                 std::ranges::sort(what.facts);
+                what.facts.erase(std::ranges::unique(what.facts).begin(), what.facts.end());       // asked twice it is one row
                 std::set<std::string> would, so;
                 std::string how = "done";
                 REQUIRE(n.suppose());
@@ -806,13 +840,16 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
                 if (name.contains("suppos") || name.contains("would") || name == "the rest") continue;
                 REQUIRE(a.at(name) == lines);
             }
-            REQUIRE(m.circuit().sizes().tokens == never.circuit().sizes().tokens);
+            // The first budget changes how the rules are in the circuit, and a supposition may have had it.
+            if (m.circuit().budgeted() == never.circuit().budgeted()) REQUIRE(m.circuit().sizes().tokens == never.circuit().sizes().tokens);
+            else alone++;
         }
     }
     lent().reset();
     CAPTURE(asked, answers, longer, refused, refused_itself, ways["done"], ways["cost"], ways["refused"]);
     CHECK(asked > 1000);
     CHECK(answers > 3000);
+    CHECK(alone * 20 < answers);
     CHECK(longer > 100);
     CHECK(refused > 50);
     CHECK(refused_itself > 50);

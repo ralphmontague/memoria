@@ -59,6 +59,6 @@
 
 .phase telling
 .decl rule(phase: symbol, label: symbol, text: symbol)
-rule(p, l, t) :- sys_rule(_, p, _, t, l).
+rule(p, l, t) :- sys_rule(_, p, _, t, l, _).
 tell("speed", m, n) :- reads(m, _), a.speed(m, n).
 tell("second", m, q) :- reads(m, _), p.both(m, _, q).

@@ -595,11 +595,11 @@ TEST_CASE("a machine: what is refused, and why", "[machine]")
     CHECK_THAT(why("sys_fired(\"\", 1, x, 1) :- e(x)."), ContainsSubstring("'sys_fired' is what the machine says of itself: no rule makes it"));
     CHECK_THAT(why("p(x) :- sys_unanswered_e(x)."), ContainsSubstring("'sys_unanswered_e' speaks of the phases before this one, and this is the first"));
     CHECK(why("a(c) :- sys_changed(_, \"p\", c, _).") == "taken");
-    CHECK_THAT(why("a(r) :- sys_rule(r, _, _, _, _)."), ContainsSubstring("'a' is an action, and nothing in the rule says when"));
-    CHECK(why("a(r) :- +sys_rule(r, _, _, _, _).") == "taken");
+    CHECK_THAT(why("a(r) :- sys_rule(r, _, _, _, _, _)."), ContainsSubstring("'a' is an action, and nothing in the rule says when"));
+    CHECK(why("a(r) :- +sys_rule(r, _, _, _, _, _).") == "taken");
     CHECK_THAT(Body::refused(".decl sys_x(x: number)\n"), ContainsSubstring("t.dl:1:7: 'sys_x': names that begin with 'sys_' are the machine's own"));
-    const Word five[] = {0, 0, 0, 0, 0};
-    CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("sys_rule")), five, 1).error().message()),
+    const Word six[] = {0, 0, 0, 0, 0, 0};
+    CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("sys_rule")), six, 1).error().message()),
                ContainsSubstring("'sys_rule' has no rows from outside"));
 
     // Phases.
@@ -1703,7 +1703,7 @@ TEST_CASE("what is asked is what there is when the relation is kept (W4)", "[mac
 
 TEST_CASE("a machine goes back over its steps, and on from there as if they never were (O2)", "[machine][history]")
 {
-    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0;
+    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0, compared = 0;
     for (const uint64_t seed: seeds(200)) {
         INFO("seed " << seed);
         Story story(seed);
@@ -1724,6 +1724,7 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
                 for (const auto& [r, w]: g.rules) t += (w > 0 ? "  + " : "  - ") + r + "\n";
                 for (const auto& [r, row, w]: g.facts) t += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
                 for (const auto& [n, text, w]: g.programs) t += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+                for (const auto& [rel, levels, w]: g.budgets) t += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
                 t += std::format("step {}\n", g.time);
             }
             return t;
@@ -1793,10 +1794,15 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
             INFO("the twin's step " << i);
             give(twin, path[i]);
             if (auto st = twin.step(path[i].time); !st) FAIL(st.error().message());
-            same(is[i + 1], told(twin, true));
+            const auto then = told(twin, true);
+            // The forms of questions stay when a step is taken back. They are in the recursion of what is on demand, and its budget cuts it elsewhere.
+            if (story.demand && text().contains("budget") && (is[i + 1].at("the rest")[1] == "1" || then.at("the rest")[1] == "1")) break;
+            same(is[i + 1], then);
+            compared++;
         }
     }
-    INFO(steps << " steps, " << backs << " back, " << again << " again, " << refused << " refused, " << acted << " with actions, " << whys << " whys");
+    INFO(steps << " steps, " << backs << " back, " << again << " again, " << refused << " refused, " << acted << " with actions, " << whys << " whys, " << compared << " compared");
+    CHECK(compared > 450);
     CHECK(steps > 1000);
     CHECK(backs > 500);
     CHECK(again > 150);
@@ -1971,6 +1977,7 @@ TEST_CASE("what is supposed and dropped never was, and what differs is told (O1,
             for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
             for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
             for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+            for (const auto& [rel, levels, w]: g.budgets) log += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
         };
         int64_t time = 0;
         const auto step = [&](Machine& of, int64_t at) {
@@ -1980,7 +1987,7 @@ TEST_CASE("what is supposed and dropped never was, and what differs is told (O1,
             const auto now = told(m, false);
             std::set<std::string> want, is;
             for (const auto& r: m.declared().rels) {
-                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || (r.name.starts_with("sys_") && r.name != "sys_over" && r.name != "sys_program") || r.name.starts_with("by ") || ee::is_dates(r.name) || r.name == "now") continue;
+                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || (r.name.starts_with("sys_") && r.name != "sys_over" && r.name != "sys_program" && r.name != "sys_budget") || r.name.starts_with("by ") || ee::is_dates(r.name) || r.name == "now") continue;
                 for (const auto& row: now.at(r.name)) if (!std::ranges::contains(before[r.name], row)) want.insert("+" + r.name + " " + row);
                 for (const auto& row: before[r.name]) if (!std::ranges::contains(now.at(r.name), row)) want.insert("-" + r.name + " " + row);
             }
@@ -2162,6 +2169,7 @@ TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][hi
             for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
             for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
             for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+            for (const auto& [rel, levels, w]: g.budgets) log += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
             give(to, g);
             return g.time;
         };
@@ -2363,7 +2371,7 @@ TEST_CASE("machines of a type are as those that stand alone (T1)", "[machine][ty
         };
         alone.set_history(1000);
         its_own(m);
-        give(alone, Given{0, {}, first.facts, first.programs});
+        give(alone, Given{0, {}, first.facts, first.programs, first.budgets});
         // Before the first step all that was given is taken back, and of the type's nothing is.
         {
             Machine fresh(type), back(type);
@@ -2381,6 +2389,7 @@ TEST_CASE("machines of a type are as those that stand alone (T1)", "[machine][ty
                 for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
                 for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
                 for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+                for (const auto& [rel, levels, w]: g.budgets) log += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
                 both([g, &refused](Machine& to) { refused += give(to, g); });
                 if (dice(6)) {
                     log += std::format("step {}\n", g.time);
@@ -2549,9 +2558,11 @@ TEST_CASE("a machine that begins with another's states goes on as that one", "[m
         const auto some = [&](bool first) {
             Given g = story.some(time, first);
             std::erase_if(g.rules, [&](const auto& r) { return !first || r.first.contains("sys_"); });
+            story.no_wishes_of_budgets(g);
             for (const auto& [text, w]: g.rules) log += "  + " + text + "\n";
             for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
             for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+            for (const auto& [rel, levels, w]: g.budgets) log += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
             return g;
         };
         const auto step = [&](Machine& m, int64_t at) {
@@ -2618,7 +2629,7 @@ TEST_CASE("a machine that begins with another's states goes on as that one", "[m
         const auto same_as = [&] {
             const auto what = [](Machine& m) {
                 auto all = told(m, true);
-                std::erase_if(all, [](const auto& x) { return (x.first.starts_with("sys_") && x.first != "sys_program") || x.first == "dated sys_program" || (x.first.starts_with("of_") && x.second.empty()); });
+                std::erase_if(all, [](const auto& x) { return (x.first.starts_with("sys_") && x.first != "sys_program" && x.first != "sys_budget") || x.first == "dated sys_program" || x.first == "dated sys_budget" || (x.first.starts_with("of_") && x.second.empty()); });
                 all["the rest"].resize(3);              // how many rules came, with those of texts that have gone, is no state
                 return all;
             };

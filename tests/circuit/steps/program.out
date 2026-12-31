@@ -15,7 +15,7 @@ sys_program
   call(1, "late")
   call(2, "late")
 why
-  late(1)  by <late>:1:1
+  late(1)  by {late}:1:1
     order(1, 10)  given
     now(40)  given
 @41
@@ -33,7 +33,7 @@ since
   call(1, "late")
 @43 +1
   call(1, "late")
-  tell("late", "<late>:1:12: relation 'ordr' is not declared; did you mean 'order'?")
+  tell("late", "{late}:1:12: relation 'ordr' is not declared; did you mean 'order'?")
 @44
   call(1, "late")
 late
@@ -44,36 +44,36 @@ since
   call(1, "late")
 @45 +1
   call(1, "late")
-  tell("odd", "<odd>:1:1: the rule closes a circle through a negation:
-  late reads late, negated (<odd>:1:1)")
+  tell("odd", "{odd}:1:1: the rule closes a circle through a negation:
+  late reads late, negated ({odd}:1:1)")
 @46
   call(1, "late")
   call(2, "late")
 @46 +1
   call(1, "late")
   call(2, "late")
-  tell("odd", "<odd>:1:6: syntax error near 'i'")
+  tell("odd", "{odd}:1:6: syntax error near 'i'")
 @47
   call(1, "late")
   call(2, "late")
 @47 +1
   call(1, "late")
   call(2, "late")
-  tell("odd", "<odd>: there is no rule in it")
+  tell("odd", "{odd}: there is no rule in it")
 @48
   call(1, "late")
   call(2, "late")
 @48 +1
   call(1, "late")
   call(2, "late")
-  tell("odd", "<odd>:1:1: a text has rules, and 'ordered' is an event: a row of it is wished for, `+ordered(..)`")
+  tell("odd", "{odd}:1:1: a text has rules, and 'ordered' is an event: a row of it is wished for, `+ordered(..)`")
 @49
   call(1, "late")
   call(2, "late")
 @49 +1
   call(1, "late")
   call(2, "late")
-  tell("odd", "<odd>:1:1: a budget stays when a text goes: it is set from outside")
+  tell("odd", "{odd}:1:1: a budget stays when a text goes: a rule sets one by `+sys_budget(\"late\", 5)`")
 since
   since("late", 41, "self")
 @50
@@ -82,7 +82,7 @@ since
 @50 +1
   call(1, "late")
   call(2, "late")
-  tell("two", "<two>:1:63: \"a\" is a symbol, not a number")
+  tell("two", "{two}:1:63: \"a\" is a symbol, not a number")
 since
   since("late", 41, "self")
 @51
@@ -91,7 +91,7 @@ since
 @51 +1
   call(1, "late")
   call(2, "late")
-  tell("held", "<held>:1:71: nothing fills 'seen': no rule, no fact, and it is no input")
+  tell("held", "{held}:1:71: nothing fills 'seen': no rule, no fact, and it is no input")
 @52
   call(1, "late")
   call(1, "waits")
@@ -127,7 +127,7 @@ since
 @57 +1
   call(1, "late")
   call(2, "late")
-  tell("held", "<held>:1:7: relation 'waits' is declared already, and otherwise")
+  tell("held", "{held}:1:7: relation 'waits' is declared already, and otherwise")
 since
   since("held", 55, "self")
   since("late", 41, "self")

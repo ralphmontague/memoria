@@ -66,7 +66,9 @@ public:
     // As Program's; the rule names its phase. A fact of an event, a state or a timer is a change
     // from outside, for the next step. The notes are in the user's terms: of a relation on demand none is "unread".
     Expected<std::vector<Note>> add(ee::Rule rule, const std::string& file);
-    Expected<void> remove(ee::Rule rule, const std::string& file);
+    // Of one that is there more than once that goes which was read there; else one that was read in the file; else one that no text of `sys_program` has;
+    // else the last by its place. `own`: only one that was read in the file, and NOT_FOUND if there is none.
+    Expected<void> remove(ee::Rule rule, const std::string& file, bool own = false);
     Expected<void> remove(uint64_t number);
     Expected<std::vector<Note>> check(ee::Rule rule, const std::string& file);
     // Those that hold now, for the program as it is.
@@ -150,6 +152,8 @@ public:
     // Whether a relation has rows that may be so and are not certain: an open state, or a derived one that rests on one
     // (docs/deem-sides-design.md, 3); and those rows, after the last step. `rows` tells the certain ones, and of a state those known to be so.
     bool has_sides(size_t relation) const noexcept { return two_sides(relation); }
+    // The levels that a step may take of its recursion: the least that a row of `sys_budget` says, or `.budget` if there is none.
+    std::optional<size_t> budget(size_t relation) const noexcept { return program_.circuit().budget(known_[relation].base); }
     void gap(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
     // Whether a row of an open state is known to be so and known not to be so: a conflict, and so in the gap though `rows` has it.
     bool both_ways(size_t relation, std::span<const Word> row) const;
@@ -254,6 +258,7 @@ private:
         // and an open state's, `must` and `may`, as a phase reads them.
         std::optional<size_t> may;
         std::map<size_t, std::pair<size_t, size_t>> sides;
+        std::optional<size_t> budget;           // what `.budget` says; a row of sys_budget goes before it
 
         static Known on(const Known& b)
         {
@@ -261,7 +266,7 @@ private:
                     .rested_on_by = Rules::on(b.rested_on_by), .read_later = Rules::on(b.read_later), .readers = b.readers, .lasting = b.lasting,
                     .given = b.given, .outside = b.outside, .written = b.written, .phase = b.phase, .sys = b.sys, .of = b.of, .sights = b.sights, .answered = b.answered,
                     .matched_by = Rules::on(b.matched_by), .read_by = Rules::on(b.read_by), .rests = b.rests, .denies = b.denies,
-                    .may = b.may, .sides = b.sides};
+                    .may = b.may, .sides = b.sides, .budget = b.budget};
         }
     };
     struct Holds {
@@ -276,6 +281,12 @@ private:
         static Holds on(const Holds&) { return {}; }
     };
     // A rule. Its text is the most of it, and no step reads it.
+    // Where a rule was read: a file of files_, and the place in it.
+    struct Where {
+        uint32_t file{};
+        ee::Place loc;
+        bool operator==(const Where& other) const noexcept { return file == other.file && loc.line == other.loc.line && loc.column == other.loc.column; }
+    };
     struct Kept {
         struct Read {
             uint32_t relation: 29;
@@ -284,7 +295,6 @@ private:
             uint32_t apart: 1;                  // only `may`, `gap`, `+` or `-` read it: the rule's head has no second side because of it
         };
 
-        uint64_t number{};                      // the circuit's
         uint64_t times{1};
         uint32_t phase{}, head{};
         uint32_t file{};                        // of files_
@@ -292,6 +302,7 @@ private:
         bool on_event{};                        // it matches an event, a timer, `+r` or `-r`
         bool momentary{};
         ee::Few<Read, 2> reads;                 // wherever in it, by their numbers
+        ee::Few<Where, 0> places;               // where each of `times` was read; none: all of them where this one was
         ee::Few<char, 8> bytes;                 // ee::pack of the rule as it was read; none: it is where the machine is kept
 
         bool has(size_t relation) const noexcept
@@ -361,6 +372,7 @@ private:
     bool supposing_{};                                  // the steps are of a supposition that a rule asked for
     uint64_t spent_{};                                  // the circuit's rows for the last step, those for what it asked to suppose included
     std::optional<size_t> program_texts_;               // sys_program, and after it its dates, sys_refused, sys_noted
+    std::optional<size_t> row_budgets_;                 // sys_budget, and after it its dates
     Reader reader_;
     size_t rewritten_{};                                // of given_ before the step's own changes of the program
     bool quiet_{};                                      // what is done is a part of a step, and not said by somebody
@@ -605,6 +617,12 @@ private:
     Expected<void> unanswered(size_t event, size_t phase, int weight);
     Expected<Row> described(uint64_t id, const Kept& rule);
     uint32_t file_id(const std::string& file);
+    // A rule that is there more than once is told by the place that comes first, and by one from outside before that of a text: so whose it is does not
+    // rest on who gave it first.
+    std::vector<Where> places(const Kept& rule) const;
+    Where where(const Kept& rule) const;
+    const std::string& file_of(const Kept& rule) const { return files_[where(rule).file]; }
+    Expected<void> set_places(uint64_t id, std::vector<Where> all);
     std::string place(const Kept& rule) const;
     // Where the texts are that are not in memory, by our numbers. What an operation reads it has till its end, so what it did can be
     // taken back without reading.
@@ -659,9 +677,9 @@ private:
     Expected<std::unique_ptr<Machine>> blank() const;
     Expected<std::string> circle(ee::Rule rule, const std::string& file) const;
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
-    Expected<void> remove_rule(ee::Rule rule, const std::string& file);
+    Expected<void> remove_rule(ee::Rule rule, const std::string& file, bool own = false);
     void keep_journal();
-    void to_history(std::optional<int64_t> before);
+    void to_history(std::optional<int64_t> before, bool touched);
     void trim();
     void set_timer(const Timer& t, bool on);
     size_t steps_made() const noexcept { return forgotten_ + past_.size(); }
@@ -673,6 +691,7 @@ private:
     static constexpr const char* TRACE = "sys_trace";
     static constexpr const char* SUPPOSE = "sys_suppose";
     static constexpr const char* TEXTS = "sys_program";
+    static constexpr const char* BUDGETS = "sys_budget";
     static constexpr std::string_view TOLD[] = {"sys_step", "sys_end", "sys_supposing", "sys_supposed", "sys_refused", "sys_noted"};      // sys_would has rows by rules too
     struct Parts {
         size_t relation;
@@ -683,10 +702,17 @@ private:
     bool is_would(size_t relation) const noexcept;
     Expected<void> one_step(int64_t time);
     Expected<void> suppose_asked();
-    // The program as sys_program will have it in the step that begins.
+    // The program as sys_program and sys_budget will have it in the step that begins.
     Waited texts_waiting() const;
     Expected<void> rewrite();
     Expected<void> change_texts();
+    Expected<void> change_budgets();
+    // Why there can be no budget for it, or nothing.
+    static std::string no_budget(const std::string& name, const ee::RelDecl* of);
+    // The budget that holds: the least by rows, or the program's own. `coming`: by the rows that the step that begins will have.
+    Expected<void> set_levels(size_t relation, bool coming);
+    // A row that was wished for and is not to be, and why, or what is odd about it: an event of the step.
+    Expected<std::pair<size_t, Row>> say_of(size_t relation, const Row& row, size_t event, const std::string& what);
     Expected<std::vector<Note>> put_text(const std::string& name, std::string_view text);
     Expected<void> take_text(const std::string& name, std::string_view text);
     Expected<ee::Program> read_text(const std::string& name, std::string_view text) const;

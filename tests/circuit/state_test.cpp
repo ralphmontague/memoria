@@ -252,6 +252,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                 for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
                 for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
                 for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+                for (const auto& [rel, levels, w]: g.budgets) log += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
                 both([g, &refused](Machine& to) { refused += give(to, g); });
                 if (dice(6)) {
                     log += std::format("step {}\n", g.time);
@@ -583,7 +584,7 @@ TEST_CASE("a machine's state: what is refused, and what is not kept", "[machine]
     directory[0]++;
     REQUIRE(sealed.put(0, directory));
     Machine next;
-    CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 4, and this version of the program knows 3"));
+    CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 5, and this version of the program knows 4"));
     directory[0]--;
     directory.pop_back();
     REQUIRE(sealed.put(0, directory));
@@ -607,6 +608,7 @@ TEST_CASE("a machine in a file: a copy at any commit is that commit (S2)", "[mac
         machine::StoredMachine::Settings settings;
         settings.state.least = seed % 3 ? 2000 : 0;
         settings.state.part = seed % 2 ? 0.5 : 5;
+        settings.reader = deem::reader();
         const std::string path = dir / "machine", copy = dir / "copy";
         const auto open = [&](const std::string& p) {
             auto s = machine::StoredMachine::open(p, settings);
@@ -958,7 +960,7 @@ TEST_CASE("what a machine of a type has on the shelf is by its rows, whatever ru
 TEST_CASE("a text that cannot be read: the machine is as it was, or says that it is of no use (C4)", "[machine][state]")
 {
     size_t failed = 0, as_was = 0, of_no_use = 0;
-    for (const uint64_t seed: seeds(300)) {
+    for (const uint64_t seed: seeds(300, {40663, 40867, 91645})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
@@ -1014,6 +1016,7 @@ TEST_CASE("a text that cannot be read: the machine is as it was, or says that it
                     REQUIRE(k.open());
                     for (const auto& f: since) (void)f(*k.m);
                 }
+                INFO(log);
                 same_now(m, *k.m, false, refused, true);
             }
             const auto st = fn(*k.m), its = fn(m);
@@ -1034,8 +1037,9 @@ TEST_CASE("a text that cannot be read: the machine is as it was, or says that it
                     }) && w > 0;
                 }
                 for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
-                for (Machine* const to: {&m, k.m.get()}) give(*to, Given{0, {}, g.facts, g.programs});
-                since.push_back([facts = Given{0, {}, g.facts, g.programs}](Machine& to) -> Expected<void> {
+                for (const auto& [rel, levels, w]: g.budgets) log += std::format("  {}budget {} {}\n", w > 0 ? "+" : "-", rel, levels);
+                for (Machine* const to: {&m, k.m.get()}) give(*to, Given{0, {}, g.facts, g.programs, g.budgets});
+                since.push_back([facts = Given{0, {}, g.facts, g.programs, g.budgets}](Machine& to) -> Expected<void> {
                     give(to, facts);
                     return {};
                 });
@@ -1113,7 +1117,7 @@ TEST_CASE("why a text closes a circle: only the rules on it are read", "[machine
     REQUIRE(k.m->step(2));
     std::string why;
     k.m->rows(rel("why"), [&](auto row) { why += k.m->symbols().text(row[0]); });
-    CHECK(why == "<p>:1:1: the rule closes a circle through a negation:\n  h reads g, negated (<p>:1:1)\n  g reads h (t.dl:12:1)");
+    CHECK(why == "{p}:1:1: the rule closes a circle through a negation:\n  h reads g, negated ({p}:1:1)\n  g reads h (t.dl:12:1)");
 }
 
 TEST_CASE("what a text declared in a step that was taken back is declared in the machine that is opened again", "[machine][state][program]")
@@ -1164,6 +1168,163 @@ TEST_CASE("what a text declared in a step that was taken back is declared in the
         CHECK(rows == 1);
         CHECK(k.m->rules() == 3);
     }
+}
+
+TEST_CASE("a machine whose budgets are all gone has its rows when it is opened again", "[machine][state][program][budget]")
+{
+    const auto p = sql::parse_datalog(".decl i(x: number)\n.input i\n.decl n(x: number)\n.decl a(x: number) action\n.decl b(x: number) state\n+b(x) :- sys_budget(_, x).\nn(x) :- i(x).\nn(x + 1) :- n(x), x < 9.\n"
+                                      "a(x) :- now(_), i(x), !n(x).\n", "t.dl");
+    REQUIRE(p);
+    Kept k;
+    k.open();
+    REQUIRE(k.m->declare(*p));
+    for (const auto& r: p->rules) {
+        if (const auto st = k.m->add(r, "t.dl"); !st) FAIL(st.error().message());
+    }
+    const auto budget = [&](int weight) {
+        const Word row[] = {k.m->symbols().intern("n"), flow::word_of_int(3)};
+        REQUIRE(k.m->change(size_t(k.m->declared().find_rel("sys_budget")), row, weight));
+    };
+    budget(1);
+    REQUIRE(k.m->step(1));
+    budget(-1);
+    REQUIRE(k.m->step(2));
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    CHECK_FALSE(k.state->stats().derived);
+}
+
+TEST_CASE("a budget from a row goes, and the program's own holds again, though the machine was closed between", "[machine][state][program][budget]")
+{
+    Kept k;
+    k.settings = {.part = 0, .least = 0};
+    k.open();
+    const std::string decls = ".decl i(x: number)\n.input i\n.decl n(x: number)\n.decl w(x: number)\n.budget n 3\n";
+    const auto put = [&](const std::string& text) {
+        const auto p = sql::parse_datalog(text, "t.dl", &k.m->declared());
+        REQUIRE(p);
+        REQUIRE(k.m->declare(*p));
+        for (const auto& r: p->rules) {
+            if (const auto st = k.m->add(r, "t.dl"); !st) FAIL(st.error().message());
+        }
+    };
+    int64_t time = 0;
+    const auto again = [&] {
+        REQUIRE(k.m->step(++time));
+        REQUIRE(k.commit());
+        REQUIRE(k.open());
+    };
+    const auto row = [&](const std::string& of, int weight) {
+        const Word row[] = {k.m->symbols().intern(of), flow::word_of_int(5)};
+        REQUIRE(k.m->change(size_t(k.m->declared().find_rel("sys_budget")), row, weight));
+    };
+    const auto budget = [&](const std::string& of) { return k.m->budget(size_t(k.m->declared().find_rel(of))); };
+    put(decls + "n(x) :- i(x).\nn(x + 1) :- n(x), x < 9.\nw(x) :- n(x).\nw(x + 1) :- w(x), x < 9.\n");
+    again();
+    // Named by nobody till now.
+    put(".decl a(x: number) action\na(x) :- now(_), sys_budget(_, x).\n");
+    row("n", 1);
+    row("w", 1);
+    again();
+    CHECK(budget("n") == 5);
+    CHECK(budget("w") == 5);
+    row("n", -1);
+    row("w", -1);
+    again();
+    CHECK(budget("n") == 3);
+    CHECK(budget("w") == std::nullopt);
+}
+
+TEST_CASE("the first budget in a machine is of a relation that its type does not have", "[machine][state][typed][budget]")
+{
+    const std::string decls = ".decl i(x: number)\n.input i\n.decl n(x: number)\n.decl a(x: number) action\n";
+    Kept k;
+    k.settings = {.part = 0, .least = 0};
+    k.type = type_of(read(decls + "n(x) :- i(x), x > 3.\nn(x + 1) :- n(x), x < 9.\na(x) :- now(_), i(x), !n(x).\n"));
+    k.open();
+    const auto p = sql::parse_datalog(".decl w(x: number)\n.budget w 2\nw(x) :- i(x).\nw(x + 1) :- w(x), x < 9.\n", "o.dl", &k.m->declared());
+    REQUIRE(p);
+    REQUIRE(k.m->declare(*p));
+    for (const auto& r: p->rules) REQUIRE(k.m->add(r, "o.dl"));
+    const Word row[] = {flow::word_of_int(1)};
+    REQUIRE(k.m->change(size_t(k.m->declared().find_rel("i")), row, 1));
+    REQUIRE(k.m->step(1));
+    const auto was = told(*k.m, false);
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    CHECK_FALSE(k.state->stats().derived);
+    CHECK(told(*k.m, false) == was);
+}
+
+TEST_CASE("a rule of a type that somebody else has too keeps both places", "[machine][state][typed][program]")
+{
+    const std::string rules = ".decl i(x: number)\n.input i\n.decl n(x: number)\nn(x) :- i(x).\n";
+    Kept k;
+    k.settings = {.part = 0, .least = 0};
+    k.type = type_of(read(rules));
+    k.open();
+    const auto rule = read(rules).rules[0];
+    const uint64_t number = k.m->numbers()[0];
+    REQUIRE(k.m->add(rule, "own.dl"));
+    REQUIRE(k.m->step(1));
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    REQUIRE(k.m->rule(number));
+    CHECK(k.m->rule(number)->times == 2);
+    REQUIRE(k.m->remove(rule, "t.dl"));
+    CHECK(k.m->rule(number)->place == "own.dl:4:1");
+}
+
+TEST_CASE("a rule that stays since its text cannot be read is no change: the machine can be asked", "[machine][state]")
+{
+    const auto p = read(".decl i(x: number)\n.input i\n.decl n(x: number)\n.decl d(x: number) demand\nn(x) :- i(x).\nd(x) :- i(x), x > 1.\n");
+    Kept k;
+    k.apart = true;
+    k.settings = {.part = 0, .least = 0};
+    k.open();
+    REQUIRE(k.m->declare(p));
+    for (const auto& r: p.rules) REQUIRE(k.m->add(r, "t.dl"));
+    REQUIRE(k.m->step(1));
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    const auto asks = [&] {
+        const std::optional<Word> any[] = {std::nullopt};
+        return bool(k.m->ask(size_t(k.m->declared().find_rel("d")), any, [](auto) {}));
+    };
+    CHECK(asks());
+    k.last.left = 0;
+    const auto st = k.m->remove(p.rules[0], "t.dl");
+    k.last.left = ~size_t{0};
+    REQUIRE_FALSE(st);
+    CHECK_THAT(std::string(st.error().message()), ContainsSubstring("the shelf fell down"));
+    REQUIRE(k.m->usable());
+    CHECK(asks());
+    REQUIRE(k.m->remove(p.rules[0], "t.dl"));
+    CHECK_FALSE(asks());
+}
+
+TEST_CASE("a relation that is in no recursion any more loses its rows at once, whatever its budget", "[machine][state][budget]")
+{
+    const auto p = sql::parse_datalog(".decl i(x: number)\n.input i\n.decl n(x: number)\n.budget n 2\nn(x) :- i(x).\nn(x + 1) :- n(x), x < 9.\n", "t.dl");
+    REQUIRE(p);
+    Kept k;
+    k.open();
+    REQUIRE(k.m->declare(*p));
+    for (const auto& r: p->rules) {
+        if (const auto st = k.m->add(r, "t.dl"); !st) FAIL(st.error().message());
+    }
+    const Word row[] = {flow::word_of_int(1)};
+    REQUIRE(k.m->change(size_t(k.m->declared().find_rel("i")), row, 1));
+    for (int t = 1; t < 9; t++) REQUIRE(k.m->step(t));
+    CHECK(told(*k.m, false)["n"].size() == 9);
+    REQUIRE(k.m->remove(p->rules[1], "t.dl"));
+    REQUIRE(k.m->step(9));
+    CHECK(told(*k.m, false)["n"].size() == 1);
+    CHECK(told(*k.m, false)["sys_unfinished"].empty());
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    CHECK_FALSE(k.state->stats().derived);
+    CHECK(told(*k.m, false)["n"].size() == 1);
 }
 
 TEST_CASE("machines that have made no step are kept as they are", "[machine][state][typed]")
@@ -1267,7 +1428,7 @@ void did_then(Machine& m, const std::function<void()>& kept)
 // The file is one of the build before `now`: MEMORIA_TEST_WRITE_OLD=1 writes one as this build does.
 TEST_CASE("a machine that was kept in an older format is opened", "[machine][state]")
 {
-    for (const int format: {1, 2}) {
+    for (const int format: {1, 2, 3}) {
         INFO("format " << format);
         const auto name = std::filesystem::path(MEMORIA_CIRCUIT_STEPS) / std::format("../old/format{}.txt", format);
         Machine alone;

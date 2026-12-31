@@ -237,8 +237,8 @@ The place follows from how a step works: it is a function of the state and of wh
 | any of them | time | |
 
 - **A budget in time** cuts where the clock says, and the place of the cut goes into the step's record. A replay cuts there and does not look at the clock.
-- **What was spent is visible** in the next phase: `sys_spent(what, used, given)`.
-- **Rules may set budgets** for the next step: `+sys_budget("reach", 100)`. The change is recorded with the step.
+- **What was spent is visible** by what there is: `sys_rounds` and `sys_tail`, `sys_end(.., "cost", ..)`, `sys_supposed(id, "cost")`. The number of rows that a step put out is not told to rules, for it depends on how the machine came to its state.
+- **Rules may set budgets** for the next step: `+sys_budget("reach", 100)`, a state as others (built, [deem-program-design.md](deem-program-design.md), section 4).
 - **More budget never widens a gap**, for the same inputs (law B4).
 
 What a budget buys depends on the machine's needs, and dividing it is the library's work.
@@ -270,7 +270,7 @@ In both a row comes with the probability w / S, and the result is a function of 
 
 - **Rules in and out by rules** (built with DL5a, [deem-program-design.md](deem-program-design.md)). The texts are a state: `+sys_program(name, text)` and `-sys_program(name, text)`, from the next step on. A step's program does not change under it. The checks are those for any rule. A refusal comes as the event `sys_refused(fact sys_program(name, text), why)`.
 - **Mostly a fact is enough.** A general rule that reads a relation of cases learns by a row: cheaper, and easier to examine than a rule. A new rule is for a new form.
-- **What a rule comes from**: `sys_rule(rule, phase, place, text, label)` gets the columns `author` and `step`. A trace names them.
+- **What a rule comes from**: `sys_rule(rule, phase, place, text, label, name)` (built, DL5b): `name` is of the row of `sys_program` that the rule came with, and `dated sys_program` says since when and by whom. A trace goes on through that row.
 - **Components with relations as parameters** (built). A component filled from outside, `g.e(a, b) :- road(a, b)`, has a copy of the relation. `.init g = Closure<symbol>(road)` reads it in place.
 - **Codes are data** too: a code has a name, a version and parameters, and a comparison of lengths says by which code ([deem-library-design.md](deem-library-design.md), `code`).
 
@@ -364,7 +364,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 2. **DL2.** Built. Labels, `key`, `over` ([deem-exceptions-design.md](deem-exceptions-design.md)). B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `fact`, `sys_trace`, kinds and places, `sys_suppose`, `dated` ([deem-traces-design.md](deem-traces-design.md)). B7.
 4. **DL4.** Built. `bits`, `lot` for `draw`, `path` ([deem-values-design.md](deem-values-design.md)). B9. `pick` came with a table that has sums ([deem-pick-design.md](deem-pick-design.md)).
-5. **DL5.** Rules in and out by rules (built, DL5a), budgets by rules and in time ([deem-program-design.md](deem-program-design.md)).
+5. **DL5.** Rules in and out by rules, budgets by rules (built, DL5a and DL5b), budgets in time to come ([deem-program-design.md](deem-program-design.md)).
 6. **DL6.** `circular`; `min` and `max` in a recursion. B3.
 
 ## 14. Questions

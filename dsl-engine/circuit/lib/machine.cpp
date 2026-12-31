@@ -138,7 +138,7 @@ Machine::Machine(const Options& options): program_(options)
     own("sys_rounds", {{"phase", symbol}, {"relation", symbol}, {"rounds", number}}, RelKind::event);
     own("sys_tail", {{"phase", symbol}, {"relation", symbol}, {"level", number}, {"rows", number}}, RelKind::event);
     own("sys_unfinished", {{"phase", symbol}, {"relation", symbol}, {"how", symbol}}, RelKind::event);
-    own("sys_rule", {{"rule", number}, {"phase", symbol}, {"place", symbol}, {"text", symbol}, {"label", symbol}}, RelKind::plain);
+    own("sys_rule", {{"rule", number}, {"phase", symbol}, {"place", symbol}, {"text", symbol}, {"label", symbol}, {"name", symbol}}, RelKind::plain);
     if (const auto r = declare(p); !r) {
         panic("a machine's own relation: {}", r.error().message());
     }
@@ -178,6 +178,7 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     trace_ = b.trace_;
     suppose_ = b.suppose_;
     program_texts_ = b.program_texts_;
+    row_budgets_ = b.row_budgets_;
     reader_ = b.reader_;
     demands_ = b.demands_;
     last_ = b.last_;
@@ -395,14 +396,8 @@ Expected<void> Machine::declare(const ee::Program& more)
         const auto fresh = std::ranges::find(rels, b.rel, &ee::RelDecl::name);
         const int there = user_.find_rel(b.rel);
         const ee::RelDecl* const r = fresh != rels.end() ? &*fresh : there >= 0 ? &user_.rels[size_t(there)] : nullptr;
-        if (r && r->demand) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is on demand: what is asked of it is asked whole, without a budget", more.file_of(b.loc),
-                              b.loc.line, b.loc.column, b.rel);
-        }
-        const bool own_one = r && (r->name == "now" || r->name.starts_with("sys_"));
-        if (!r || r->is != RelKind::plain || own_one) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a budget is for a relation that rules derive, and '{}' is {}", more.file_of(b.loc),
-                              b.loc.line, b.loc.column, b.rel, !r ? "not declared" : own_one ? "the machine's own" : word_for(r->is));
+        if (const std::string why = no_budget(b.rel, r); !why.empty()) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", more.file_of(b.loc), b.loc.line, b.loc.column, why);
         }
     }
     LOGOS_TRY_VOID(program_.declare(inner));
@@ -443,8 +438,8 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.open && !opens_) {
             opens_ = true;
         }
-        if (r.name == TRACE || r.name == SUPPOSE || r.name == TEXTS) {
-            (r.name == TRACE ? trace_ : r.name == SUPPOSE ? suppose_ : program_texts_) = known_.size();
+        if (r.name == TRACE || r.name == SUPPOSE || r.name == TEXTS || r.name == BUDGETS) {
+            (r.name == TRACE ? trace_ : r.name == SUPPOSE ? suppose_ : r.name == TEXTS ? program_texts_ : row_budgets_) = known_.size();
         }
         else if (std::ranges::contains(TOLD, r.name)) {
             k.sys = Sys::told;
@@ -482,13 +477,11 @@ Expected<void> Machine::declare(const ee::Program& more)
         }
     }
     for (const auto& b: more.budgets) {
-        const Known& k = known_[size_t(user_.find_rel(b.rel))];
-        LOGOS_TRY_VOID(program_.circuit().set_budget(k.base, b.levels));
-        if (k.may) {
-            LOGOS_TRY_VOID(program_.circuit().set_budget(*k.may, b.levels));
-        }
+        const auto relation = size_t(user_.find_rel(b.rel));
+        known_.change(relation).budget = b.levels;
+        LOGOS_TRY_VOID(set_levels(relation, false));
     }
-    if (!more.budgets.empty()) {
+    if (!more.budgets.empty() || row_budgets_) {
         LOGOS_TRY_VOID(guard());
     }
     for (const auto& p: more.phases) {
@@ -812,9 +805,6 @@ Expected<void> Machine::put(uint64_t id, int weight)
     First first;
     for (uint64_t i = 0; i < k.times; i++) {
         LOGOS_TRY_VOID(enter(rule, phase, file, id, weight, {}, first, nullptr, true));
-    }
-    if (weight > 0 && first.change && k.number != first.change->rule) {
-        kept_.change(id).number = first.change->rule;
     }
     return answers(rule, phase, file, {}, weight);
 }
@@ -1298,7 +1288,7 @@ Expected<Machine::Row> Machine::described(uint64_t id, const Kept& rule)
     LOGOS_TRY(auto is, read(id, rule));
     const Word label = symbols().intern(keyed_by(rule.head) ? is.head.args[0]->text : "");
     return Row{flow::word_of_int(int64_t(id)), symbols().intern(phases_[rule.phase]), symbols().intern(place(rule)),
-               symbols().intern(text(std::move(is))), label};
+               symbols().intern(text(std::move(is))), label, symbols().intern(ee::text_in(file_of(rule)))};
 }
 
 Expected<void> Machine::show(size_t relation, size_t to, size_t of)
@@ -2623,8 +2613,7 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         return std::vector<Note>{};
     }
     std::string bytes = journal_ ? ee::pack(rule) : std::string();
-    const bool tell = !blank_ && (quiet_ || demands_);               // elsewhere the program says the same of it
-    std::optional<ee::Rule> again = tell && !taking_back_ ? std::optional(copy_of(rule)) : std::nullopt;
+    std::optional<ee::Rule> again = !blank_ && !taking_back_ ? std::optional(copy_of(rule)) : std::nullopt;
     auto notes = add_rule(std::move(rule), file);
     if (!notes && again && notes.error().message().contains(CIRCLE)) {
         LOGOS_TRY(const auto why, circle(std::move(*again), file));
@@ -2661,7 +2650,8 @@ Expected<std::unique_ptr<Machine>> Machine::blank() const
     return m;
 }
 
-// What a rule is refused for is a row, if a text had it, and rests on the rules alone. What was asked of a relation on demand leaves rules in the circuit,
+// What a rule is refused for is a row, if a text had it, and rests on the rules alone: the program has a rule at the place where it was read first, though that
+// place may be gone, and what was asked of a relation on demand leaves rules in the circuit,
 // and by them the circle is found at the place of another rule. So it is told by a machine that has the rules that may lie on it, in their order, and this one.
 Expected<std::string> Machine::circle(ee::Rule rule, const std::string& file) const
 {
@@ -2704,12 +2694,15 @@ Expected<std::string> Machine::circle(ee::Rule rule, const std::string& file) co
     for (const auto& [number, k]: kept_) {
         if (down[k.head] && up[k.head]) {
             LOGOS_TRY(auto text, bytes(number, k));
-            rules.emplace_back(files_[k.file], ee::Loc(k.loc).line, ee::Loc(k.loc).column, std::move(text));
+            const Where at = where(k);
+            rules.emplace_back(files_[at.file], at.loc.line, at.loc.column, std::move(text));
         }
     }
     std::ranges::sort(rules);
     for (const auto& [at, line, column, text]: rules) {
-        LOGOS_TRY(auto notes, m->add(ee::unpack(text), std::string(at)));
+        ee::Rule rule = ee::unpack(text);
+        rule.loc = {line, column, 0};
+        LOGOS_TRY(auto notes, m->add(std::move(rule), std::string(at)));
         (void)notes;
     }
     const auto st = m->add(std::move(rule), file);
@@ -2824,6 +2817,14 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
             note(beside(k.head).value_or(k.head), true, looked.place, notes);
         }
     }
+    if (change.times > 1) {
+        const uint64_t id = ours_.at(change.rule);
+        auto all = places(kept_.at(id));
+        all.push_back({k.file, k.loc});
+        if (auto st = set_places(id, std::move(all)); !st) {
+            return refused(std::move(st.error()));
+        }
+    }
     touched_since_ = true;
     if (journal_) {
         given_.push_back([bytes = ee::pack(rule), file, last = last_, first = change.times == 1, head = k.head, phase, wishes = wished_](Machine& m) -> Expected<void> {
@@ -2841,7 +2842,6 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     }
     if (change.times > 1) {
         touched_ = ours_.at(change.rule);
-        stir(touched_);
         kept_.change(touched_).times = change.times;
         if (log_) {
             log_->rules().insert(touched_);
@@ -2856,7 +2856,6 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     }
     made_.clear();
     const uint64_t id = touched_ = again_ ? *std::exchange(again_, {}) : ++last_;
-    k.number = change.rule;
     k.bytes = ee::Few<char, 8>(ee::pack(rule));
     stir(id);
     enlist(id, k, std::move(looked.product));
@@ -2905,7 +2904,7 @@ void Machine::enlist(uint64_t id, const Kept& k, std::string product)
     }
 }
 
-Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
+Expected<void> Machine::remove(ee::Rule rule, const std::string& file, bool own)
 {
     LOGOS_TRY_VOID(may_change());
     LOGOS_TRY_VOID(know_facts(rule));
@@ -2915,7 +2914,7 @@ Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
         return fact(rule, file, -1);
     }
     std::string bytes = journal_ ? ee::pack(rule) : std::string();
-    LOGOS_TRY_VOID(remove_rule(std::move(rule), file));
+    LOGOS_TRY_VOID(remove_rule(std::move(rule), file, own));
     if (tells()) {
         log_->rule(bytes, file, -1);
     }
@@ -2949,7 +2948,7 @@ void Machine::stir(uint64_t id)
     }
 }
 
-Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
+Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file, bool own)
 {
     ee::Rule checked = copy_of(rule);
     LOGOS_TRY_VOID(ee::check_rule(user_, checked, file));
@@ -2981,13 +2980,44 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
     if (log_) {
         log_->rules().insert(id);
     }
+    // Back it goes, if its text cannot be told, or if it is another's.
+    const auto stays = [&](Error why) -> Expected<void> {
+        First back;
+        const bool taking = std::exchange(taking_back_, true);
+        auto st = enter(rule, phase, file, id, 1, {}, back);
+        taking_back_ = taking;
+        LOGOS_TRY_VOID(std::move(st));
+        unread_ = false;
+        touched_since_ = touched_since;
+        touched_ = touched;
+        return std::unexpected(std::move(why));
+    };
+    // Which of them goes: the one that was read there; one of that file; the last that no text of sys_program has; the last.
+    auto all = places(kept_.at(id));
+    const auto in_file = [&](const Where& w) { return files_[w.file] == file; };
+    auto goes = std::ranges::find_if(all, [&](const Where& w) { return in_file(w) && w.loc.line == rule.loc.line && w.loc.column == rule.loc.column; });
+    if (goes == all.end()) {
+        goes = std::ranges::find_if(all, in_file);
+    }
+    if (goes == all.end()) {
+        if (own) {
+            return stays(make_error(ErrorCode::NOT_FOUND, "{}:{}:{}: there is no such rule", file, rule.loc.line, rule.loc.column));
+        }
+        const auto last = std::ranges::find_last_if(all, [&](const Where& w) { return ee::text_in(files_[w.file]).empty(); });
+        goes = last.empty() ? all.end() - 1 : last.begin();
+    }
     if (change.times > 0) {
-        stir(id);
+        const Where gone = *goes;
+        all.erase(goes);
+        if (auto st = set_places(id, std::move(all)); !st) {
+            return stays(std::move(st.error()));
+        }
         kept_.change(id).times = change.times;
         if (journal_) {
             ee::Rule again = std::move(rule);
             again.phase = phases_[kept_.at(id).phase];      // the text may have named another
-            given_.push_back([bytes = ee::pack(again), file](Machine& m) -> Expected<void> {
+            again.loc = gone.loc;
+            given_.push_back([bytes = ee::pack(again), file = files_[gone.file]](Machine& m) -> Expected<void> {
                 LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
                 (void)notes;
                 return {};
@@ -2997,29 +3027,17 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
     }
     auto text = bytes(id, kept_.at(id));
     if (!text) {
-        // Back it goes: it is not gone, if its text cannot be told.
-        First back;
-        const bool taking = std::exchange(taking_back_, true);
-        auto st = enter(rule, phase, file, id, 1, {}, back);
-        taking_back_ = taking;
-        LOGOS_TRY_VOID(std::move(st));
-        if (back.change->rule != kept_.at(id).number) {
-            stir(id);
-            kept_.change(id).number = back.change->rule;
-        }
-        unread_ = false;
-        touched_since_ = touched_since;
-        touched_ = touched;
-        return std::unexpected(std::move(text.error()));
+        return stays(std::move(text.error()));
     }
     const ee::Rule was = ee::unpack(*text);
     Kept k = std::move(*kept_.extract(id));
     k.bytes = ee::Few<char, 8>(*text);
     if (journal_) {
-        given_.push_back([bytes = std::move(*text), file = files_[k.file], id, numbers = std::move(removed_)](Machine& m) -> Expected<void> {
+        given_.push_back([bytes = std::move(*text), file = files_[k.file], id, at = all[0], numbers = std::move(removed_)](Machine& m) -> Expected<void> {
             m.again_ = id;
             LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
             (void)notes;
+            LOGOS_TRY_VOID(m.set_places(id, {at}));
             for (const uint64_t number: numbers) {
                 if (!m.ours_.contains(number)) {
                     m.gone_.emplace(number, id);        // the rows of then have it
@@ -3064,7 +3082,9 @@ Expected<void> Machine::remove(uint64_t number)
         return make_error(ErrorCode::NOT_FOUND, "there is no rule {}", number);
     }
     LOGOS_TRY(auto rule, read(number, *k));
-    return remove(std::move(rule), std::string(files_[k->file]));
+    const Where at = where(*k);
+    rule.loc = at.loc;
+    return remove(std::move(rule), std::string(files_[at.file]));
 }
 
 Expected<std::vector<Note>> Machine::check(ee::Rule rule, const std::string& file)
@@ -3140,10 +3160,14 @@ Expected<std::pair<size_t, Machine::Row>> Machine::row_of(const ee::Rule& fact, 
 Machine::Waited Machine::texts_waiting() const
 {
     Waited out;
-    if (program_texts_ && !has_[*program_texts_].pending.empty()) {
+    const bool texts = program_texts_ && !has_[*program_texts_].pending.empty(), budgets = row_budgets_ && !has_[*row_budgets_].pending.empty();
+    if (program_texts_ && (texts || budgets)) {
         for (size_t r = *program_texts_; r < *program_texts_ + 4; r++) {
             out.emplace_back(r, has_[r].pending);
         }
+    }
+    if (budgets) {
+        out.emplace_back(*row_budgets_, has_[*row_budgets_].pending);
     }
     return out;
 }
@@ -3151,15 +3175,101 @@ Machine::Waited Machine::texts_waiting() const
 // As calls from outside would do it, and a part of the step: neither the record nor what forward() makes again has it, for the step does it once more.
 Expected<void> Machine::rewrite()
 {
-    if (!program_texts_ || has_[*program_texts_].pending.empty()) {
+    const bool texts = program_texts_ && !has_[*program_texts_].pending.empty(), budgets = row_budgets_ && !has_[*row_budgets_].pending.empty();
+    if (!texts && !budgets) {
         return {};
     }
     const bool part = std::exchange(part_, true), quiet = std::exchange(quiet_, true), journal = std::exchange(journal_, true);
-    auto st = change_texts();
+    auto st = texts ? change_texts() : Expected<void>{};
+    if (st && budgets) {
+        st = change_budgets();                      // after them: a budget can be for what a text declares
+    }
     journal_ = journal;
     quiet_ = quiet;
     part_ = part;
     return st;
+}
+
+Expected<std::pair<size_t, Machine::Row>> Machine::say_of(size_t relation, const Row& row, size_t event, const std::string& what)
+{
+    const std::vector<std::optional<Word>> cells(row.begin(), row.end());
+    LOGOS_TRY(const Word fact, fact_of(relation, cells));
+    return std::pair{event, Row{fact, symbols().intern(what)}};
+}
+
+std::string Machine::no_budget(const std::string& name, const ee::RelDecl* r)
+{
+    if (r && r->demand) {
+        return std::format("'{}' is on demand: what is asked of it is asked whole, without a budget", name);
+    }
+    // What the machine keeps beside a relation has a name of two words.
+    const bool own = r && (r->name == "now" || r->name.starts_with("sys_")), none = !r || r->name.contains(' ');
+    return !none && !own && r->is == RelKind::plain ? "" : std::format("a budget is for a relation that rules derive, and '{}' is {}", name, none ? "not declared" : own ? "the machine's own" : word_for(r->is));
+}
+
+Expected<void> Machine::set_levels(size_t relation, bool coming)
+{
+    Circuit& c = program_.circuit();
+    const Known& k = known_[relation];
+    std::optional<size_t> levels;
+    if (row_budgets_) {
+        const auto& pending = has_[*row_budgets_].pending;
+        const Word of = symbols().intern(name(relation));
+        const auto take = [&](std::span<const Word> row) {
+            const auto n = size_t(flow::int_of_word(row[1]));
+            levels = levels ? std::min(*levels, n) : n;
+        };
+        c.rows(known_[*row_budgets_].base, std::vector<std::optional<Word>>{of, std::nullopt}, [&](std::span<const Word> row) {
+            if (!coming || !pending.contains(Row(row.begin(), row.end()))) {
+                take(row);
+            }
+        });
+        for (const auto& [row, on]: pending) {
+            if (coming && on && row[0] == of && flow::int_of_word(row[1]) > 0) {     // another is refused, and waits till all is done
+                take(row);
+            }
+        }
+    }
+    levels = levels ? levels : k.budget;
+    LOGOS_TRY_VOID(c.set_budget(k.base, levels));
+    return k.may ? c.set_budget(*k.may, levels) : Expected<void>{};
+}
+
+Expected<void> Machine::change_budgets()
+{
+    const size_t budgets = *row_budgets_;
+    const int refused = user_.find_rel(TOLD[4]);
+    std::set<size_t> changed;
+    std::vector<Row> no;
+    std::vector<std::pair<size_t, Row>> told;
+    for (const Row& row: has_[budgets].pending | std::views::keys) {
+        const std::string name(symbols().text(row[0]));
+        const int r = user_.find_rel(name);
+        std::string why = no_budget(name, r < 0 ? nullptr : &user_.rels[size_t(r)]);
+        if (const int64_t levels = flow::int_of_word(row[1]); why.empty() && levels < 1) {
+            why = std::format("a budget is a number of levels, 1 or more, not {}", levels);
+        }
+        if (why.empty()) {
+            changed.insert(size_t(r));
+            continue;
+        }
+        no.push_back(row);
+        if (refused >= 0) {
+            LOGOS_TRY(told.emplace_back(), say_of(budgets, row, size_t(refused), why));
+        }
+    }
+    for (const size_t r: changed) {
+        // By the rows that there are then, and by what the program says itself by then.
+        given_.push_back([r](Machine& m) { return m.set_levels(r, false); });
+        LOGOS_TRY_VOID(set_levels(r, true));
+    }
+    for (const Row& row: no) {
+        held(budgets).pending.erase(row);
+    }
+    for (auto& [relation, row]: told) {
+        held(relation).pending.emplace(std::move(row), true);
+    }
+    return {};
 }
 
 // Those that go, then those that come. A name changes whole or not at all: is its new text refused, the old one stays, and all is done again with it there,
@@ -3241,18 +3351,12 @@ Expected<void> Machine::change_texts()
         }
     }
     std::vector<std::pair<size_t, Row>> told;
-    const auto tell = [&](size_t relation, const Text& t, const std::string& what) -> Expected<void> {
-        const std::vector<std::optional<Word>> cells(t.row.begin(), t.row.end());
-        LOGOS_TRY(const Word fact, fact_of(texts, cells));
-        told.emplace_back(relation, Row{fact, symbols().intern(what)});
-        return {};
-    };
     refused.merge(stay);
     for (const auto& [t, why]: refused) {
-        LOGOS_TRY_VOID(tell(texts + 2, t, why));
+        LOGOS_TRY(told.emplace_back(), say_of(texts, t.row, texts + 2, why));
     }
     for (const auto& [t, note]: notes) {
-        LOGOS_TRY_VOID(tell(texts + 3, *t, note));
+        LOGOS_TRY(told.emplace_back(), say_of(texts, t->row, texts + 3, note));
     }
     // Nothing fails from here on: till now all that was given waits as it did.
     for (const auto& [t, why]: refused) {
@@ -3270,7 +3374,7 @@ Expected<void> Machine::take_text(const std::string& name, std::string_view text
     LOGOS_TRY(auto p, read_text(name, text));
     for (auto& r: p.rules) {
         const std::string file = p.file_of(r.loc);
-        if (auto gone = remove(std::move(r), file); !gone && error_code(gone.error()) != ErrorCode::NOT_FOUND) {
+        if (auto gone = remove(std::move(r), file, true); !gone && error_code(gone.error()) != ErrorCode::NOT_FOUND) {
             return std::unexpected(std::move(gone.error()));                    // of one that is not there somebody has taken it out by its number
         }
     }
@@ -3282,7 +3386,11 @@ Expected<ee::Program> Machine::read_text(const std::string& name, std::string_vi
     if (!reader_) {
         return make_error(ErrorCode::UNSUPPORTED, "nobody here reads the texts of rules: 'sys_program' stays as it is");
     }
-    return reader_(text, "<" + name + ">", user_);
+    LOGOS_TRY(auto p, reader_(text, "{" + name + "}", user_));
+    for (std::string& file: p.texts) {
+        file = p.file + "/" + file;                 // of the library: it came with this text
+    }
+    return p;
 }
 
 Expected<std::vector<Note>> Machine::put_text(const std::string& name, std::string_view text)
@@ -3292,10 +3400,19 @@ Expected<std::vector<Note>> Machine::put_text(const std::string& name, std::stri
         return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", p.file_of(at), at.line, at.column, why);
     };
     if (p.rules.empty()) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "<{}>: there is no rule in it", name);
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{{{}}}: there is no rule in it", name);
     }
     if (!p.budgets.empty()) {
-        return refused(p.budgets[0].loc, "a budget stays when a text goes: it is set from outside");
+        return refused(p.budgets[0].loc, std::format("a budget stays when a text goes: a rule sets one by `+sys_budget(\"{}\", {})`", p.budgets[0].rel, p.budgets[0].levels));
+    }
+    // An instance stays declared when its text goes. It is there while a rule fills what its own rules fill.
+    for (const auto& [name, at]: p.again) {
+        for (const auto& r: p.rules) {
+            const int head = r.head.rel.starts_with(name + ".") ? user_.find_rel(r.head.rel) : -1;
+            if (head >= 0 && !fillers(size_t(head)).empty()) {
+                return refused(at, ee::instance_there(name));
+            }
+        }
     }
     // What was declared stays when a text goes, so one that comes again declares it again.
     const auto rels = std::exchange(p.rels, {});
@@ -3355,16 +3472,18 @@ void Machine::remember_pending(size_t relation, const Row& row)
     if (!journal_) {
         return;
     }
-    // A row more in `taken_back` is only looked at once more.
     const auto& pending = has_[relation].pending;
     const auto it = pending.find(row);
     const bool timer = kind(relation) == RelKind::timer;
     given_.push_back([relation, row, was = it == pending.end() ? std::optional<bool>() : it->second,
-                      set = timer && timers_.contains({flow::int_of_word(row[0]), {relation, row}}), timer](Machine& m) -> Expected<void> {
+                      set = timer && timers_.contains({flow::int_of_word(row[0]), {relation, row}}), timer, looked = has_[relation].taken_back.contains(row)](Machine& m) -> Expected<void> {
         Holds& h = m.held(relation);
         h.pending.erase(row);
         if (was) {
             h.pending.emplace(row, *was);
+        }
+        if (!looked) {
+            h.taken_back.erase(row);
         }
         if (timer) {
             const std::pair at{flow::int_of_word(row[0]), std::pair{relation, row}};
@@ -3716,9 +3835,21 @@ Expected<void> Machine::one_step(int64_t time)
     }
     const Waited waited = texts_waiting();
     rewritten_ = given_.size();
+    const bool touched_since = touched_since_;          // by what was given, and not by the step's own changes of the program
+    const uint64_t touched = touched_;
+    const Operation operation(*this);                   // a rule whose text was read for the change is put back without reading it again
+    const auto as_given = [&]() -> Expected<void> {
+        if (auto st = undo(rewritten_); !st) {
+            ok_ = false;
+            return st;
+        }
+        touched_since_ = touched_since;
+        touched_ = touched;
+        return {};
+    };
     if (auto st = rewrite(); !st) {
         if (ok_) {
-            LOGOS_TRY_VOID(undo(rewritten_));
+            LOGOS_TRY_VOID(as_given());
         }
         return st;
     }
@@ -3734,7 +3865,7 @@ Expected<void> Machine::one_step(int64_t time)
             }
             recall();
             ok_ = true;
-            LOGOS_TRY_VOID(undo(rewritten_));
+            LOGOS_TRY_VOID(as_given());
         }
         return st;
     }
@@ -3747,7 +3878,7 @@ Expected<void> Machine::one_step(int64_t time)
         }
     }
     if (history_ || !marks_.empty() || log_) {
-        to_history(was);
+        to_history(was, touched_since);
     }
     before_.reset();
     given_.clear();
@@ -3966,10 +4097,10 @@ size_t bytes_of(const Machine::Row& row) { return sizeof(row) + row.capacity() *
 }
 
 // The step that was made, to be taken back maybe.
-void Machine::to_history(std::optional<int64_t> before)
+void Machine::to_history(std::optional<int64_t> before, bool touched)
 {
     Past p{.before = std::move(*before_), .given = std::move(given_), .given_rows = std::move(given_rows_), .said = std::move(said_), .gone = std::move(gone_),
-           .moved = std::move(moved_), .touched = touched_since_, .in_part = given_in_part_, .time = before, .rewritten = rewritten_, .bytes = 0};
+           .moved = std::move(moved_), .touched = touched, .in_part = given_in_part_, .time = before, .rewritten = rewritten_, .bytes = 0};
     p.given.shrink_to_fit();
     p.given_rows.shrink_to_fit();
     p.said.shrink_to_fit();
@@ -4798,7 +4929,39 @@ uint32_t Machine::file_id(const std::string& file)
 
 std::string Machine::place(const Kept& rule) const
 {
-    return place_at(files_[rule.file], rule.loc);
+    const Where at = where(rule);
+    return place_at(files_[at.file], at.loc);
+}
+
+std::vector<Machine::Where> Machine::places(const Kept& rule) const
+{
+    return rule.places.size() ? std::vector<Where>(rule.places.begin(), rule.places.end()) : std::vector<Where>(rule.times, Where{rule.file, rule.loc});
+}
+
+Machine::Where Machine::where(const Kept& rule) const { return rule.places.size() ? *rule.places.begin() : Where{rule.file, rule.loc}; }
+
+Expected<void> Machine::set_places(uint64_t id, std::vector<Where> all)
+{
+    // Those from outside before those of texts: the rule would be there without them.
+    std::ranges::sort(all, {}, [&](const Where& w) {
+        const std::string_view file = files_[w.file];
+        return std::tuple(!ee::text_in(file).empty(), file, w.loc.line, w.loc.column);
+    });
+    const Kept& k = kept_.at(id);
+    const Where first = where(k), as_read{k.file, k.loc};
+    const bool told = !known_[RULES].sights.empty() && all[0] != first;
+    Row was, is;
+    if (told) {
+        LOGOS_TRY(was, described(id, k));
+    }
+    stir(id);
+    kept_.change(id).places = std::ranges::all_of(all, [&](const Where& w) { return w == as_read; }) ? ee::Few<Where, 0>() : ee::Few<Where, 0>(all);
+    if (told) {
+        LOGOS_TRY(is, described(id, kept_.at(id)));
+        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, was, -1));
+        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, is, 1));
+    }
+    return {};
 }
 
 // The reader keeps the text of rules, and none of a fact.
@@ -5495,7 +5658,7 @@ Expected<const char*> Machine::supposed_steps(Word id, std::span<const Word> fac
 {
     for (const Word fact: facts) {
         const auto p = parts_of(fact);
-        if (!p || p->open || (told(p->relation).starts_with("sys_") && p->relation != program_texts_) || !change_row(p->relation, p->row, 1)) {
+        if (!p || p->open || (told(p->relation).starts_with("sys_") && p->relation != program_texts_ && p->relation != row_budgets_) || !change_row(p->relation, p->row, 1)) {
             return "refused";
         }
     }
@@ -5978,6 +6141,15 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         }
         if (keyed(at.relation)) {
             LOGOS_TRY_VOID(trace_labels(t, at.relation, self, go));
+        }
+        // That there is such a rule rests on the text that it is of.
+        if (const std::string_view text = ee::text_in(file_of(kept_.at(self.rule))); program_texts_ && !text.empty()) {
+            std::vector<std::vector<std::optional<Word>>> texts;
+            c.rows(known_[*program_texts_].base, std::vector<std::optional<Word>>{symbols().intern(text), std::nullopt},
+                   [&](auto row) { texts.emplace_back(row.begin(), row.end()); });
+            for (const auto& cells: texts) {
+                LOGOS_TRY_VOID(go(*program_texts_, known_[*program_texts_].base, cells, cells));
+            }
         }
         if (!rests) {
             rests_on(Records::NIL);                 // the rule asks for no row, or an aggregate has none

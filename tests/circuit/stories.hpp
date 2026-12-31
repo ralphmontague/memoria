@@ -343,6 +343,7 @@ inline size_t explained(Machine& m, size_t relation, std::span<const Word> row)
                 for (const auto* a: of) {
                     for (std::string s: *a) {
                         if (std::string_view("+-mgn").contains(s[0]) && s.size() > 1 && !s.starts_with("may ") && !s.starts_with("not ") && !s.starts_with("now")) s.erase(0, 1);
+                        if (s[0] == '!') s.erase(0, 1);
                         out.insert(s.starts_with("may ") || s.starts_with("not ") ? s.substr(4) : s);
                     }
                 }
@@ -451,6 +452,7 @@ struct Given {
     std::vector<std::pair<std::string, int>> rules{};               // a text, and 1 or -1
     std::vector<std::tuple<std::string, Row, int>> facts{};
     std::vector<std::tuple<std::string, std::string, int>> programs{};      // rows of sys_program
+    std::vector<std::tuple<std::string, int64_t, int>> budgets{};           // and of sys_budget
 };
 
 // What is refused is no matter: it is the same each time. How many rules that came were.
@@ -469,6 +471,10 @@ inline size_t give(Machine& m, const Given& g)
     for (const auto& [name, text, w]: g.programs) {
         const Word words[] = {m.symbols().intern(name), m.symbols().intern(text)};
         REQUIRE(m.change(size_t(m.declared().find_rel("sys_program")), words, w));
+    }
+    for (const auto& [rel, levels, w]: g.budgets) {
+        const Word words[] = {m.symbols().intern(rel), flow::word_of_int(levels)};
+        REQUIRE(m.change(size_t(m.declared().find_rel("sys_budget")), words, w));
     }
     return refused;
 }
@@ -491,12 +497,13 @@ struct Story {
     bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
     bool dated;                         // s and o are, and rules read their dates
     bool programmed;                    // some rules come by texts, as rows of sys_program
+    bool budgeted;                      // budgets come and go, as rows of sys_budget
     std::map<std::string, std::string> programs{};      // the last of each name
     std::string decls{};
     std::vector<std::string> texts{};
 
     explicit Story(uint64_t seed): Story(seed, seed % 5 == 4) {}
-    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), dated(seed % 7 < 3), programmed(seed % 6 == 1)
+    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), dated(seed % 7 < 3), programmed(seed % 6 == 1), budgeted(seed % 4 == 1)
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
@@ -518,6 +525,7 @@ struct Story {
         for (int d = 0; demand && d < 5; d++) {
             if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, 1 + dice(3));
         }
+        if (budgeted) decls += "// Rows are as .budget is.\n";
         lent().reset();
         if (traced) lent() = read(decls + ASKS);
     }
@@ -588,6 +596,12 @@ struct Story {
             REQUIRE(m.declare(*p));
             REQUIRE(m.add(p->rules[0], "t.dl"));
         }
+        if (budgeted) {
+            const auto p = sql::parse_datalog(".phase one\na(x, y) :- now(x), y = 1, x > 1000000, sys_refused(_, _), dated sys_budget(_, _, _, _).", "t.dl", &m.declared());
+            REQUIRE(p);
+            REQUIRE(m.declare(*p));
+            REQUIRE(m.add(p->rules[0], "t.dl"));
+        }
     }
     // A type with the rules that ask, and with `more` of its own; one that is refused leaves what was made for it, and is to be given to another too.
     std::shared_ptr<const circuit::MachineType> type(Given& more)
@@ -623,6 +637,9 @@ struct Story {
     std::string undated()
     {
         if (traced && dice(3) == 0) return asking();
+        if (budgeted && dice(10) == 0) {
+            return ".phase " + PHASES[dice(phases)] + "\n" + std::format("{}sys_budget(\"d{}\", y) :- {}.", dice(3) ? "+" : "-", dice(5), dice(2) ? "e(_, y)" : "s(_, y), now(_)");
+        }
         if (keyed && dice(6) == 0) {
             static const std::vector<std::string> LABELS{"\"a\"", "\"b\"", "\"c\""};
             const std::string over = ".phase " + PHASES[dice(phases)] + "\nsys_over(" + dice.of(LABELS) + ", " + dice.of(LABELS) + ")";
@@ -658,7 +675,16 @@ struct Story {
             g.facts.emplace_back(rel, Row{int64_t(rel == "t" ? size_t(after) : 0) + int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
         }
         for (size_t i = programmed ? dice(3) : 0; i-- > 0;) program(g);
+        for (size_t i = budgeted ? dice(3) : 0; i-- > 0;) {
+            const std::string rel = dice(12) == 0 ? dice.of(std::vector<std::string>{"e", "nope", "by d3", "sys_fired", "i"}) : std::format("d{}", dice(5));
+            g.budgets.emplace_back(rel, std::array<int64_t, 7>{0, 1, 1, 2, 2, 3, 50}[dice(7)], dice(3) ? 1 : -1);
+        }
         return g;
+    }
+    // For a machine that begins with another's rows: a wish that is refused is told of once, and of its beginning again.
+    static void no_wishes_of_budgets(Given& g)
+    {
+        std::erase_if(g.programs, [](const auto& p) { return std::get<1>(p).contains("sys_budget("); });
     }
     // A name's text comes, goes, or gives place to another; now and then one is there beside it, or cannot be read.
     void program(Given& g)
@@ -702,6 +728,13 @@ inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused, bool l
         if (refused && n.starts_with("sys_unanswered") && is.at(n).empty()) continue;
         REQUIRE(is.at(n) == l);
     }
+    std::string rules;
+    for (Machine* const of: {&twin, &m}) {
+        for (const uint64_t n: of->numbers(0)) {
+            if (const auto r = of->rule(n)) rules += std::format("{} {} {} {}\n", of == &m ? "m   " : "twin", n, r->place, r->text);
+        }
+    }
+    INFO(rules);
     REQUIRE(twin.numbers(0) == m.numbers(0));
     for (const uint64_t n: m.numbers(0)) {
         const auto told_a = m.rule(n), told_b = twin.rule(n);

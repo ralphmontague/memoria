@@ -1,0 +1,115 @@
+note: program_budget.dl:32:1: no rule reads 'near', and it is no output
+@1
+@1 +1
+  so_far("reach", 3, 4)
+@2
+sys_budget
+  sys_budget("reach", 4)
+@3
+@3 +1
+  so_far("reach", 5, 5)
+@3 +2
+  so_far("reach", 8, 2)
+@4
+@5
+@6
+@6 +1
+  so_far("reach", 3, 2)
+sys_budget
+@7
+@8
+sys_unfinished
+@9
+@9 +1
+  tell("budget", "edge", 5, "a budget is for a relation that rules derive, and 'edge' is a state")
+  tell("budget", "hurry", 5, "a budget is for a relation that rules derive, and 'hurry' is an event")
+  tell("budget", "on_ask", 5, "'on_ask' is on demand: what is asked of it is asked whole, without a budget")
+  tell("budget", "reach", -5, "a budget is a number of levels, 1 or more, not -5")
+  tell("budget", "reach", 0, "a budget is a number of levels, 1 or more, not 0")
+  tell("budget", "rich", 5, "a budget is for a relation that rules derive, and 'rich' is not declared")
+  tell("budget", "sys_rounds", 5, "a budget is for a relation that rules derive, and 'sys_rounds' is the machine's own")
+  tell("budget", "sys_rule", 5, "a budget is for a relation that rules derive, and 'sys_rule' is the machine's own")
+  tell("budget", "tell", 5, "a budget is for a relation that rules derive, and 'tell' is an action")
+@10
+sys_budget
+  sys_budget("near", 1)
+  sys_budget("reach", 100)
+@11
+@11 +1
+  so_far("near", 2, 14)
+@11 +2
+  so_far("near", 3, 11)
+@11 +3
+  so_far("near", 4, 8)
+@11 +4
+  so_far("near", 5, 5)
+@11 +5
+  so_far("near", 6, 4)
+@11 +6
+  so_far("near", 7, 3)
+@11 +7
+  so_far("near", 8, 2)
+@11 +8
+  so_far("near", 9, 1)
+near(30, _)
+  near(30, 31)
+  near(30, 32)
+  near(30, 33)
+  near(30, 34)
+@12
+@12 +1
+  tell("text", "own", 0, "{own}:1:1: a budget stays when a text goes: a rule sets one by `+sys_budget(\"reach\", 5)`")
+@12 +2
+  so_far("far", 3, 11)
+@12 +3
+  so_far("far", 5, 5)
+@12 +4
+  so_far("far", 7, 3)
+@12 +5
+  so_far("far", 9, 1)
+@13
+far(30, _)
+  far(30, 31)
+  far(30, 32)
+  far(30, 33)
+  far(30, 34)
+whose
+  whose("far(x, y) :- edge(x, y).", "far")
+  whose("far(x, z) :- far(x, y), edge(y, z).", "far")
+@14
+@14 +1
+  ends(fact edge(30, 31), "given", "world")
+  ends(fact sys_program("far", ".decl far(x: number, y: number) far(x, y) :- edge(x, y). far(x, z) :- far(x, y), edge(y, z)."), "lost", "self")
+  step(fact far(30, 31), fact far(30, 31), fact edge(30, 31))
+  step(fact far(30, 31), fact far(30, 31), fact sys_program("far", ".decl far(x: number, y: number) far(x, y) :- edge(x, y). far(x, z) :- far(x, y), edge(y, z)."))
+note: program_budget.steps:54:1: the rule is there already ({far}:1:33)
+@15
+whose
+  whose("far(x, z) :- far(x, y), edge(y, z).", "far")
+@16
+@16 +1
+  ends(fact edge(30, 31), "given", "world")
+  step(fact far(30, 31), fact far(30, 31), fact edge(30, 31))
+@17
+@18
+whose
+far(30, _)
+  far(30, 31)
+@19
+@19 +1
+  so_far("near", 2, 2)
+  so_far("reach", 2, 2)
+@19 +2
+  so_far("near", 3, 1)
+  so_far("reach", 3, 1)
+sys_unfinished
+back at @19
+sys_unfinished
+@19 again
+  so_far("near", 3, 1)
+  so_far("reach", 3, 1)
+sys_unfinished
+what if
+@20
+differs
+  - sys_budget("reach", 1)

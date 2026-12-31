@@ -1,0 +1,40 @@
+// Budgets that rules set, and whose a rule is (docs/deem-program-design.md, 3 and 4).
+.decl edge(x: number, y: number) state
+.decl reach(x: number, y: number)
+.budget reach 2
+reach(x, y) :- edge(x, y).
+reach(x, z) :- reach(x, y), edge(y, z).
+.output reach
+.decl asked(x: number) event
+
+// Who is in a hurry has more of the recursion, and less when that is over.
+.decl hurry(n: number) event
+.decl calm(n: number) event
++sys_budget("reach", n) :- hurry(n).
+-sys_budget("reach", n) :- calm(n), sys_budget("reach", n).
+
+.decl set(r: symbol, n: number) event
++sys_budget(r, n) :- set(r, n).
+.decl give(name: symbol, text: symbol) event
++sys_program(n, t) :- give(n, t).
+.decl take(name: symbol) event
+-sys_program(n, t) :- take(n), sys_program(n, t).
+
+.decl tell(what: symbol, name: symbol, n: number, why: symbol) action
+tell("budget", r, n, why) :- sys_refused(fact sys_budget(r, n), why).
+tell("text", n, 0, why) :- sys_refused(fact sys_program(n, _), why).
+.decl so_far(r: symbol, level: number, rows: number) action
+so_far(r, l, n) :- sys_tail(_, r, l, n).
+
+.decl on_ask(x: number) demand
+on_ask(x) :- edge(x, _).
+.decl near(x: number, y: number)
+near(x, y) :- edge(x, y).
+
+.decl whose(text: symbol, name: symbol)
+.output whose
+whose(t, n) :- sys_rule(_, _, _, t, _, n), n != "".
+.decl step(of: fact, at: fact, on: fact) action
+step(f, g, h) :- sys_step(f, g, _, h).
+.decl ends(at: fact, kind: symbol, place: symbol) action
+ends(g, k, p) :- sys_end(_, g, k, p).

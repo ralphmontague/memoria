@@ -1514,8 +1514,12 @@ private:
         declared(*c->def, *inst);
         const auto there = [&](const std::string& r) { return st_.program.find_rel(inst->prefix + r) >= 0 || (st_.known && st_.known->find_rel(inst->prefix + r) >= 0); };
         if (std::ranges::any_of(inst->rels, there)) {
-            ctx_ = saved;
-            return st_.add_error(where, std::format("there is an instance '{}' already", inst->prefix.substr(0, inst->prefix.size() - 1)));
+            const std::string is = inst->prefix.substr(0, inst->prefix.size() - 1);
+            if (ee::text_in(st_.program.file).empty() || std::ranges::any_of(inst->rels, [&](const std::string& r) { return st_.program.find_rel(inst->prefix + r) >= 0; })) {
+                ctx_ = saved;
+                return st_.add_error(where, ee::instance_there(is));
+            }
+            st_.program.again.emplace_back(is, where);      // whether it is there still the machine knows
         }
         inst->given = c->given;
         ctx_.inst = inst.get();

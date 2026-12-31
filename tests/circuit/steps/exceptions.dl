@@ -24,5 +24,5 @@ abroad: ship(o, "week")     :- paid(o), abroad(o).
 act("ship", o, d) :- order(o), ship(o, d).
 act("either", o, d) :- order(o), gap ship(o, d).
 act("ask", o, "") :- order(o), gap ship(o, _), !ship(o, _), gap heavy(o).
-act(cat("rule by ", l), 0, t) :- order(9), sys_rule(_, "think", _, t, l), l != "".
+act(cat("rule by ", l), 0, t) :- order(9), sys_rule(_, "think", _, t, l, _), l != "".
 act(cat("changed ", r), c, "") :- order(10), sys_changed(_, r, c, _).

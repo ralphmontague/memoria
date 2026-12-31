@@ -201,6 +201,9 @@ public:
     // From the first on (docs/datalog-events-design.md, 6), each negation keeps a copy of what it asks: the rules
     // that are there get theirs with the next step.
     Expected<void> set_budget(size_t relation, std::optional<size_t> levels);
+    // Whether there has been one: the rules are in the circuit otherwise from then on.
+    bool budgeted() const noexcept;
+    Expected<void> have_budgets();
     std::optional<size_t> budget(size_t relation) const noexcept;
     // Of the recursions that were cut: a relation of theirs, the least level that has rows waiting, how
     // many wait in all, one that several ways lead to more than once.

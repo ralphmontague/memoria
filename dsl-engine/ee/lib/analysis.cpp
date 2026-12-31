@@ -1314,7 +1314,7 @@ bool same_declaration(const RelDecl& a, const RelDecl& b)
 
 std::vector<RelDecl> relations_with(std::string_view name)
 {
-    static const std::array<std::vector<RelDecl>, 3> GROUPS = [] {
+    static const std::array<std::vector<RelDecl>, 4> GROUPS = [] {
         const Attr of{"of", Kind::number, "fact", std::string(Program::FACT)}, fact{"fact", Kind::number, "fact", std::string(Program::FACT)},
             on{"rests_on", Kind::number, "fact", std::string(Program::FACT)};
         const auto event = [](const char* is, std::vector<Attr> attrs) {
@@ -1330,13 +1330,18 @@ std::vector<RelDecl> relations_with(std::string_view name)
         texts.is = RelKind::state;
         texts.dated = true;
         const RelDecl dates = dates_of(texts);
+        RelDecl budgets = event("sys_budget", {{"relation", Kind::symbol, "symbol", ""}, {"levels", Kind::number, "number", ""}});
+        budgets.is = RelKind::state;
+        budgets.dated = true;
+        const RelDecl dates_of_budgets = dates_of(budgets);
         return std::array{std::vector<RelDecl>{event("sys_trace", {of, {"work", Kind::number, "number", ""}}),
                                     event("sys_step", {of, fact, {"rule", Kind::number, "number", ""}, on}),
                                     event("sys_end", {of, fact, {"kind", Kind::symbol, "symbol", ""}, {"place", Kind::symbol, "symbol", ""}})},
                           std::vector<RelDecl>{event("sys_suppose", {id, what, {"work", Kind::number, "number", ""}}), event("sys_supposing", {id}),
                                                event("sys_would", {id, what}), event("sys_supposed", {id, {"how", Kind::symbol, "symbol", ""}})},
                           std::vector<RelDecl>{texts, dates, event("sys_refused", {what, {"why", Kind::symbol, "symbol", ""}}),
-                                               event("sys_noted", {what, {"note", Kind::symbol, "symbol", ""}})}};
+                                               event("sys_noted", {what, {"note", Kind::symbol, "symbol", ""}})},
+                          std::vector<RelDecl>{budgets, dates_of_budgets}};
     }();
     for (const auto& group: GROUPS) {
         if (std::ranges::contains(group, name, &RelDecl::name)) {

@@ -14,7 +14,7 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw|program [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw|program|budget [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
@@ -26,6 +26,7 @@
 // places. alike: what has facts in common with a thing of five facts, among KEPT others. worth: a case comes, and eight rules are measured by it and by
 // KEPT others. clash: the same case is compared with them. pick, draw: of a group of KEPT rows one is drawn by its weight for a new seed, by a search
 // and by a look at each; and a row comes into the group. No components, beside each other here.
+// budget: a rule sets another budget of a recursion, and `.budget` does from outside.
 // program: a rule puts the text of a rule in, another text takes its place, and one is refused, with KEPT texts in force; then what the first costs from outside.
 
 #include <memoria/circuit/machine.hpp>
@@ -172,8 +173,12 @@ int main(int argc, char** argv)
         text = ".decl hit(x: number) input\n.decl late(x: number)\n.output late\n.decl put(n: symbol, t: symbol) event\nhit(1).\n"
                "+sys_program(n, t) :- put(n, t).\n-sys_program(n, t) :- put(n, u), sys_program(n, t), t != u.\n.decl told(f: fact, w: symbol) action\ntold(f, w) :- sys_refused(f, w).\n";
     }
+    else if (way == "budget") {
+        text = ".decl hit(x: number) input\n.decl up(x: number)\n.output up\nup(x) :- hit(x).\nup(x + 1) :- up(x), x < 9.\n.decl give(n: number) event\nhit(1).\n"
+               "+sys_budget(\"up\", n) :- give(n).\n-sys_budget(\"up\", m) :- give(n), sys_budget(\"up\", m), m != n.\n";
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw|program [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw|program|budget [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -250,13 +255,25 @@ int main(int argc, char** argv)
             second.push_back(put(rule(kept + i, 1), 1));
             no.push_back(put(fmt::format("late(x) :- hit(x), !late(x + {}).", i), 2));
             const uint64_t a = counter.now();
-            auto p = must(sql::parse_datalog(rule(kept + steps + i, 0), "<p>", &m.declared(), &library));
-            must(m.add(std::move(p.rules[0]), "<p>"));
+            auto p = must(sql::parse_datalog(rule(kept + steps + i, 0), "{p}", &m.declared(), &library));
+            must(m.add(std::move(p.rules[0]), "{p}"));
             must(m.step(3 * i + 3));
             outside.push_back(counter.now() - a);
         }
         fmt::print("  a text comes: median {} instr; another in its place: {}; one is refused: {}; a rule from outside, read, added and a step: {}; {} acts\n", median(first),
                    median(second), median(no), median(outside), acted);
+    }
+    else if (way == "budget") {
+        run(0);
+        for (int i = 0; i < steps; i++) {
+            change("give", {n(20 + i)}, 1);
+            first.push_back(run(1 + 2 * i));
+            const uint64_t a = counter.now();
+            must(m.declare(must(sql::parse_datalog(fmt::format(".budget up {}\n", 20 + i), "o", &m.declared(), &library))));
+            must(m.step(2 + 2 * i));
+            second.push_back(counter.now() - a);
+        }
+        fmt::print("  a row is another budget: median {} instr; `.budget` from outside, read, and a step: {}\n", median(first), median(second));
     }
     else if (way == "need" || way == "question") {
         for (int c = 0; c < kept; c++) change("q", {n(c)}, 1);

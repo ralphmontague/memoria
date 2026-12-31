@@ -123,7 +123,7 @@ What the phases did, for rules to react to. A `sys` relation is kept only while 
 | `sys_changed(phase, relation, came, went)` | rows of a derived relation, of an action, and of the phase's wishes (`"+open"`, `"-open"`) |
 | `sys_rounds(phase, relation, rounds)` | of a recursion |
 | `sys_unanswered_E(...)`, E's columns | the rows of the event or timer E that some finished phase saw, and no rule of a finished phase had a match with |
-| `sys_rule(rule, phase, place, text, label)` | the rules there are, by the numbers the others name them by |
+| `sys_rule(rule, phase, place, text, label, name)` | the rules there are, by the numbers the others name them by; `name` is of the row of `sys_program` that the rule came with, or empty |
 
 **When they are seen.** A phase sees what each phase did *when it last ran*: the phases before it in this step, itself
 and those after it in the step before. So a program of one phase can look at itself too, one step later. Within a phase

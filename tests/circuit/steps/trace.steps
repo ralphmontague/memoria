@@ -15,7 +15,7 @@ weight("ice", "walk", 4). weight("ice", "walk", 6). weight("ice", "swim", 1). ru
 // Asked from outside; of a row that is not there, of one that nobody derives, of what the machine says of itself.
 @7 sys_trace(fact decided("road", "drive"), 100). sys_trace(fact decided("road", "fly"), 100). sys_trace(fact weight("ice", "swim", 1), 1). sys_trace(fact go("ice", "fly"), 5).
 @8 sys_trace(fact rule_of_thumb("walk"), 0). sys_trace(nil, 5). sys_trace(fact banned("drive"), 5). sys_trace(fact !banned("drive"), 5).
-@9 sys_trace(fact sys_rule(1, "", "", "", ""), 5). sys_trace(fact now(9), 5). sys_trace(fact sys_over("late", "usual"), 5). sys_trace(fact sys_over("storm", "late"), 5).
+@9 sys_trace(fact sys_rule(1, "", "", "", "", ""), 5). sys_trace(fact now(9), 5). sys_trace(fact sys_over("late", "usual"), 5). sys_trace(fact sys_over("storm", "late"), 5).
 ? why
 veto("road"). mood("road").
 @10 sys_trace(fact mood("road"), 10). sys_trace(fact veto("road"), 10). sys_trace(fact mood("ice"), 10).

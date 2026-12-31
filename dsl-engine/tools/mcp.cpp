@@ -76,6 +76,8 @@ constexpr std::string_view instructions =
     "+sys_program(\"late\", \"late(i) :- order(i, _), !paid(i).\") :- asked(\"late\").  a rule puts rules in: a state, a text of rules by a name, in\n"
     "    force from the next step on; -sys_program(n, t) takes them out. A new text for a name needs the old one taken away in the same step. What\n"
     "    cannot go in changes nothing, and that step has sys_refused(fact sys_program(n, t), why), or sys_noted(f, what) for what is odd in it\n"
+    "+sys_budget(\"reach\", 100) :- hurry(_).  a rule sets the budget of a recursion, in levels a step, from the next step on; the least row holds,\n"
+    "    and without one the program's own .budget reach n. sys_rule(r, phase, place, text, label, name) has the name of the text a rule is of\n"
     ".use time  .init h = time.Held<symbol>(hot)    a component of the library, given your relation hot: its own are h.came, h.held; library tells\n"
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"

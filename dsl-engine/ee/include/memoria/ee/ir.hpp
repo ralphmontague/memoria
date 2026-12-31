@@ -182,10 +182,27 @@ struct Rule {
 
 // The library's text `time` is the file `library/time.dl` in places. What only looks senseless in it is not told: its author meant it.
 constexpr std::string_view LIBRARY_FILES = "library/";
-constexpr bool of_library(std::string_view file) noexcept { return file.starts_with(LIBRARY_FILES); }
+// The text that a program has as a row of `sys_program`, `late`, is the file `{late}`, and what it takes from the library `{late}/library/time.dl`.
+constexpr std::string_view text_in(std::string_view file) noexcept
+{
+    if (!file.starts_with('{')) {
+        return {};
+    }
+    const size_t library = file.ends_with('}') ? file.size() - 1 : file.rfind("}/library/");
+    return library == file.npos ? std::string_view() : file.substr(1, library - 1);
+}
+constexpr bool of_library(std::string_view file) noexcept
+{
+    const size_t of = file.starts_with('{') && !file.ends_with('}') ? file.rfind("}/library/") : file.npos;
+    return file.substr(of == file.npos ? 0 : of + 2).starts_with(LIBRARY_FILES);
+}
+
+inline std::string instance_there(const std::string& name) { return "there is an instance '" + name + "' already"; }
 
 struct Program {
     std::string file;
+    // Of a text that sys_program has: the instances that it makes and that were declared before, for it is read once more when it goes.
+    std::vector<std::pair<std::string, Loc>> again;
     std::vector<std::string> texts;    // the files of definitions that were not in the program's own text
     const std::string& file_of(Loc at) const noexcept { return at.text ? texts[at.text - 1] : file; }
     OverVector<RelDecl> rels;
