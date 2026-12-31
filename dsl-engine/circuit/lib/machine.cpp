@@ -5316,7 +5316,7 @@ int Machine::seat(size_t relation, std::map<size_t, int>& known) const
             continue;
         }
         if (kind(r) != RelKind::plain && kind(r) != RelKind::action) {
-            at = std::max(at, k.outside && k.written ? 2 : k.outside || (!k.written && k.filled_by.empty()) ? 1 : 0);
+            at = std::max(at, k.outside && (k.written || past_rules(r)) ? 2 : k.outside || (!k.written && k.filled_by.empty()) ? 1 : 0);
             continue;
         }
         at = std::max(at, int(k.given));
@@ -5342,6 +5342,41 @@ struct Machine::Tracing {
     std::set<Row> steps, ends;
     std::set<size_t> cut, cut_of;                   // relations of the circuit that a cut recursion left unfinished; the program's
 };
+
+// Whether there are rules that write the state, so that a row put there from outside goes past them.
+bool Machine::past_rules(size_t relation) const
+{
+    const size_t of = state_of(relation).value_or(relation);
+    return kind(relation) == RelKind::state && (!known_[of].filled_by.empty() || (open(of) && !known_[of + 1].filled_by.empty()));
+}
+
+// The open state that a row is of, which is so or may be; not one of what is not so.
+std::optional<size_t> Machine::open_of(size_t relation) const noexcept
+{
+    return open(relation) ? std::optional(relation) : relation >= 2 && open(relation - 2) ? std::optional(relation - 2) : std::nullopt;
+}
+
+// Whether the row, or one with these cells, was in the gap when a rule of the phase read the relation: the rule went by its not being known.
+bool Machine::in_gap(size_t relation, std::span<const std::optional<Word>> cells, size_t phase) const
+{
+    const auto s = open_of(relation);
+    const Known& k = known_[s.value_or(relation)];
+    std::optional<std::pair<size_t, size_t>> sides;
+    if (s) {
+        const auto it = k.sides.find(phase);
+        sides = it == k.sides.end() ? sides : it->second;
+    }
+    else if (k.may) {
+        sides = {k.base, *k.may};
+    }
+    bool certain = false, possible = false;
+    if (sides) {
+        const Circuit& c = program_.circuit();
+        c.rows(sides->second, cells, [&](auto) { possible = true; });
+        c.rows(sides->first, cells, [&](auto) { certain = true; });
+    }
+    return possible && !certain;
+}
 
 // Where a row was first in the last step: there before it, then wished by a phase, then what may be. What a rule reads was there
 // before what it makes, so a fact that is told of where it was first never rests on itself. One on demand is in as many tables as there are
@@ -5474,7 +5509,7 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         if (const auto dates = dates_of(relation)) {
             c.rows(known_[*dates].base, std::vector<std::optional<Word>>(row.begin(), row.end()), [&](auto with) {
                 const bool own = symbols().text(with.back()) == SEATS[0];
-                end(g, own ? "lost" : "given", own ? 0 : 1);
+                end(g, own ? "lost" : "given", own ? 0 : past_rules(relation) ? 2 : 1);
             });
             return;
         }
@@ -5485,7 +5520,7 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
             end(g, "lost", k.outside ? 2 : 0);
         }
         else {
-            end(g, "given", (k.sys == Sys::none || k.sys == Sys::now) && !is_would(relation) ? 1 : 0);
+            end(g, "given", past_rules(relation) ? 2 : (k.sys == Sys::none || k.sys == Sys::now) && !is_would(relation) ? 1 : 0);
         }
     };
     struct Todo {
@@ -5494,6 +5529,9 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         std::optional<size_t> inner;
         Row row;
     };
+    if (const auto s = open_of(root.relation); s && (root.relation != *s || both_ways(*s, row))) {
+        end(fact, "open", seat(*s, t.seats));
+    }
     std::deque<Todo> todo{{fact, root.relation, root.inner, row}};
     std::set<Word> seen{fact};
     while (!todo.empty()) {
@@ -5546,6 +5584,8 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         };
         // A value of what a cut recursion had when it last came to an end; the rows below are those it has now.
         const bool old = !t.cut_of.empty() && std::ranges::any_of(kept_.at(self.rule).reads, [&](const Kept::Read& x) { return x.aside && t.cut_of.contains(x.relation); });
+        const size_t phase = kept_.at(self.rule).phase;
+        const auto changes = [](const Reason& r) { return r.change == '+' || r.change == '-'; };
         std::vector<std::pair<const Reason*, bool>> without;        // and whether the relation is unfinished
         for (size_t i = 1; i < told.nodes.size(); i++) {
             const Reason& r = told.nodes[i];
@@ -5567,6 +5607,15 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
             }
             else if (r.relation) {
                 const Reason& in = found.nodes[from[i]];
+                if (const auto s = open_of(*r.relation); s && !changes(r) && in_gap(*r.relation, r.cells, phase)) {
+                    // An open fact that was not known. If it came to be known in this step, its reasons are not those by which it was possible.
+                    if (moved(*s, r.cells)) {
+                        end(at.fact, "open", std::max(seat(*s, t.seats), seat(at.relation, t.seats)));
+                        continue;
+                    }
+                    LOGOS_TRY(const Word h, fact_of(*r.relation, r.cells));
+                    end(h, "open", seat(*s, t.seats));
+                }
                 LOGOS_TRY_VOID(go(*r.relation, *in.relation, r.cells, in.cells));
             }
         }
@@ -5580,12 +5629,17 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
                 end(h, "cost", seat(*r->relation, t.seats));
                 continue;
             }
+            const bool gap = !changes(*r) && in_gap(*r->relation, r->cells, phase);
             if (moved(*r->relation, r->cells)) {
-                end(at.fact, "moved", 0);               // by a rule: what is given comes before the first phase
+                // What was moved, a rule did: what is given comes before the first phase.
+                end(at.fact, gap ? "open" : "moved", gap ? std::max(seat(*r->relation, t.seats), seat(at.relation, t.seats)) : 0);
                 continue;
             }
             rests_on(h);
-            if (!seen.contains(h)) {
+            if (gap) {
+                end(h, "open", seat(*r->relation, t.seats));
+            }
+            else if (!seen.contains(h)) {
                 end(h, "absent", seat(*r->relation, t.seats));
             }
         }

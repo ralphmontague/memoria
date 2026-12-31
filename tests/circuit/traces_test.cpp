@@ -345,7 +345,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
         story.begin(m);
         story.begin(less);
         std::string log = story.decls;
-        std::set<std::string> given, wrote, before;
+        std::set<std::string> given, wrote, before, writers;    // writers: what the rules of the last step wish
         std::map<uint64_t, std::pair<std::string, size_t>> rules;
         std::map<std::string, Traced> of_less;
         std::set<std::string> now, sure;
@@ -354,6 +354,11 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
         for (int i = 0; i < 9; i++) {
             Given g = story.some(time, i == 0);
             for (int more = i ? 0 : 2; more-- > 0;) std::ranges::move(story.some(time, true).rules, std::back_inserter(g.rules));
+            if (story.open && i == 0) {
+                for (const char* const text: {"may o(x, y) :- i(x, y).", "d0(x, y) :- i(x, y), !o(x, y).", "d1(x, y) :- o(x, y), i(x, _)."}) {
+                    g.rules.emplace_back(".phase " + story.phase(0) + "\n" + text, 1);
+                }
+            }
             // Of rows that the last step left, those of rules first.
             std::vector<std::string> made(now.begin(), now.end());
             std::erase_if(made, [&](const auto& f) { return !(f.starts_with("fact d") || f.starts_with("fact g(") || f.starts_with("fact h(") || f.starts_with("fact s(")); });
@@ -397,10 +402,11 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                     for (const auto& [kind, place]: all) tree += what + " " + kind + " " + place + "\n";
                 }
                 INFO(tree);
-                std::set<std::string> absent;
+                std::set<std::string> absent, unknown;
                 for (const auto& [what, all]: t.ends) {
                     for (const auto& [kind, place]: all) {
                         if (kind == "absent") absent.insert(what);
+                        if (kind == "open") unknown.insert(what);
                     }
                 }
                 // All of it is reached, each leaf has an end, and nothing rests on itself.
@@ -432,8 +438,18 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                         const auto at = t.ends.find(h);
                         return at != t.ends.end() && std::ranges::any_of(at->second, [](const auto& e) { return e.first == "cost"; });
                     });
-                    if (part || old) continue;
-                    const auto is = gives(story, rule->second.first, rule->second.second, what, by.second, absent, then);
+                    // A rule that went by what was not known of a row went as if it was not there, if it says so; else as if it was.
+                    std::set<std::string> without = absent;
+                    bool either = false;
+                    for (const auto& h: by.second) {
+                        if (!unknown.contains(h)) continue;
+                        const std::string rel = relation_of(h);
+                        const bool no = rule->second.first.contains("!" + rel + "("), yes = std::regex_search(rule->second.first, std::regex("(^|[^!a-z])" + rel + "\\("));
+                        either = either || (no && yes) || rel[0] == '!';
+                        if (no) without.insert(h);
+                    }
+                    if (part || old || either) continue;
+                    const auto is = gives(story, rule->second.first, rule->second.second, what, by.second, without, then);
                     truths += is.value_or(false);
                     others += !is;
                     REQUIRE(is.value_or(true));
@@ -446,13 +462,16 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                         // Of a state that is dated it is known who wrote the row that the step began with.
                         if (const auto by = dates.who(what); by && (kind == "given" || kind == "lost")) {
                             REQUIRE(kind == (*by == "self" ? "lost" : "given"));
-                            REQUIRE(place == *by);
+                            REQUIRE((place == *by || (place == "unseen" && *by == "world")));
                             told_by++;
                         }
                         const bool sys = rel.starts_with("sys_") && rel != "sys_over", from_rules = wrote.contains(rel);
                         if (kind == "given") {
                             REQUIRE((sys || rel == "now" || rel == "sys_over" || given.contains(what)));
-                            REQUIRE(place == (sys ? "self" : "world"));
+                            // Past the rules, if there is one that writes the state.
+                            const bool state = rel == "s" || rel == "r" || rel == "o" || rel == "!o";
+                            REQUIRE((place == (sys ? "self" : "world") || (state && place == "unseen")));
+                            if (state) REQUIRE((place == "unseen") == (writers.contains(rel) || (rel == "o" && writers.contains("!o")) || (rel == "!o" && writers.contains("o"))));
                         }
                         else if (kind == "lost") {
                             REQUIRE((from_rules || story.decls.contains(".budget")));
@@ -462,6 +481,13 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                         else if (kind == "moved") {
                             const std::string by = rules.at(std::stoull(t.steps.at(what).first)).first;
                             REQUIRE((by.contains("!") || by.contains(" -")));
+                        }
+                        else if (kind == "open") {
+                            REQUIRE(story.open);
+                            if (rel[0] == 'd' && !t.steps.contains(what)) {
+                                REQUIRE(std::ranges::any_of(now, [&](const auto& x) { return is_like(x, what); }));
+                                REQUIRE(std::ranges::none_of(sure, [&](const auto& x) { return is_like(x, what); }));
+                            }
                         }
                         else if (kind == "cost") {
                             REQUIRE((!full || story.decls.contains(".budget")));
@@ -488,8 +514,10 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
             sure = all_facts(m, false);
             then = time;
             rules.clear();
+            writers.clear();
             for (const uint64_t n: m.numbers(0)) {
                 const auto told = m.rule(n);
+                if (std::smatch at; std::regex_search(told->text, at, std::regex("^[+-](!?\\w+)\\("))) writers.insert(at[1]);
                 rules[n] = {told->text, told->phase};
             }
         }
@@ -502,7 +530,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
     CHECK(truths > others);
     CHECK(deep > 4);
     CHECK(told_by > 100);
-    for (const char* const k: {"given world", "given self", "lost self", "lost unseen", "absent world", "absent self", "absent unseen", "cost world", "cost self", "cost unseen", "moved self"}) {
+    for (const char* const k: {"given world", "given self", "lost self", "lost unseen", "absent world", "absent self", "absent unseen", "cost world", "cost self", "cost unseen", "moved self", "given unseen", "open world", "open self", "open unseen"}) {
         INFO(k);
         CHECK(kinds[k] > 0);
     }

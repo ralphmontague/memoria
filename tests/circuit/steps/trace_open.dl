@@ -1,0 +1,80 @@
+// What is not known, in a trace; and what somebody wrote into a state past the rules (docs/deem-observer-design.md, 2).
+.phase one
+.phase two
+.phase one
+.decl case(c: number) input
+.decl ask(c: number) event
+.decl con(c: number) state open
+may con(c) :- case(c).
+.decl obj(c: number)
+obj(c) :- con(c).
+.decl free(c: number)
+free(c) :- case(c), !obj(c).
+.decl why(c: number) event
+.decl ends(of: fact, at: fact, kind: symbol, place: symbol) action
+ends(f, g, k, p) :- sys_end(f, g, k, p).
+.decl on(of: fact, at: fact, on: fact) action
+on(f, g, h) :- sys_step(f, g, _, h).
+
+// By a gap; by what may be, and by what may not be.
+.decl hold(c: number) action
+hold(c) :- why(c), gap con(c).
++sys_trace(fact hold(c), 100) :- why(c), gap con(c).
++sys_trace(fact obj(c), 100) :- why(c), gap obj(c).
++sys_trace(fact con(c), 100) :- why(c), gap con(c).
++sys_trace(fact free(c), 100) :- why(c).
+// Told by one side alone: what is known not to be so is no gap.
++!con(c) :- ask(c), c = 1.
+
+// It comes to be known in the step that went by its not being known: no row rests on itself, nor on what came of it.
+.decl set(c: number) event
++con(c) :- set(c), gap con(c), c % 5 = 2.
++!con(c) :- set(c), c = 5.
++con(c) :- set(c), c = 5.
++con(c) :- set(c), gap free(c), c = 3.
+.decl near(c: number)
+near(c) :- con(c), case(c).
++con(c) :- set(c), gap near(c), c = 4.
+.decl off(c: number)
+off(c) :- case(c), !con(c).
++con(c) :- set(c), gap off(c), c = 6.
++sys_trace(fact con(c), 100) :- set(c).
+// A state that is wished by the way: whose word it was that did not come may be past the rules.
+.decl note(c: number, how: symbol) state
++note(c, "gap") :- set(c), gap con(c).
++note(c, "not") :- set(c), gap near(c).
++sys_trace(fact note(c, "gap"), 100) :- set(c), gap con(c).
++sys_trace(fact note(c, "not"), 100) :- set(c), gap near(c).
+// What came or went is certain, though what is there may be said both ways, or be possible again.
+.decl heard(c: number, how: symbol) action
+heard(c, "came") :- +con(c).
+heard(c, "went") :- -con(c).
++sys_trace(fact heard(c, "came"), 100) :- +con(c).
++sys_trace(fact heard(c, "went"), 100) :- -con(c).
+.phase two
+// Known by now, in the same step.
+.decl then(c: number) action
+then(c) :- set(c), may near(c).
++sys_trace(fact then(c), 100) :- set(c), may near(c).
+.decl after(c: number) action
+after(c) :- set(c), con(c).
++sys_trace(fact after(c), 100) :- set(c), con(c).
+.phase one
+
+// Rows of states: by rules and past them, and of one that no rule writes.
+.decl mood(c: number) state
+.decl told(c: number) state dated
+.decl list(c: number) state
++mood(c) :- ask(c).
++told(c) :- ask(c).
+.decl rests(c: number)
+rests(c) :- mood(c), told(c), list(c).
++sys_trace(fact rests(c), 100) :- why(c), rests(c).
+// Not there, by a state that a hand wrote into before any rule did.
+.decl flag(c: number) state
++flag(c) :- ask(c), c > 100.
+.decl flagged(c: number)
+flagged(c) :- flag(c), case(c).
+.decl plain(c: number)
+plain(c) :- case(c), !flagged(c).
++sys_trace(fact plain(c), 100) :- why(c), plain(c).

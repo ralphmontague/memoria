@@ -688,6 +688,9 @@ private:
         std::optional<size_t> inner{};                  // where the circuit has the row, if a rule may have made it in this step
     };
     Rooted root_of(size_t relation, std::span<const Word> row) const;
+    bool past_rules(size_t relation) const;
+    std::optional<size_t> open_of(size_t relation) const noexcept;
+    bool in_gap(size_t relation, std::span<const std::optional<Word>> cells, size_t phase) const;
     bool moved(size_t relation, std::span<const std::optional<Word>> cells) const;
     std::optional<size_t> first_of(size_t relation, std::span<const Word> row, std::optional<size_t> found, Tracing& t) const;
     Expected<Word> fact_of(size_t relation, std::span<const std::optional<Word>> cells);

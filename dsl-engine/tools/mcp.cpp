@@ -65,7 +65,7 @@ constexpr std::string_view instructions =
     ".decl verdict(i: number, v: symbol) event said  rows from somebody who cannot say why, such as a model\n"
     "+sys_trace(fact ship(i, d), 200) :- ask(i, _), ship(i, d).  asks why, for so many facts at most; the next step has the events\n"
     "    sys_step(f, g, rule, h): in the trace of f the fact g rests on h, and sys_end(f, g, kind, place): it goes no further than g.\n"
-    "    kind: given, said, absent, moved, lost, cost (ask again with more); place: world, self (rules wrote it), unseen (either)\n"
+    "    kind: given, said, absent, open (not known), moved, lost, cost (ask again with more); place: world, self (rules wrote it), unseen (past the rules)\n"
     "+sys_suppose(fact ask(i), fact paid(i), 5000) :- ask(i).  asks what if, by a name of yours, for so many rows that come or go. The machine\n"
     "    supposes the fact, makes the steps that follow and goes back; the next step has sys_would(name, g): the action g would be handed out,\n"
     "    and sys_supposed(name, how): done, cost, refused. To hear of other rows: +sys_would(i, fact ship(o, d)) :- sys_supposing(i), ship(o, d).\n"

@@ -35,6 +35,7 @@ note: trace_first.dl:85:1: no rule reads 'early', and it is no output
   end(fact ask(3), "given", "world")
   end(fact item(3), "given", "world")
   end(fact sure(3), "given", "world")
+  end(fact unsure(3), "open", "world")
   step(fact d(3), fact sure(3))
   step(fact g(3), fact d(3))
   step(fact g(3), fact unsure(3))
@@ -46,7 +47,9 @@ hop
 @4
 @4 +1
   end(fact ask(-4), "given", "world")
+  end(fact d(-4), "open", "world")
   end(fact item(-4), "given", "world")
+  end(fact unsure(-4), "open", "world")
   step(fact d(-4), fact unsure(-4))
   step(fact g(-4), fact d(-4))
   step(fact g(-4), fact unsure(-4))

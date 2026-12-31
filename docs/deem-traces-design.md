@@ -49,11 +49,14 @@ After the step in which this is wished, the machine looks for the reasons of the
 | `given` | `g` came from outside, or is a fact of the program's text | no: nothing is behind it |
 | `said` | `g` came from outside, by a relation declared `said`: a model or a service gave it and cannot say why | no |
 | `absent` | the rule needed that `g` is not there | no |
+| `open` | `g` is in the gap, and the rule went by that; or it is of an open state and nobody has said either | no, an answer does |
 | `cost` | the work asked for was done; or the row is looked for in a recursion that `.budget` has cut, and may yet come | yes |
 | `lost` | an earlier step made it, and its reasons are gone | no |
 | `moved` | the rule that made `g` found some row absent, and at another moment of the same step a rule put it there | no |
 
 `moved` stands at `g`, and the row that came is not named. An edge to it would say that `g` rests on a row it was made without: `+s(x) :- ask(x), !s(x)`. Its place is `self`: only rules put rows there within a step.
+
+`open` came with LB3 ([deem-observer-design.md](deem-observer-design.md), 2). A row of an open state has it beside the steps to its bound, which say why it is possible. A row that must not be there and may be has it instead of `absent`, and the trace does not go on behind it. If the row came to be known in the same step, the end stands at the row that was made, as with `moved`, and there is no edge: `+s(x) :- gap s(x), ask(x)` would rest on itself.
 
 `said` was called `label` in the first design. A label is the name of a rule since DL2. A relation is declared so: `.decl verdict(c: symbol, v: symbol) event said`.
 
@@ -66,7 +69,8 @@ After the step in which this is wished, the machine looks for the reasons of the
 | `unseen` | a row of a state that rules write, put there past them |
 
 - **Of a derived relation** (`cost`, `absent`) the place is that of what it rests on, by the rules. Where these differ, `unseen` goes before `world`, and `world` before `self`: what may have come from elsewhere is not called one's own.
-- **Of a state** it is known for each row if the state is `dated` (section 4): `self` or `world`. If it is not, one row put there from outside makes `unseen` of all that cannot be told apart.
+- **Of a state** it is known for each row if the state is `dated` (section 4): `self`, or `unseen` if a rule writes the state and the row came from outside, or `world` if none does. If it is not dated, one row put there from outside makes `unseen` of all that cannot be told apart. (Until LB3 a dated row from outside was `world` always, and so was one that came before the first of a rule: a hand in the machine's state looked like an input.)
+- **What is not there** is told by relations alone, dated or not: who took a row away is not kept. So once somebody has written into a state past its rules, what rests on the absence of a row that this state could bring is `unseen` from then on.
 - A change of a rule past the rules is `unseen` too. It waits for DL5, where a rule has an author.
 
 **A rule that asks for no row**, or an aggregate of none, has one step with `h = nil`. If the rule reads nothing at all, it is a fact of the text and has an end `given` too.
@@ -134,7 +138,7 @@ mine(x) :- dated belief(x, _, "self").
 - **It is a condition of a row that is there.** `!dated r(..)` is not written: a rule for those that are dated so, and `!` before what it derives.
 - **It is a condition and nothing else.** No rule makes `dated r(..)`, and nobody gives it. `+dated`, `-dated`, a fact `fact dated r(..)` are refused.
 - **An open state** can be dated: of its rows that are known to be so.
-- **A trace** takes the place of such a row from its date: `lost`, `self` or `given`, `world`. `unseen` is left for states that are not dated, and for a row that is not there: who took it away is not kept.
+- **A trace** takes the end of such a row from its date: `lost`, `self`, or `given` with `unseen` or `world`, by whether a rule writes the state.
 - **Costs.** A state that is not declared so costs what it did. For a dated one a row that comes or goes is a row of a second relation too, and a lookup in it.
 - **A module's new version** begins with the rows of states and without their dates: they are of the step that it began with, and the world's.
 

@@ -48,10 +48,10 @@ shut
 @20
 @20 +1
   end(fact belief("cold"), fact belief("cold"), "lost", "self")
-  end(fact belief("rain"), fact belief("rain"), "given", "world")
+  end(fact belief("rain"), fact belief("rain"), "given", "unseen")
   end(fact mine("cold"), fact belief("cold"), "lost", "self")
   end(fact mine("rain"), fact mine("rain"), "absent", "unseen")
-  end(fact old("rain"), fact belief("rain"), "given", "world")
+  end(fact old("rain"), fact belief("rain"), "given", "unseen")
   end(fact old("rain"), fact now(20), "given", "world")
 what if
 @30
