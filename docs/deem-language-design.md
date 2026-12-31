@@ -361,7 +361,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 1. **DL1.** Built. Two sides from `open` and `cut` ([deem-sides-design.md](deem-sides-design.md)). What acts reads `must`. B1, B2, B4, B5.
 2. **DL2.** Built. Labels, `key`, `over` ([deem-exceptions-design.md](deem-exceptions-design.md)). B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `fact`, `sys_trace`, kinds and places, `sys_suppose`, `dated` ([deem-traces-design.md](deem-traces-design.md)). B7.
-4. **DL4.** `path`, `bits`, `draw` and `pick`. B9.
+4. **DL4.** `bits`, `lot` for `draw`, `path` ([deem-values-design.md](deem-values-design.md)). B9. `pick` comes with a table that has sums (ST1).
 5. **DL5.** Rules in and out by rules, budgets by rules and in time.
 6. **DL6.** `circular`; `min` and `max` in a recursion. B3.
 
