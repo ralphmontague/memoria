@@ -275,6 +275,7 @@ private:
     Expected<void> recover_actors(std::string_view of = {});   // `of`: a file name of a database, what concerns it only
     std::atomic<bool> names_left_{false};       // some could not be given their names
     Expected<void> names_changed() const;
+    Expected<void> dropped_files() const;
     void say_names_changed() const;
     // CREATE, DROP, ALTER DATABASE (ServerHooks; D3), from a session of `from`.
     // `own`: ServerHooks::create_database's.
@@ -342,6 +343,8 @@ private:
     Expected<void> open_group();
     // Statements on databases (docs/msqld-copies-design.md, 16): what the group has confirmed is done on the main thread, one after another.
     fibers::fiber statements_;
+    static constexpr const char* Dropped = ".dropped";  // after the name of a dropped database's file, till the group's state knows
+    std::string dropped_file_;
     std::map<uint32_t, std::string> unknown_files_;     // files of databases that the group's state does not know: their CREATE comes again
     void run_statements();
     Expected<std::shared_ptr<Hosted>> do_statement(const sql::DatabaseStatement& s);

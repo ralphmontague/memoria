@@ -422,23 +422,20 @@ int serve()
     // consistency point (their readers open the points only).
     if (opts.count("no-sync")) sql::Database::set_no_sync(true, engine().cpu_num() > 1);
     msqld::Server server(std::move(so));
-    if (auto o = server.open(); !o) {
-        std::cerr << "msqld: " << to_string(o.error()) << "\n";
-        return 1;
-    }
-    if (auto h = server.load_hba(); !h) {
-        std::cerr << to_string(h.error()) << "\n";
-        return 1;
-    }
+    // Each database is let go on its own thread.
+    bool open = false;
+    const auto refuse = [&](int code, const std::string& why) {
+        std::cerr << why << "\n";
+        if (open) server.leave_group();
+        server.close_all();
+        return code;
+    };
+    if (auto o = server.open(); !o) return refuse(1, "msqld: " + to_string(o.error()));
+    open = true;
+    if (auto h = server.load_hba(); !h) return refuse(1, to_string(h.error()));
     // P3.4: the threads bound to their domains.
-    if (auto d = server.set_domains(domains); !d) {
-        std::cerr << "msqld: --domains " << domains << ": " << to_string(d.error()) << "\n";
-        return 2;
-    }
-    if (auto l = server.serve_modules(); !l) {
-        std::cerr << "msqld: --hrpc-listen: " << to_string(l.error()) << "\n";
-        return 1;
-    }
+    if (auto d = server.set_domains(domains); !d) return refuse(2, "msqld: --domains " + domains + ": " + to_string(d.error()));
+    if (auto l = server.serve_modules(); !l) return refuse(1, "msqld: --hrpc-listen: " + to_string(l.error()));
     bool closing = false;
 
     fibers::fiber acceptor([&] {

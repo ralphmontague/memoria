@@ -526,6 +526,43 @@ def databases_killed(g, seconds):
     print("databases: %d statements, %d done, others %s; %d kills, %d of the leader" % (len(done), len(good), others, i, leaders))
 
 
+# All servers were killed when they had done a DROP DATABASE and their states' files did not say so yet. None of them lacks a database after that: a
+# server that does can't lead, and nobody would.
+def dropped_by_all(g):
+    g.whole()
+    c = connect(g.servers[g.leader()])
+    before = ask(g.servers[g.leader()], DATABASES)
+    q(c, "CREATE DATABASE doomed")
+    q(c, "CREATE DATABASE doomed2")
+    paths = lambda n: [os.path.join(g.dirs[n], f) for f in (os.path.join("global", "group.state"), "doomed.mdb", "doomed2.mdb")]
+    for n in g.live():
+        soon("server %d has said that it has the databases" % n, lambda: "name" in open(paths(n)[0]).read() and all(
+            " %s\n" % name in open(paths(n)[0]).read() for name in ("doomed", "doomed2")))
+        for p in paths(n):
+            shutil.copyfile(p, p + ".was")
+    q(c, "DROP DATABASE doomed")
+    q(c, "DROP DATABASE doomed2")
+    q(c, "CREATE DATABASE doomed")
+    for n in g.live():
+        g.shows(n, "SELECT count(*) FROM pg_database WHERE datname LIKE 'doomed%'", [["1"]])
+        soon("no files of dropped databases on server %d" % n, lambda: not [f for f in os.listdir(g.dirs[n]) if f.endswith(".dropped")], 10)
+    q(c, "DROP DATABASE doomed")
+    c.terminate()
+    for n in list(g.live()):
+        g.servers[n].kill()
+    for n in g.dirs:
+        state, one, two = paths(n)
+        os.replace(state + ".was", state)
+        os.replace(one + ".was", one + ".dropped")
+        os.replace(two + ".was", two + ".dropped")
+    g.start(1, 2, 3)
+    g.leader("app")
+    for n in g.live():
+        g.shows(n, DATABASES, before)
+        g.shows(n, "SELECT count(*) FROM msql_copies WHERE why IS NOT NULL", [["0"]])
+        soon("no files of dropped databases on server %d again" % n, lambda: not [f for f in os.listdir(g.dirs[n]) if "doomed" in f], 10)
+
+
 # Files that a server lacks, or that nobody can read any more, come from the server that leads; and so does all that its log has no more.
 def given(g):
     g.whole()
@@ -538,6 +575,7 @@ def given(g):
 
     # Away while more is written than the log keeps; databases and roles come and go.
     s.stop()
+    had = int(ask(g.servers[lead], "SELECT confirmed FROM msql_group WHERE here")[0][0])
     for i in range(12):
         q(c, "INSERT INTO big SELECT %d + i, repeat(md5(i::text), 10) FROM generate_series(1, 1000) i" % (i * 1000))
     q(c, "CREATE ROLE late LOGIN PASSWORD 'x'")
@@ -581,7 +619,6 @@ def given(g):
     now = g.leader("app")
     q(connect(g.servers[now], "app"), "INSERT INTO big VALUES (-1, 'next')")
     g.start(lead)
-    had = int(ask(g.servers[lead], "SELECT confirmed FROM msql_group WHERE here")[0][0])
     for x in (lead, n, m):
         g.shows(x, "SELECT s FROM big WHERE a = -1", [["next"]], "app")
     q(connect(g.servers[g.leader("late")], "late"), "INSERT INTO t VALUES (8)")
@@ -797,6 +834,8 @@ def main():
     try:
         timed(refusals)
         g = Group("g", databases=("app", "other"))
+        old = os.path.join(WORK, "old.mdb")
+        shutil.copyfile(os.path.join(g.dirs[1], "app.mdb"), old)
         g.start(1)
         # One of three has what the group begins with, and nobody leads.
         c = connect(g.servers[1])
@@ -811,8 +850,16 @@ def main():
         timed(killed, g, 8)
         timed(databases, g)
         timed(databases_killed, g, 12)
+        timed(dropped_by_all, g)
         timed(given, g)
+        ask(g.servers[g.leader("app")], "CREATE TABLE last(a int)", "app")
         g.stop()
+        s = Server("--data", g.dirs[2], "--copies", g.copies, "--copy", "2", "--copies-plain", "--domains", "nonsense")
+        check(not s.port and s.p.returncode == 2 and "--domains nonsense" in s.said(), "no such domains: exit %s, %s" % (s.p.returncode, s.said()))
+        # A file that has less than the server said it had.
+        shutil.copyfile(old, os.path.join(g.dirs[1], "app.mdb"))
+        s = Server("--data", g.dirs[1], "--copies", g.copies, "--copy", "1", "--copies-plain", "--copies-log", "1")
+        check(not s.port and s.p.returncode == 1 and "and had those up to" in s.said(), "an old file: exit %s, %s" % (s.p.returncode, s.said()))
     finally:
         for s in running:
             if s.there():

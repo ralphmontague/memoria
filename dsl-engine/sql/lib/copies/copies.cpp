@@ -323,6 +323,10 @@ void Copies::Impl::to_be_done(Given g)
     if (wake) wake->set_value();
 }
 
+namespace {
+Expected<void> not_kept() { return make_error(ErrorCode::CLOSED, "the state's file does not say yet that the statement is done"); }
+}
+
 void Copies::Impl::take_done()
 {
     std::optional<Done> d;
@@ -360,7 +364,7 @@ void Copies::Impl::take_done()
     }
     if (taking) {
         // The state's file is written when the files that came are in their places.
-        d->answer.set_value(Expected<void>{});
+        d->answer.set_value(not_kept());
         return offer_state();
     }
     kept_answer = std::move(d->answer);
@@ -395,10 +399,10 @@ void Copies::Impl::no_answers()
 {
     unknown("the server stops");
     fresh_reads.end();
-    if (auto a = std::exchange(kept_answer, std::nullopt)) a->set_value(Expected<void>{});
+    if (auto a = std::exchange(kept_answer, std::nullopt)) a->set_value(not_kept());
     const std::lock_guard guard(statements_lock);
     nobody = true;
-    if (was_done) was_done->answer.set_value(Expected<void>{});
+    if (was_done) was_done->answer.set_value(not_kept());
     was_done.reset();
     for (auto& a: std::exchange(asked, {})) a.answer.set_value(sql_error("57P01", "the server stops"));
 }
@@ -460,7 +464,7 @@ void Copies::Impl::begin_taking()
     own.clear();
     open_bytes = 0;
     say(set.self, std::format("the state of another server came, up to entry {}", states.came.state.index));
-    if (auto a = std::exchange(kept_answer, std::nullopt)) a->set_value(Expected<void>{});
+    if (auto a = std::exchange(kept_answer, std::nullopt)) a->set_value(not_kept());
     if (!given) offer_state();          // else when the statement has ended
 }
 
@@ -509,11 +513,11 @@ void Copies::Impl::take_state(Done& d)
         else if (was != old.end() && was->second.stopped.empty()) {
             f.to = was->second.to;
             f.on_disk = was->second.on_disk;
+            f.seen = was->second.seen;
             if (const auto it = states.came.databases.find(oid); it != states.came.databases.end() && it->second.same) (void)f.to->give({.kind = Event::Kind::CONFIRMED});
         }
         else {
             f.to = channel_for();
-            f.seen = was->second.seen;
             f.stopped = "its file did not come";
         }
         f.cursor = kept.state.index;
@@ -923,18 +927,18 @@ std::optional<Copies::Given> Copies::next()
     }
 }
 
-void Copies::done(const Given& what, Made made, const std::string& failed)
+bool Copies::done(const Given& what, Made made, const std::string& failed)
 {
     Impl& m = *impl_;
     Impl::Done d{what, std::move(made), failed, {}};
     auto later = d.answer.get_future();
     {
         const std::lock_guard guard(m.statements_lock);
-        if (m.nobody) return;
+        if (m.nobody) return false;
         m.was_done = std::move(d);
     }
     m.bell->ring();
-    (void)answer_of(std::move(later));
+    return bool(answer_of(std::move(later)));
 }
 
 void Copies::end_statements()
@@ -950,6 +954,15 @@ void Copies::end_statements()
     }
     if (wake) wake->set_value();
     for (auto& a: asked) a.answer.set_value(sql_error("57P01", "the server stops"));
+}
+
+Expected<std::optional<std::vector<std::string>>> Copies::names_in(const std::string& directory)
+{
+    LOGOS_TRY(const auto kept, read_kept((fs::path(directory) / "group.state").string()));
+    if (!kept) return std::nullopt;
+    std::vector<std::string> r;
+    for (const auto& [oid, d]: kept->databases) if (!d.name.empty()) r.push_back(d.name);
+    return r;
 }
 
 Expected<void> Copies::put_incoming(const std::string& directory, const std::function<std::string (uint32_t, const std::string&)>& path)

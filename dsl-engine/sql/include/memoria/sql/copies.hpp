@@ -168,9 +168,12 @@ public:
     // A state came, so what a statement waits for may not come any more: it is to end with an error, and next() is the state. On any thread.
     bool takes_state() const noexcept;
     using Made = std::vector<std::pair<uint32_t, std::shared_ptr<Copy>>>;
-    void done(const Given& what, Made made, const std::string& failed = {});
+    // True: the state's file has it, and a crash does not bring it again.
+    bool done(const Given& what, Made made, const std::string& failed = {});
     // The files that came from another server take their places, those of databases that are gone go: before open(), and for a Given with a state. Does
     // nothing if none came. `path`: a database's file by its OID and its name.
+    // The names of the databases that the state's file has. None: there is no such file.
+    static Expected<std::optional<std::vector<std::string>>> names_in(const std::string& directory);
     static Expected<void> put_incoming(const std::string& directory, const std::function<std::string (uint32_t oid, const std::string& name)>& path);
     Expected<std::shared_ptr<Copy>> attach_new(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
     // Before the databases' parts are stopped.

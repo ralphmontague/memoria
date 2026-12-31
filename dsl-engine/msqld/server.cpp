@@ -2337,6 +2337,7 @@ Expected<void> Server::open()
         // What another server gave, if it was not in its place yet.
         LOGOS_TRY_VOID(sql::Copies::put_incoming((fs::path(options_.data) / "global").string(), [this](uint32_t oid, const std::string& name) { return group_file(oid, name); }));
     }
+    LOGOS_TRY_VOID(dropped_files());
     // The directory's databases (D1); `postgres` in an empty one.
     std::vector<std::pair<std::string, std::string>> found;
     for (const auto& e: fs::directory_iterator(options_.data, ec)) {
@@ -2623,7 +2624,11 @@ void Server::run_statements()
         }
         sql::Copies::Made made;
         if (*h) made.emplace_back((*h)->oid, (*h)->copy);
-        group_->copies->done(*given, std::move(made));
+        const std::string dropped = std::exchange(dropped_file_, {});
+        if (group_->copies->done(*given, std::move(made)) && !dropped.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(dropped, ec);        // else the next start does it
+        }
         if (!*h) {
             divide_caches();
             continue;
@@ -2836,9 +2841,12 @@ Expected<std::shared_ptr<Hosted>> Server::do_statement(const sql::DatabaseStatem
                 unknown_files_.erase(unknown);
             }
             if (!file.empty()) {
-                fs::remove(file, ec);
+                // It goes when the group's state says that it is dropped. A server that is killed before that needs it: it would lack a database, and
+                // if all of them did, none could lead and tell the others to drop it.
+                fs::rename(file, file + Dropped, ec);
                 if (ec) return make_error(ErrorCode::IO, "{}: {}", file, ec.message());
                 LOGOS_TRY_VOID(names_changed());
+                dropped_file_ = file + Dropped;
             }
             return nullptr;
         }
@@ -3548,6 +3556,28 @@ void Server::run_actions(Hosted& h, const std::shared_ptr<sql::ActorHost>& host)
 
 // After each change of a name in the data directory, before the next one: what is there after a power cut is then one of the states between
 // them, as after a SIGKILL.
+// Files of databases whose DROP was not finished in a group.
+Expected<void> Server::dropped_files() const
+{
+    namespace fs = std::filesystem;
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (const auto& e: fs::directory_iterator(options_.data, ec)) if (e.path().filename().string().ends_with(std::string(".mdb") + Dropped)) files.push_back(e.path());
+    if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
+    if (files.empty()) return {};
+    std::optional<std::vector<std::string>> known;
+    if (options_.group.there()) { LOGOS_TRY(known, sql::Copies::names_in((fs::path(options_.data) / "global").string())); }
+    for (const fs::path& f: files) {
+        const auto name = decode_name(std::string_view(f.filename().string()).substr(0, f.filename().string().size() - std::string_view(Dropped).size() - 4));
+        const fs::path was = f.parent_path() / f.stem();
+        // The statement comes again if the state has the database.
+        if (known && name && std::ranges::contains(*known, *name) && !fs::exists(was, ec)) fs::rename(f, was, ec);
+        else fs::remove(f, ec);
+        if (ec) return make_error(ErrorCode::IO, "{}: {}", f.string(), ec.message());
+    }
+    return names_changed();
+}
+
 Expected<void> Server::names_changed() const { return store::flush_directory(options_.data); }
 // Where the change can't be taken back.
 void Server::say_names_changed() const

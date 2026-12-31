@@ -369,10 +369,12 @@ There are no two phases in a group (QD5). A follower applies the two parts each 
 | What is there | |
 |---|---|
 | make, and a file with the OID | it is as it was made, since nobody was served: it is used |
-| drop, and no file with the OID | nothing to do |
+| drop, and `NAME.mdb.dropped` | at the start it gets its name back, since the state has the database, and is dropped again |
 | rename, and the name is right | nothing to do |
 
-So a file whose OID the state's file does not know belongs to a statement that comes again, and a database whose file is not there is one that a DROP is about to forget. If none does, it is a database that stopped.
+So a file whose OID the state's file does not know belongs to a statement that comes again, and a database whose file is not there is one that stopped.
+
+**A dropped database's file goes last** (2026-12-31). A DROP gives it the name `NAME.mdb.dropped`, the state's file is written without the database, and then the file is removed. Until that day it was removed first. A server that was killed in between started with a database less than its state's file had, and such a server does not lead. It heard of the DROP from the server that led. But if all servers were killed so, one after another, nobody led, and nobody could be told of the DROP: the group stood still for good. The window is as long as a flush of the state's file, which on a busy disk is long. `copies_test.py`, `dropped_by_all`.
 
 **A server that can't do it** (its disk is full) says so. The database is then one that stopped on this server, and part 3 brings it. The others go on. The statement has succeeded when the leader has done it.
 
