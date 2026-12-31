@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a draft of its own, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -165,6 +165,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 5. **RR-e. `follower_reads = fresh`** (built). RL15.
 6. **RR-f.** Q4: measured, then decided (section 12).
 7. **RR-g. Followers are not ahead of the leader** (section 4; built). RL17.
+8. **RR-h. Commits that are shown before they are on the disk** (draft: [shown-commits-design.md](shown-commits-design.md)).
 
 ## 11. What was built and found
 
@@ -243,6 +244,6 @@ With one client the point is half of a COMMIT. With more it is hardly waited for
 
 **Decided: a COMMIT does not return before its point.** It would help one client that only writes. The promise of section 2 stays, so whoever reads next would wait for the point instead. On a server where somebody always writes that is each statement, 5 ms where it is 0.03 now. And the disk would write as many points as before.
 
-**Proposed instead, a step of its own: points that are shown and not flushed.** In a group the log is what makes a commit durable. A point is needed to show commits to the readers of other threads, and to open the store after a crash. Only the second one needs a flush, and not with each commit: the log has what came after the last point on the disk, and a start goes through it already. So a database would write its points as now and show them without a flush, and flush one now and then. It gives up to 2.4 times the commits, and the followers would flush less too.
+**Proposed instead, a step of its own: points that are shown and not flushed.** In a group the log is what makes a commit durable. A point is needed to show commits to the readers of other threads, and to open the store after a crash. Only the second one needs a flush, and not with each commit: the log has what came after the last point on the disk, and a start goes through it already. So a database would write its points as now and show them without a flush, and flush one now and then. It gives up to 2.4 times the commits, and the followers would flush less too. *Corrected 2026-12-31:* that number is for databases in memory, so it leaves out their writes as well. Without the flushes alone it is 1.1 to 1.8 times.
 
-It changes a contract of the OLTP store: it has to keep the blocks of the last point on the disk until a later one is there, while readers go on with newer ones, and `on_disk` and `shown` would be two places. It needs a design of its own, and is not begun.
+It changes a contract of the OLTP store: it has to keep the blocks of the last point on the disk until a later one is there, while readers go on with newer ones, and `on_disk` and `shown` would be two places. Its design is [shown-commits-design.md](shown-commits-design.md), which does without the first of these.
