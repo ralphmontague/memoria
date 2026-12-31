@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -259,7 +260,7 @@ struct Type {
 constexpr uint64_t NIL = 0, NEW = 1, AGAIN = 2;         // of a record; the last and more: one that the row had already
 
 // A record may be as deep as it likes, so nothing here calls itself.
-void put_cells(PackWriter& w, const ee::Program& p, flow::Symbols& symbols, const Records& records, const std::vector<ee::Attr>& attrs,
+void put_cells(PackWriter& w, const ee::Program& p, const flow::Symbols& symbols, const Records& records, const std::vector<ee::Attr>& attrs,
                std::span<const Word> row)
 {
     struct Cell {
@@ -395,6 +396,72 @@ void entry(PackWriter& w, uint8_t is, const PackWriter& of)
 
 std::span<const uint8_t> octets(std::string_view s) { return {reinterpret_cast<const uint8_t*>(s.data()), s.size()}; }
 
+}
+
+// ---- What another machine had
+
+Expected<Machine::Former> Machine::of_former(const Machine& from, const std::function<bool(const std::string&)>& but)
+{
+    const ee::Program &was = from.user_, &is = user_;
+    const auto same_attrs = [](const std::vector<ee::Attr>& a, const std::vector<ee::Attr>& b) {
+        return std::ranges::equal(a, b, [](const ee::Attr& x, const ee::Attr& y) { return x.name == y.name && x.kind == y.kind && x.record == y.record && x.domain == y.domain; });
+    };
+    // What is in the columns' records too.
+    const auto same_types = [&](const std::vector<ee::Attr>& attrs) {
+        std::set<std::string> seen;
+        std::vector<const std::vector<ee::Attr>*> todo{&attrs};
+        while (!todo.empty()) {
+            const auto& of = *todo.back();
+            todo.pop_back();
+            for (const auto& a: of) {
+                if (a.record.empty() || a.record == ee::Program::FACT || !seen.insert(a.record).second) continue;
+                const auto *x = was.adts.get(a.record), *y = is.adts.get(a.record);
+                if ((x || y) && !(x && y && *x == *y)) return false;
+                std::vector<std::string> names;
+                if (x) for (const auto& b: *x) names.push_back("$" + b);
+                else names.push_back(a.record);
+                for (const auto& n: names) {
+                    const auto *f = was.records.get(n), *g = is.records.get(n);
+                    if ((f || g) && !(f && g && same_attrs(*f, *g))) return false;
+                    if (f) todo.push_back(f);
+                }
+            }
+        }
+        return true;
+    };
+    ee::Program facts;                          // of relations that both have: their rows may be in others as values
+    for (const auto& [name, fields]: was.records) {
+        if (!ee::Program::is_fact_type(name) || is.records.contains(name)) continue;
+        std::string of = name.substr(ee::Program::FACT.size() + 1);
+        if (of.starts_with('!')) of.erase(0, 1);
+        const int a = was.find_rel(of), b = is.find_rel(of);
+        if (a >= 0 && b >= 0 && same_attrs(was.rels[size_t(a)].attrs, is.rels[size_t(b)].attrs)) facts.records.emplace(name, ee::Program::fact_fields(is.rels[size_t(b)]));
+    }
+    if (!facts.records.empty()) { LOGOS_TRY_VOID(declare(facts)); }
+
+    Former r;
+    for (size_t i = 0; i < was.rels.size(); i++) {
+        const ee::RelDecl& d = was.rels[i];
+        const std::string name = d.name.starts_with("not ") ? d.name.substr(4) : d.name;     // what is known not to be so: rows of r
+        if ((d.is != ee::RelKind::state && d.is != ee::RelKind::timer) || d.hidden || name.starts_with("sys_") || but(name)) continue;
+        std::vector<std::vector<uint8_t>> rows;
+        from.rows(i, [&](std::span<const Word> row) {
+            PackWriter w;
+            put_cells(w, was, from.program_.circuit().symbols(), from.program_.circuit().records(), d.attrs, row);
+            rows.push_back(std::move(w.out));
+        });
+        std::ranges::sort(rows);
+        const int at = is.find_rel(d.name);
+        const bool fits = at >= 0 && is.rels[size_t(at)].is == d.is && same_attrs(d.attrs, is.rels[size_t(at)].attrs) && same_types(d.attrs);
+        for (const auto& bytes: rows) {
+            PackReader of(bytes);
+            Row row;
+            if (fits) row = get_cells(of, is, symbols(), records(), is.rels[size_t(at)].attrs);
+            if (fits && of.ok) r.rows.emplace_back(size_t(at), std::move(row));
+            else r.left[name]++;                 // or it has a fact of a relation that is not the same any more
+        }
+    }
+    return r;
 }
 
 // ---- What is done

@@ -1333,7 +1333,8 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
         if (at <= 0) return Unexpected(std::move(err));
         return Unexpected(repositioned(std::move(err), body_offset(s, Function{}, 0, uint32_t(at - 1))));
     };
-    auto d = reeve::define(text);
+    const auto& library = p.engine->core->library;
+    auto d = reeve::define(text, library ? &*library : nullptr);
     if (!d) return placed(std::move(d.error()));
     if (!r.schema().empty() && r.schema() != d->name) {
         return sql_error_detail_hint("42601", std::format("the text is of the module `{}`, and the statement says `{}`", d->name, std::string_view(r.schema())), {}, "the name may be left out: CREATE MODULE AS $$ .. $$");

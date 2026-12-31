@@ -18,6 +18,8 @@
 
 #include "actor_server.hpp"
 #include "actor_world.hpp"
+#include "rules.hpp"
+#include "trace.hpp"
 #include "vm.hpp"
 
 #include "../analyze/analyze.hpp"
@@ -69,6 +71,21 @@ FunctionP source_of(const SessionCatalog& c, std::string_view name)
         if (f->language == "reeve" && f->args.empty()) return f;
     }
     return {};
+}
+
+FunctionP library_in(const SessionCatalog& c, uint64_t schema)
+{
+    for (const auto& f: c.functions(schema, "library")) if (is_library(*f)) return f;
+    return {};
+}
+std::shared_ptr<const LibraryTexts> texts_in(const Function& f)
+{
+    auto r = std::make_shared<LibraryTexts>();
+    if (const auto v = from_json(f.body); v && v->is(VT::doc)) {
+        const auto& d = v->as<DocO>();
+        for (size_t i = 0; i < d.v.size(); i++) if (d.v[i].is(VT::text)) r->emplace(d.shape->names[i], d.v[i].text());
+    }
+    return r;
 }
 
 Expected<void> run_sql(Ctx& ctx, const std::string& text)
@@ -188,6 +205,13 @@ Expected<std::string> module_with(const SessionCatalog& c, std::string_view name
     return r;
 }
 
+bool is_library(const Function& f) noexcept { return f.language == "reeve" && f.name == "library" && f.inputs().empty() && f.body.starts_with('{'); }
+std::shared_ptr<const LibraryTexts> library_kept(const SessionCatalog& c, uint64_t schema)
+{
+    const auto f = library_in(c, schema);
+    return f ? texts_in(*f) : nullptr;
+}
+
 bool is_module(const SessionCatalog& c, std::string_view name) { return source_of(c, name) != nullptr; }
 
 Expected<void> settings_fit(const Function& f)
@@ -208,27 +232,31 @@ Expected<std::shared_ptr<const Program>> module_in(const SessionCatalog& cat, Se
     }
     const auto f = source_of(cat, name);
     if (!f) return fail("3F000", std::format("there is no module `{}`", name), "CREATE MODULE makes one");
+    const FunctionP library = library_in(cat, f->schema);
     auto it = st.modules.find(name);
     if (it != st.modules.end()) {
-        if (it->second.source.lock() == f) return it->second.program;
-        if (it->second.program->text == f->body) {
+        if (it->second.source.lock() == f && it->second.library == library) return it->second.program;
+        if (it->second.program->text == f->body && (library ? library->body : "") == (it->second.library ? it->second.library->body : "")) {
             it->second.source = f;
+            it->second.library = library;
             return it->second.program;
         }
     }
-    auto parsed = parse_module(f->body);
+    const auto texts = library ? texts_in(*library) : std::make_shared<const LibraryTexts>();
+    const DatalogLibrary kept = library_of(*texts);
+    auto parsed = parse_module(f->body, &kept);
     if (!parsed.module) {
         const auto e = told(f->body, parsed.errors);
         return sql_error_detail_hint("42601", std::format("module {}: {}", name, sql_message(e.error())), sql_detail(e.error()), sql_hint(e.error()));
     }
     auto p = compile(parsed.module, f->body);
-    st.modules[std::string(name)] = {f, p};
+    st.modules[std::string(name)] = {f, library, p};
     return p;
 }
 
-Expected<Definition> define(std::string_view text)
+Expected<Definition> define(std::string_view text, const DatalogLibrary* library)
 {
-    auto parsed = parse_module(text);
+    auto parsed = parse_module(text, library);
     if (!parsed.module) return told(text, parsed.errors);
     const Module& m = *parsed.module;
     Definition d;
@@ -236,6 +264,11 @@ Expected<Definition> define(std::string_view text)
     d.module = parsed.module;
     d.fns.push_back({"module", 'f', "", "text", ""});
     d.fns.push_back({"test", 'f', "", "table(test text, ok boolean, error jsonb)", ""});
+    if (m.library) {                          // the texts as they are now, whatever the server has later
+        std::string body;
+        for (const auto& [name, of]: *m.library) body += (body.empty() ? "{" : ", ") + json_text(name) + ": " + json_text(of);
+        d.fns.push_back({"library", 'f', "", "table(name text, text text)", "", body + "}"});
+    }
     // False: a parameter is a relation, and other modules alone can give one.
     const auto add = [](Definition::Fn& x, const std::string& name, const Type& type) {
         const auto t = sql_type(type);
@@ -256,8 +289,11 @@ Expected<Definition> define(std::string_view text)
     };
     std::vector<Diag> errors;
     const auto put = [&](Definition::Fn x, Pos at) {
-        const bool twice = !x.body.empty() && std::ranges::any_of(d.fns, [&](const auto& y) { return y.name == x.name; });
-        if (twice) errors.push_back({at, std::format("SQL would know two things as `{}.{}`", m.name, x.name), "a function's name here is `actor_name`: rename one of them"});
+        const bool twice = std::ranges::any_of(d.fns, [&](const auto& y) { return y.name == x.name && !(x.body.empty() && y.body.empty()); });
+        if (twice) {
+            errors.push_back({at, std::format("SQL would know two things as `{}.{}`", m.name, x.name),
+                              m.library && x.name == "library" ? "it has the texts of Deem's library that the rules use: rename the function" : "a function's name here is `actor_name`: rename one of them"});
+        }
         d.fns.push_back(std::move(x));
     };
     for (const auto& f: m.fns) {
@@ -541,6 +577,10 @@ Expected<std::vector<std::vector<Value>>> call_function_rows(const Function& f, 
             }
             out.push_back({Value::of_text(TypeId::text, ctx.pool.keep(p->module->tests[i]->name)), Value::of_bool(bool(r)), why});
         }
+        return out;
+    }
+    if (is_library(f)) {
+        for (const auto& [name, text]: *texts_in(f)) out.push_back({Value::of_text(TypeId::text, ctx.pool.keep(name)), Value::of_text(TypeId::text, ctx.pool.keep(text))});
         return out;
     }
     if (!f.setof) {

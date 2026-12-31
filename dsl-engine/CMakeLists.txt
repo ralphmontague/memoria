@@ -57,7 +57,7 @@ target_link_libraries(deem PRIVATE MemoriaSql MemoriaDeemLib MemoriaMachine McpL
 # docs/msql-design.md.
 file(GLOB MSQL_SOURCES CONFIGURE_DEPENDS msql/*.cpp)
 add_executable(msql ${MSQL_SOURCES})
-target_link_libraries(msql PRIVATE MemoriaSqlEmbedded MemoriaSqlFunctions McpLib)
+target_link_libraries(msql PRIVATE MemoriaSqlEmbedded MemoriaSqlFunctions MemoriaDeemLib McpLib)
 # The language in brief, for a model (msql/mcp.cpp).
 set_source_files_properties(msql/mcp.cpp PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/docs/reeve-brief.md)
 
@@ -78,7 +78,7 @@ function(memoria_msqld_target)
     file(GLOB MSQLD_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/msqld/*.cpp)
     add_executable(msqld ${MSQLD_SOURCES})
     # Its calls of services go over HRPC (msqld/services.cpp).
-    target_link_libraries(msqld PRIVATE MemoriaSql MemoriaSqlFunctions MemoriaPgWire HttpLib HRPCHttpLib MemoriaActorsLinks)
+    target_link_libraries(msqld PRIVATE MemoriaSql MemoriaSqlFunctions MemoriaDeemLib MemoriaPgWire HttpLib HRPCHttpLib MemoriaActorsLinks)
     if (TARGET HRPCQuicLib)
       target_link_libraries(msqld PRIVATE HRPCQuicLib)
       target_compile_definitions(msqld PRIVATE MSQLD_HRPC_QUIC)

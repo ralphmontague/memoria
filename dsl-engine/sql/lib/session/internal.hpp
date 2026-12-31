@@ -93,6 +93,7 @@ struct Core {
     // A server's domains (Database::set_server_hooks), set before the sessions.
     std::shared_ptr<const Database::ServerHooks> domains;
     ServicePeers service_peers;           // Database::set_service_peers, likewise
+    std::shared_ptr<const DatalogLibrary> library;         // Database::set_library, likewise
     // A database in a file is written when it closes (its transaction, if
     // one is open, rolled back): an error then cannot be reported.
     bool closed{};   // Database::close() wrote it (or reported why not)

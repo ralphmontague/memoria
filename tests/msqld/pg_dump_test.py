@@ -212,7 +212,7 @@ p, port = start(os.path.join(work, "data"))
 try:
     newest = bins[0]
     tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", schema)
-    for more in ("pg_dump_datalog.sql", "pg_dump_services.sql"):
+    for more in ("pg_dump_datalog.sql", "pg_dump_services.sql", "pg_dump_modules.sql"):
         tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", os.path.join(os.path.dirname(schema), more))
     want_rows = rows(newest, port, "postgres", True)
     for d in bins:
@@ -231,6 +231,11 @@ try:
         tool(d, "psql", port, "-X", "-q", "-d", "postgres", "-c", f"CREATE DATABASE custom_{v}")
         tool(d, "pg_restore", port, "--exit-on-error", "-d", f"custom_{v}", arch)
         compare(f"pg_dump {v}, custom", src, tool(d, "pg_dump", port, "-d", f"custom_{v}"))
+        for db in (f"plain_{v}", f"custom_{v}"):     # with the texts of the library that it had
+            for q, is_ in (("SELECT name || ' ' || (text LIKE '%.comp Held<T>%')::text FROM house.library()", "time true"), ("SELECT test, ok FROM house.test()", "held|t")):
+                got = tool(d, "psql", port, "-X", "-A", "-t", "-d", db, "-c", q).strip()
+                if got != is_:
+                    sys.exit(f"FAIL: pg_dump {v}, {db}: {q}: {got}")
         print(f"pg_dump {v}: ok")
     # pg_dumpall into a new msqld: each database's dump again. The two
     # statements on the login superuser fail as on PostgreSQL's (it exists).

@@ -319,23 +319,65 @@ RulesText rules_text(const Rules& r, const std::vector<std::string>* literals)
 
 std::expected<RulesRead, RulesError> read_rules(const Rules& r) { return read_rules(rules_text(r), r.pos); }
 
-std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known)
+DatalogLibrary library_of(const LibraryTexts& texts)
+{
+    DatalogLibrary r;
+    for (const auto& [name, text]: texts) r.names.push_back(name);
+    r.text = [&texts](std::string_view name) {
+        const auto it = texts.find(name);
+        return it == texts.end() ? std::nullopt : std::optional(it->second);
+    };
+    return r;
+}
+
+Found found(const RulesText& t, std::string_view file, ee::Loc l, Pos otherwise)
+{
+    if (!file.starts_with(ee::LIBRARY_FILES)) return {l.line ? t.place(datalog_offset(t.text, l)) : otherwise, {}};
+    std::string_view name = file.substr(ee::LIBRARY_FILES.size());
+    name = name.substr(0, name.rfind('.'));
+    static constexpr std::string_view spaces = " \t\r\n";
+    Found r{otherwise, std::format(" ({}, line {})", file, l.line)};
+    const std::string_view text = t.text;
+    const auto after = [&](std::string_view word, size_t at) { return text.find_first_not_of(spaces, at + word.size()); };
+    // `.init h = time.Held<text>(hot)`, or else `.use time`.
+    for (size_t i = text.find(".init"); i != text.npos; i = text.find(".init", i + 1)) {
+        const size_t is = text.find('=', i), begins = is == text.npos ? is : after("=", is);
+        if (begins != text.npos && text.substr(begins).starts_with(std::string(name) + ".")) return {t.place(i), std::move(r.in)};
+    }
+    for (size_t i = text.find(".use"); i != text.npos; i = text.find(".use", i + 1)) {
+        const size_t begins = after(".use", i);
+        if (begins != text.npos && text.substr(begins).starts_with(name)) return {t.place(i), std::move(r.in)};
+    }
+    return r;
+}
+
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known, const DatalogLibrary* library)
 {
     RulesRead out;
     out.text = std::move(text);
-    auto p = parse_datalog(out.text.text, "rules", known, nullptr, true);
-    auto place = [&](ee::Loc l) { return l.line ? out.text.place(datalog_offset(out.text.text, l)) : where; };
+    auto p = parse_datalog(out.text.text, "rules", known, library, true);
+    auto place = [&](ee::Loc l) { return found(out.text, out.program.file_of(l), l, where).at; };
     if (!p) {
         const DatalogError e = datalog_error(p.error());
         std::string hint;
         if (e.what.contains("':'") || e.what.contains("'='")) hint = "Datalog compares by `=`, and a rule is `head(..) :- body(..), body(..).`";
         if (e.what.ends_with("there is no such relation")) hint = "a component is given what the actor has or what the rules declare: `.decl name(..)`";
-        return std::unexpected(RulesError{place(e.loc), "rules: " + e.what, hint});
+        if (e.what.contains("there is no library here")) hint = known ? "the server has none: the components can be written into the rules" : "an actor's rules may use the library; these run once, over what they are given";
+        const Found at = found(out.text, e.file, e.loc, where);
+        return std::unexpected(RulesError{at.at, "rules: " + e.what + at.in, hint});
     }
     out.program = std::move(*p);
+    // What an actor does is a `do`. An action of a component's is a relation in it, which a rule of the actor's makes one of its own of.
+    for (size_t i = 0; known && i < out.program.rels.size(); i++) {
+        const auto& d = out.program.rels[i];
+        if (d.is != ee::RelKind::action) continue;
+        if (!d.name.contains('.')) return std::unexpected(RulesError{place(d.loc), std::format("rules: `{}` is declared as an action, and an actor's are its functions", d.name), std::format("`do {}(..) once {{ .. }}`", d.name)});
+        out.program.rels.change(i).is = ee::RelKind::plain;
+    }
     // A plain name with no parentheses in a body is a variable there, not an error of the parser's.
     for (const auto& d: out.program.rels) {
-        if (d.input || d.output || d.printsize) return std::unexpected(RulesError{place(d.io.line ? d.io : d.loc), std::format("`{}`: rules in a module read no files", d.name), "give the relation as a parameter: `rules name(r: relation) { .. }`"});
+        // What a component is given besides its relations, by facts, is `input` in the library.
+        if ((d.input && !d.loc.text) || d.output || d.printsize) return std::unexpected(RulesError{place(d.io.line ? d.io : d.loc), std::format("`{}`: rules in a module read no files", d.name), "give the relation as a parameter: `rules name(r: relation) { .. }`"});
         RulesRead::Derived x{d.name, d.name, {}, place(d.loc), true};
         for (const auto& a: d.attrs) x.columns.push_back(a.name);
         out.derived.push_back(std::move(x));
@@ -380,11 +422,13 @@ ee::Program actor_relations(const Module& m, const Actor& a)
     ee::Program p;
     p.file = "rules";
     // Reeve's names of types, where Datalog has others.
-    for (const char* const name: {"text", "int", "bigint", "bool"}) {
+    const auto called = [&](const char* name, const char* type) {
         Type t;
-        t.name = name;
+        t.name = type;
         p.types.emplace(name, rule_attr(name, t));
-    }
+    };
+    for (const char* const name: {"text", "int", "bigint", "bool"}) called(name, name);
+    called("instant", "timestamptz");              // what `now` gives, for the library's texts
     const auto declare = [&](std::string name, ee::RelKind is, const std::vector<Param>& cols) {
         ee::RelDecl d;
         d.name = std::move(name);
@@ -423,16 +467,17 @@ ee::Program actor_relations(const Module& m, const Actor& a)
     return p;
 }
 
-void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors)
+void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors, const DatalogLibrary* library, LibraryTexts& used)
 {
     circuit::Machine machine;
     if (a && !machine.declare(actor_relations(m, *a))) return;        // a name that cannot be: told when the actor is made
-    auto read = read_rules(rules_text(r), r.pos, a ? &machine.declared() : nullptr);
+    auto read = read_rules(rules_text(r), r.pos, a ? &machine.declared() : nullptr, a ? library : nullptr);
     if (!read) {
         errors.push_back({read.error().at, read.error().what, read.error().hint});
         return;
     }
-    auto place = [&](ee::Loc l) { return read->text.place(datalog_offset(read->text.text, l)); };
+    for (const auto& [name, text]: read->program.uses) used.emplace(name, text);
+    auto place = [&](ee::Loc l) { return found(read->text, read->program.file_of(l), l, r.pos).at; };
     std::map<std::string, size_t, std::less<>> known;
     std::vector<std::string> names;
     auto add = [&](const std::string& n, size_t arity) {

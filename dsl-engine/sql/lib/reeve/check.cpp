@@ -45,7 +45,7 @@ constexpr std::string_view Types[] = {"any", "bool", "int", "bigint", "float", "
 
 class Checker {
 public:
-    Checker(Module& m, std::string_view text, std::vector<Diag>& errors): m_(m), text_(text), errors_(errors) {}
+    Checker(Module& m, std::string_view text, std::vector<Diag>& errors, const DatalogLibrary* library): m_(m), text_(text), errors_(errors), library_(library) {}
 
     void run()
     {
@@ -65,6 +65,7 @@ public:
         for (auto& a: m_.actors) actor(a);
         for (auto& t: m_.tests) function(*t, nullptr);
         signatures();
+        if (!used_.empty()) m_.library = std::make_shared<const LibraryTexts>(std::move(used_));
     }
 
 private:
@@ -79,6 +80,8 @@ private:
     Module& m_;
     std::string_view text_;
     std::vector<Diag>& errors_;
+    const DatalogLibrary* library_;
+    LibraryTexts used_;
     std::vector<std::vector<Var*>> scopes_;
     Frame* fr_{};
     std::vector<std::unique_ptr<Frame>> frames_;
@@ -624,7 +627,7 @@ private:
         for (auto& c: r.text.captures) expr(c.expr);
         end();
         r.slots = frame.slots;
-        check_rules(r, m_, a, errors_);
+        check_rules(r, m_, a, errors_, library_, used_);
     }
 
     // ---- Statements
@@ -914,9 +917,9 @@ SqlText sql_text_of(const SqlPiece& p)
     return r;
 }
 
-void check_module(Module& m, std::string_view text, std::vector<Diag>& errors)
+void check_module(Module& m, std::string_view text, std::vector<Diag>& errors, const DatalogLibrary* library)
 {
-    Checker(m, text, errors).run();
+    Checker(m, text, errors, library).run();
 }
 
 }

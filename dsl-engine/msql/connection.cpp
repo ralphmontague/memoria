@@ -14,6 +14,7 @@
 
 #include "connection.hpp"
 
+#include <memoria/deem/library.hpp>
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/embedded.hpp>
 #include <memoria/sql/parser.hpp>
@@ -241,7 +242,10 @@ std::unique_ptr<Connection> open_embedded(const std::string& path, std::optional
     auto open = [&] {
         auto d = path.empty() ? sql::Database::open() : sql::Database::open(path);
         if (!d) err = error_of(d.error());
-        else db.emplace(std::move(*d));
+        else {
+            d->set_library(deem::library());
+            db.emplace(std::move(*d));
+        }
     };
     if (home < 0 || !sql::embedded::run(home, [&](auto&) { open(); })) open();
     if (!db) return nullptr;

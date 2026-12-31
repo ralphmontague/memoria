@@ -20,6 +20,7 @@
 #include "../../dsl-engine/sql/lib/storage/follower.hpp"
 #include "../../dsl-engine/sql/lib/session/internal.hpp"
 
+#include <memoria/sql/datalog.hpp>
 #include <memoria/memoria.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -671,6 +672,25 @@ TEST_CASE("follower: its sessions read what is there now", "[sql][follower]")
     p.follow();
     CHECK(ask(*p.b, q) == "1,3");
     CHECK(ask(other, q) == "1,3");
+}
+
+// The follower reads again only what changed: the module's own function did not.
+TEST_CASE("follower: a module goes with the library's texts that it has", "[sql][follower][reeve][kept]")
+{
+    Pair p("");
+    DatalogLibrary library;
+    library.names = {"words"};
+    library.text = [](std::string_view name) { return name == "words" ? std::optional<std::string>("// Which.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T)\n    say(x) :- on(x).\n}\n") : std::nullopt; };
+    p.a->set_library(std::move(library));
+    exec(*p.a, "create module as $r$module m;\nactor a {\n  event go(n: int);\n  state log(n: int);\n  rules {\n    .use words\n    .decl gone(n: int)\n    gone(n) :- go(n).\n"
+               "    .init w = words.Say<int>(gone)\n    +log(n) :- w.say(n).\n  }\n}\n$r$");
+    p.follow();
+    const std::string q = "select library, error from reeve_modules";
+    CHECK(ask(*p.b, q) == "words,null");
+    exec(*p.a, "drop function m.library()");
+    p.follow();
+    CHECK(ask(*p.b, q) == ask(*p.a, q));
+    CHECK(ask(*p.b, q).contains("the library has no text 'words'"));
 }
 
 TEST_CASE("follower: a cluster's databases", "[sql][follower]")

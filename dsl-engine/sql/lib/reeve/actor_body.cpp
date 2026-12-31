@@ -542,7 +542,14 @@ Expected<void> ActorBody::go_on(const ActorBody* before, Former had, int64_t now
     out_ = &out;
     numbers_was_ = actions_was_ = 0;
     auto r = on_bench(now_, [&](Ctx& ctx) -> Expected<void> {
-        if (before) { LOGOS_TRY_VOID(take_over(*before, had)); }
+        if (before) {
+            LOGOS_TRY_VOID(take_over(*before, had));
+            LOGOS_TRY(auto own, machine_.of_former(before->machine_, [&](const std::string& name) { return before->kind_->relation(name) >= 0 || kind_->relation(name) >= 0; }));
+            for (const auto& [at, row]: own.rows) { LOGOS_TRY_VOID(machine_.change(at, row, 1)); }     // a timer that is due fires as the machine begins
+            for (const auto& [name, n]: own.left) {
+                LOGOS_TRY_VOID(emit(LostMessage{self_, "upgrade", std::format("`{}`, which the rules declare for themselves, is another one in the new version or is not in it: {} of its rows {} gone", name, n, n == 1 ? "is" : "are"), {}}));
+            }
+        }
         LOGOS_TRY_VOID(give());                       // so that an error in the handler does not take them back
         limit(again);
         Run run(ctx);
@@ -739,6 +746,14 @@ Expected<void> ActorBody::entry(Ctx& ctx, const std::optional<ToBody>& m)
         const size_t from = did_.size();
         LOGOS_TRY_VOID(take_due(none));
         for (size_t i = from; i < did_.size(); i++) { LOGOS_TRY_VOID(machine_.change(kind_->relations[did_[i].relation].at, did_[i].words, -1)); }
+        std::vector<std::pair<size_t, Words>> due;      // the rules' own too
+        for (size_t r = 0; r < machine_.declared().rels.size(); r++) {
+            if (machine_.declared().rels[r].is != ee::RelKind::timer) continue;
+            machine_.rows(r, [&](std::span<const Word> row) {
+                if (flow::int_of_word(row[0]) <= now_) due.emplace_back(r, Words(row.begin(), row.end()));
+            });
+        }
+        for (const auto& [r, row]: due) { LOGOS_TRY_VOID(machine_.change(r, row, -1)); }
         LOGOS_TRY_VOID(step());
         return keep();
     }
@@ -1100,6 +1115,7 @@ std::optional<int64_t> ActorBody::wake() const
 {
     std::optional<int64_t> r;
     auto at = [&](int64_t t) { r = r ? std::min(*r, t) : t; };
+    if (const auto t = machine_.wake()) at(*t);        // timers that the rules have for themselves too
     if (!due_.empty()) at(std::get<0>(*due_.begin()));
     for (const auto& [id, o]: ledger_) {
         if (o.until) at(o.until);

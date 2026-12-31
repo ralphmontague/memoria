@@ -15,6 +15,7 @@
 // Actors of Reeve (docs/reeve-actors-design.md): the laws of one actor's body (S1, S3, S4, S5),
 // what it does as a program sees it in the test's host, and what is refused with which words.
 
+#include <memoria/deem/library.hpp>
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
@@ -1360,6 +1361,221 @@ test "an action of a fact is cancelled" {
 }
 
 // What comes over to a new version: both sides of an open state, or neither where only one would.
+// Texts for `.use`, in place of the library's.
+DatalogLibrary library_with(std::map<std::string, std::string> texts)
+{
+    DatalogLibrary r;
+    for (const auto& [name, text]: texts) r.names.push_back(name);
+    r.text = [texts = std::move(texts)](std::string_view name) {
+        const auto it = texts.find(std::string(name));
+        return it == texts.end() ? std::nullopt : std::optional(it->second);
+    };
+    return r;
+}
+
+TEST_CASE("reeve actors: the library in an actor's rules", "[reeve][deem][kept]")
+{
+    auto db = memory();
+    db.set_library(deem::library());
+    module(db, R"reeve(
+module m;
+const period = interval("1 minute");
+const hour = interval("1 hour");
+pub actor house {
+    pub event told(room: text, v: bool);
+    state hot(room: text) open;
+    state log(what: text, room: text);
+    rules {
+        .use time
+        +hot(r) :- told(r, "true").
+        +!hot(r) :- told(r, "false").
+        .init hots = time.Held<text>(hot)
+        hots.span($period).
+        +log("came", r) :- hots.came(r, _).
+        +log("since", r) :- +hots.since(r, t), now(t).
+    }
+    pub fn logged() { return @[r.room for r in (sql select room from log where what = 'came' order by room)]; }
+    pub fn began() { return value(sql select count(*) from log where what = 'since'); }
+}
+pub actor desk {
+    pub event matter(c: int, a: text);
+    pub event ice(c: int);
+    pub event finds(c: int, n: int);
+    state slip(c: int);
+    state may_be(c: int, n: int);
+    state log(what: text, c: int);
+    rules {
+        .use commit
+        .use question
+        +slip(c) :- ice(c).
+        +may_be(c, 1) :- matter(c, _).
+        .decl like(c: int, p: int)
+        like(1, 2) :- slip(77).
+        .decl reason(c: int, f: fact)
+        reason(c, fact slip(c)) :- slip(c).
+        .init held = commit.Commit<int, text>(like, reason)
+        held.span($hour).
+        +held.decide(c, a) :- matter(c, a).
+        +log(cat("bound ", a), c) :- +held.bound(c, a).
+        +log(cat("free ", a), c) :- -held.bound(c, a).
+        refuse(c) :- held.refused(c, _).
+
+        .decl way(c: int, n: number, f: fact)
+        way(c, n, fact slip(c)) :- may_be(c, n).
+        .decl worth(c: int, n: number, w: number)
+        worth(c, n, 5) :- may_be(c, n).
+        .decl wrong(f: fact)
+        wrong(fact slip(c)) :- slip(c), c > 100.
+        .init asks = question.Question<int>(way, worth, wrong)
+        asks.limit($period).
+        ask(c, n) :- asks.put(c, n).
+        +asks.answer(c, n, fact slip(c)) :- finds(c, n).
+        +log("said", c) :- asks.said(c, _, _).
+        +log(how, c) :- +asks.closed(c, _, how).
+    }
+    do refuse(c: int) once { log("refused ${c}"); }
+    do ask(c: int, n: bigint) once { log("asked ${c}"); }
+    pub fn logged() { return @["${r.what} ${r.c}" for r in (sql select what, c from log order by c, what)]; }
+}
+test "held" {
+    let h = house.new();
+    call h.told("kitchen", true);
+    call h.told("hall", true);
+    pass("30 seconds");
+    call h.told("hall", false);
+    assert(ask h.logged() == @[], ask h.logged());
+    pass("30 seconds");
+    assert(ask h.logged() == @["kitchen"], ask h.logged());
+    assert(ask h.began() == 2, ask h.began());
+}
+test "bound" {
+    let d = desk.new();
+    call d.matter(1, "go");
+    call d.matter(1, "stay");
+    call d.matter(200, "go");
+    call d.finds(200, 1);
+    call d.finds(1, 1);
+    pass("2 minutes");
+    let l = ask d.logged();
+    assert(l == @["answered 1", "bound go 1", "said 1", "bound go 200", "late 200"], l);
+    pass("1 hour");
+    let after = ask d.logged();
+    assert(len(@[x for x in after if x == "free go 1" or x == "free go 200"]) == 2, after);
+}
+)reeve");
+    CHECK(failed(db) == "");
+    CHECK(rows(db, "select name, text like '%.comp %' from m.library() order by 1") == "commit|t\nquestion|t\ntime|t");
+    CHECK(rows(db, "select library from reeve_modules") == "commit, question, time");
+}
+
+TEST_CASE("reeve actors: the texts of the library stay with the module", "[reeve][deem][kept]")
+{
+    auto db = memory();
+    const auto text = [](std::string_view said) { return std::format("// Which.\n.comp Say<T>(on(x: T)) {{\n    .decl say(x: T, w: symbol)\n    say(x, \"{}\") :- on(x).\n}}\n", said); };
+    const std::string head = R"reeve(
+module m;
+pub actor a {
+    pub event go(n: int);
+    state log(n: int, w: text);
+    rules {
+        .use words
+        .decl gone(n: int)
+        gone(n) :- go(n).
+        .init w = words.Say<int>(gone)
+        +log(n, w) :- w.say(n, w).
+    }
+    pub fn said() { return value(sql select w from log); }
+}
+pub fn five() { return 5; }
+test "t" {
+    let x = a.new();
+    call x.go(1);
+    fail("x", ask x.said());
+}
+)reeve";
+    const std::string says = "select error->>'message' from m.test()";
+    CHECK(refused(db, head).starts_with("line 7:9: rules: '.use words': there is no library here"));
+    db.set_library(library_with({{"words", text("one")}, {"more", text("other")}}));
+    module(db, head);
+    CHECK(rows(db, says) == "one");
+    CHECK(rows(db, "select name, text like '%\"one\"%' from m.library()") == "words|t");
+    CHECK(rows(db, "select library from reeve_modules") == "words");
+    // It reads, and is nobody's to call from outside.
+    CHECK(rows(db, "select reeve_interface('m')::text like '%\"library\"%'") == "f");
+    exec(db, "begin read only");
+    CHECK(rows(db, "select name from m.library()") == "words");
+    CHECK(rows(db, "select m.five()") == "5");
+    exec(db, "commit");
+    CHECK(!db.calls_writing_function("select name from m.library()"));
+    CHECK(!db.calls_writing_function("select m.five()"));
+    // The server has another library, or none; what is there runs as it was, and so does another session.
+    db.set_library(library_with({{"words", text("two")}}));
+    exec(db, "comment on schema m is 'x'");
+    CHECK(rows(db, says) == "one");
+    auto other = db.session();
+    CHECK(rows(other, says) == "one");
+    db.set_library(library_with({}));
+    CHECK(rows(db, says) == "one");
+    CHECK(refused(db, head) == "line 7:9: rules: the library has no text 'words'; it has none");
+    CHECK(rows(db, says) == "one");
+    // Defined again, by the same text, it has them anew.
+    db.set_library(library_with({{"words", text("two")}}));
+    module(db, head);
+    CHECK(rows(db, says) == "two");
+    CHECK(rows(other, says) == "two");
+    // Made by its functions, as a dump has them: with what it had.
+    const std::string made = rows(db, "select string_agg(pg_get_functiondef(p.oid), ';' order by proname) from pg_proc p where pronamespace = 'm'::regnamespace and proname in ('module', 'library', 'test')");
+    db.set_library(library_with({{"words", text("three")}}));
+    auto copy = memory();
+    exec(copy, "create schema m");
+    exec(copy, made);
+    CHECK(rows(copy, says) == "two");
+    // Rules that use none: there is no such function, and the name is free.
+    module(db, "module m; pub fn library() { return 5; }");
+    CHECK(rows(db, "select m.library()") == "5");
+    CHECK(rows(db, "select library from reeve_modules") == "null");
+    std::string taken = head;
+    CHECK(refused(db, taken + "pub fn library() { return 5; }\n") ==
+          "line 21:8: SQL would know two things as `m.library` (it has the texts of Deem's library that the rules use: rename the function)");
+    module(db, head);
+    CHECK(rows(db, says) == "three");
+    exec(db, "drop function m.library()");
+    {
+        const auto r = db.exec(says);
+        REQUIRE_FALSE(r);
+        CHECK(sql_message(r.error()) == "module m: line 7:9: rules: the library has no text 'words'; it has none");
+    }
+    CHECK(rows(db, "select error from reeve_modules").contains("the library has no text 'words'; it has none"));
+    module(db, head);
+    exec(db, "drop module m");
+    CHECK(rows(db, "select count(*) from pg_proc p join pg_namespace n on n.oid = pronamespace where nspname = 'm'") == "0");
+}
+
+TEST_CASE("reeve actors: what is wrong in a text of the library, and where", "[reeve][deem][kept]")
+{
+    auto db = memory();
+    db.set_library(library_with({
+        {"bad", "// Bad.\n.comp C<T>(on(x: T)) {\n    .decl y(x: T)\n    y(z) :- on(x).\n}\n"},
+        {"badly", "// Well.\n.comp C<T>(on(x: T)) {\n    .decl y(x: T)\n    y(x) :- on(x).\n}\n"},
+        {"odd", "// Odd.\n.comp C<T>(on(x: T)) {\n    .decl y(x: number)\n    y(x) :- on(x).\n}\n"},
+        {"torn", "// Torn.\n.comp C<T>(on(x: T)) {\n    .decl y(x: \n}\n"},
+        {"late", "// Late.\n.comp C<T>(on(x: T)) {\n    .decl y(x: T) state\n    y(x) :- on(x).\n}\n"},
+    }));
+    const auto rules = [&](std::string_view r) { return refused(db, "module r;\nactor a { event e(n: int); event f(w: text); state s(n: int); state t(w: text);\nrules {\n" + std::string(r) + "\n}\n}"); };
+    CHECK(rules("+s(n) :- e(n).\n.use bad\n.init c = bad.C<int>(s)").starts_with("line 6:1: rules: "));
+    CHECK(rules("+s(n) :- e(n).\n.use bad\n.init c = bad.C<int>(s)").contains(" (library/bad.dl, line 4)"));
+    CHECK(rules("+s(n) :- e(n).\n.use bad\n.use badly\n.init d = badly.C<int>(s)\n.init c = bad.C<int>(s)").starts_with("line 8:1: rules: "));
+    CHECK(rules("+t(n) :- f(n).\n.use odd\n.init c = odd.C<text>(t)").contains(" (library/odd.dl, line 4)"));
+    CHECK(rules("+t(n) :- f(n).\n.use odd\n.init c = odd.C<text>(t)").starts_with("line 6:1: rules: "));
+    CHECK(rules("+s(n) :- e(n).\n.use torn").starts_with("line 5:1: rules: syntax error"));
+    CHECK(rules("+s(n) :- e(n).\n.use torn").contains(" (library/torn.dl, line "));
+    CHECK(rules("+s(n) :- e(n).\n.use late\n.init c = late.C<int>(s)").contains(" (library/late.dl, line 4)"));
+    CHECK(rules("+s(n) :- e(n).\n.use no").starts_with("line 5:1: rules: the library has no text 'no'; it has "));
+    CHECK(rules(".decl r(n: int) input").contains("`r`: rules in a module read no files"));
+    // Rules that run once have no library.
+    CHECK(refused(db, "module r;\nrules q(a: relation) {\n.use bad\n}").ends_with("whose text is kept with the program (an actor's rules may use the library; these run once, over what they are given)"));
+}
+
 TEST_CASE("reeve actors: an open state and a new version", "[reeve][deem][versions]")
 {
     const std::string head = "module m; pub actor a { event go(n: int); ", old = head + R"reeve(
@@ -1391,6 +1607,142 @@ TEST_CASE("reeve actors: an open state and a new version", "[reeve][deem][versio
     CHECK(goes("state known(n: int) open; state seen(n: int); state hot(n: int) open dated;") == all(b));
 }
 
+TEST_CASE("reeve actors: states and timers of the rules' own", "[reeve][deem][versions][own]")
+{
+    const std::string head = R"reeve(module m; pub actor a { event go(n: int); event off(n: int); state log(n: int, w: text); do told(n: int) once { } rules {
+        .decl on(n: int) state open
+        may on(n) :- n = range(0, 100).
+        .decl due(t: instant, n: int, why: fact) timer
+        .decl kept(f: fact) state
+        +on(n) :- go(n).
+        +!on(n) :- off(n).
+        +kept(fact go(n)) :- go(n).
+        +due(t + 1000, n, fact go(n)) :- go(n), now(t).
+    )reeve";
+    const std::string rest = "+log(n, \"due\") :- due(_, n, fact go(n)). told(n) :- due(_, n, _). +log(n, \"off\") :- go(77), !on(n), n = range(0, 100). +log(n, \"on\") :- go(77), on(n). +log(n, \"kept\") :- go(77), kept(fact go(n)). } }";
+    Bodies from(head + rest);
+    reeve::ActorBody b(from.bench, std::string(Id));
+    must(b.begin());
+    CHECK(!b.wake());
+    must(from.take(b, "go", {whole(1)}));
+    must(from.take(b, "off", {whole(2)}));
+    const int64_t first = from.now + 1000;
+    CHECK(b.wake() == first);
+    // The states, and how often the action was ordered.
+    const auto now_has = [](const reeve::ActorBody& of) {
+        std::string s, line;
+        int told = 0;
+        for (std::istringstream in(all(of)); std::getline(in, line);) {
+            if (!line.starts_with("own ")) s += line + "\n";
+            told += line.starts_with("own 1:") && line.contains("told");
+        }
+        return told ? s + std::format("told: {}\n", told) : s;
+    };
+    // It is due, once.
+    {
+        Bodies on(head + rest);
+        reeve::ActorBody c(on.bench, std::string(Id));
+        must(c.begin());
+        must(on.take(c, "go", {whole(1)}));
+        on.now += 999;
+        must(on.give(c, {}, true));
+        CHECK(all(c) == "");
+        on.now += 1;
+        must(on.give(c, {}, true));
+        CHECK(now_has(c) == "log: 1 due\ntold: 1\n");
+        CHECK(!c.wake());
+        // One whose step fails goes, and nobody hears of it; one that is not due stays.
+        must(on.take(c, "go", {whole(5)}));
+        on.now += 10;
+        must(on.take(c, "go", {whole(6)}));
+        std::vector<actors::Message> out;
+        must(c.skip({99, on.now + 990, true, {}}, out));
+        CHECK(c.wake() == on.now + 1000);
+        must(c.skip({100, on.now + 5000, true, {}}, out));
+        CHECK(!c.wake());
+        CHECK(now_has(c) == "log: 1 due\ntold: 1\n");
+    }
+    // A new version has them, a timer that is due meanwhile fires with the entry, and what is declared otherwise is told of.
+    const auto goes = [&](const std::string& text, int64_t now, const std::string& event = "go") {
+        INFO(text);
+        Bodies to(text);
+        auto r = over(to, b, now);
+        REQUIRE(r.error == "none");
+        std::string lost;
+        for (const auto& m: r.out) {
+            const auto x = must(reeve::read_from_body(m.bytes));
+            if (const auto* l = std::get_if<reeve::LostMessage>(&x)) lost += l->event + ": " + l->why + "\n";
+        }
+        const std::string at = now_has(*r.body);
+        const bool waits = r.body->wake().has_value();
+        to.now = now;
+        must(to.take(*r.body, event, {whole(77)}));
+        return at + (waits ? "waits\n" : "") + lost + now_has(*r.body);
+    };
+    const std::string known = "log: 1 kept\nlog: 1 on\nlog: 2 off\n";
+    CHECK(goes(head + "+log(0, \"new\") :- off(0). " + rest, first - 1) == "waits\n" + known);
+    CHECK(goes(head + "+log(0, \"new\") :- off(0). " + rest, first) == "log: 1 due\ntold: 1\nlog: 1 due\n" + known + "told: 1\n");
+    std::string other = head + rest;
+    other.replace(other.find("on(n: int) state open"), 21, "on(k: int) state open");
+    CHECK(goes(other, first - 1) ==
+          "waits\nupgrade: `on`, which the rules declare for themselves, is another one in the new version or is not in it: 2 of its rows are gone\nlog: 1 kept\n");
+    CHECK(goes("module m; pub actor a { event go(n: int); state log(n: int, w: text); }", first).contains("`kept`, which the rules declare for themselves, is another one in the new version or is not in it: 1 of its rows is gone"));
+    // A fact of a relation that is another one now has no place there.
+    other = head + rest;
+    for (size_t at = 0; (at = other.find("go(", at)) != std::string::npos; at += 5) other.replace(at, 3, "went(");
+    CHECK(goes(other, first - 1, "went").contains("`kept`, which the rules declare for themselves, is another one in the new version or is not in it: 1 of its rows is gone"));
+}
+
+TEST_CASE("reeve actors: what of the rules' own fits a new version", "[reeve][deem][versions][own]")
+{
+    // What was lost, and what the new version's rules log.
+    const auto goes = [&](const std::string& old, const std::string& is) {
+        INFO(old << "\n->\n" << is);
+        const auto module = [](const std::string& rules) { return "module m; pub actor a { event go(n: int); state log(n: int, w: text); rules {\n" + rules + "\n} }"; };
+        Bodies from(module(old));
+        reeve::ActorBody b(from.bench, std::string(Id));
+        must(b.begin());
+        must(from.take(b, "go", {whole(1)}));
+        from.now += 10;
+        Bodies to(module(is));
+        auto r = over(to, b, from.now);
+        REQUIRE(r.error == "none");
+        std::string lost;
+        for (const auto& m: r.out) {
+            const auto x = must(reeve::read_from_body(m.bytes));
+            if (const auto* l = std::get_if<reeve::LostMessage>(&x)) lost += "lost " + l->why.substr(0, l->why.find(',')) + "\n";
+        }
+        to.now = from.now + 10;
+        must(to.take(*r.body, "go", {whole(77)}));
+        return lost + all(*r.body);
+    };
+    const auto same = [&](const std::string& rules) { return goes(rules, rules); };
+    // By the types of its columns, all the way down.
+    const std::string deep = ".type P = [x: number, y: number]\n.type Q = [p: P, n: number]\n.decl at(q: Q) state\n+at([[n, 2], 3]) :- go(n), n < 9.\n+log(n, \"at\") :- go(77), at([[n, _], _]).";
+    CHECK(same(deep) == "log: 1 at\n");
+    std::string other = deep;
+    other.replace(other.find("x: number"), 1, "z");
+    CHECK(goes(deep, other) == "lost `at`\n");
+    const std::string sums = ".type S = A {x: number} | B {}\n.decl sh(s: S) state\n+sh($A(n)) :- go(n), n < 9.\n+log(n, \"sh\") :- go(77), sh($A(n)).";
+    CHECK(same(sums) == "log: 1 sh\n");
+    other = sums;
+    other.replace(other.find("| B {}"), 6, "| B {} | C {}");
+    CHECK(goes(sums, other) == "lost `sh`\n");
+    other = sums;
+    other.replace(other.find("x: number"), 1, "z");
+    CHECK(goes(sums, other) == "lost `sh`\n");
+    // A timer is no state.
+    const std::string due = ".decl due(t: instant, n: int) timer\n+due(t + 1000, n) :- go(n), now(t).";
+    CHECK(goes(due, ".decl due(t: instant, n: int) state\n+log(n, \"there\") :- go(77), due(_, n).") == "lost `due`\n");
+    // Facts that no rule of the new version makes, but whose relations are the same.
+    const std::string reads = ".decl kept(f: fact) state\n+log(1, \"kept\") :- go(77), kept(_).\n", open = ".decl o(n: int) state open\nmay o(n) :- n = range(0, 9).\n";
+    CHECK(goes(reads + "+kept(fact go(n)) :- go(n), n < 9.", reads) == "log: 1 kept\n");
+    CHECK(goes(reads + open + "+kept(fact !o(n)) :- go(n), n < 9.", reads + open) == "log: 1 kept\n");
+    CHECK(goes(reads + open + "+kept(fact !o(n)) :- go(n), n < 9.", reads) == "lost `kept`\n");
+    // The dates begin anew.
+    CHECK(same(".decl s(n: int) state dated\n+s(n) :- go(n), n < 9.\n+log(n, by) :- go(77), dated s(n, _, by).") == "log: 1 world\n");
+}
+
 TEST_CASE("reeve actors: words for states and events that are refused, and how", "[reeve][deem]")
 {
     auto db = memory();
@@ -1409,6 +1761,8 @@ TEST_CASE("reeve actors: words for states and events that are refused, and how",
     CHECK(rules("act(n) :- not_s(n).") == "line 5:11: rules: `not_s` is a table of the handlers (a rule asks by `!s(..)` and says it by `+!s(..)`)");
     CHECK(rules("+not_s(n) :- e(n).").contains("`not_s` is a table of the handlers"));
     CHECK(rules("act(n) :- dated t(n, _, _).").contains("it is not kept since when `t` has its rows (write `state t(..) dated;`)"));
+    CHECK(rules(".decl go(n: int) action\ngo(n) :- e(n).") == "line 5:7: rules: `go` is declared as an action, and an actor's are its functions (`do go(..) once { .. }`)");
+    CHECK(rules(".comp C(on(x: int)) { .decl y(x: int) action y(x) :- on(x). }\n.init c = C(e)\nact(n) :- c.y(n).") == "none");
     CHECK(rules("act(n) :- reeve_memo(n, _).").contains("there is no relation `reeve_memo`"));
     CHECK(rules("act(n) :- reeve_ledger(n, _).").contains("there is no relation `reeve_ledger`"));
     CHECK(rules("+!t(n) :- e(n).").starts_with("line 5:"));

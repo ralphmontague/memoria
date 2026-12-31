@@ -44,7 +44,7 @@ constexpr std::string_view instructions =
     "it stays. define makes a module, or changes one item of it, and runs its tests. When a run failed, its answer has the line and the values of the variables there; "
     "explain(run: n) has its steps.\n"
     "In run the modules of the database are known by their names: shop.take(@{id: 1}). SQL in Reeve begins with the word sql: sql select * from orders.\n"
-    "What there is: ask select schemaname, relname from pg_stat_user_tables. The program is relations too: reeve_modules(name, text, functions, tests, error), "
+    "What there is: ask select schemaname, relname from pg_stat_user_tables. The program is relations too: reeve_modules(name, text, functions, tests, error, library), "
     "reeve_functions(module, name, kind, open, arguments, result, line, last_line, text), reeve_calls(module, function, line, callee_module, callee, kind, problem), "
     "reeve_uses(module, function, line, does, schema, relation, column, problem), reeve_methods(service, method, field, type, required, direction). Before a column is changed: select module, function, line from reeve_uses where relation = 'orders' and \"column\" = 'note'.";
 

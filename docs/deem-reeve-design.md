@@ -1,6 +1,6 @@
 # Deem in Reeve
 
-**Status:** 2026-12-31, RD1 built (sections 2 and 3), the rest is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
+**Status:** 2026-12-31, RD1 and RD2 built (sections 2 to 4), the rest is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
 
 ## 1. What there is
 
@@ -45,6 +45,8 @@ pub actor watcher {
 - `not_hot` is a name for handlers. A rule says `!hot(r)` and `+!hot(r)`, and is told so if it uses the other.
 - If a handler writes a row into both, the later statement counts, since each INSERT takes the row out of the other table.
 
+**What rules have for themselves.** States and timers that the rules declare, a component's among them (`hots.since` of `time.Held`), are the machine's and no tables. The actor wakes for such a timer. In a new version one that is declared as before goes on with its rows. A timer that came due meanwhile fires as the new version begins. One that is declared otherwise begins anew, and `reeve_refused` says how many rows are gone (event `upgrade`): `on upgrade` has no name for them. What must not be lost belongs in a `state` of the actor.
+
 **Dates** are for rules: `dated hot(r, t, by)`. The tables do not have them. What a handler wrote is from the "world", as for any machine that is written to from outside. In a new version of the module the dates begin anew, with the time at which the rows came over.
 
 ## 3. The rules know the actor
@@ -67,8 +69,14 @@ A rule's error keeps its place in the module's text. One within a component of t
 `.use time` in a module's rules takes the text from the server's library when the module is defined, and **the text is kept with the module**. A server that has another library later runs the module as it was. CREATE OR REPLACE takes the texts anew.
 
 - An actor's version is a hash of the module's text and of all that it uses. The library's texts belong to these, and to the file in `NAME.actors/modules`.
-- `reeve_modules` says which texts a module has.
-- pg_dump writes the module's text. A restore takes the library of the server where it is restored, as a definition does.
+- They are the body of a function `m.library()` in the module's schema, which is there if the rules bring in a text: `select name, text from m.library()`. So pg_dump has them, and a restored module has the texts that it had, whatever library the server has where it is restored.
+- `reeve_modules.library` has their names.
+- What is wrong in a text of the library is told at the line of the module that brings it in, with the text's own place: `line 6:1: rules: .. (library/time.dl, line 4)`.
+- The library's columns that are moments have the type `instant`: a number in `deem`, a `timestamptz` in an actor. Spans of time are in the units of `now`, which in an actor are microseconds: `hots.span($period)` with `const period = interval("1 minute")`.
+- The server gives the library to the engine (`Database::set_library`); msqld and msql do. Without one `.use` is refused.
+- An action of a component, `asks.put(q, n)` of `question`, is a relation in an actor, and a rule makes one of the actor's own actions of it: `ask(q, n) :- asks.put(q, n).` with `do ask(q: int, n: bigint) once { .. }`. `.decl f(..) action` at the top of an actor's rules is refused.
+- What a component is given by facts, `.decl limit(seconds: number) input`, is given so here too.
+- Rules that run once (`rules f(..)`) have no library until RD5.
 
 ## 5. Why
 
@@ -127,7 +135,7 @@ An awake actor with ten rows has 30.3 KB as before, and 355 bytes on the shelf.
 ## 9. Steps
 
 1. **RD1.** Built. Sections 2 and 3. R1, R2, R3 without texts: `memoria_unit_tests "[deem]"`.
-2. **RD2.** Section 4. R4.
+2. **RD2.** Built. Section 4. R4: `memoria_unit_tests "[kept]"`, `msqld.pg_dump`.
 3. **RD3.** Section 5.
 4. **RD4.** Section 6, and R3 with it.
 5. **RD5.** Section 7. R5.

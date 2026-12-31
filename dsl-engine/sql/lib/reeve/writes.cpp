@@ -19,6 +19,7 @@
 #include "reeve.hpp"
 
 #include "program.hpp"
+#include "rules.hpp"
 
 #include "../analyze/analyze.hpp"
 
@@ -88,7 +89,7 @@ Facts facts_of(const Program& p)
 }
 
 // Of each module's text once: a statement is bound more often than a module changes.
-std::shared_ptr<const Facts> facts_of(const FunctionP& module)
+std::shared_ptr<const Facts> facts_of(const SessionCatalog& cat, const FunctionP& module)
 {
     struct Kept {
         std::weak_ptr<const Function> of;
@@ -100,7 +101,10 @@ std::shared_ptr<const Facts> facts_of(const FunctionP& module)
         const std::lock_guard lock(mutex);
         if (const auto it = all.find(module.get()); it != all.end() && it->second.of.lock() == module) return it->second.facts;
     }
-    auto parsed = parse_module(module->body);
+    const auto texts = library_kept(cat, module->schema);
+    static const LibraryTexts none;
+    const DatalogLibrary library = library_of(texts ? *texts : none);
+    auto parsed = parse_module(module->body, &library);
     if (!parsed.module) return nullptr;
     auto facts = std::make_shared<const Facts>(facts_of(*compile(parsed.module, module->body)));
     const std::lock_guard lock(mutex);
@@ -124,7 +128,7 @@ bool module_function_may_write(const StoreAccess& st, const Function& f, int dep
         if (!oid) return true;
         FunctionP source;
         for (const auto& m: cat.functions(*oid, "module")) if (m->language == "reeve" && m->args.empty()) source = m;
-        const auto facts = source ? facts_of(source) : nullptr;
+        const auto facts = source ? facts_of(cat, source) : nullptr;
         if (!facts) return true;
         const auto it = facts->find(name);
         if (it == facts->end() || it->second.writes) return true;

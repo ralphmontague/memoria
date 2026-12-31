@@ -89,6 +89,14 @@ public:
     // all along, and so has what follows from them. So `+r` is not true of them, and nothing is handed out because of them; what rules wish of the
     // states comes as ever. CONFLICT after a step, with a history, limits or a supposition.
     Expected<void> begin(int64_t time);
+    // What another machine has in states and timers that are declared here as there, for a machine that is to go on with it: rows to be given, in an
+    // order that is the same whenever this is asked. `left`: the names of those that have rows and are declared otherwise here or not at all, with how
+    // many. Those that `but` names are not looked at.
+    struct Former {
+        std::vector<std::pair<size_t, Row>> rows;
+        std::map<std::string, size_t> left;
+    };
+    Expected<Former> of_former(const Machine& from, const std::function<bool(const std::string& name)>& but);
 
     // From the next step on (docs/datalog-why-design.md, 7). One that would do more is REFUSED, and with limits all is after
     // any error as it was before the step, what was given still waiting: to be mended, or taken back.

@@ -233,6 +233,8 @@ struct Program {
     static constexpr std::string_view FACT = "fact";
     // A name for `unsigned` that is there without a declaration: a place in a tree (memoria/ee/path.hpp).
     static constexpr std::string_view PATH = "path";
+    // The same for `number`: a moment, as `now` has them. A program with SQL's types has it as timestamptz.
+    static constexpr std::string_view INSTANT = "instant";
     static std::string fact_type(std::string_view name) { return std::string(FACT) + " " + std::string(name); }
     static std::vector<Attr> fact_fields(const RelDecl& r)
     {

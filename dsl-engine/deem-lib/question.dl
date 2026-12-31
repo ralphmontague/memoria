@@ -22,7 +22,7 @@
     .decl refused(q: Q, n: number, f: fact, how: symbol) action
     .decl against(q: Q, n: number, f: fact, g: fact) action
     // Asked at the time t, with no answer yet.
-    .decl waits(q: Q, n: number, t: number) state
+    .decl waits(q: Q, n: number, t: instant) state
     // Not asked again: "answered", "late", "misses", "moot": it came to be known in another way.
     .decl closed(q: Q, n: number, how: symbol) state
     // What was closed may be asked anew.
@@ -44,7 +44,7 @@
     // `now(t)` stands first: the other way round a step costs by all the questions that ever went out (docs/deem-decisions-design.md, 6).
     +waits(q, n, t) :- now(t), next(q, n).
     put(q, n) :- +waits(q, n, _).
-    .decl due(t: number, q: Q, n: number, since: number) timer
+    .decl due(t: instant, q: Q, n: number, since: instant) timer
     +due(t + s, q, n, t) :- now(t), next(q, n), limit(s).
 
     // An answer that comes late is news all the same.

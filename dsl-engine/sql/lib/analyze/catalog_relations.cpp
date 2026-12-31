@@ -2925,7 +2925,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
         return [which](StoreAccess&, const SessionCatalog::Contents&) { return tls_session ? tls_session->relation_rows(which) : CRows{}; };
     };
     LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_modules",
-                       {{"name", CT::text}, {"text", CT::text}, {"functions", CT::i4}, {"tests", CT::i4}, {"error", CT::text}}, program(SessionRelation::modules)));
+                       {{"name", CT::text}, {"text", CT::text}, {"functions", CT::i4}, {"tests", CT::i4}, {"error", CT::text}, {"library", CT::text}}, program(SessionRelation::modules)));
     LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_functions",
                        {{"module", CT::text}, {"name", CT::text}, {"kind", CT::text}, {"open", CT::boolean}, {"arguments", CT::text}, {"result", CT::text},
                         {"line", CT::i4}, {"last_line", CT::i4}, {"text", CT::text}}, program(SessionRelation::functions)));

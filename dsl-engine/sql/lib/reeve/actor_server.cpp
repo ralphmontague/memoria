@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "actor_server.hpp"
+#include "rules.hpp"
 
 #include "actor_body.hpp"
 #include "reeve.hpp"
@@ -328,8 +329,14 @@ Expected<std::shared_ptr<const Programs>> programs_in(const fs::path& file)
     // A text with other bytes may be a program too.
     if (!from.ok || from.more() || version_of(texts) != file.filename()) return make_error(ErrorCode::CORRUPT_DATA, "{} is damaged", file.string());
     auto all = std::make_shared<Programs>();
+    std::map<std::string, LibraryTexts, std::less<>> library;
     for (const auto& [name, text]: texts.all) {
-        auto parsed = parse_module(text);
+        if (const size_t of = name.find('/'); of != name.npos) library[name.substr(0, of)].emplace(name.substr(of + 1), text);
+    }
+    for (const auto& [name, text]: texts.all) {
+        if (name.contains('/')) continue;
+        const DatalogLibrary its = library_of(library[name]);
+        auto parsed = parse_module(text, &its);
         if (!parsed.module) return make_error(ErrorCode::CORRUPT_DATA, "{}: the module `{}` is not one", file.string(), name);
         all->emplace(name, compile(parsed.module, text));
     }
@@ -1527,12 +1534,13 @@ Expected<ActorServer::Types> new_types(ActorServer& host, const SessionCatalog& 
 
 Expected<Texts> texts_of(const Program& p, const ModuleNamed& module)
 {
-    std::map<std::string, std::string> all;
+    std::map<std::string, std::string> all;               // `m/time`: a text of Deem's library as the module m has it
     std::vector<std::shared_ptr<const Program>> next{p.shared_from_this()};
     while (!next.empty()) {
         const auto x = std::move(next.back());
         next.pop_back();
         if (!all.emplace(x->module->name, x->text).second) continue;
+        if (x->module->library) for (const auto& [name, text]: *x->module->library) all.emplace(x->module->name + "/" + name, text);
         for (const auto& u: x->module->uses) {
             if (u.service || all.contains(u.name)) continue;
             LOGOS_TRY(auto q, module(u.name));

@@ -14,7 +14,7 @@
     .decl decide(c: C, a: A) event
     // It was decided so, at the time t, and holds.
     .decl bound(c: C, a: A) state
-    .decl since(c: C, t: number) state
+    .decl since(c: C, t: instant) state
     // What c is bound to by itself, or else by what it is like. Matters that were decided differently leave it in the gap.
     .decl follows(c: C, a: A) key c
     // The reasons that were known at the decision, and those that came after it.
@@ -57,7 +57,7 @@
     -rests(c, p) :- take(c, _), rests(c, p).
     +rests(c, p) :- take(c, a), like(c, p), bound(p, a), c != p.
 
-    .decl due(t: number, c: C, since: number) timer
+    .decl due(t: instant, c: C, since: instant) timer
     +due(t + s, c, t) :- take(c, _), now(t), span(s).
     .decl over(c: C)
     over(c) :- due(_, c, t), since(c, t).

@@ -18,6 +18,7 @@
 #include "served.hpp"
 
 #include <memoria/core/tools/uuid.hpp>
+#include <memoria/deem/library.hpp>
 
 #include <charconv>
 #include <filesystem>
@@ -3224,6 +3225,7 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
 void Server::set_hooks(const std::shared_ptr<Hosted>& h)
 {
     h->db->set_service_peers(services_.peers());
+    h->db->set_library(deem::library());
     sql::Database::ServerHooks hooks{
         .list = [this] { return domain_rows(); },
         .workers = [this] { return worker_rows(); },

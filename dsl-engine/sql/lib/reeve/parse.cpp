@@ -1838,11 +1838,11 @@ std::string nearest(std::string_view name, const std::vector<std::string>& all)
     return best;
 }
 
-Parsed parse_module(std::string_view text)
+Parsed parse_module(std::string_view text, const DatalogLibrary* library)
 {
     Parsed r;
     auto m = Parser(text, r.errors).module();
-    check_module(*m, text, r.errors);
+    check_module(*m, text, r.errors, library);
     std::ranges::stable_sort(r.errors, {}, &Diag::pos);
     if (r.errors.empty()) r.module = std::move(m);
     return r;

@@ -21,10 +21,14 @@
 #include "../exec/exec.hpp"
 #include "../storage/storage.hpp"
 
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace memoria::sql { struct DatalogLibrary; }
 
 namespace memoria::sql::reeve {
 
@@ -58,7 +62,11 @@ struct Definition {
 Unexpected told(std::string_view text, const std::vector<Diag>& errors);
 std::string error_frames(const Trace& t);
 // Its errors come together: the first in the message and the position, all in the DETAIL.
-Expected<Definition> define(std::string_view text);
+// `library`: the server's, whose texts the module's rules may bring in.
+Expected<Definition> define(std::string_view text, const DatalogLibrary* library = nullptr);
+// The texts of Deem's library that are kept with a module: of the function `library` in its schema, whose body has them; null: it has none.
+std::shared_ptr<const std::map<std::string, std::string, std::less<>>> library_kept(const SessionCatalog& c, uint64_t schema);
+bool is_library(const Function& f) noexcept;
 // Its functions made, those that are gone dropped, by SQL of the session's. `place`: the
 // statement's byte of a byte of the text.
 Expected<void> define_module(const Definition& d, std::string_view text, bool or_replace, Ctx& ctx);

@@ -17,6 +17,7 @@
 
 #include <memoria/sql/actors.hpp>
 #include <memoria/sql/database.hpp>
+#include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/value.hpp>
 
@@ -760,6 +761,54 @@ TEST_CASE("reeve shards: a new version comes to the actors that there are", "[re
             CHECK(q.lost() == "upgrade: one");
         }
     }
+}
+
+TEST_CASE("reeve shards: an actor has the library's texts that its module was defined with", "[reeve][versions][kept]")
+{
+    Place p("library");
+    const auto library = [&](std::string_view said) {
+        DatalogLibrary r;
+        r.names = {"words"};
+        r.text = [text = std::format(".comp Say<T>(on(x: T)) {{ .decl say(x: T, w: symbol) say(x, \"{}\") :- on(x). }}", said)](std::string_view) { return std::optional(text); };
+        p.db->set_library(std::move(r));
+    };
+    const std::string text = R"(module m;
+pub actor a {
+    pub event go(n: int);
+    pub state said(n: int, w: text);
+    rules {
+        .use words
+        .decl gone(n: int)
+        gone(n) :- go(n).
+        .init w = words.Say<int>(gone)
+        +said(n, w) :- w.say(n, w).
+    }
+}
+)";
+    library("one");
+    p.module(text);
+    const std::string a = p.rows("select m.a_new()");
+    const auto go = [&](int n) {
+        p.exec(std::format("select m.a_go('{}', {})", a, n));
+        p.settle();
+        return p.rows(std::format("select w from m.a_said where n = {}", n));
+    };
+    CHECK(go(1) == "one");
+    // Another library at the server is nothing to the module, nor to its actors after a start, when they are made of the file of their version.
+    library("two");
+    CHECK(go(2) == "one");
+    p.close();
+    CHECK(go(3) == "one");
+    p.crash();
+    CHECK(go(4) == "one");
+    // The same text with other texts of the library is another version, and the actor goes over to it.
+    p.module(text);
+    CHECK(go(5) == "two");
+    p.close();
+    p.db->set_library({});
+    CHECK(go(6) == "two");
+    CHECK(p.rows("select string_agg(w, ',' order by n) from m.a_said") == "one,one,one,one,two,two");
+    CHECK(p.lost() == "");
 }
 
 TEST_CASE("reeve shards: versions that the shards were not told come with the next start", "[reeve][versions]")

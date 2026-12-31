@@ -55,6 +55,7 @@ struct Cursors;
 struct NamedStatements;
 struct TempSchema;
 class ActorHost;
+struct DatalogLibrary;
 struct SessionEntry;
 struct SessionRegistry;
 
@@ -382,6 +383,9 @@ public:
     // Who is behind the database's foreign servers, the services that Reeve's modules call (docs/reeve-services-design.md): asked for
     // each call. Before the sessions. None set: 0A000.
     void set_service_peers(ServicePeers peers);
+    // The texts that rules of Reeve's modules may bring in by `.use`, as deem::library() has them. Before the sessions. A module keeps those that it
+    // was defined with. None set: there is no library.
+    void set_library(DatalogLibrary library);
     // Told by this session, on its fiber, that a program of it begins to wait for a service or an actor, or changes_of for a commit, with nothing of the database held
     // (true), and that it is to go on (false): who has a place for it among those that run gives it to another meanwhile.
     void set_waiting(std::function<void(bool waits)> fn);

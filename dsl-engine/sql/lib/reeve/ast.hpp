@@ -20,8 +20,10 @@
 // given to that language's parser (4.1).
 
 #include <memoria/core/error.hpp>
+#include <memoria/sql/datalog.hpp>
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -265,6 +267,8 @@ struct Reference {
     std::vector<std::string> by;      // likewise: the methods that gave the object whose `name` is, `s.snapshot(..).users(..).name(..)`
 };
 
+using LibraryTexts = std::map<std::string, std::string, std::less<>>;
+
 struct Module {
     std::string name;
     Pos name_pos{};
@@ -288,6 +292,8 @@ struct Module {
     std::vector<Reference> references;
     std::vector<const SqlPiece*> statements;
     std::vector<std::pair<Pos, std::string>> texts;
+    // The checker's: the texts of Deem's library that its rules bring in by `.use`, by their names. They are kept with the module.
+    std::shared_ptr<const LibraryTexts> library;
 };
 
 // The functions the language has of its own.
@@ -314,8 +320,8 @@ struct Parsed {
 };
 
 // A module's text parsed and its names checked. Several errors come at once: the parser
-// goes on after a `;` or a `}`.
-Parsed parse_module(std::string_view text);
+// goes on after a `;` or a `}`. `library`: where `.use` of its rules looks, the server's or what was kept with the module.
+Parsed parse_module(std::string_view text, const DatalogLibrary* library = nullptr);
 // A piece of code (docs/reeve-design.md, 11.2): statements with declarations among them, its value
 // the last one's. `modules`: those of the database, known in it without `use`. `kind`: `test` may
 // do all, `fn` and `task` what these may.
@@ -329,7 +335,7 @@ inline constexpr std::string_view CommaHint = "a comma after a query is SQL's: b
 
 // The checker (check.cpp): names, places, numbers of arguments; the pieces of SQL and Datalog
 // given to their parsers.
-void check_module(Module& m, std::string_view text, std::vector<Diag>& errors);
+void check_module(Module& m, std::string_view text, std::vector<Diag>& errors, const DatalogLibrary* library = nullptr);
 
 // A piece of SQL as one text, a capture a parameter `$n` (or, where a relation is wanted, a name);
 // `place` gives the module's byte of a byte of it.
@@ -344,7 +350,8 @@ inline constexpr std::string_view RelationName = "reeve_relation";   // stands f
 SqlText sql_text_of(const SqlPiece& p);
 
 // The rules' text checked by Datalog's parser (rules.cpp).
-void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors);
+// `used`: gets the library's texts that they bring in.
+void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors, const DatalogLibrary* library, LibraryTexts& used);
 
 std::pair<uint32_t, uint32_t> line_column(std::string_view text, Pos at) noexcept;
 

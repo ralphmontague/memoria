@@ -73,7 +73,16 @@ ee::Program actor_relations(const Module& m, const Actor& a);
 constexpr std::string_view Failed = ".failed", Unknown = ".unknown";     // after an action's name: the events of its end
 constexpr const char* Over = "sys_over";
 // `known`: an actor's, with the relations that a machine has for it.
-std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known = nullptr);
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known = nullptr, const DatalogLibrary* library = nullptr);
+// What was kept, as a library.
+DatalogLibrary library_of(const LibraryTexts& texts);
+
+// A place in the rules' text; of something in a text of the library's the place that brings it in, and in words where it is.
+struct Found {
+    Pos at{};
+    std::string in;
+};
+Found found(const RulesText& t, std::string_view file, ee::Loc l, Pos otherwise);
 
 // The relations that the rules derive and do not declare, with the types that follow from the
 // rules and from `known`, the relations there are.

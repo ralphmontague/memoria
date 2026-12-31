@@ -6,16 +6,16 @@
 //   hot.span(60).
 //   alarm(m) :- hot.came(m, 60).
 .comp Held<T>(on(x: T)) {
-    // To be told of: so many seconds. A fact, or a rule's; one that comes later counts from `since` as well.
+    // To be told of: so many seconds (units of `now`: microseconds in an actor of Reeve). A fact, or a rule's; one that comes later counts from `since` as well.
     .decl span(seconds: number)
     // It has been so since the time t.
-    .decl since(x: T, t: number) state
+    .decl since(x: T, t: instant) state
     // It has been so for so many seconds, now.
     .decl came(x: T, seconds: number)
     // It has been so for so many seconds or more.
     .decl held(x: T, seconds: number) state
 
-    .decl due(t: number, x: T, since: number, seconds: number) timer
+    .decl due(t: instant, x: T, since: instant, seconds: number) timer
 
     -since(x, t) :- since(x, t), !on(x).
     +since(x, t) :- on(x), now(t), !since(x, _).

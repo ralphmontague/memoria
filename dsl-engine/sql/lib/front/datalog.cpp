@@ -36,7 +36,7 @@ std::string DatalogLibrary::lacks(std::string_view name) const
 {
     std::string has;
     for (const auto& n: names) has += (has.empty() ? "" : ", ") + n;
-    return std::format("the library has no text '{}'; it has {}", name, has);
+    return std::format("the library has no text '{}'; it has {}", name, has.empty() ? "none" : has);
 }
 
 using namespace memoria::ee;
@@ -484,6 +484,9 @@ std::optional<DatalogError> DatalogState::finish()
         }
         if (it == types_.end() && name == Program::PATH) {
             return Kind::unsigned_;
+        }
+        if (it == types_.end() && name == Program::INSTANT) {
+            return Kind::number;
         }
         if (it == types_.end()) {
             add_error(at, std::format("type '{}' is not declared", name));
@@ -2419,6 +2422,7 @@ DatalogError datalog_error(const Error& analysis)
     }
     if (placed) {
         r.loc = {n[0], n[1]};
+        if (file && text.starts_with(LIBRARY_FILES)) r.file = text.substr(0, at);
         text.erase(0, std::min(text.size(), i + 1));
     }
     r.what = std::move(text);

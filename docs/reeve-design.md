@@ -422,7 +422,7 @@ With `try: true` nothing is kept.
 
 ### 11.6. The program as relations
 
-- `reeve_modules(name, text, functions, tests, error)`; `error`: the text is not right any more.
+- `reeve_modules(name, text, functions, tests, error, library)`; `error`: the text is not right any more; `library`: the texts of Deem's library that its actors' rules use, kept with it, or null ([deem-reeve-design.md](deem-reeve-design.md), 4).
 - `reeve_functions(module, name, kind, open, arguments, result, line, last_line, text)`; `kind`: fn, task, rules, test, const, schema, actor, action, on.
 - `reeve_calls(module, function, line, callee_module, callee, kind, problem)`: every place that names a function, a set of rules, a constant or a schema. `callee_module` is null for a function of SQL's, `kind` is `sql` then; for a call of a service it is the service's name, `kind` is `service`. `problem`: another module has no such function any more, has closed it, or takes another number of arguments; there is no such service, or what it says of itself does not fit the call.
 - `reeve_methods(service, method, field, type, required, direction)`: what the services take and give, as they have said it ([reeve-services-design.md](reeve-services-design.md), 9).

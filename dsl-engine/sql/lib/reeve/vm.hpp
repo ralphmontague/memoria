@@ -54,6 +54,7 @@ struct ServedAll;
 struct SessionState {
     struct Module_ {
         std::weak_ptr<const Function> source;
+        std::shared_ptr<const Function> library;             // its texts of Deem's library
         std::shared_ptr<const Program> program;
     };
     using Stmt_ = std::shared_ptr<NestedStmt>;

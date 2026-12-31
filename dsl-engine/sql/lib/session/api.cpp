@@ -17,6 +17,8 @@
 #include "internal.hpp"
 #include "../storage/keeper.hpp"
 
+#include <memoria/sql/datalog.hpp>
+
 namespace memoria::sql {
 
 namespace session_impl {
@@ -153,6 +155,7 @@ Expected<Database> Database::branch(std::string_view name) const
     core->server_files = e_->core->server_files;
     core->domains = e_->core->domains;
     core->service_peers = e_->core->service_peers;
+    core->library = e_->core->library;
     auto e = std::make_shared<Engine>(std::move(core));
     e->st = std::move(st);
     e->st->set_settings_source(&e->settings);
@@ -172,6 +175,7 @@ Expected<Database> Database::at(std::string_view at) const
     core->server_files = e_->core->server_files;
     core->domains = e_->core->domains;
     core->service_peers = e_->core->service_peers;
+    core->library = e_->core->library;
     auto e = std::make_shared<Engine>(std::move(core));
     e->st = std::move(st);
     e->st->set_settings_source(&e->settings);
@@ -1166,6 +1170,7 @@ void Database::set_server_hooks(ServerHooks hooks)
 
 void Database::set_waiting(std::function<void(bool)> fn) { e_->waiting = std::move(fn); }
 void Database::set_service_peers(ServicePeers peers) { e_->core->service_peers = std::move(peers); }
+void Database::set_library(DatalogLibrary library) { e_->core->library = library.text ? std::make_shared<const DatalogLibrary>(std::move(library)) : nullptr; }
 
 void Database::set_name(std::string name)
 {

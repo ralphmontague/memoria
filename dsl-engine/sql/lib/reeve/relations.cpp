@@ -136,6 +136,12 @@ struct Read {
 
     // ---- reeve_modules, reeve_functions
 
+    static std::string library_names(const Module& m)
+    {
+        std::string r;
+        if (m.library) for (const auto& [name, text]: *m.library) r += (r.empty() ? "" : ", ") + name;
+        return r;
+    }
     std::vector<Row> module_rows() const
     {
         std::vector<Row> r;
@@ -148,7 +154,7 @@ struct Read {
                     tests += i.kind == "test";
                 }
             }
-            r.push_back({name, f->body, p ? SessionCell{functions} : SessionCell{}, p ? SessionCell{tests} : SessionCell{}, p ? SessionCell{} : SessionCell{sql_message(p.error())}});
+            r.push_back({name, f->body, p ? SessionCell{functions} : SessionCell{}, p ? SessionCell{tests} : SessionCell{}, p ? SessionCell{} : SessionCell{sql_message(p.error())}, or_null(p ? library_names(*(*p)->module) : std::string())});
         }
         return r;
     }

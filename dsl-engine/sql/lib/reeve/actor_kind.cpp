@@ -229,7 +229,9 @@ private:
             all.text += t.text + "\n";
         }
         if (all.runs.empty()) return std::optional<RulesRead>{};
-        auto read = read_rules(std::move(all), a_.rules[0].pos, &known);
+        const LibraryTexts none;
+        const DatalogLibrary library = library_of(p_.module->library ? *p_.module->library : none);
+        auto read = read_rules(std::move(all), a_.rules[0].pos, &known, &library);
         if (!read) {
             error(read.error().at, read.error().what, read.error().hint);
             return std::optional<RulesRead>{};
@@ -240,10 +242,14 @@ private:
     Expected<void> rules()
     {
         std::optional<RulesRead> read;
-        auto place = [&](ee::Loc l) { return read && l.line ? read->text.place(datalog_offset(read->text.text, l)) : a_.pos; };
+        std::vector<std::string> files;
+        const auto file_of = [&](ee::Loc l) { return l.text ? std::string_view(files[l.text - 1]) : std::string_view(); };
+        const auto found_at = [&](std::string_view file, ee::Loc l) { return read ? found(read->text, file, l, a_.pos) : Found{a_.pos, {}}; };
+        auto place = [&](ee::Loc l) { return found_at(file_of(l), l).at; };
         const auto wrong = [&](const Error& e) {
             const DatalogError x = datalog_error(e);
-            error(place(x.loc), "rules: " + x.what, x.hint);
+            const Found at = found_at(x.file, x.loc);
+            error(at.at, "rules: " + x.what + at.in, x.hint);
         };
         auto machine = std::make_unique<circuit::Machine>();
         if (auto r = machine->declare(actor_relations(*p_.module, a_)); !r) {
@@ -257,6 +263,7 @@ private:
         ee::Program more;             // what the rules declare
         more.file = "rules";
         if (read) {
+            files = read->program.texts;
             for (auto& r: read->program.rules) heads(r, place);
             if (!errors_.empty()) return {};
             std::vector<ee::RelDecl> known;
@@ -284,7 +291,10 @@ private:
             more = types.program;
             more.rules.clear();
             for (const auto& d: known) types.program.rels.push_back(d);
-            if (auto e = set_table_types(types, {}, true)) error(place(e->loc), "rules: " + e->what, e->hint);
+            if (auto e = set_table_types(types, {}, true)) {
+                const Found at = found_at(file_of(e->loc), e->loc);
+                error(at.at, "rules: " + e->what + at.in, e->hint);
+            }
             if (!errors_.empty()) return {};
         }
         circuit::set_value_text(datalog_text);
@@ -295,7 +305,7 @@ private:
         }
         const auto rules = std::move(types.program.rules);
         for (const auto& r: rules) {
-            auto added = machine->add(r, "rules");
+            auto added = machine->add(r, r.loc.text ? files[r.loc.text - 1] : "rules");
             if (!added) wrong(added.error());
         }
         if (!errors_.empty()) return {};
