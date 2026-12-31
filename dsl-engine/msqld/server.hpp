@@ -346,6 +346,10 @@ private:
     static constexpr const char* Dropped = ".dropped";  // after the name of a dropped database's file, till the group's state knows
     std::string dropped_file_;
     std::map<uint32_t, std::string> unknown_files_;     // files of databases that the group's state does not know: their CREATE comes again
+    // Databases of the group that this server has no usable file of, by their OIDs: another server is to give them. Under dbs_mutex_.
+    std::map<uint32_t, std::string> not_here_;
+    bool is_not_here(std::string_view name) const;
+    void not_here(uint32_t oid, const std::string& name);       // no name: it is here, or is no more
     void run_statements();
     Expected<std::shared_ptr<Hosted>> do_statement(const sql::DatabaseStatement& s);
     Expected<std::shared_ptr<Hosted>> host_copy(const std::string& name, const std::string& path, uint32_t oid);

@@ -126,11 +126,18 @@ Expected<std::unique_ptr<replication::States::Copy>> States::copy_for(uint64_t t
         const uint32_t oid = *it;
         const auto feed = feeds.find(oid);
         std::optional<Channel::Copied> c;
+        bool asked = true;
         if (feed != feeds.end()) {
             const std::lock_guard guard(feed->second.to->lock);
             if (feed->second.to->copied && feed->second.to->copied->path == out_path(oid)) c = feed->second.to->copied;
+            asked = feed->second.to->wants_copy == out_path(oid);
         }
         else c.emplace().failed = "it is dropped";
+        if (!asked) {
+            // It was closed and opened again since, for another name or with a state, and nobody makes the copy. All begins anew with the next question.
+            drop_out();
+            return not_yet();
+        }
         if (!c) {
             (void)feed->second.to->give({.kind = Event::Kind::COPY});
             return not_yet();

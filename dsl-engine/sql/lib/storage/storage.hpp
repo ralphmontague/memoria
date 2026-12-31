@@ -388,6 +388,8 @@ public:
     CopyRole copy_role() const noexcept;
     // Likewise on any thread: it has copies, and is not led here. standby_error(): `what` ("write", "execute LISTEN") can't be done then.
     bool stands_by() const noexcept;
+    // Or it leads by now, and the open snapshot was taken before, so it may be old.
+    bool reads_as_standby() const noexcept;
     Unexpected standby_error(std::string_view what) const;
     SWMRPlace last_place() const noexcept;
     // Of the transaction whose commands are being told.

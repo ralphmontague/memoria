@@ -55,16 +55,9 @@ bool Copy::Impl::Sink::committed_with(CommandSink& other) noexcept
     auto* const o = dynamic_cast<Sink*>(&other);
     if (!o || !last) return false;
     o->with = std::make_shared<Piece::With>(of.database, std::move(*last));
-    o->with_to = of.to;
     last.reset();
     given = false;
     return true;
-}
-
-void Copy::Impl::Sink::goes_alone() noexcept
-{
-    if (with) with_to->send(with->piece, false);
-    with.reset();
 }
 
 // Nothing can take back a commit but a lost lead.
@@ -315,10 +308,11 @@ Expected<bool> Copy::Impl::take(Event& e)
     return false;
 }
 
-// The file for another server. It has what is confirmed when the copy begins, or more: all that is shown by now.
+// The file for another server. It has what is confirmed when the copy begins, or more: all that is shown by now. The last commit of a database that was
+// opened and has not heard yet whether that is confirmed is not in the file.
 void Copy::Impl::make_copy(const std::string& path)
 {
-    Channel::Copied c{path, st().shown_place(), {}};
+    Channel::Copied c{path, st().place_before().value_or(st().shown_place()), {}};
     if (auto r = st().copy_to(path); !r) c.failed = to_string(r.error());
     to->told_copied(std::move(c));
 }

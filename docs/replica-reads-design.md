@@ -127,7 +127,7 @@ An entry with a statement on databases is given to nobody before this server has
 - A follower's sessions see points, which are made each 10 ms at most. If somebody waits, the next one is made as soon as all that came is applied (`Channel::wanted`).
 - If nobody answers within the statement's timeout it ends with 57014; if there is no leader known for 2 s, with 57P03, "no server leads the group".
 
-**Where.** Before the snapshot is taken, in `Storage::begin_statement()`: of a statement of its own, of BEGIN, and of the transaction that a driver's batch is. Within a transaction nothing is asked, since its snapshot is there. A statement that can't be bound is bound once more after a question: the relation that it names may be new. SHOW and SET ask nothing.
+**Where.** Before the snapshot is taken, in `Storage::begin_statement()`: of a statement of its own, of BEGIN, and of the transaction that a driver's batch is. Within a transaction nothing is asked, since its snapshot is there. For the same reason `follower_reads` is not set to `fresh` within a transaction that reads on a follower, nor in a batch of statements, which is one (25001). A statement that can't be bound is bound once more after a question: the relation that it names may be new. SHOW and SET ask nothing.
 
 **On the leader** nothing is asked: it has its proof (section 4). If it turns out that it led no more when the snapshot was taken, the statement is a 40001.
 

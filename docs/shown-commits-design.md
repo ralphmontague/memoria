@@ -169,7 +169,7 @@ What showing adds is the writes of the blocks. On the SATA SSD of section 1 such
 
 A follower's point may have what it applied and does not show yet. The group hears of such a point with the next show. The other way it would take a row for seen that nobody can read yet, and `follower_reads = fresh` or `WAIT FOR LSN` would return too early.
 
-**A failure to write** still stops the copy. The session whose COMMIT shows gets 58030 with "the transaction is committed, but this server can't write it to its database".
+**A failure to write** still stops the copy. The session whose COMMIT shows gets 40003 with "the transaction is committed, but this server can't write to its database". It was 58030 at first, which elsewhere is told of a transaction that is not there, and whoever tries those again would have written twice. If that session shows an earlier commit and its own is not confirmed yet, it is told that nobody knows ([replica-reads-review.md](replica-reads-review.md)).
 
 **Mistakes made on purpose**, each found by a test:
 

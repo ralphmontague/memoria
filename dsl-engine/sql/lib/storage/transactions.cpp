@@ -100,8 +100,8 @@ Expected<void> Storage::lead(uint64_t term, std::shared_ptr<const LeadProof> pro
     c.term = term;
     set_leader("");
     if (c.proof != proof) c.proof = std::move(proof);
+    c.proves = c.proof ? term : 0;      // before the role: whoever finds that it leads finds this too
     c.role = CopyRole::leads;
-    c.proves = c.proof ? term : 0;
     return {};
 }
 
@@ -176,6 +176,12 @@ bool Storage::stands_by() const noexcept
 {
     const auto r = copy_role();
     return r != CopyRole::alone && r != CopyRole::leads;
+}
+
+bool Storage::reads_as_standby() const noexcept
+{
+    const auto& m = *impl_;
+    return stands_by() || (m.oview && !m.owriter && !m.view_term && m.term_to_prove());
 }
 
 Unexpected Storage::standby_error(std::string_view what) const { return impl_->not_ours_error(what); }
@@ -1367,6 +1373,10 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             });
         }
         const bool done = bool(r);
+        const auto publish = [&] {
+            if (!r) m.after_failed_commit(catalog_->version, done);
+            else if (catalog) m.keep_committed(catalog_->version);
+        };
         uint64_t seq = 0;
         if (done) {
             // Its number at once: another session's consistency point has it from here on, and says so to who listens.
@@ -1381,7 +1391,13 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                     if (r && shows) r = m.show_head();
                 }
                 else {
+                    // Before anybody can hear of the commit: the wait for the cluster's (joint) lets another session show it, and its catalog with it.
+                    if (catalog) {
+                        cp->shows_seq = seq;
+                        cp->shows = publish;
+                    }
                     cp->under.push_back({seq, place, id});
+                    r = m.tcommit();
                     if (m.joint) [[unlikely]] m.joint();
                     m.told(true);       // unless it was with the other one
                 }
@@ -1397,18 +1413,14 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             }
             // The session store's after the database's (SS-2). If it fails, the
             // database's commit is there all the same, and counts as any.
-            if (auto t = m.tcommit(); r) r = std::move(t);
+            if (!cp || m.applying) {
+                if (auto t = m.tcommit(); r) r = std::move(t);
+            }
         }
         // V-b: which of the two a failed commit left is not known here.
         else m.sh->keeper.reset();
-        const auto publish = [&] {
-            if (!r) m.after_failed_commit(catalog_->version, done);
-            else if (catalog) m.keep_committed(catalog_->version);
-        };
         if (done && catalog && cp && !m.applying) {
             // Nobody writes, and nobody sees the catalog, until the group has it.
-            cp->shows_seq = seq;
-            cp->shows = publish;
             auto w = m.wait_agreed(seq, true);
             cp->shows = nullptr;
             if (!w) m.after_failed_commit(catalog_->version, false);

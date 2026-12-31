@@ -1302,7 +1302,7 @@ public:
         auto r = e_.st->catalog().role(user);
         return r ? e_.st->catalog().role_oid(r->oid) : 10;
     }
-    bool in_recovery() const override { return e_.st->stands_by(); }
+    bool in_recovery() const override { return e_.st->reads_as_standby(); }
     Expected<bool> reload_conf() override
     {
         // PostgreSQL's: EXECUTE revoked from PUBLIC.

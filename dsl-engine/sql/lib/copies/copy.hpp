@@ -37,13 +37,11 @@ struct Copy::Impl {
         std::optional<Piece> last;      // kept until the commit
         bool given{};                   // some piece of the transaction was
         std::shared_ptr<Piece::With> with;      // goes with `last`
-        std::shared_ptr<Channel> with_to;       // its database's
         explicit Sink(Impl& of): of(of) {}
         Expected<void> piece(Storage& from, std::span<const uint8_t> bytes, bool is_last) override;
         void committed() noexcept override;
         void dropped() noexcept override;
         bool committed_with(CommandSink& other) noexcept override;
-        void goes_alone() noexcept override;
         void take_back(const std::string& why) noexcept override;
         void shows(const SWMRPlace& at) noexcept override { of.to->about_to_show(at.term, at.number); }
         void shown() noexcept override { of.tell(); }

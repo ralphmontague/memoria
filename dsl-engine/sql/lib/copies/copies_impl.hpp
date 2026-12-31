@@ -238,6 +238,7 @@ struct Kept {
     replication::State state;
     uint64_t done{};                    // up to which entry the statements on databases are, `databases` is what they left
     std::map<uint32_t, Database> databases;
+    uint32_t last_oid{};                    // the highest that a database ever had
 };
 std::string to_text(const Kept& kept);
 Expected<Kept> kept_of(std::string_view text);

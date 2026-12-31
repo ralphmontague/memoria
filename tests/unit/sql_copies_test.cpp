@@ -676,12 +676,14 @@ TEST_CASE("copies: an entry and the state's file are read as they were written, 
 
     Kept k;
     k.server = 2;
+    k.last_oid = 16390;                         // databases that are gone had it, or one before
     k.state = {17, 3, {4, {{1, 2, 3}, {9}}}};
     k.databases[5] = {{3, 120}, ""};
     k.databases[16384] = {{2, 100}, "row 7\nof table t"};
     const std::string text = to_text(k);
     const Kept r = must(kept_of(text));
     CHECK(r.server == 2);
+    CHECK(r.last_oid == 16390);
     CHECK(r.state == k.state);
     REQUIRE(r.databases.size() == 2);
     CHECK(r.databases.at(5).on_disk == SWMRPlace{3, 120});
@@ -1356,6 +1358,18 @@ TEST_CASE("copies: a database whose last commit nobody has confirmed", "[sql][co
         CHECK_FALSE(a.again());
         CHECK(a.on_disk() == "2/3");
         CHECK(ask(*a.db, "select id from t order by id") == "1; 2; 50");
+    }
+    SECTION("another server gets its file") {
+        const std::string path = (killed->path / "copy").string();
+        a.channel->ask_copy(path);
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return a.channel->copied.has_value(); }));
+        const auto c = *a.channel->copied;
+        CHECK(c.failed == "");
+        CHECK(a.copy->status().doubt);
+        Database there = must(Copies::open_database(path));
+        CHECK(ask(there, "select id from t order by id") == "1; 2");
+        CHECK(storage(there).last_place() == SWMRPlace{1, 2});
+        CHECK(c.place == SWMRPlace{1, 2});      // what the other server is told that it has
     }
     SECTION("it never will be") {
         a.say(Kind::REACHED, 2);                // of its own term: nobody knows yet
@@ -2365,6 +2379,7 @@ TEST_CASE("copies: files that came take their places, whatever cuts it short", "
     for (const auto& [oid, name]: std::map<uint32_t, std::string>{{5, "a b%c\n"}, {6, "five"}, {8, "eight"}, {9, "seven"}, {10, "ten"}, {11, "eleven"}}) now.databases[oid].name = name;
     for (const uint32_t oid: {8, 9, 11}) now.databases[oid].file = 5;
     now.databases[10].same = true;
+    now.last_oid = 12;
     CHECK(to_text(must(kept_of(to_text(now)))) == to_text(now));
     int done = 0;
     for (int bad = 0; !done; bad++) {
@@ -2436,6 +2451,35 @@ TEST_CASE("copies: roles are on every server", "[sql][copies]")
     must(s.open());
     for (const uint32_t oid: {System, A, B}) g.same(oid);
     CHECK(ask(s.db(B), "select rolname, (select count(*) from t) from pg_roles where rolname = 'r6'") == "r6,11");
+}
+
+// The commit of the system database is waited for in the middle of the other one's, and somebody else shows that meanwhile.
+TEST_CASE("copies: what a transaction with a role makes is seen by others at once", "[sql][copies]")
+{
+    Group g(3, {System, A}, "");
+    Server& s = g.led(A);
+    REQUIRE(until([&] { return s.leads(System); }));
+    Database one(s.db(A).session()), two(s.db(A).session());
+    CHECK(tried(two, "select 1") == "ok");
+    struct Hook {
+        // Between the two of them: that of the other database is agreed on, and not shown.
+        explicit Hook(Storage& other)
+        {
+            sql::Storage::set_point_shown_hook([&other] { if (!other.all_shown()) fibers::this_fiber::sleep_for(5ms); });
+        }
+        ~Hook() { sql::Storage::set_point_shown_hook({}); }
+    } hook(storage(s.db(A)));
+    for (int i = 0; i < 20; i++) {
+        INFO("round " << i);
+        CHECK(tried(one, std::format("begin; create role r{}; create table x{} (a text); insert into x{} values ('a'); commit", i, i, i)) == "ok");
+        CHECK(tried(two, std::format("insert into x{} values (repeat('b', 9000))", i)) == "ok");
+        CHECK(ask(two, std::format("select sum(length(a)) from x{}", i)) == "9001");
+        // The first large value makes a container.
+        CHECK(tried(one, std::format("begin; create role q{}; create table y{} (a text); insert into y{} values (repeat('c', 9000)); commit", i, i, i)) == "ok");
+        CHECK(tried(two, std::format("insert into y{} values (repeat('b', 9000))", i)) == "ok");
+        CHECK(ask(two, std::format("select sum(length(a)) from y{}", i)) == "18000");
+    }
+    for (const uint32_t oid: {System, A}) g.same(oid);
 }
 
 // A check that fails among fibers that run: what the servers are at is said, and the fibers end before they are destroyed. Else all of it is an abort().

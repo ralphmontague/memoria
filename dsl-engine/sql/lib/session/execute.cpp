@@ -1400,8 +1400,9 @@ Expected<void> wait_for_place(Prepared& p)
         }
         else return sql_error("42601", std::format("WAIT option \"{}\" not recognized", name));
     }
-    if (e.st->in_block()) {
-        return sql_error_detail("25001", "WAIT FOR cannot run inside a transaction block", "What the transaction sees would not change.");
+    if (e.st->in_transaction()) {       // that of a batch of statements too: it has its snapshot
+        return sql_error_detail_hint("25001", "WAIT FOR cannot run inside a transaction block", "What the transaction sees would not change.",
+                                     "Put it before the transaction, or first among the statements that are sent together.");
     }
     if (e.fn_depth > 0 || e.nested_stmts > 0) return sql_error("25001", "WAIT FOR cannot be executed from a function or procedure");
     const std::vector<Value> none;
@@ -1479,7 +1480,15 @@ Expected<void> control_set(Prepared& p)
         }
         if (full.size() > 63) notice(p, "42622", std::format("identifier \"{}\" will be truncated to \"{}\"", full, clean));
     }
-    return set_setting(e, std::string(s.name()), s.values().strings());
+    const bool fresh = st.reads_fresh();
+    LOGOS_TRY_VOID(set_setting(e, std::string(s.name()), s.values().strings()));
+    if (!fresh && st.reads_fresh() && st.in_transaction() && st.reads_as_standby()) [[unlikely]] {
+        // The snapshot is that of the transaction's beginning (docs/replica-reads-design.md, 7).
+        return sql_error_detail_hint("25001", "follower_reads = fresh must be set before the transaction begins",
+                                     "The transaction has its snapshot already, and that may be an old one.",
+                                     "Send SET follower_reads = fresh by itself, before BEGIN.");
+    }
+    return {};
 }
 
 // DEALLOCATE: before the statement's start.

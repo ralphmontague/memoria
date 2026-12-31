@@ -135,8 +135,9 @@ public:
     // As a process that is killed.
     ~Copies();
 
-    // The databases that the state's file knows of, none for a new group: which one start() finds without an attach() is one that stopped.
-    std::optional<std::vector<uint32_t>> databases() const;
+    // The databases that the state's file knows of, and their names, none for a new group: which one start() finds without an attach() is one that
+    // stopped.
+    std::optional<std::map<uint32_t, std::string>> databases() const;
     // `session`: one of the database's for nobody else; on the database's thread, before start().
     Expected<std::shared_ptr<Copy>> attach(uint32_t oid, const Database& session, Copy::Hooks hooks = {}, const std::string& name = {});
 
@@ -185,6 +186,9 @@ public:
     // The group's thread ends without a word.
     void halt();
     Status status() const;
+    // The highest OID that a database of the group ever had. A new one gets a higher one: a server that was away, and has the file of a database that
+    // was dropped, would take it for the new one's.
+    uint32_t last_oid() const noexcept;
 
 private:
     struct Impl;

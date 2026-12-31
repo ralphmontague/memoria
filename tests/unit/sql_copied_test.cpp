@@ -460,6 +460,45 @@ TEST_CASE("copied: who leads shows nothing without a proof", "[sql][copied]")
     }
 }
 
+// Whoever reads "this server leads" beside rows takes them for all that is confirmed.
+TEST_CASE("copied: a snapshot of a follower is not one of the leader's, though it leads meanwhile", "[sql][copied]")
+{
+    struct Says final: LeadProof {
+        uint64_t now() const noexcept override { return 1; }
+        bool holds(uint64_t, uint64_t) const noexcept override { return true; }
+    };
+    const File f = made("insert into t values (1, 'one')");
+    auto a = server(f);
+    a->follow();
+    const char* const both = "select pg_is_in_recovery(), count(*) from t";
+    const auto row = [](Statement& s) { return *format(s.column(0)) + ", " + *format(s.column(1)); };
+    Database block = a->db->session(), one = a->db->session();
+    exec(block, "begin isolation level repeatable read; select * from t");
+    // A statement that is under way.
+    auto s = must(one.prepare("select i, pg_is_in_recovery() from generate_series(1, 2) i, t"));
+    REQUIRE(must(s.step()));
+    CHECK(row(s) == "1, t");
+
+    a->follower.reset();
+    must(a->st().lead(1, std::make_shared<Says>()));
+    a->st().tell(std::make_unique<Server::Sink>(*a));
+    CHECK(tried(*a->db, "insert into t values (2, 'two')") == "ok");
+    REQUIRE(must(s.step()));
+    CHECK(row(s) == "2, t");
+    s = must(one.prepare(both));
+    REQUIRE(must(s.step()));
+    CHECK(row(s) == "f, 2");
+    {
+        auto old = must(block.prepare(both));
+        REQUIRE(must(old.step()));
+        CHECK(row(old) == "t, 1");
+    }
+    exec(block, "rollback");
+    auto now = must(block.prepare(both));
+    REQUIRE(must(now.step()));
+    CHECK(row(now) == "f, 2");
+}
+
 TEST_CASE("copied: a follower reads", "[sql][copied]")
 {
     const File f = made("insert into t values (1, 'one'); create sequence q");
@@ -718,6 +757,21 @@ TEST_CASE("copied: the lead is lost under a change of the catalog", "[sql][copie
     CHECK(difference(*a, *b) == "");
 }
 
+// While it is there, no file can be written past `bytes`.
+struct Limit {
+    rlimit old{};
+    void (*handler)(int){};
+    explicit Limit(rlim_t bytes)
+    {
+        REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
+        handler = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit now = old;
+        now.rlim_cur = bytes;
+        REQUIRE(::setrlimit(RLIMIT_FSIZE, &now) == 0);
+    }
+    ~Limit() { ::setrlimit(RLIMIT_FSIZE, &old), std::signal(SIGXFSZ, handler); }
+};
+
 // The database's commit goes first (docs/session-store-design.md, SS-2). Here the session's store has more to write than a file may have.
 TEST_CASE("copied: the session's store fails after the database's commit", "[sql][copied]")
 {
@@ -735,19 +789,7 @@ TEST_CASE("copied: the session's store fails after the database's commit", "[sql
 
     std::string result;
     {
-        struct Limit {
-            rlimit old{};
-            void (*handler)(int){};
-            Limit()
-            {
-                REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
-                handler = std::signal(SIGXFSZ, SIG_IGN);
-                rlimit now = old;
-                now.rlim_cur = 6u << 20;
-                REQUIRE(::setrlimit(RLIMIT_FSIZE, &now) == 0);
-            }
-            ~Limit() { ::setrlimit(RLIMIT_FSIZE, &old), std::signal(SIGXFSZ, handler); }
-        } limit;
+        const Limit limit(6u << 20);
         fibers::fiber commit([&] { result = tried(s, "commit"); });
         pass();
         REQUIRE(a->sent.size() == first + 1);
@@ -1006,6 +1048,36 @@ TEST_CASE("copied: the lead is lost while a point is made", "[sql][copied][shown
         a->lead(n + 1);
         a->at_once = true;
     }
+}
+
+// One of the COMMITs that wait shows what is confirmed, maybe not its own. 40003 for both: 58030 is told of a transaction that is not there.
+TEST_CASE("copied: what is confirmed can't be written", "[sql][copied][shown]")
+{
+    auto a = server(made(""));
+    a->lead(1);
+    a->at_once = false;
+    Database one = a->db->session(), two = a->db->session();
+    std::string first, second;
+    const auto writes = [](Database& db, const char* text, std::string& said) {
+        return fibers::fiber([&db, text, &said] {
+            auto r = db.exec(text);
+            said = r ? "ok" : state(r.error()) + " " + to_string(r.error());
+        });
+    };
+    fibers::fiber f = writes(one, "insert into t values (1, 'one')", first), g = writes(two, "insert into t values (2, 'two')", second);
+    pass();
+    REQUIRE(a->sent.size() == 2);
+    {
+        const Limit limit(4096);
+        a->st().agreed(1);
+        f.join();
+        g.join();
+    }
+    INFO(first << "\n" << second);
+    CHECK(first.starts_with("40003"));
+    CHECK(first.contains("the transaction is committed, but this server can't write"));
+    CHECK(second.starts_with("40003"));
+    CHECK(second.contains("it is not known whether the transaction was committed"));
 }
 
 TEST_CASE("copied: a point is confirmed as the lead is lost", "[sql][copied][shown]")

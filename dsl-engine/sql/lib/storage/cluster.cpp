@@ -453,12 +453,12 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
             tried = true;
             CommandSink& mine = *m.sh->sink;
             CommandSink& theirs = *cm.sh->sink;
-            const bool with = m.rec && m.rec->committed_with(theirs);
+            // All that touches `theirs` is done while the cluster's writer is this transaction's: another database's may have it right after the commit.
+            const bool with = m.rec && cm.rec && cm.rec->told_any() && m.rec->committed_with(theirs);
             if (with) m.rec.reset();
             r = cl_commit();
-            if (r && with) theirs.goes_alone();         // if it is there still
             // It may be confirmed all the same, if its commit was made: then the group says so of both.
-            else if (!r && with) mine.take_back(to_string(r.error()));
+            if (!r && with) mine.take_back(to_string(r.error()));
         };
         auto here = end_statement_local(true, true);
         m.joint = {};

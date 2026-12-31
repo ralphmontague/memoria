@@ -794,7 +794,8 @@ void Session::error(const Error& e)
     if (const auto state = sql::sqlstate(e); (state == "58030" || state == "XX001") && host_) [[unlikely]] {
         const int64_t now = std::chrono::steady_clock::now().time_since_epoch() / std::chrono::seconds(1);
         if (srv_.disk_told_.exchange(now) != now) {
-            std::fprintf(stderr, "msqld: database %s: %s (SQLSTATE %s)\n", host_->name.c_str(), sql::sql_message(e).c_str(), state.c_str());
+            const std::string why = sql::sql_detail(e);
+            std::fprintf(stderr, "msqld: database %s: %s (SQLSTATE %s)%s%s\n", host_->name.c_str(), sql::sql_message(e).c_str(), state.c_str(), why.empty() ? "" : ": ", why.c_str());
         }
     }
     if (auto d = sql::sql_detail(e); !d.empty()) n.set('D', std::move(d));
@@ -1134,7 +1135,7 @@ Expected<bool> Session::startup()
         }
         dbname = clip_name(std::move(dbname));
         host_ = srv_.attach(pid, dbname);
-        if (!host_ && srv_.takes_state_) {
+        if (!host_ && (srv_.takes_state_ || srv_.is_not_here(dbname))) {
             fatal_detail("57P03", "the database system is not ready to accept connections", "This server gets its databases from another one of the group.");
             return false;
         }
@@ -1491,9 +1492,10 @@ Expected<void> Session::before_statement(SK kind, bool& skip)
         }
         return {};
     }
+    // WAIT FOR LSN: none, or what is waited for would not be in the batch's snapshot.
     // CREATE, DROP, ALTER DATABASE: none (D3: not in a transaction block).
     const bool database = kind == SK::create_database || kind == SK::drop_database || kind == SK::alter_database;
-    if (db_->transaction_status() == 'I' && kind != SK::begin && !ends_transaction(kind) && kind != SK::checkpoint && !database &&
+    if (db_->transaction_status() == 'I' && kind != SK::begin && !ends_transaction(kind) && kind != SK::checkpoint && kind != SK::wait_for && !database &&
         kind != SK::savepoint && kind != SK::release && kind != SK::rollback_to) {
         LOGOS_TRY_VOID(db_->exec("BEGIN"));
         db_->set_implicit_transaction();
@@ -2434,7 +2436,7 @@ Expected<void> Server::open_group()
     LOGOS_TRY(group_, GroupPart::open(options_.group, *group_id_, options_.data, main_));
     if (const auto known = group_->copies->databases()) {
         for (const auto& h: hosts()) {
-            if (std::ranges::contains(*known, h->oid)) continue;
+            if (known->contains(h->oid)) continue;
             unknown_files_[h->oid] = h->path;
             {
                 std::lock_guard lk(dbs_mutex_);
@@ -2442,6 +2444,9 @@ Expected<void> Server::open_group()
             }
             unhost(*h);
         }
+    }
+    for (const auto& [oid, name]: group_->copies->databases().value_or(std::map<uint32_t, std::string>{})) {
+        if (oid != SystemDatabase && !hosted(oid)) not_here(oid, name);
     }
     for (const auto& h: hosts()) {
         LOGOS_TRY(h->copy, on(h->home, [&] { return group_->copies->attach(h->oid, *h->db, copy_hooks(h), h->name); }));
@@ -2535,6 +2540,7 @@ void Server::take_state(const sql::Copies::Given& given)
             if (oid == SystemDatabase) continue;
             auto h = host_copy(name, file_of(name), oid);
             if (!h) {
+                not_here(oid, name);
                 std::fprintf(stderr, "msqld: database %s came from another server and can't be opened: %s\n", name.c_str(), sql::sql_message(h.error()).c_str());
                 continue;
             }
@@ -2546,6 +2552,11 @@ void Server::take_state(const sql::Copies::Given& given)
     if (!r) std::fprintf(stderr, "msqld: the state of another server is not in its place, start msqld again: %s\n", sql::sql_message(r.error()).c_str());
     group_->copies->done(given, std::move(made), failed);
     if (!failed.empty()) return;            // nobody logs in
+    {
+        // What was not here has come, or is no more.
+        const std::lock_guard lk(dbs_mutex_);
+        std::erase_if(not_here_, [&](const auto& d) { return !given.serves.contains(d.first) || std::ranges::contains(opened, d.first, &Hosted::oid); });
+    }
     if (system) run_copy(nullptr);
     for (const auto& h: opened) {
         run_copy(h);
@@ -2605,6 +2616,19 @@ std::shared_ptr<Hosted> Server::hosted(uint32_t oid) const
     return nullptr;
 }
 
+bool Server::is_not_here(std::string_view name) const
+{
+    const std::lock_guard lk(dbs_mutex_);
+    return std::ranges::any_of(not_here_, [&](const auto& d) { return d.second == name; });
+}
+
+void Server::not_here(uint32_t oid, const std::string& name)
+{
+    const std::lock_guard lk(dbs_mutex_);
+    if (name.empty()) not_here_.erase(oid);
+    else not_here_[oid] = name;
+}
+
 // ---- Statements on databases in a group (docs/msqld-copies-design.md, 16)
 
 void Server::run_statements()
@@ -2619,9 +2643,11 @@ void Server::run_statements()
         if (!h) {
             const auto why = sql::sql_message(h.error());
             std::fprintf(stderr, "msqld: a statement on the database with OID %u can't be done here: %s\n", given->statement.oid, why.c_str());
+            if (!given->statement.name.empty()) not_here(given->statement.oid, given->statement.name);
             group_->copies->done(*given, {}, why);
             continue;
         }
+        not_here(given->statement.oid, {});
         sql::Copies::Made made;
         if (*h) made.emplace_back((*h)->oid, (*h)->copy);
         const std::string dropped = std::exchange(dropped_file_, {});
@@ -2922,6 +2948,10 @@ std::vector<sql::CopyRow> Server::copy_rows() const
     };
     add({}, main_, cluster_copy_);
     for (const auto& h: hosts()) add(h->name, h->home, h->copy);
+    const std::lock_guard lk(dbs_mutex_);
+    for (const auto& [oid, name]: not_here_) {
+        r.push_back({.name = name, .state = "stopped", .stopped = "this server has no file of it that can be used, and gets it from another one"});
+    }
     return r;
 }
 
@@ -3728,6 +3758,7 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
             }
         }
         for (const auto& [n, h]: dbs_) oid = std::max(oid, h->oid + 1);
+        if (group_) oid = std::max(oid, group_->copies->last_oid() + 1);
         making_.insert(name);
     }
     (void)from;

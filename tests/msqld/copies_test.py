@@ -290,6 +290,26 @@ def sessions(g):
         q(w, "INSERT INTO t VALUES (%d, 'fresh')" % (6000 + i))
         for c in readers:
             check(q(c, "SELECT count(*) FROM t WHERE id = %d" % (6000 + i)) == [["1"]], "row %d is fresh" % i)
+    # A transaction has one snapshot, that of its beginning, a batch's too: what is waited for in it would not be seen, and that is said.
+    for i in range(20):
+        q(w, "INSERT INTO t VALUES (%d, 'batch')" % (6100 + i))
+        place = q(w, "SELECT pg_current_wal_lsn()")[0][0]
+        for c in readers:
+            q(c, "SET follower_reads = old")
+            count = "SELECT count(*) FROM t WHERE id = %d" % (6100 + i)
+            check(q(c, "WAIT FOR LSN '%s'; %s" % (place, count))[-1] == ["1"], "WAIT FOR LSN first in a batch, row %d" % i)
+            refused(c, "SELECT 1; WAIT FOR LSN '%s'; %s" % (place, count), "25001", "WAIT FOR cannot run inside a transaction block")
+            refused(c, "SET follower_reads = fresh; " + count, "25001", "must be set before the transaction begins")
+            check(q(c, "SHOW follower_reads") == [["old"]], "a refused SET leaves the setting")
+            q(c, "BEGIN")
+            refused(c, "SET LOCAL follower_reads = fresh", "25001", "must be set before the transaction begins")
+            q(c, "ROLLBACK")
+            q(c, "SET follower_reads = fresh")
+            q(c, "BEGIN")
+            q(c, "SET LOCAL follower_reads = fresh")
+            check(q(c, count) == [["1"]], "a transaction's snapshot is fresh")
+            q(c, "COMMIT")
+    q(w, "BEGIN; SET LOCAL follower_reads = fresh; COMMIT")      # one that leads reads nothing old
     q(w, "CREATE TABLE just_made AS SELECT 7 AS a")
     for c in readers:
         check(q(c, "SELECT count(*) FROM t; SELECT a FROM just_made") == [["7"]], "a relation that was just made")
@@ -573,8 +593,17 @@ def given(g):
     q(c, "CREATE TABLE big(a int PRIMARY KEY, s text)")
     g.shows(n, "SELECT count(*) FROM big", [["0"]], "app")
 
+    for name in ("one", "two"):
+        q(c, "CREATE DATABASE " + name)
+        ask(g.servers[lead], "CREATE TABLE %s(a int)" % name, name)
+    q(c, "CREATE DATABASE stale TEMPLATE one")
+    g.shows(n, "SELECT count(*) FROM one", [["0"]], "stale")
+
     # Away while more is written than the log keeps; databases and roles come and go.
     s.stop()
+    # Neither database has had a transaction. That server is not to take the one that it has for the new one.
+    q(c, "DROP DATABASE stale")
+    q(c, "CREATE DATABASE anew TEMPLATE two")
     had = int(ask(g.servers[lead], "SELECT confirmed FROM msql_group WHERE here")[0][0])
     for i in range(12):
         q(c, "INSERT INTO big SELECT %d + i, repeat(md5(i::text), 10) FROM generate_series(1, 1000) i" % (i * 1000))
@@ -595,6 +624,7 @@ def given(g):
     s = g.servers[n]
     g.shows(n, "SELECT count(*), sum(length(s)) FROM big", [["12000", str(12000 * 320)]], "app")
     g.shows(n, "SELECT a FROM t", [["7"]], "late")
+    g.shows(n, "SELECT relname FROM pg_class WHERE relname IN ('one', 'two')", [["two"]], "anew")
     g.shows(n, DATABASES, want)
     check(ask(s, "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'late'") == [["t"]], "a role that was made meanwhile")
     check("the state of another server came" in s.said(), "a state came: " + s.said())
@@ -609,6 +639,22 @@ def given(g):
         q(c, "INSERT INTO big SELECT coalesce(max(a), 0) + 1, 'more' FROM big")
         g.start(n)
         s = g.servers[n]
+        # Till it comes the server says that it lacks the database, and never that there is none.
+        said = set()
+
+        def comes():
+            try:
+                connect(s, "app").terminate()
+                return True
+            except PgError as e:
+                said.add(str(e))
+            try:
+                said.update(state for state, in ask(s, "SELECT coalesce((SELECT state FROM msql_copies WHERE datname = 'app'), 'nothing')"))
+            except PgError:         # nor does it lack the others
+                pass
+        soon("the database comes", comes)
+        check(said, "the database is gone at first")
+        check(not any("does not exist" in x or x == "nothing" for x in said), "a database that is not here: %s" % said)
         rows = ask(g.servers[lead], "SELECT count(*), max(a) FROM big", "app")
         g.shows(n, "SELECT count(*), max(a) FROM big", rows, "app")
         g.shows(n, "SELECT count(*) FROM msql_copies WHERE state <> 'follows'", [["0"]])

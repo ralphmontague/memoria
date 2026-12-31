@@ -109,6 +109,7 @@ struct Copies::Impl final: Confirmed, StateOf {
 
     FreshReads fresh_reads;
     Bounds bounds;
+    std::atomic<uint32_t> last_oid{};   // of all databases that there ever were
     uint64_t last_statement{};          // the entry of the last one that was given: this server may show it
     struct Said {
         uint64_t entry{}, at{};
@@ -340,6 +341,7 @@ void Copies::Impl::take_done()
     statements_done = d->what.entry;
     const uint32_t oid = d->what.statement.oid;
     using What = DatabaseStatement::What;
+    last_oid = std::max(last_oid.load(), oid);
     if (d->what.statement.what != What::DROP) names[oid] = d->what.statement.name;
     if (d->what.statement.what == What::DROP) {
         databases.erase(oid);
@@ -434,6 +436,7 @@ Expected<std::optional<Kept>> Copies::Impl::state_after(uint64_t index)
     Kept k;
     LOGOS_TRY(k.state, group->state_at(index));
     k.done = statements_done;
+    k.last_oid = last_oid;
     for (const auto& [oid, d]: databases) k.databases[oid] = {d.on_disk, {}, names[oid]};
     return k;
 }
@@ -524,6 +527,7 @@ void Copies::Impl::take_state(Done& d)
     }
     looked = kept.state.index;
     statements_done = kept.done;
+    last_oid = kept.last_oid;
     given = taking = false;
     leader.clear();
     try_at = Clock::now();
@@ -574,6 +578,7 @@ Expected<void> Copies::Impl::keep(bool now)
     Kept k;
     k.server = set.self;
     k.done = statements_done;
+    k.last_oid = last_oid;
     k.taken = kept.taken && group->end() - 1 < kept.state.index;
     uint64_t index = std::min(group->confirmed(), looked - given);     // a statement that is not done comes again
     for (const auto& [oid, d]: databases) {
@@ -870,11 +875,11 @@ Expected<std::shared_ptr<Copy>> Copies::attach_new(uint32_t oid, const memoria::
     return c;
 }
 
-std::optional<std::vector<uint32_t>> Copies::databases() const
+std::optional<std::map<uint32_t, std::string>> Copies::databases() const
 {
     if (impl_->fresh) return std::nullopt;
-    std::vector<uint32_t> r;
-    for (const auto& [oid, d]: impl_->kept.databases) r.push_back(oid);
+    std::map<uint32_t, std::string> r;
+    for (const auto& [oid, d]: impl_->kept.databases) r.emplace(oid, d.name);
     return r;
 }
 
@@ -1039,6 +1044,8 @@ Expected<void> Copies::start()
         m.databases[oid].to = m.channel_for();
         m.names[oid] = d.name;
     }
+    if (!m.kept.databases.empty()) m.kept.last_oid = std::max(m.kept.last_oid, m.kept.databases.rbegin()->first);
+    m.last_oid = m.kept.last_oid;
     // The group is of the thread that opened it.
     std::promise<Expected<void>> began;
     m.thread = std::thread([&m, &began] {
@@ -1085,6 +1092,8 @@ void Copies::halt()
     impl_->aborts = true;
     (void)stop();
 }
+
+uint32_t Copies::last_oid() const noexcept { return impl_->last_oid; }
 
 Copies::Status Copies::status() const
 {

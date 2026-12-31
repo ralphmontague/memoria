@@ -265,7 +265,7 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 | LISTEN, NOTIFY | 25006; UNLISTEN goes on, since pools send it |
 | `transaction_read_only`, `in_hot_standby` | `on`, in SHOW and in what the start reports |
 | `SET transaction_read_only = off`, `BEGIN READ WRITE` | 0A000 "cannot set transaction read-write mode during recovery" |
-| `pg_is_in_recovery()` | true. It is a constant of the plan today, and plans outlive a change of the lead, so it is a call, `Fn::in_recovery` |
+| `pg_is_in_recovery()` | true. It is a constant of the plan today, and plans outlive a change of the lead, so it is a call, `Fn::in_recovery`. It speaks of the snapshot that the statement reads: one that was taken while the server followed stays a follower's, though the server leads meanwhile |
 | temporary tables | 25006: their rows are in the session's own store, but a statement that makes one takes the writer |
 
 `Copied::role` is read by sessions of other threads, so it is an atomic, and the leader's name has a mutex. `Storage::stands_by()` and `standby_error()` are the one place that says it.
@@ -372,7 +372,9 @@ There are no two phases in a group (QD5). A follower applies the two parts each 
 | drop, and `NAME.mdb.dropped` | at the start it gets its name back, since the state has the database, and is dropped again |
 | rename, and the name is right | nothing to do |
 
-So a file whose OID the state's file does not know belongs to a statement that comes again, and a database whose file is not there is one that stopped.
+So a file whose OID the state's file does not know belongs to a statement that comes again, and a database whose file is not there is one that stopped. Until it comes from another server its name gives 57P03, and not 3D000, and `msql_copies` has it as `stopped`.
+
+**An OID is given once.** A new database gets a higher one than any database of the group ever had; the state's file keeps the highest, as `oid`. When it was the highest of those in use, a server that had been away took the file of a dropped database for that of the new one ([replica-reads-review.md](replica-reads-review.md)).
 
 **A dropped database's file goes last** (2026-12-31). A DROP gives it the name `NAME.mdb.dropped`, the state's file is written without the database, and then the file is removed. Until that day it was removed first. A server that was killed in between started with a database less than its state's file had, and such a server does not lead. It heard of the DROP from the server that led. But if all servers were killed so, one after another, nobody led, and nobody could be told of the DROP: the group stood still for good. The window is as long as a flush of the state's file, which on a busy disk is long. `copies_test.py`, `dropped_by_all`.
 

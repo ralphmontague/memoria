@@ -356,6 +356,7 @@ std::string to_text(const Kept& k)
     std::string t = std::format("{}\nserver {}\nstate {} {} {}\n", FirstLine, k.server, k.state.index, k.state.term, k.state.members.index);
     if (k.taken) t += "taken 1\n";
     if (k.done) t += std::format("done {}\n", k.done);
+    if (k.last_oid) t += std::format("oid {}\n", k.last_oid);
     const auto list = [&](std::string_view name, const std::vector<replication::ServerID>& ids) {
         t += name;
         for (const uint64_t id: ids) t += std::format(" {}", id);
@@ -395,6 +396,7 @@ Expected<Kept> kept_of(std::string_view text)
         if (what == "server") words >> k.server;
         else if (what == "done") words >> k.done;
         else if (what == "taken") words >> k.taken;
+        else if (what == "oid") words >> k.last_oid;
         else if (what == "name" || what == "file" || what == "same") {
             uint32_t oid{};
             words >> oid;
@@ -429,6 +431,7 @@ Expected<Kept> kept_of(std::string_view text)
         else return bad(line);
         if (words.fail()) return bad(line);
     }
+    if (!k.databases.empty()) k.last_oid = std::max(k.last_oid, k.databases.rbegin()->first);
     return k;
 }
 

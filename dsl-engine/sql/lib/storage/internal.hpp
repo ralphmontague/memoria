@@ -1417,8 +1417,13 @@ struct Storage::Impl {
                     sh.fiber_cv.notify_all();
                 }
             } shown{*sh};
-            if (auto r = show(StoreHost::Copied::Commit(*of)); !r) {
-                return sql_error("58030", std::format("the transaction is committed, but this server can't write it to its database: {}", to_string(r.error())));
+            const StoreHost::Copied::Commit shows = *of;            // maybe an earlier one than this
+            if (auto r = show(shows); !r) {
+                const std::string why = std::format("this server can't write to its database: {}", to_string(r.error()));
+                if (shows.seq < seq) return outcome_unknown(why);
+                // Not 58030, which is told of a transaction that is not there.
+                return sql_error_detail_hint("40003", std::format("the transaction is committed, but {}", why),
+                                             "The other servers of the group have it.", "It is not to be done again.");
             }
         }
         return result();
@@ -1696,6 +1701,7 @@ struct Storage::Impl {
     }
     // The term that this server led in just before the head was taken; 0: it did not, or needs no proof.
     uint64_t pending_term{};
+    uint64_t view_term{};       // of the view that is open
     uint64_t term_to_prove() const noexcept { return copied() ? copied()->proves.load(std::memory_order_seq_cst) : 0; }
 
     static Expected<void> leads_no_more()
@@ -2618,6 +2624,7 @@ struct Storage::Impl {
     {
         if (on_home()) pending_term = term_to_prove();
         LOGOS_TRY_VOID(take_view());
+        view_term = pending_term;
         return pending_term ? led_surely(pending_term) : Expected<void>{};
     }
 
