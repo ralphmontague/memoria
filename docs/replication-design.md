@@ -1,6 +1,6 @@
 # Copies on other servers
 
-**Status:** draft 2026-12-28. RP1 to RP6 are built (section 13), the rest is not. What the user decided is marked **(user)**. The rest is proposed; the questions are in section 12.
+**Status:** 2026-12-31, RP1 to RP7 are built (section 13). What the user decided is marked **(user)**. The rest is proposed; the questions are in section 12.
 
 A shard of topics and actors, and msqld's databases, are kept on several servers. If one is lost, the others go on with everything that was confirmed. Topics and msqld get this together **(user, 2026-12-27)**. It takes the place of what [queues-design.md](queues-design.md), section 10, says about copies, and answers Q7 of [actors-design.md](actors-design.md).
 
