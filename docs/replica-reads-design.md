@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, draft; RR-a to RR-e are built (section 11). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, RR-a to RR-e are built (section 11), RR-f is measured (section 12). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -144,7 +144,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 - **Q1. Leases by default?** *Recommended: yes*, without a switch (section 3).
 - **Q2. What becomes of a read whose server has lost the lead?** *Recommended: 40001, once* (section 4).
 - **Q3. PostgreSQL's names for the place?** *Recommended: yes*, `pg_lsn` and `WAIT FOR LSN`, though the number counts entries and not bytes.
-- **Q4. A COMMIT that returns before its point is on the disk** (put off in section 4 of msqld-copies-design.md). The log is durable, so it could. But readers of other threads see points only, so either they wait then or the promise of section 2 is gone. *Recommended: measure on a disk first how long a COMMIT waits for the point alone, then decide.*
+- **Q4. A COMMIT that returns before its point is on the disk** (put off in section 4 of msqld-copies-design.md). The log is durable, so it could. But readers of other threads see points only, so either they wait then or the promise of section 2 is gone. *Recommended: measure on a disk first how long a COMMIT waits for the point alone, then decide.* Measured, section 12: not so, and another way is proposed.
 
 ## 10. Steps
 
@@ -153,7 +153,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 3. **RR-c. Actors** (built) read by the lease. `benchmarks/copies_bench` before and after.
 4. **RR-d. The place** (built): `pg_lsn`, the functions, `WAIT FOR LSN`, `msql_copies.entry` and `behind`. RL15.
 5. **RR-e. `follower_reads = fresh`** (built). RL15.
-6. **RR-f.** Q4: measured, then decided.
+6. **RR-f.** Q4: measured, then decided (section 12).
 
 ## 11. What was built and found
 
@@ -200,3 +200,27 @@ In msqld on one machine, in memory, a follower that reads right after a commit o
 The last two are the same within what two runs differ by.
 
 **What it costs an election.** A server that was started a moment ago has no vote for others for 1 s. If a leader is lost just then, the group is without one for that much longer. `msqld.copies` kills a server about every half a second and counts the statements on databases that are done meanwhile. On a disk it was 22, 34 and 34 with leases, 21, 24 and 24 without.
+
+## 12. A COMMIT and its point
+
+2026-12-30, release, an INSERT of a row a transaction, three msqld on one machine, 6 s a line. The leader's files are on a SATA SSD (Samsung 860 EVO), those of the two others in memory, as if each had a disk of its own. "Confirmed": from the store's commit till the group has it. "Then the point": what the COMMIT waits after that, for its point alone.
+
+| Clients | commits/s | COMMIT, median | confirmed, median | then the point: median | mean |
+|---|---|---|---|---|---|
+| 1 | 170 | 5.7 ms | 2.8 ms | 2.7 ms | 2.7 ms |
+| 8 | 800 | 10 ms | 9.4 ms | 0.05 ms | 0.3 ms |
+| 32 | 1800 | 16 ms | 9.5 ms | 0.3 ms | 2.0 ms |
+
+With one client the point is half of a COMMIT. With more it is hardly waited for, but the disk writes it while it is to write the log, so the log waits. What a point costs altogether shows if only the log is on the disk, and the databases are in memory:
+
+| Clients | commits/s now | without the points' flushes | COMMIT, median, now | without |
+|---|---|---|---|---|
+| 1 | 170 | 310 | 5.7 ms | 3.3 ms |
+| 8 | 800 | 1200 | 10 ms | 6.6 ms |
+| 32 | 1800 | 4200 | 16 ms | 6.7 ms |
+
+**Decided: a COMMIT does not return before its point.** It would help one client that only writes. The promise of section 2 stays, so whoever reads next would wait for the point instead. On a server where somebody always writes that is each statement, 5 ms where it is 0.03 now. And the disk would write as many points as before.
+
+**Proposed instead, a step of its own: points that are shown and not flushed.** In a group the log is what makes a commit durable. A point is needed to show commits to the readers of other threads, and to open the store after a crash. Only the second one needs a flush, and not with each commit: the log has what came after the last point on the disk, and a start goes through it already. So a database would write its points as now and show them without a flush, and flush one now and then. It gives up to 2.4 times the commits, and the followers would flush less too.
+
+It changes a contract of the OLTP store: it has to keep the blocks of the last point on the disk until a later one is there, while readers go on with newer ones, and `on_disk` and `shown` would be two places. It needs a design of its own, and is not begun.
