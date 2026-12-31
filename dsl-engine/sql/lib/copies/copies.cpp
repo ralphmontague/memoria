@@ -140,6 +140,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     void tell_places(bool tick);
     uint64_t listed();                  // up to which entry the statements are done and served
     void tell(uint64_t entry, Expected<void> r);
+    Expected<Group::Proposed> add(uint8_t kind, std::span<const uint8_t> entry);
     Expected<void> goes(const DatabaseStatement& s) const;
     Expected<std::optional<Kept>> state_now() override;
     Expected<std::optional<Kept>> state_after(uint64_t index) override;
@@ -243,6 +244,13 @@ void Copies::Impl::unknown(std::string_view why)
     }
 }
 
+// How far each database is this server knows by itself, and something may have been confirmed in this very step.
+Expected<Group::Proposed> Copies::Impl::add(uint8_t kind, std::span<const uint8_t> entry)
+{
+    group->has_all();
+    return group->propose(kind, entry);
+}
+
 // The next confirmed one is given to who does it, one after another; what is asked for is proposed.
 Expected<void> Copies::Impl::statements()
 {
@@ -285,7 +293,7 @@ Expected<void> Copies::Impl::statements()
         }
         const uint64_t term = group->term();
         const auto bytes = entry_of(term, a.statement);
-        auto made = group->propose(KIND_DATABASES, bytes);
+        auto made = add(KIND_DATABASES, bytes);
         if (!made) {
             under.push_back(std::move(a));                  // it may be in the log all the same
             return std::unexpected(std::move(made.error()));
@@ -527,7 +535,7 @@ Expected<void> Copies::Impl::propose()
         if (pieces.empty()) return {};
         Heads heads;
         const auto entry = entry_of(term, pieces, heads);
-        auto made = group->propose(KIND_PIECES, entry);
+        auto made = add(KIND_PIECES, entry);
         if (!made) return std::unexpected(std::move(made.error()));
         if (own_term != term) {
             own.clear();
@@ -644,7 +652,6 @@ Expected<void> Copies::Impl::step(bool tick)
     tell_places(tick);
     own.erase(own.begin(), own.upper_bound(std::min(looked, group->confirmed())));     // all that are led here have been told
     tell_leader();
-    group->has_all();
     LOGOS_TRY_VOID(propose());
     return {};
 }

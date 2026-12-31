@@ -2201,6 +2201,52 @@ TEST_CASE("copies: statements on databases that contradict earlier ones are refu
     CHECK(says({.what = What::RENAME, .oid = A, .name = "w"}) == "57P01");
 }
 
+TEST_CASE("copies: statements on databases while others write", "[sql][copies]")
+{
+    // One that is asked for as somebody's transaction is confirmed goes into the log like any other.
+    using What = DatabaseStatement::What;
+    const size_t servers = GENERATE(size_t(1), size_t(3));
+    INFO(servers << " servers");
+    Group g(servers, {A, B}, "");
+    REQUIRE(until([&] { return g.leader(A) && g.leader(B); }));
+    bool ends = false;
+    int next = 1, commits = 0;
+    std::vector<fibers::fiber> writers;
+    for (int w = 0; w < 4; w++) {
+        writers.emplace_back([&] {
+            while (!ends) {
+                Server* const s = g.leader(A);
+                if (!s) {
+                    pass(1ms);
+                    continue;
+                }
+                s->busy++;
+                {
+                    Database db = s->db(A).session();
+                    commits += tried(db, std::format("insert into t values ({}, 'a')", next++)) == "ok";
+                }
+                s->busy--;
+            }
+        });
+    }
+    int done = 0;
+    std::vector<std::string> bad;
+    for (int i = 0; i < 40; i++) {
+        Server* s = nullptr;
+        REQUIRE(until([&] { return (s = g.leader(B)) != nullptr; }));
+        const auto r = s->copies->confirm({.what = What::RENAME, .oid = B, .name = std::format("n{}", i)});
+        if (r) done++;
+        // On a machine that is full the lead may be lost.
+        else if (const std::string why = to_string(r.error()); !why.contains("does not lead the group")) bad.push_back(why);
+        pass(1ms);
+    }
+    ends = true;
+    for (auto& w: writers) (void)w.join();
+    CHECK(bad == std::vector<std::string>());
+    CHECK(done > 20);
+    CHECK(commits > 20);
+}
+
 TEST_CASE("copies: a server that has lost a database's file knows its name", "[sql][copies]")
 {
     // Or it would do a statement that the others refuse.

@@ -382,6 +382,8 @@ So a file whose OID the state's file does not know belongs to a statement that c
 
 **The owner and the other attributes** are in the system database and are written there before the statement, as today. A statement that is not done leaves attributes of no database, as a crash does today, and `DROP ROLE` removes them.
 
+**While others write** (corrected 2026-12-31). A statement that was asked for in the very step in which some transaction was confirmed was refused by the group: its state had not been told of that entry yet. The client got 40003, and the server gave up its lead and opened the group again. With four writers that was one statement in eight, in a group of one server each second. Now an entry goes after all that is confirmed by then (`Copies::Impl::add`); the test is `statements on databases while others write`.
+
 ### 3. A state
 
 A server needs one if a database stopped there, if a database's file is damaged or gone, or if the log of the others no longer has the entries that it lacks. `replication::States` carries it: pieces that are sent again, one server at a time.
