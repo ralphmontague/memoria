@@ -22,7 +22,7 @@
 // Instructions are the thread's own in user mode, by perf_event_open(); 0
 // where the kernel does not give them.
 //
-// usage: confirmed_bench plain|WAITING [COMMITS=20000] [KEYS=5] [DIR=/dev/shm]
+// usage: confirmed_bench plain|shown|WAITING [COMMITS=20000] [KEYS=5] [DIR=/dev/shm]
 
 #include <memoria/api/map/map_api.hpp>
 #include <memoria/api/store/swmr_store_api.hpp>
@@ -108,6 +108,22 @@ void confirm(Store& store, const SnapshotID& id)
     if constexpr (requires { store.confirm(id); }) value_or_throw(store.confirm(id));
 }
 
+template <typename Params>
+bool set_shown(Params& params)
+{
+    if constexpr (requires { params.shown_apart(); }) {
+        params.shown_apart();
+        return true;
+    }
+    return false;
+}
+
+template <typename Store>
+void show(Store& store)
+{
+    if constexpr (requires { store.show(); }) value_or_throw(store.show());
+}
+
 template <typename Store>
 void go_back(Store& store)
 {
@@ -119,17 +135,19 @@ void go_back(Store& store)
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: confirmed_bench plain|WAITING [COMMITS=20000] [KEYS=5] [DIR=/dev/shm]\n");
+        std::fprintf(stderr, "usage: confirmed_bench plain|shown|WAITING [COMMITS=20000] [KEYS=5] [DIR=/dev/shm]\n");
         return 1;
     }
     const bool apart = std::strcmp(argv[1], "plain") != 0;
-    const size_t waiting = apart ? size_t(std::atoll(argv[1])) : 0;
+    // Each commit is confirmed and shown (docs/shown-commits-design.md).
+    const bool shows = std::strcmp(argv[1], "shown") == 0;
+    const size_t waiting = apart && !shows ? size_t(std::atoll(argv[1])) : 0;
     const int commits = argc > 2 ? std::atoi(argv[2]) : 20000;
     const int keys = argc > 3 ? std::atoi(argv[3]) : 5;
     const std::string path = std::string(argc > 4 ? argv[4] : "/dev/shm") + "/confirmed-bench-" + std::to_string(::getpid());
 
     SWMRParams params(1024);
-    if (apart && !set_apart(params)) {
+    if ((apart && !set_apart(params)) || (shows && !set_shown(params))) {
         std::fprintf(stderr, "this build has no such mode\n");
         return 1;
     }
@@ -152,6 +170,7 @@ int main(int argc, char** argv)
             wait.push_back(commit(store, rng, keys));
             if (wait.size() > waiting) {
                 if (apart) confirm(*store, wait[wait.size() - 1 - waiting]);
+                if (shows) show(*store);
                 wait.pop_front();
             }
         }

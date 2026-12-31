@@ -15,7 +15,8 @@
 // What an OLTP store shares with its read contexts on other threads
 // (docs/msqld-parallelism-design.md, P3.1). The store and each context run
 // on one thread each, their caches their own; only this crosses threads:
-// - the published head: the last consistency point, durable; of a store
+// - the published head: the last consistency point, durable, or the commit
+//   that IOLTPStore::show() named (docs/shown-commits-design.md); of a store
 //   of branches (COUNTERS, docs/sql-branches-design.md 5.0) the head of
 //   each branch at it too;
 // - each context's announcement: the sequences it may read (its snapshots
@@ -64,7 +65,7 @@ public:
     // head it follows (the freed log is kept back to the least of these).
     struct Slot {
         std::atomic<uint64_t> oldest{NONE};
-        std::vector<uint64_t> held;   // exact (COUNTERS); under the hub's mutex
+        std::vector<uint64_t> held;   // exact; under the hub's mutex
         std::atomic<uint64_t> followed{0};
         // Its cache's resident bytes at its last apply_cache_bounds() (B-R3).
         std::atomic<uint64_t> resident{0};
@@ -119,6 +120,17 @@ public:
             oldest = std::min(oldest, s->oldest.load(std::memory_order_seq_cst));
         }
         return oldest;
+    }
+
+    // The sequences the contexts announced, in no order (QUEUE, a store whose
+    // commits are shown before a point has them).
+    template <typename Fn>
+    void for_each_announced(Fn&& fn) const
+    {
+        std::lock_guard lk(mutex_);
+        for (const Slot* s: slots_) {
+            for (uint64_t sequence: s->held) fn(sequence);
+        }
     }
 
     // Positions given back for reuse while the head was `head_sequence`:

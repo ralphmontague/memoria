@@ -157,6 +157,7 @@ public:
         this->trim_ = params.trim();
         this->single_flush_ = swmr_single_flush(params.is_single_flush());
         this->confirmed_apart_ = params.is_confirmed_apart();
+        this->shown_apart_ = params.is_shown_apart();
         open_ = true;
 
     }
@@ -187,6 +188,7 @@ public:
         this->trim_ = params.trim();
         this->single_flush_ = swmr_single_flush(params.is_single_flush());
         this->confirmed_apart_ = params.is_confirmed_apart();
+        this->shown_apart_ = params.is_shown_apart();
         open_ = true;
 
     }

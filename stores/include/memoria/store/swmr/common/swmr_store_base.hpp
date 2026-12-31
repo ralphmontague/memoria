@@ -261,6 +261,11 @@ protected:
     // and on, from the end of the open or the creation.
     bool confirmed_apart_{false};
     bool confirming_{false};
+    // docs/shown-commits-design.md: SWMRParams::shown_apart(). The commit
+    // that read contexts open: in use, as the confirmed one, which is it or
+    // a later one. Under the history mutex.
+    bool shown_apart_{false};
+    CDescrPtr shown_;
     // The last confirmed commit, and those after it, oldest first. Each is
     // in use (SnapshotDescriptor::ref()): what it reaches is kept, since it
     // may be the one to go back to. Under the history mutex.
@@ -393,6 +398,13 @@ public:
         }
         if (reader_hub_) {
             live.oldest = std::min<SequenceID>(live.oldest, reader_hub_->oldest_announced());
+            // A consistency point reaches no young entry, a commit that was
+            // shown before a point had it may. The one that is shown now is
+            // in use above. A context that announces one after this look sees
+            // that another is shown, and takes that.
+            if (shown_apart_ && young) {
+                reader_hub_->for_each_announced([&](uint64_t seq) { live.in_use.push_back(seq); });
+            }
         }
         return live;
     }
@@ -423,7 +435,8 @@ public:
         if (!reader_hub_) {
             LockGuard lock(history_mutex_);
             // The point before the last is confirmed when the last is not.
-            auto cp = point_confirmed() ? history_tree_.consistency_point1() : history_tree_.consistency_point2();
+            auto cp = shown_ ? shown_ :
+                      point_confirmed() ? history_tree_.consistency_point1() : history_tree_.consistency_point2();
             reader_hub_ = std::make_shared<OLTPReaderHub>(std::move(path), OLTPReaderHub::Head{
                 cp->sequence_id(), cp->superblock_ptr(), buffer_size()
             });
@@ -845,6 +858,8 @@ public:
     virtual U8String listed_block_problem(const SWMRNewBlocks::Entry& entry, bool is_superblock) = 0;
     // What the device has taken is durable when this returns.
     virtual void flush_device() = 0;
+    // On the device when it returns, and not flushed there: a crash may lose them.
+    virtual void write_dirty_blocks() = 0;
     // A private copy of a superblock: a header slot's bytes to be (A5).
     virtual SharedSBPtr<SuperblockT> copy_superblock(const SuperblockT* superblock) = 0;
     virtual SharedSBPtr<CounterBlockT> get_counter_block(uint64_t file_pos) = 0;
@@ -997,10 +1012,11 @@ public:
     }
 
     // QUEUE: the last consistency point to the read contexts, if it is
-    // confirmed. Under the history mutex.
+    // confirmed; show() does it in a store with shown_apart(). Under the
+    // history mutex.
     void publish_point()
     {
-        if (reader_hub_ && point_confirmed()) {
+        if (reader_hub_ && !shown_apart_ && point_confirmed()) {
             auto cp = history_tree_.consistency_point1();
             reader_hub_->publish(OLTPReaderHub::Head{cp->sequence_id(), cp->superblock_ptr(), buffer_size()});
         }
@@ -1022,6 +1038,10 @@ public:
             confirmed_ = before;
         }
         confirmed_->ref();
+        if (shown_apart_) {
+            shown_ = confirmed_;
+            shown_->ref();
+        }
     }
 
     void hold_unconfirmed(const CDescrPtr& commit)
@@ -1089,6 +1109,17 @@ public:
         });
     }
 
+    // docs/shown-commits-design.md, 2.
+    Expected<ReadOnlySnapshotPtr> show()
+    {
+        LOGOS_TRY_VOID(check_confirming());
+        if (!shown_apart_) {
+            return make_error(ErrorCode::UNSUPPORTED,
+                "The store's commits are shown by its consistency points: open it with SWMRParams::shown_apart()");
+        }
+        return catch_as_error([&]() -> ReadOnlySnapshotPtr { return do_show(); });
+    }
+
     // What copy_to() copies: the last confirmed commit, which both points of
     // the copy have.
     CDescrPtr copied_commit() const
@@ -1117,6 +1148,53 @@ public:
     }
 
 private:
+    ReadOnlySnapshotPtr do_show()
+    {
+        CDescrPtr commit;
+        {
+            LockGuard lock(history_mutex_);
+            commit = confirmed_;
+            commit->ref();
+        }
+        struct Used {
+            SWMRStoreBase& s;
+            const CDescrPtr& commit;
+            ~Used() {
+                LockGuard lock(s.history_mutex_);
+                commit->unref();
+            }
+        } used{*this, commit};
+        auto snapshot = do_open_readonly(commit);
+        const auto is_newer = [&] { return commit->sequence_id() > shown_->sequence_id(); };
+        {
+            LockGuard lock(history_mutex_);
+            if (!is_newer()) {
+                return snapshot;
+            }
+        }
+
+        // The writer goes on meanwhile: what it frees is not of this commit.
+        // So does a flush_head(), whose flush is not waited for. It may
+        // change this commit's superblock while it is written here, and
+        // writes it again: a context reads it until it is whole
+        // (read_superblock_again()).
+        write_dirty_blocks();
+
+        LockGuard lock(history_mutex_);
+        if (is_newer())
+        {
+            // The new one is named before the old one is let go: a context
+            // that announced the old one too late finds that out.
+            if (reader_hub_) {
+                reader_hub_->publish(OLTPReaderHub::Head{commit->sequence_id(), commit->superblock_ptr(), buffer_size()});
+            }
+            commit->ref();
+            shown_->unref();
+            shown_ = commit;
+        }
+        return snapshot;
+    }
+
     bool do_go_back()
     {
         // As a writer: none begins meanwhile, and no flush_head() runs.
@@ -2435,6 +2513,24 @@ protected:
         // consistency point reaches, which a crash reopens, is reached by
         // the head or waits in the queue of P3, never in the young entries:
         // those are released while the consistency point stands.
+        // SC2 (docs/shown-commits-design.md): so does a block of the commit
+        // that read contexts open, and the young entries may have it.
+        if (shown_ && shown_ != history_tree_.head())
+        {
+            auto shown = do_open_readonly(shown_);
+            SWMRBlockCounters<Profile> shown_counters;
+            shown->build_block_refcounters(shown_counters);
+            shown_counters.for_each([&](const BlockID& block_id, uint64_t) {
+                const auto alc = shown->resolve_block_allocation(block_id);
+                if (!reached.count(alc.raw_data()) && !old.count(alc.raw_data()) && !young.count(alc.raw_data())) {
+                    consumer(CheckSeverity::ERROR, format_u8(
+                        "Block at {} (level {}) is reached by the commit that is shown, but neither the head "
+                        "reaches it nor the eviction queue holds it", alc.position(), alc.level()
+                    ));
+                }
+            });
+        }
+
         auto cp_descr = history_tree_.consistency_point1();
         if (cp_descr && cp_descr != history_tree_.head())
         {
@@ -3058,6 +3154,7 @@ protected:
         if (confirmed_apart_ && !sb0->is_queue_reclamation()) {
             refuse_confirmed_apart();
         }
+        check_shown_apart();
         older_slots_ = sb0->is_older_version() || sb1->is_older_version();
 
         // CL2 (docs/msqld-cluster-design.md): the last consistency point
@@ -3478,11 +3575,20 @@ protected:
             "Commits can be confirmed later in an OLTP store only (SWMRParams::confirmed_apart())"));
     }
 
+    void check_shown_apart() const
+    {
+        if (shown_apart_ && !confirmed_apart_) {
+            throw_error(make_error(ErrorCode::INVALID_ARGUMENT,
+                "SWMRParams::shown_apart() is of a store whose commits are confirmed later: it needs confirmed_apart()"));
+        }
+    }
+
     void init_store()
     {
         if (confirmed_apart_ && !is_queue_mode()) {
             refuse_confirmed_apart();
         }
+        check_shown_apart();
         // HS6, E23: an old store's slots are zeroed, durable, before either
         // new one is written: a create that crashed after its first slot
         // write opened the old store from the other slot (over a device

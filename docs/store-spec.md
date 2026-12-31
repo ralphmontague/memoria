@@ -224,6 +224,10 @@ Invariants (C1-C8 of block_cache.hpp, and the store's use of them):
   stays dirty, unless it is sealed (BC18: nobody changes it any more) or its holders mark it
   dirty with each change (`CachePin::set_marks_changes()`: superblocks, counters blocks). A
   writer marks a block once, when it gets it, and then changes it for as long as it holds it.
+- **BC21 flushes at once** Several fibers may be in `flush()`. None waits for a write of another
+  while blocks of its own are marked as being written and are not submitted, so they never wait
+  for one another. The blocks that others write are waited out, and written again if they are
+  still dirty, before the request that goes behind the flush (a header).
 
 ## A4. Store layout
 
@@ -1081,6 +1085,16 @@ a reader). With `confirmed` the last confirmed commit:
   superblock is another's is `CORRUPT_DATA`, not left out. A slot of an older format is not
   written anew behind a point (B9).
 
+With `SWMRParams::shown_apart()` as well (without `confirmed_apart()`: `INVALID_ARGUMENT`; not
+kept in the file either, [shown-commits-design.md](shown-commits-design.md)), in place of CF2:
+
+- **CF6** Read contexts are given the commit that `show()` named, and points give them nothing.
+  `show()` takes `confirmed`, writes the dirty blocks, does not flush, and names it. The shown
+  commit is in use until another is named, so `go_back()` keeps it. An error of a write shows
+  nothing. After an open it is `confirmed`.
+- **CF7** A young block (EQ3) is given back only if no commit that a read context announced
+  reaches it: a context may be at a commit that no point has.
+
 ---
 
 # Part C. Scenarios
@@ -1329,6 +1343,7 @@ Cow IDs:
 | BC18 | B4, B2 |
 | BC19 | B7, B4 |
 | BC20 | B4, B7 |
+| BC21 | B4, B7 |
 | LY1-LY4 | B6, B8, B2, B20 |
 | LY5 | B2 |
 | HS1-HS4 | B9, B1, B15, B19 |
@@ -1861,6 +1876,16 @@ estimate).
   failed. The cost: under 0.1 % of a commit's instructions (`confirmed_bench`: 96,166 before,
   96,208 after).
 
+## E-R16. Two flushes that wait for one another (2026-12-31)
+
+- BC21: `flush()` marked its blocks as being written one by one, and waited out those that others
+  were writing in the same pass, before it had submitted its own. Two flushes at once, with their
+  lists in another order, waited for one another for good. A store had one flush at a time until
+  `show()` (SC-a of [shown-commits-design.md](shown-commits-design.md)), whose test found it. No
+  store of an earlier version could do it.
+- What others write is waited out after this call's own writes have ended. Tests: BC21's, which
+  stops on the code before.
+
 ---
 
 # Part F. Conformance: law → tests (2026-12-08)
@@ -1905,6 +1930,7 @@ change of a law changes its row; a new test of a law adds itself here.
 | BC18 | block_seal_test.cpp: "S2: every node an SWMR store wrote is sealed"; block_seal_test.cpp: "S3: a node whose bytes do not hash to its seal is CORRUPT_DATA when read"; swmr_damaged_image_test.cpp: "damaged images: counter blocks" | partial: superblock copies, write-back before the flush |
 | BC19 | block_cache_test.cpp: "block cache: a block freed while it is being loaded" | |
 | BC20 | block_cache_test.cpp: "block cache: a block changed by its holder after a flush (BC20)"; block_cache_test.cpp: "block cache: holders beside a flushing fiber (BC20)"; oltp_confirmed_test.cpp: "oltp confirmed: flush_head() beside a writer, with a small cache" | |
+| BC21 | block_cache_test.cpp: "block cache: flushes at once do not wait for one another (BC21)"; oltp_confirmed_test.cpp: "oltp confirmed: flush_head() beside a writer, with a small cache" | |
 | LY1 | allocator_test.cpp: "AllocationPool: load() refuses a pool that breaks an invariant" | partial |
 | LY2 | block_relations_test.cpp: "block_relations.allocation_map_runs_partition_the_file" | partial |
 | LY3 | block_relations_test.cpp: "block_relations.allocation_map_runs_partition_the_file" | |
@@ -2034,6 +2060,8 @@ change of a law changes its row; a new test of a law adds itself here.
 | CF3 | oltp_confirmed_test.cpp: "oltp confirmed: commits are taken back"; oltp_confirmed_test.cpp: "oltp confirmed: when commits can't be taken back"; oltp_confirmed_test.cpp: "oltp confirmed: the disk fails while commits are taken back"; oltp_confirmed_test.cpp: "oltp confirmed: a confirmation comes while commits are taken back"; oltp_confirmed_test.cpp: "oltp confirmed: flush_head() and a return wait for each other"; oltp_store_model_test.cpp: "model.store.oltp.confirmed" | |
 | CF4 | oltp_confirmed_test.cpp: "oltp confirmed: a number is not given twice" | |
 | CF5 | oltp_confirmed_test.cpp: "oltp confirmed: an open"; oltp_confirmed_test.cpp: "oltp confirmed: the commit to go back to is damaged"; swmr_new_blocks_test.cpp: "new blocks: a store of format 13 whose commits are confirmed later" | |
+| CF6 | oltp_confirmed_test.cpp: "oltp shown: a commit is shown without a point, and a point shows nothing", "oltp shown: a commit is shown while a point is flushed", "oltp shown: the disk fails while a commit is shown", "oltp shown: a superblock that is being written over"; oltp_store_model_test.cpp: "model.store.oltp.shown" | |
+| CF7 | oltp_confirmed_test.cpp: "oltp confirmed: read contexts see confirmed points only"; oltp_store_model_test.cpp: "model.store.oltp.shown" | |
 
 Held by the code, no test through the API: **SD6** (descriptors copy fields; structural),
 **HT4**, **HT5** (the history's CP1/CP2 shift; internal state), **AM3** and **BM4** (no

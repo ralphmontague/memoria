@@ -184,6 +184,7 @@ TEST_CASE("oltp confirmed: without the mode nothing changes", "[store][swmr][olt
     CHECK(has(error_of(st->go_back()), "SWMRParams::confirmed_apart()"));
     CHECK(has(error_of(st->open_confirmed()), "SWMRParams::confirmed_apart()"));
     CHECK(has(error_of(st->open_point()), "SWMRParams::confirmed_apart()"));
+    CHECK(has(error_of(st->show()), "SWMRParams::confirmed_apart()"));
     commit(st, NO, model, 2);
     CHECK(st->flush_head());
     commit(st, YES, model, 3);
@@ -793,7 +794,7 @@ namespace {
 // Calls `before` ahead of each operation, and `after` behind it.
 class HookedDevice final: public BlockDevice {
 public:
-    struct Hooks { std::function<void(bool read)> before, after; };
+    struct Hooks { std::function<void(bool read)> before, after; std::function<void()> barrier; };
 private:
     DiskDevice device_;
     Hooks& hooks_;
@@ -813,7 +814,7 @@ public:
     std::string describe() const override { return "hooked"; }
     Expected<void> read(uint64_t pos, std::span<uint8_t> out) override { return hooked(true, [&]{ return device_.read(pos, out); }); }
     Expected<void> write(uint64_t pos, std::span<const uint8_t> in) override { return hooked(false, [&]{ return device_.write(pos, in); }); }
-    Expected<void> barrier() override { return hooked(false, [&]{ return device_.barrier(); }); }
+    Expected<void> barrier() override { if (hooks_.barrier) hooks_.barrier(); return hooked(false, [&]{ return device_.barrier(); }); }
     Expected<void> grow(uint64_t size) override { return device_.grow(size); }
 };
 
@@ -1000,8 +1001,12 @@ TEST_CASE("oltp confirmed: a refused point lets others make theirs", "[store][sw
 }
 
 // CP3 and CP2, with readers of other threads.
-TEST_CASE("oltp confirmed: read contexts see confirmed points only", "[store][swmr][oltp][confirmed]")
+TEST_CASE("oltp confirmed: read contexts see confirmed points only", "[store][swmr][oltp][confirmed][shown]")
 {
+    // Or, where commits are shown apart, what was shown (SC1, SC2 of
+    // docs/shown-commits-design.md).
+    const bool shows = GENERATE(false, true);
+    INFO("shown apart: " << shows);
     introspect::store::init_memoria();
     const auto dir = std::filesystem::temp_directory_path() / ("confirmed-contexts-" + std::to_string(::getpid()));
     std::filesystem::remove_all(dir);
@@ -1009,7 +1014,7 @@ TEST_CASE("oltp confirmed: read contexts see confirmed points only", "[store][sw
     constexpr int64_t KEYS = 3000;
     constexpr int VERSIONS = 4000;
     // A bounded file: the blocks that are taken back are used again at once.
-    auto st = create_oltp_store(U8String((dir / "store").string()), SWMRParams(4).cache_size(MB).confirmed_apart().max_file_size(16));
+    auto st = create_oltp_store(U8String((dir / "store").string()), SWMRParams(4).cache_size(MB).confirmed_apart().shown_apart(shows).max_file_size(16));
     begin_store(st);
 
     auto write = [&](int64_t version, ConsistencyPoint cp) {
@@ -1025,6 +1030,7 @@ TEST_CASE("oltp confirmed: read contexts see confirmed points only", "[store][sw
     std::vector<std::atomic<bool>> allowed(VERSIONS);
     allowed[1] = true;
     REQUIRE(st->confirm(write(1, YES)));
+    if (shows) REQUIRE(st->show());
     // A hub that is made while the last point waits begins at the one before.
     auto pending = write(2, YES);
     auto hub = st->reader_hub();
@@ -1072,6 +1078,7 @@ TEST_CASE("oltp confirmed: read contexts see confirmed points only", "[store][sw
     std::mt19937 rng(7);
     allowed[2] = true;
     REQUIRE(st->confirm(pending));
+    if (shows) REQUIRE(st->show());
     int backs = 0;
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
     while (std::chrono::steady_clock::now() < until && version + 10 < VERSIONS)
@@ -1084,11 +1091,23 @@ TEST_CASE("oltp confirmed: read contexts see confirmed points only", "[store][sw
         }
         if (rng() % 2) {
             const size_t upto = rng() % waiting.size();
-            for (size_t c = 0; c <= upto; c++) allowed[size_t(waiting[c].first)] = true;
-            st->flush_head();
-            REQUIRE(st->confirm(waiting[upto].second));
+            const auto allow = [&] { for (size_t c = 0; c <= upto; c++) allowed[size_t(waiting[c].first)] = true; };
+            if (shows) {
+                // A point is rare, and shows nothing.
+                if (rng() % 4 == 0) st->flush_head();
+                REQUIRE(st->confirm(waiting[upto].second));
+                if (rng() % 4) {
+                    allow();
+                    REQUIRE(st->show());
+                }
+            }
+            else {
+                allow();
+                st->flush_head();
+                REQUIRE(st->confirm(waiting[upto].second));
+            }
         }
-        else st->flush_head();
+        else if (!shows || rng() % 4 == 0) st->flush_head();
         if (rng() % 3 == 0 || st->unconfirmed()) {
             backs += *st->go_back() ? 1 : 0;
         }
@@ -1119,6 +1138,7 @@ struct Schedule {
     uint64_t seed;
     uint64_t cache;
     Disk& disk;
+    bool shows{};
     std::mt19937_64 rng{seed};
     StoreP st{};
     int next{1};
@@ -1186,7 +1206,7 @@ struct Schedule {
 
     void start()
     {
-        st = create_store(disk, params(cache));
+        st = create_store(disk, params(cache).shown_apart(shows));
         // The point before the last has the map too: a crash may go there.
         Commit first{0, {}, {}};
         first.id = commit(st, YES, first.entries, 1, 1);
@@ -1206,6 +1226,11 @@ struct Schedule {
         {
             const auto r = pick(100);
             const char* what = "";
+            if (shows && pick(4) == 0) {
+                const uint64_t flushes = disk.barriers;
+                if (read(value_or_throw(st->show())) != commits[confirmed].entries) FAIL("what is shown is not the confirmed commit");
+                if (disk.barriers != flushes) FAIL("a commit that is shown was flushed");
+            }
             if (r < 45) { what = "a commit"; write(point_is_confirmed() && pick(3) == 0); }
             else if (r < 58) {
                 what = "a point of the head";
@@ -1234,7 +1259,7 @@ struct Schedule {
                 st.reset();
                 if (makes && points.back() != making) points.push_back(making);
                 making = -1;
-                st = open_store(disk, params(cache));
+                st = open_store(disk, params(cache).shown_apart(shows));
                 st->set_cp_timeout(-1);
                 reopened++;
                 // The history begins at the point before the last. Where the
@@ -1265,7 +1290,7 @@ TEST_CASE("oltp confirmed: a random schedule", "[store][swmr][oltp][confirmed]")
 {
     const uint64_t seed = GENERATE(range(1, 25));
     Disk disk(Raw(4 * MB, 0));
-    Schedule s{seed, seed % 2 ? 64 * MB : 256 * KB, disk};
+    Schedule s{seed, seed % 2 ? 64 * MB : 256 * KB, disk, seed % 4 > 1};
     s.start();
     s.run(120, true);
     CHECK(s.backs > 0);
@@ -1279,7 +1304,7 @@ TEST_CASE("oltp confirmed: a crash at any write", "[store][swmr][oltp][confirmed
     uint64_t operations = 0, began = 0;
     {
         Disk disk(Raw(4 * MB, 0));
-        Schedule s{seed, cache, disk};
+        Schedule s{seed, cache, disk, seed % 4 > 1};
         s.start();
         began = disk.operations;
         s.run(60, false);
@@ -1291,7 +1316,7 @@ TEST_CASE("oltp confirmed: a crash at any write", "[store][swmr][oltp][confirmed
     {
         INFO("seed " << seed << ", the power goes at operation " << at << " of " << operations);
         Disk disk(Raw(4 * MB, 0));
-        Schedule s{seed, cache, disk};
+        Schedule s{seed, cache, disk, seed % 4 > 1};
         s.start();
         disk.cut_at = at;
         try { s.run(60, false); } catch (const std::exception&) {}
@@ -1339,14 +1364,15 @@ TEST_CASE("oltp confirmed: a crash at any write", "[store][swmr][oltp][confirmed
 TEST_CASE("oltp confirmed: flush_head() beside a writer, with a small cache", "[store][swmr][oltp][confirmed]")
 {
     introspect::store::init_memoria();
-    const bool apart = GENERATE(false, true);
+    const int mode = GENERATE(0, 1, 2);
+    const bool apart = mode > 0, shows = mode > 1;
     for (uint32_t seed = 1; seed <= 24; seed++)
     {
-        INFO("seed " << seed << ", confirmed apart: " << apart);
+        INFO("seed " << seed << ", confirmed apart: " << apart << ", shown apart: " << shows);
         std::mt19937 rnd(seed);
         Disk disk(Raw(16 * MB, 0));
         HookedDevice::Hooks hooks;
-        const auto p = params(64 * KB).confirmed_apart(apart);
+        const auto p = params(64 * KB).confirmed_apart(apart).shown_apart(shows);
         auto st = create_oltp_store(std::make_unique<HookedDevice>(disk, hooks), p);
         begin_store(st, apart);
         Entries model;
@@ -1402,9 +1428,24 @@ TEST_CASE("oltp confirmed: flush_head() beside a writer, with a small cache", "[
                 fibers::this_fiber::yield();
             }
         }));
+        // Two that show at once: what one of them shows is never taken back by the other.
+        std::vector<fibers::fiber> showers;
+        for (int c = 0; c < (shows ? 2 : 0); c++) {
+            showers.emplace_back(guard([&] {
+                uint64_t last = 0;
+                while (!done) {
+                    const auto snp = value_or_throw(st->show());
+                    const uint64_t now = snp->sequence_id();
+                    if (now < last) throw std::runtime_error("an older commit is shown");
+                    last = now;
+                    fibers::this_fiber::yield();
+                }
+            }));
+        }
         REQUIRE(writer.join());
         REQUIRE(flusher.join());
         REQUIRE(reader.join());
+        for (auto& f: showers) REQUIRE(f.join());
         hooks = {};
         REQUIRE(errors == "");
         CHECK(points > 3);
@@ -1419,4 +1460,216 @@ TEST_CASE("oltp confirmed: flush_head() beside a writer, with a small cache", "[
         REQUIRE(check(again) == "");
         again->close();
     }
+}
+
+TEST_CASE("oltp shown: what it is of", "[store][swmr][oltp][shown]")
+{
+    introspect::store::init_memoria();
+    Disk disk(Raw(4 * MB, 0));
+    {
+        auto st = create_store(disk);
+        CHECK(has(error_of(st->show()), "SWMRParams::shown_apart()"));
+        st->close();
+    }
+    CHECK(has(error_in([&]{ open_store(disk, SWMRParams().shown_apart()); }), "it needs confirmed_apart()"));
+    Disk other(Raw(4 * MB, 0));
+    CHECK(has(error_in([&]{ create_oltp_store(std::make_unique<DiskDevice>(other), SWMRParams().shown_apart()); }), "it needs confirmed_apart()"));
+    // Nothing of it is in the file.
+    auto st = open_store(disk, params().shown_apart());
+    REQUIRE(st->show());
+    st->close();
+    CHECK(has(error_of(st->show()), "clos"));
+}
+
+TEST_CASE("oltp shown: a commit is shown without a point, and a point shows nothing", "[store][swmr][oltp][shown]")
+{
+    introspect::store::init_memoria();
+    const auto dir = std::filesystem::temp_directory_path() / ("shown-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const U8String path((dir / "store").string());
+    auto st = create_oltp_store(path, SWMRParams(4).confirmed_apart().shown_apart());
+    begin_store(st);
+    auto hub = st->reader_hub();
+    auto ctx = open_oltp_read_context(hub, SWMRParams());
+    const auto seen = [&] { return read(ctx->open()); };
+    Entries model;
+    REQUIRE(st->show());
+    CHECK(seen() == Entries());
+
+    const auto one = commit(st, YES, model, 1);
+    const Entries first = model;
+    REQUIRE(st->confirm(one));
+    CHECK(seen() == Entries());         // a point, confirmed
+    auto shown = st->show();
+    REQUIRE(shown);
+    CHECK((*shown)->snapshot_id() == one);
+    CHECK(seen() == first);
+
+    const auto two = commit(st, NO, model, 2);
+    const Entries second = model;
+    const auto three = commit(st, NO, model, 3);
+    const Entries third = model;
+    CHECK(value_or_throw(st->show())->snapshot_id() == one);       // the others are not confirmed
+    CHECK(seen() == first);
+    REQUIRE(st->confirm(two));
+    CHECK(seen() == first);
+    CHECK(value_or_throw(st->show())->snapshot_id() == two);
+    const auto held = ctx->open();
+    CHECK(read(held) == second);
+
+    // What a crash leaves has none of it. The copy is of a file whose store goes on.
+    const auto copy = dir / "copy";
+    std::filesystem::copy_file(dir / "store", copy);
+    {
+        auto after = open_oltp_store(U8String(copy.string()), SWMRParams().confirmed_apart().shown_apart());
+        CHECK(head(after) == first);
+        CHECK(check(after) == "");
+        // It begins with what is confirmed by the store's own points.
+        auto c = open_oltp_read_context(after->reader_hub(), SWMRParams());
+        CHECK(read(c->open()) == Entries());
+        REQUIRE(after->confirm(after->open()->snapshot_id()));
+        REQUIRE(after->show());
+        CHECK(read(c->open()) == first);
+        c.reset();
+        after->close();
+    }
+
+    // A return does not touch what is shown.
+    CHECK(value_or_throw(st->go_back()));
+    CHECK(seen() == second);
+    CHECK(has(error_of(st->confirm(three)), "taken back"));
+    model = second;
+    REQUIRE(st->confirm(commit(st, NO, model, 4)));
+    CHECK(st->flush_head());
+    CHECK(seen() == second);
+    REQUIRE(st->show());
+    CHECK(seen() == model);
+    CHECK(read(held) == second);
+    CHECK(third != model);
+    CHECK(check(st) == "");
+    ctx.reset();
+    st->close();
+    st.reset();
+    std::filesystem::remove_all(dir);
+}
+
+// SC2: when the commit that is shown becomes a point its superblock is written over. Whoever reads it at that moment may get a part of each.
+TEST_CASE("oltp shown: a superblock that is being written over", "[store][swmr][oltp][shown]")
+{
+    introspect::store::init_memoria();
+    const auto dir = std::filesystem::temp_directory_path() / ("shown-torn-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    auto st = create_oltp_store(U8String((dir / "store").string()), SWMRParams(4).confirmed_apart().shown_apart());
+    begin_store(st);
+    auto hub = st->reader_hub();
+    auto ctx = open_oltp_read_context(hub, SWMRParams());
+    Entries model;
+    REQUIRE(st->confirm(commit(st, NO, model, 1)));
+    REQUIRE(st->show());
+
+    const auto at = std::streamoff(hub->head().superblock_pos);
+    std::string whole(4096, '\0');
+    std::fstream file(dir / "store", std::ios::in | std::ios::out | std::ios::binary);
+    file.seekg(at);
+    REQUIRE(file.read(whole.data(), 4096));
+    const auto put = [&](const std::string& bytes) {
+        file.seekp(at);
+        file.write(bytes.data(), 4096);
+        file.flush();
+    };
+    std::string torn = whole;
+    for (size_t c = 0; c < 512; c++) torn[c] = char(torn[c] ^ 0x55);
+    put(torn);
+    std::thread writer([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        put(whole);
+    });
+    std::string error;
+    Entries found;
+    try { found = read(ctx->open()); }
+    catch (const std::exception& e) { error = e.what(); }
+    writer.join();
+    CHECK(error == "");
+    CHECK(found == model);
+
+    // It is damage if it stays so.
+    REQUIRE(st->confirm(commit(st, NO, model, 2)));
+    REQUIRE(st->show());
+    file.seekp(std::streamoff(hub->head().superblock_pos));
+    file.write(torn.data(), 4096);
+    file.flush();
+    CHECK(has(error_in([&]{ ctx->open(); }), "fails its check word"));
+    ctx.reset();
+    st->close();
+    st.reset();
+    std::filesystem::remove_all(dir);
+}
+
+// The one thing that waits for the disk's flush is the point.
+TEST_CASE("oltp shown: a commit is shown while a point is flushed", "[store][swmr][oltp][shown]")
+{
+    introspect::store::init_memoria();
+    Disk disk(Raw(4 * MB, 0));
+    HookedDevice::Hooks hooks;
+    auto st = create_oltp_store(std::make_unique<HookedDevice>(disk, hooks), params().shown_apart());
+    begin_store(st);
+    Entries model;
+    const auto one = commit(st, NO, model, 1);
+    const Entries first = model;
+    const auto two = commit(st, NO, model, 2);
+    REQUIRE(st->confirm(one));
+
+    int inside = 0;
+    hooks.barrier = [&] {
+        if (inside++) return;
+        bool done = false;
+        std::string error;
+        fibers::fiber other([&] {
+            try {
+                // A commit before the point's, and the point's own.
+                if (read(value_or_throw(st->show())) != first) error = "not the first commit";
+                value_or_throw(st->confirm(two));
+                if (read(value_or_throw(st->show())) != model) error = "not the second commit";
+            }
+            catch (const std::exception& e) { error = e.what(); }
+            done = true;
+        });
+        for (int c = 0; c < 100000 && !done; c++) fibers::this_fiber::yield();
+        CHECK(done);
+        CHECK(error == "");
+        if (done) CHECK(other.join());
+        else other.detach();
+    };
+    CHECK(st->flush_head());
+    hooks = {};
+    CHECK(inside > 0);
+    CHECK(check(st) == "");
+    CHECK(head(st) == model);
+    CHECK_FALSE(st->flush_head());
+    st->close();
+}
+
+// The commit is shown whole or not at all.
+TEST_CASE("oltp shown: the disk fails while a commit is shown", "[store][swmr][oltp][shown]")
+{
+    Disk disk(Raw(4 * MB, 0));
+    auto st = create_store(disk, params().shown_apart());
+    Entries model;
+    REQUIRE(st->confirm(commit(st, YES, model, 1)));
+    const auto one = value_or_throw(st->show())->snapshot_id();
+    REQUIRE(st->confirm(commit(st, NO, model, 2, 200)));
+    disk.cut_at = disk.operations + 1;
+    CHECK(has(error_of(st->show()), "the power is off"));
+    REQUIRE(disk.cut);
+    // Nothing is lost: the blocks are in the cache, and the next try writes them.
+    disk.go_on();
+    CHECK(value_or_throw(st->show())->snapshot_id() != one);
+    CHECK(head(st) == model);
+    CHECK(check(st) == "");
+    CHECK(st->flush_head());
+    st->close();
+    auto again = open_store(disk);
+    CHECK(head(again) == model);
 }

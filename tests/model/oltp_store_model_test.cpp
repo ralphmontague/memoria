@@ -128,9 +128,16 @@ class OLTPModel {
     std::optional<Content> before;
     std::vector<StoreSnapshotID> gone;
 
+    // Commits are shown apart from the points (docs/shown-commits-design.md):
+    // what a read context sees, and the snapshots that it has.
+    bool shows;
+    Content shown;
+    SharedPtr<IOLTPReadContext<CoreApiProfile>> context;
+    std::vector<HeldReader> seen;
+
 public:
-    OLTPModel(Trace& t, Rng& r, const std::string& test, bool confirmed_apart = false):
-        trace(t), rng(r), path(oltp_path(test)), apart(confirmed_apart),
+    OLTPModel(Trace& t, Rng& r, const std::string& test, bool confirmed_apart = false, bool shown_apart = false):
+        trace(t), rng(r), path(oltp_path(test)), apart(confirmed_apart), shows(shown_apart),
         check_every(env_u64("MEMORIA_STORE_CHECK_EVERY", 8))
     {
         remove_file(path);
@@ -139,6 +146,7 @@ public:
 
     ~OLTPModel()
     {
+        close_context();
         held.clear();
         if (store) {
             store->close();
@@ -155,6 +163,10 @@ public:
             if (apart && rng.coin(0.25)) {
                 if (rng.coin(0.65)) confirm();
                 else go_back();
+            }
+            if (shows && rng.coin(0.4)) {
+                if (rng.coin(0.6)) show();
+                else read_apart();
             }
             uint64_t r = rng(100);
             if (r < 66) write();
@@ -184,9 +196,13 @@ public:
         // superblock it replaces and the allocation map nodes its release
         // copied (a path of the map: a few blocks).
         held.clear();
-        // The last confirmed commit is held as by a reader: one more.
+        close_context();
+        // The last confirmed commit is held as by a reader: one more. Where
+        // contexts have held shown commits more is released at once, and the
+        // map's paths that this frees go in two or three steps.
         confirm_all();
-        for (int c = 0; c < (apart ? 3 : 2); c++) {
+        if (shows) show();
+        for (int c = 0; c < (shows ? 5 : apart ? 3 : 2); c++) {
             begin("an empty commit, a consistency point");
             StoreSnapshotID id;
             value_or_throw(store->write([&](auto& ctx) {
@@ -195,6 +211,7 @@ public:
             }));
             committed(id, true);
             confirm_all();
+            if (shows) show();
         }
         trace.expect(store->eviction_queue_blocks() <= 8,
             format_u8("the eviction queue holds {} blocks with no reader", store->eviction_queue_blocks()).to_std_string());
@@ -204,7 +221,7 @@ public:
 private:
     SWMRParams params(SWMRParams p) const {
         p = cache_params(p);
-        return apart ? p.confirmed_apart() : p;
+        return apart ? p.confirmed_apart().shown_apart(shows) : p;
     }
 
     void begin(const std::string& what) {
@@ -267,6 +284,37 @@ private:
         value_or_throw(store->confirm(waiting[upto].id));
         sure = waiting[upto].content;
         waiting.erase(waiting.begin(), waiting.begin() + ptrdiff_t(upto + 1));
+    }
+
+    // Law SC1: from here on a context sees the last confirmed commit.
+    void show()
+    {
+        begin("show the confirmed commit");
+        verify(value_or_throw(store->show()), sure, "what show() returns");
+        shown = sure;
+    }
+
+    // Law SC2: whatever was committed, made a point of, taken back and freed
+    // since. The context has a cache of its own and reads the file.
+    void read_apart()
+    {
+        if (!context) {
+            begin("open a read context");
+            context = open_oltp_read_context(store->reader_hub(), SWMRParams().cache_size(128 << 10));
+        }
+        if (seen.size() >= 4) {
+            seen.erase(seen.begin() + static_cast<ptrdiff_t>(rng(seen.size())));
+            context->release();
+        }
+        begin("a read context opens what is shown");
+        auto snp = context->open();
+        seen.push_back(HeldReader{snp, format_u8("seen {}", snp->snapshot_id()).to_std_string(), shown, snp->snapshot_id()});
+    }
+
+    void close_context()
+    {
+        seen.clear();
+        context.reset();
     }
 
     void confirm_all()
@@ -379,6 +427,7 @@ private:
     {
         begin("close and open the store");
         held.clear();
+        close_context();
         store->close();
         store.reset();
         store = open_oltp_store(path, params(SWMRParams()));
@@ -423,6 +472,7 @@ private:
             waiting.push_back({id, head, true});
         }
         trace.expect(before.has_value() == !waiting.empty(), "the points after an open");
+        shown = sure;
         if (rng.coin(0.5)) {
             confirm_all();
         }
@@ -529,6 +579,9 @@ private:
         for (auto& h: held) {
             verify(h.snp, h.content, h.what);
         }
+        for (auto& h: seen) {
+            verify(h.snp, h.content, h.what);
+        }
     }
 
     void verify(const ROSnapshotPtr& snp, const Content& content, const std::string& what)
@@ -560,6 +613,21 @@ TEST_CASE("model.store.oltp") {
 TEST_CASE("model.store.oltp.confirmed") {
     run_seeds("model.store.oltp.confirmed", 8317, [&](Trace& trace, Rng& rng) {
         OLTPModel m(trace, rng, "model.store.oltp.confirmed", true);
+        try {
+            m.run(scaled(300));
+        }
+        catch (const ModelFailure&) {
+            throw;
+        }
+        catch (const std::exception& ex) {
+            trace.fail(std::string("an exception: ") + ex.what());
+        }
+    });
+}
+
+TEST_CASE("model.store.oltp.shown") {
+    run_seeds("model.store.oltp.shown", 8329, [&](Trace& trace, Rng& rng) {
+        OLTPModel m(trace, rng, "model.store.oltp.shown", true, true);
         try {
             m.run(scaled(300));
         }

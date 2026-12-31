@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a draft of its own, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a design of its own and its first step is built, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -165,7 +165,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 5. **RR-e. `follower_reads = fresh`** (built). RL15.
 6. **RR-f.** Q4: measured, then decided (section 12).
 7. **RR-g. Followers are not ahead of the leader** (section 4; built). RL17.
-8. **RR-h. Commits that are shown before they are on the disk** (draft: [shown-commits-design.md](shown-commits-design.md)).
+8. **RR-h. Commits that are shown before they are on the disk** (accepted, SC-a built: [shown-commits-design.md](shown-commits-design.md)).
 
 ## 11. What was built and found
 

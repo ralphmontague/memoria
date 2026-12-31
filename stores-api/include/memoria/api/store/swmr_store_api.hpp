@@ -749,7 +749,21 @@ public:
         return confirmed_apart_;
     }
 
+    // Of a store with confirmed_apart(): read contexts see what
+    // IOLTPStore::show() names, whether it is on the disk or not, and not
+    // its consistency points (docs/shown-commits-design.md). Not kept in the
+    // file.
+    SWMRParams& shown_apart(bool on = true) noexcept {
+        shown_apart_ = on;
+        return *this;
+    }
+
+    bool is_shown_apart() const noexcept {
+        return shown_apart_;
+    }
+
 private:
+    bool shown_apart_{false};
     bool confirmed_apart_{false};
     bool rollback_last_cp_{false};
     InDoubtResolver in_doubt_;
@@ -891,7 +905,8 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
     // While the last consistency point has a commit that is not confirmed,
     // no other is made: AUTO makes none, and ConsistencyPoint::YES,
     // flush_head() and flush() are refused (CONFLICT). Read contexts see
-    // confirmed points only.
+    // confirmed points only, or with SWMRParams::shown_apart() what show()
+    // named.
 
     // The commit whose snapshot has this ID and all before it. The one that
     // is confirmed already does nothing; CONFLICT for an ID that is not
@@ -911,6 +926,14 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
     // The last consistency point, whether it is confirmed or not: what a
     // flush_head() has just made has these commits.
     virtual Expected<ReadOnlySnapshotPtr> open_point() = 0;
+
+    // The last confirmed commit is what read contexts open from now on; it
+    // is returned. Its blocks are written and not flushed: after a crash the
+    // store opens at its last consistency point, which may be older. Of a
+    // store with SWMRParams::shown_apart() (docs/shown-commits-design.md);
+    // UNSUPPORTED without it. If the device fails, what was shown before
+    // stays.
+    virtual Expected<ReadOnlySnapshotPtr> show() = 0;
 
     // How many commits wait for confirm().
     virtual uint64_t unconfirmed() const = 0;

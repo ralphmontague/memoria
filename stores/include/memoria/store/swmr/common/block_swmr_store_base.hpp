@@ -26,6 +26,7 @@
 #include <memoria/store/swmr/common/block_placement_cache.hpp>
 #include <memoria/core/error_adapters.hpp>
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -397,6 +398,10 @@ public:
         ok_or_throw(cache_->queue().flush(store::IoClass::CHECKPOINT));
     }
 
+    void write_dirty_blocks() override {
+        ok_or_throw(cache_->flush());
+    }
+
     // Zeros: no magic, so an open takes the other slot.
     void invalidate_header_slot(uint64_t sb_slot) override
     {
@@ -647,7 +652,7 @@ public:
         }
 
         // A copy is sealed by its check word when the cache writes it (S2, S3).
-        auto pin = load_block_pin(file_pos, BASIC_BLOCK_SIZE, [&](uint64_t, std::span<const uint8_t> bytes) -> Expected<void> {
+        const store::BlockCache::Validator is_whole = [&](uint64_t, std::span<const uint8_t> bytes) -> Expected<void> {
             if (MMA_UNLIKELY(!SuperblockT::sealed(bytes))) {
                 return make_error(ErrorCode::CORRUPT_DATA, "The superblock at {} fails its check word", file_pos);
             }
@@ -655,9 +660,35 @@ public:
                 return make_error(ErrorCode::CORRUPT_DATA, "The superblock at {}: {}", file_pos, problem);
             }
             return {};
-        }, SEAL_SUPERBLOCK);
+        };
+        if (MMA_UNLIKELY(!cache_)) {
+            throw_closed();
+        }
+        auto loaded = cache_->get(file_pos, BASIC_BLOCK_SIZE, is_whole);
+        if (MMA_UNLIKELY(!loaded) && this->read_context_) {
+            loaded = read_superblock_again(file_pos, is_whole, std::move(loaded));
+        }
+        auto pin = ok_or_throw(std::move(loaded));
+        pin.set_seal_kind(SEAL_SUPERBLOCK);
         SuperblockT* sb = ptr_cast<SuperblockT>(pin.data());
         return SharedSBPtr<SuperblockT>{sb, new detail::CacheSBPtrShared(std::move(pin), cache_.get())};
+    }
+
+    // A read context's (docs/shown-commits-design.md, 3): when the commit
+    // that is shown becomes a consistency point, the writer writes its
+    // superblock over, with the point's number, and a read at that moment may
+    // get a part of each. The next one gets it whole. Damage stays what it
+    // is, a little later.
+    [[gnu::cold]] Expected<store::CachePin> read_superblock_again(uint64_t file_pos, const store::BlockCache::Validator& is_whole,
+                                                                  Expected<store::CachePin> read)
+    {
+        using clock = std::chrono::steady_clock;
+        const auto until = clock::now() + std::chrono::milliseconds(500);
+        while (!read && cache_ && has_error_code(read.error(), ErrorCode::CORRUPT_DATA) && clock::now() < until) {
+            fibers::this_fiber::sleep_for(std::chrono::microseconds(100));
+            read = cache_->get(file_pos, BASIC_BLOCK_SIZE, is_whole);
+        }
+        return read;
     }
 
     SharedSBPtr<SuperblockT> create_superblock(uint64_t file_pos)

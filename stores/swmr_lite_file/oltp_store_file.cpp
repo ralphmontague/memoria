@@ -225,6 +225,10 @@ public:
         return store_->open_point();
     }
 
+    Expected<ReadOnlySnapshotPtr> show() override {
+        return store_->show();
+    }
+
     uint64_t unconfirmed() const override {
         return store_->unconfirmed();
     }
