@@ -41,7 +41,7 @@
     "deem.library": "69633b07d6bc77f9",
     "docs.deem.library": "ca582d9ceb22326c"
   },
-  stamped_at: "a838b210c",
+  stamped_at: "9ea5e7a23",
   docs: ["docs/deem-language-design.md", "docs/deem-components-design.md", "docs/deem-decisions-design.md", "docs/datalog-events-design.md", "docs/datalog-why-design.md", "docs/datalog-state-design.md"],
   examples: ["kb/examples/event-rules/house.cpp"],
   related: ["embedded-sql"]
@@ -90,6 +90,9 @@ makes an instance over a relation of one's own. `deem --library` lists them.
 | `commit.Commit(like, reason)` | a decision binds it and like cases, until there is a reason that was not known then | what is to be weighed anew each time |
 | `forecast.Forecast(model, under, outcome)` | what the program would decide with less work; how often that was so, and whether a miss was the machine's own | what others will do: it is the program itself that is run, under a supposition |
 | `observer.Observer(own, mark, blind)` | where the trace of a decision ended, whether what is not traced is the machine's own, and whether it can stand by the decision | decisions of which no trace was asked for as they were made |
+| `measure.Tally(came)`, `measure.Counts(of)`, `measure.Places(of, asked)` | how often something was seen, and how many bits it takes to say it again; at a place where little was seen the places above answer | the chance of what nobody has seen: `level` is -1, and somebody else has to say |
+| `code.Alike(has, asked)`, `code.Distance(alone, both)` | what has most in common with something; how much one description tells of another, by a compressor of one's own | what is to be certain: both are estimates, and put candidates in order |
+| `learn.Worth(covers, says, outcome, price)`, `learn.Clash(has, outcome)` | whether a proposed rule is worth having or repeats the cases; two cases that look the same and came out differently | finding the rules: a model or a person proposes them |
 
 **Lengths, draws, places.** `bits(w, s)` is the length of a code for what was seen `w` times of
 `s`, in 1/65536 bit. `n = lot(w, seed, y)` with `min n` draws a `y` by its weight, the same for the
@@ -124,6 +127,8 @@ without them.
 | `question`: an answer is tried and taken | 3,406,716 | 3,521,542 |
 | `forecast`: a matter is foreseen by two models | 4,386,060 | 4,501,419 |
 | `observer`: a decision is traced and looked at | 1,301,607 | 1,318,770 |
+| `measure`: something is seen at a place in a tree | 2,401,686 | 1,213,943 |
+| `learn`: a case comes, and eight rules are tested by it | 1,516,885 | 1,748,796 |
 | `commit`: a decision that rests on another | 1,753,841 | 1,820,923 |
 
 So an event costs some tens to some hundreds of microseconds, whatever is there already. `precedent` compares a

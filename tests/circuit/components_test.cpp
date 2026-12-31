@@ -14,69 +14,13 @@
 
 // Components (docs/deem-components-design.md, 6): a component is its text, and those of the library against plain models.
 
-#include "seeds.hpp"
-#include "stories.hpp"
-
-#include <memoria/deem/library.hpp>
+#include "kept.hpp"
 
 #include <numeric>
 #include <regex>
 #include <sstream>
 
 namespace {
-
-// A machine by a text that may use the library.
-struct Kept {
-    std::unique_ptr<Machine> own = std::make_unique<Machine>();
-    Machine& m = *own;
-    size_t refused{};
-    std::string last;
-    sql::DatalogLibrary library = deem::library();
-
-    explicit Kept(const std::string& text) { give(text); }
-    Kept(sql::DatalogLibrary of, const std::string& text): library(std::move(of)) { give(text); }
-    void give(const std::string& text, int weight = 1)
-    {
-        const auto p = sql::parse_datalog(text, "t.dl", &m.declared(), &library);
-        if (!p) FAIL(text << "\n" << p.error().message());
-        if (weight > 0) {
-            if (auto d = m.declare(*p); !d) FAIL(d.error().message());
-        }
-        for (const auto& r: p->rules) {
-            if (weight < 0) {
-                if (auto gone = m.remove(r, p->file_of(r.loc)); !gone) FAIL(gone.error().message());
-            }
-            else if (auto a = m.add(r, p->file_of(r.loc)); !a) {
-                refused++;
-                last = a.error().message();
-            }
-        }
-    }
-    void step(int64_t time, const std::string& facts = "", const std::string& gone = "")
-    {
-        if (!gone.empty()) give(gone, -1);
-        if (!facts.empty()) give(facts);
-        if (auto r = m.step(time); !r) FAIL(r.error().message());
-    }
-    // `gap`: those that may be so.
-    std::set<std::string> rows(const std::string& rel, bool gap = false)
-    {
-        const int r = m.declared().find_rel(rel);
-        REQUIRE(r >= 0);
-        std::set<std::string> out;
-        const auto put = [&](auto row) {
-            std::string s;
-            for (size_t i = 0; i < row.size(); i++) {
-                const auto k = m.declared().rels[size_t(r)].attrs[i].kind;
-                s += (i ? " " : "") + (k == ee::Kind::symbol ? std::string(m.symbols().text(row[i])) : std::to_string(flow::int_of_word(row[i])));
-            }
-            out.insert(std::move(s));
-        };
-        if (gap) m.gap(size_t(r), put);
-        else m.rows(size_t(r), put);
-        return out;
-    }
-};
 
 // Facts of two numbers, as a text: those that came, and those that went.
 struct Changes {

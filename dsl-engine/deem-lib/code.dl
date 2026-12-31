@@ -1,0 +1,24 @@
+// Likeness: by what two things have in common, and by the length of their descriptions. Both are estimates: they put candidates in order, and prove nothing.
+
+// Alike<T, F>(has, asked): what has something in common with x. It costs by how many there are: a fact that very many have is better left out of `has`.
+//
+//   .init a = code.Alike<symbol, symbol>(depends_on, asked)
+//   asked(x) :- +case(x).
+.comp Alike<T, F>(has(x: T, f: F), asked(x: T)) {
+    // Of what either has, so many in a thousand both have. 1000: the same.
+    .decl near(x: T, y: T, share: number)
+
+    .decl size(x: T, n: number)
+    size(x, n) :- has(x, _), n = count : has(x, _).
+    .decl both(x: T, y: T, n: number)
+    both(x, y, n) :- asked(x), has(x, f), has(y, f), x != y, n = count : { has(x, g), has(y, g) }.
+    near(x, y, 1000 * n / (a + b - n)) :- both(x, y, n), size(x, a), size(y, b).
+}
+
+// Distance<T>(alone, both): the normalized compression distance (Li, Chen, Li, Ma, Vitanyi), in thousandths. The compressor is the program's to choose:
+// `alone` has the length of x by it, `both` that of x and y together. Lengths by another one belong to another instance.
+.comp Distance<T>(alone(x: T, b: number), both(x: T, y: T, b: number)) {
+    // About 0: one tells all of the other. About 1000: nothing.
+    .decl ncd(x: T, y: T, p: number)
+    ncd(x, y, 1000 * (b - min(a, c)) / max(a, c)) :- both(x, y, b), alone(x, a), alone(y, c).
+}

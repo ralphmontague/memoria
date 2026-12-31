@@ -1,6 +1,6 @@
 # Deem: counts, likeness, rules worth having (LB4)
 
-**Status:** draft 2026-12-31. The fourth step of [deem-library-design.md](deem-library-design.md), its section 3 made precise: `measure`, `code`, `learn`. The user left the decisions to the author; they can be changed.
+**Status:** built 2026-12-31. The fourth step of [deem-library-design.md](deem-library-design.md), its section 3 made precise: `measure`, `code`, `learn`. The user left the decisions to the author; they can be changed.
 
 Uncertainty is information theory, simplicity and compression belong to the basis of the logic, the code is a parameter, and general probabilistic programs are not attempted **(user)**. The three texts need `bits` and `path` of DL4 and nothing else. The plan had them wait for a table with sums (ST1). They do not have to: `count` and `sum` cost a step by the rows that changed and not by the group.
 
@@ -91,9 +91,27 @@ A rule that is worth having goes into force by a wish once rules can wish rules 
 - **M2. A length is one of a code that there is**: at each place `Σ 2^-cost ≤ 1` over all that was seen anywhere, the escape's with it.
 - **M3. `Alike`, `Distance`** against sets.
 - **M4. `Worth`** against the formula by floats, within the rounding of its terms; `worth` and `unshown` exclude one another.
-- **M5. Nothing is learnt from noise**: random outcomes, and no rule is worth having, but for one in some hundreds of runs; a rule that the outcomes follow is found after some tens of cases.
-- **M6. `Clash`** against a comparison of all pairs.
-- Scripts, mutants, costs, as for LB1 to LB3.
+- **M5. Nothing is learnt from noise**: random outcomes, and of the rules tested less than one in a hundred is worth having, each with a price of 3 bits; a rule that the outcomes follow is found after some tens of cases.
+- **M6. `Clash`** against a comparison of all pairs, and for two pairs of attributes whose sums are equal by chance.
+
+They are `tests/circuit/measure_test.cpp`, `[measure]`. The scripts `measure` (what is ordered where, and which order is a surprise) and `learn` (mushrooms: a rule kept, two not shown, a clash and what resolves it) run on machines of a type and on machines opened again after each line. 74 single changes of the texts' rules are all caught; two conditions that did nothing were found by them and are gone.
+
+### Costs
+
+`benchmarks/library_bench`, `build/release`, median user instructions for an event and the steps that it leads to, with so many rows there before.
+
+| | 100 | 1,000 | 10,000 |
+|---|---|---|---|
+| `Places`: something is seen at a place eight steps deep | 2,401,686 | 1,544,091 | 1,213,943 |
+| `Places`: what something costs at such a place | 478,436 | 667,552 | 680,234 |
+| `Alike`: a thing with five facts comes | 135,059 | 138,112 | 146,712 |
+| `Alike`: it is asked about | 358,266 | 726,041 | 4,532,379 |
+| `Worth`: a case comes, eight rules are tested | 1,516,885 | 1,664,552 | 1,748,796 |
+| `Clash`: a case comes | 199,037 | 208,551 | 552,932 |
+
+- What is seen at a place changes nine rows of `all`, and two totals at each of the nine places. With few observations most of these rows are new and cost more.
+- **`Alike` costs by the neighbours**, those with a fact in common: some 36,000 instructions each, and in this trial 1 of 80 things is one. A fact that many have (every order has a customer) makes neighbours of them all, and is better left out of `has`.
+- `Worth` costs by the rules tested and not by the cases kept. `Clash` costs by the clashes there are: with 10,000 cases of 3,888 possible kinds there are some for each.
 
 ## 6. Steps
 

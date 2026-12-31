@@ -1,0 +1,20 @@
+// What is ordered where, and which order is a surprise (docs/deem-measure-design.md, 2)? A place is a path: the country, the city, the street.
+.use measure
+.decl order(i: number, where: symbol, what: symbol) event
+.decl came(p: path, x: symbol, i: number, w: number)
+came(path(p), x, i, 1) :- order(i, p, x).
+.init t = measure.Tally<path, symbol, number>(came)
+
+// An order is measured by those before it.
+.decl asked(p: path, x: symbol)
+asked(p, x) :- came(p, x, _, _).
+.init at = measure.Places<symbol>(t.of, asked)
+.decl odd(i: number, where: symbol, what: symbol, bits: number) action
+odd(i, p, x, b / 65536) :- order(i, p, x), at.cost(path(p), x, b), b > 3 * 65536, at.level(path(p), x, n), n >= 0.
+.decl new(i: number, what: symbol) action
+new(i, x) :- order(i, p, x), at.level(path(p), x, -1).
+
+.init all = measure.Counts<path, symbol>(at.all)
+.decl spread(where: symbol, orders: number, kinds: number, millibits: number)
+.output spread
+spread(steps(p), s, d, h * 1000 / 65536) :- at.total(p, s), at.kinds(p, d), all.entropy(p, h).

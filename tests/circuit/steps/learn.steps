@@ -1,0 +1,50 @@
+cond("ring", "ring"). says("ring", "ill"). cond("red and spots", "red"). cond("red and spots", "spots"). says("red and spots", "ill"). cond("tall", "tall"). says("tall", "well").
+saw(0, "red"). saw(0, "spots"). saw(0, "ring"). saw(0, "tall"). became(0, "ill").
+saw(1, "red"). saw(1, "spots"). became(1, "ill").
+saw(2, "spots"). saw(2, "tall"). became(2, "well").
+saw(3, "red"). saw(3, "spots"). saw(3, "ring"). became(3, "ill").
+saw(4, "tall"). became(4, "well").
+@1
+@2
+? w.tried
+? saves
+? w.worth
+? w.unshown
+saw(5, "red"). became(5, "well").
+saw(6, "spots"). became(6, "well").
+saw(7, "spots"). saw(7, "ring"). saw(7, "tall"). became(7, "well").
+saw(8, "tall"). became(8, "well").
+saw(10, "spots"). saw(10, "tall"). became(10, "well").
+saw(11, "red"). saw(11, "spots"). saw(11, "tall"). became(11, "ill").
+saw(12, "red"). saw(12, "ring"). became(12, "well").
+saw(13, "red"). saw(13, "spots"). saw(13, "tall"). became(13, "ill").
+saw(14, "red"). saw(14, "spots"). saw(14, "tall"). became(14, "ill").
+saw(15, "red"). saw(15, "ring"). became(15, "well").
+saw(16, "spots"). saw(16, "ring"). saw(16, "tall"). became(16, "well").
+@3
+@4
+? w.tried
+? saves
+? w.worth
+? w.unshown
+// One that looks like others and is not: a question goes out. The answer is something else to see.
+saw(50, "red"). saw(50, "spots"). became(50, "well").
+@5
+@6
+? q.clash(50, _)
+saw(50, "smells of flour").
+@7
+@8
+? q.clash(50, _)
+saw(60, "red"). saw(60, "spots"). saw(60, "tall").
+@9
+@10
+? first
+became(60, "ill").
+@11
+@12
+? first
+? w.tried
+? saves
+? w.worth
+? w.unshown

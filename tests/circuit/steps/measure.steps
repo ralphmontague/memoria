@@ -1,0 +1,12 @@
+order(1, "00", "tea"). order(2, "00", "tea"). order(3, "01", "tea"). order(4, "01", "bread"). order(5, "10", "coffee"). order(6, "10", "coffee"). order(7, "11", "coffee").
+@1
+order(8, "00", "tea"). order(9, "00", "tea"). order(10, "10", "coffee"). order(11, "11", "coffee"). order(12, "11", "bread").
+@2
+? spread
+? all.cost(_, "bread", _)
+// Bread is no surprise where it was ordered, and coffee is one where nobody took it.
+order(13, "01", "bread"). order(14, "00", "coffee"). order(15, "00", "bread"). order(16, "10", "salt").
+@3
+? spread
+@4
+? t.of

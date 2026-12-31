@@ -1,0 +1,69 @@
+// How often something was seen, how much that tells, and how many bits it takes to say what was seen. In 1/65536 bit, as `bits` has them.
+
+// Tally<K, X, I>(came): counts of what comes as events and goes. An observation has a name, `i`: two that are alike in all are one.
+//
+//   .init t = measure.Tally<symbol, symbol, number>(came)
+//   came(k, x, i, 1) :- order(i, k, x).
+.comp Tally<K, X, I>(came(k: K, x: X, i: I, w: number)) {
+    .decl of(k: K, x: X, w: number) state
+    .decl more(k: K, x: X, w: number)
+    more(k, x, s) :- came(k, x, _, _), s = sum w : came(k, x, _, w).
+    -of(k, x, w) :- more(k, x, _), of(k, x, w).
+    +of(k, x, w + s) :- more(k, x, s), of(k, x, w).
+    +of(k, x, s) :- more(k, x, s), !of(k, x, _).
+}
+
+// Counts<K, X>(of): under k, x was seen w times; one row for k and x, and w is 1 or more.
+//
+//   .init m = measure.Counts<symbol, symbol>(t.of)
+.comp Counts<K, X>(of(k: K, x: X, w: number)) {
+    // How many observations a number rests on, and of how many kinds.
+    .decl total(k: K, s: number)
+    .decl kinds(k: K, d: number)
+    // What it takes in the mean to say which one it was.
+    .decl entropy(k: K, h: number)
+    // And for x. On demand: one more observation changes it for all kinds.
+    .decl cost(k: K, x: X, b: number) demand
+
+    total(k, s) :- of(k, _, _), s = sum w : of(k, _, w).
+    kinds(k, d) :- of(k, _, _), d = count : of(k, _, _).
+    entropy(k, bits(1, s) - t / s) :- total(k, s), t = sum w * bits(1, w) : of(k, _, w).
+    cost(k, x, bits(w, s)) :- of(k, x, w), total(k, s).
+}
+
+// Places<X>(of, asked): the same for places in a tree, where what was seen at p was seen at all places above it as well; and what x would cost at p.
+//
+// Where little was seen, the place above answers: at a place with s observations of d kinds, a kind seen w times takes bits(w, s + d), and "none of these"
+// takes bits(d, s + d), after which the place above is asked (prediction by partial matching, Cleary and Witten; the escape is Moffat's).
+//
+//   .init m = measure.Places<symbol>(t.of, asked)
+//   asked(p, x) :- +order(_, p, x).
+.comp Places<X>(of(p: path, x: X, w: number), asked(p: path, x: X)) {
+    .decl all(p: path, x: X, w: number)
+    .decl total(p: path, s: number)
+    .decl kinds(p: path, d: number)
+    // How many steps of p were kept to find x. -1: nothing has seen it, and what it is has to be said in another way.
+    .decl level(p: path, x: X, n: number)
+    // The length of x at p; at level -1 what it takes to say that it is new.
+    .decl cost(p: path, x: X, b: number)
+
+    .decl above(p: path, q: path)
+    above(p, up(p, n)) :- of(p, _, _), n = range(0, len(p) + 1).
+    all(q, x, s) :- above(p, q), of(p, x, _), s = sum w : { above(r, q), of(r, x, w) }.
+    total(p, s) :- all(p, _, _), s = sum w : all(p, _, w).
+    kinds(p, d) :- all(p, _, _), d = count : all(p, _, _).
+
+    .decl looks(p: path, n: number, q: path)
+    looks(p, n, up(p, n)) :- asked(p, _), n = range(0, len(p) + 1).
+    .decl has(p: path, x: X, n: number)
+    has(p, x, n) :- asked(p, x), looks(p, n, q), all(q, x, _).
+    level(p, x, n) :- has(p, x, _), n = max m : has(p, x, m).
+    level(p, x, -1) :- asked(p, x), !has(p, x, _).
+    // What it takes at the place of n steps to say: none of these.
+    .decl none(p: path, n: number, b: number)
+    none(p, n, bits(d, s + d)) :- looks(p, n, q), total(q, s), kinds(q, d).
+    .decl gone(p: path, x: X, b: number)
+    gone(p, x, b) :- level(p, x, n), b = sum e : { none(p, m, e), m > n }.
+    cost(p, x, b + bits(w, s + d)) :- gone(p, x, b), level(p, x, n), looks(p, n, q), all(q, x, w), total(q, s), kinds(q, d).
+    cost(p, x, b) :- gone(p, x, b), level(p, x, -1).
+}

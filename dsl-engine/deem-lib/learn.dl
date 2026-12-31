@@ -1,0 +1,65 @@
+// Is a rule worth having, or does it repeat the cases? And where is something missing by which cases could be told apart?
+
+// Worth<R, C, Y>(covers, says, outcome, price): with a rule the outcomes of the cases take fewer bits, its own length counted, or they do not.
+//
+//   covers(r, c)    the conditions of the rule r hold of the case c. The rule need not be in force
+//   says(r, y)      what it says of such a case
+//   outcome(c, y)   what came out. From outside: what was concluded with the help of rules confirms them
+//   price(r, b)     the length of the rule, in 1/65536 bit: say, for each condition what its attribute costs by measure.Counts
+//
+//   .init w = learn.Worth<symbol, number, symbol>(covers, says, outcome, price)
+//   covers("r7", c) :- depends(c, "libqt").  says("r7", "graphics").
+.comp Worth<R, C, Y>(covers(r: R, c: C), says(r: R, y: Y), outcome(c: C, y: Y), price(r: R, b: number)) {
+    // It covers m cases with an outcome, and is right in k.
+    .decl tried(r: R, m: number, k: number)
+    // The bits that it saves, in 1/65536.
+    .decl gain(r: R, b: number)
+    // It saves some.
+    .decl worth(r: R)
+    // It is right more often than its outcome comes without it, and that is not enough yet: more cases may show it. Not that it is bad.
+    .decl unshown(r: R)
+
+    // A case has one outcome; one with two says nothing.
+    .decl two(c: C)
+    two(c) :- outcome(c, y), outcome(c, z), y != z.
+    .decl is(c: C, y: Y)
+    is(c, y) :- outcome(c, y), !two(c).
+    .decl cases(n: number)
+    cases(n) :- n = count : is(_, _).
+    .decl often(y: Y, q: number)
+    often(y, q) :- says(_, y), q = count : is(_, y).
+    tried(r, m, k) :- says(r, y), m = count : { covers(r, c), is(c, _) }, k = count : { covers(r, c), is(c, y) }.
+
+    // The length of the outcomes of n cases, k of them so and the others not: each by its share, and half of log2(n) and 1 for the shares themselves.
+    .decl asks(n: number, k: number)
+    .decl code(n: number, k: number, b: number)
+    code(n, k, k * bits(max(k, 1), n) + (n - k) * bits(max(n - k, 1), n) + bits(1, n) / 2 + 65536) :- asks(n, k).
+    code(0, 0, 0).                      // what `bits` has no length for
+    asks(n, q) :- cases(n), often(_, q).
+    asks(m, k) :- tried(_, m, k).
+    asks(n - m, q - k) :- tried(r, m, k), says(r, y), often(y, q), cases(n).
+    gain(r, a - b - c - p) :- tried(r, m, k), price(r, p), says(r, y), often(y, q), cases(n), code(n, q, a), code(m, k, b), code(n - m, q - k, c).
+
+    .decl better(r: R)
+    better(r) :- tried(r, m, k), says(r, y), often(y, q), cases(n), k * n > q * m.
+    worth(r) :- gain(r, b), b > 0, better(r).
+    unshown(r) :- gain(r, b), b <= 0, better(r).
+}
+
+// Clash<C, A, Y>(has, outcome): two cases with the same attributes and different outcomes. The attributes have lost what makes the difference, and
+// somebody can be asked what it is. An attribute is a number, a float or a symbol.
+//
+//   .init q = learn.Clash<number, symbol, symbol>(depends, outcome)
+.comp Clash<C, A, Y>(has(c: C, a: A), outcome(c: C, y: Y)) {
+    // Both ways round.
+    .decl clash(c: C, d: C)
+
+    // The same attributes have the same sum; the few others that have it too are looked at. One that has only some of the other's has less.
+    .decl mark(c: C, s: number)
+    mark(c, s) :- outcome(c, _), s = sum lot(1024, a) : has(c, a).
+    .decl pair(c: C, d: C)
+    pair(c, d) :- mark(c, s), mark(d, s), outcome(c, y), outcome(d, z), y != z, c != d.
+    .decl more(c: C, d: C)
+    more(c, d) :- pair(c, d), has(c, a), !has(d, a).
+    clash(c, d) :- pair(c, d), !more(c, d).
+}

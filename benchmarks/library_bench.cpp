@@ -14,7 +14,7 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
@@ -22,7 +22,9 @@
 // matters are open. need: a matter with three acts and two needs comes, and an open fact on which its choice rests is told. question: a question goes
 // out, and its answer comes back. commit: a matter that is like the one before is decided as that was, and is pressed to be decided otherwise. forecast: by two models it is
 // asked what will be decided, and then it is. observer: a decision that rests on an event and a state is traced and looked at, and then one that
-// follows it. KEPT matters are there from before.
+// follows it. KEPT matters are there from before. measure: something is seen at a place eight steps deep, and what it would cost there is asked, of KEPT
+// places. alike: what has facts in common with a thing of five facts, among KEPT others. worth: a case comes, and eight rules are measured by it and by
+// KEPT others. clash: the same case is compared with them.
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/deem/library.hpp>
@@ -145,8 +147,21 @@ int main(int argc, char** argv)
                ".decl own(f: fact)\nown(f) :- sys_end(f, _, _, _), f = fact act(_).\n.decl mark(f: fact, g: fact)\nmark(fact act(c), fact bound(c)) :- bound(c).\n"
                ".decl blind(f: fact, why: symbol, place: symbol) input\n.init o = observer.Observer(own, mark, blind)\n+bound(c) :- +o.stands(fact act(c)).\n.output o.mine\n";
     }
+    else if (way == "measure") {
+        text = ".use measure\n.decl of(p: path, x: number, w: number) input\n.decl asked(p: path, x: number) input\n.init m = measure.Places<number>(of, asked)\n.output m.cost\n";
+    }
+    else if (way == "alike") {
+        text = ".use code\n.decl has(x: number, f: number) input\n.decl asked(x: number) input\n.init a = code.Alike<number, number>(has, asked)\n.output a.near\n";
+    }
+    else if (way == "worth" || way == "clash") {
+        text = ".use learn\n.decl sees(c: number, a: number) input\n.decl outcome(c: number, y: number) input\n";
+        text += way == "clash" ? ".init q = learn.Clash<number, number, number>(sees, outcome)\n.output q.clash\n" :
+                ".decl covers(r: number, c: number)\ncovers(r, c) :- sees(c, r), r < 8.\n.decl says(r: number, y: number)\nsays(r, 1) :- r = range(0, 8).\n"
+                ".decl price(r: number, b: number)\nprice(r, 200000) :- r = range(0, 8).\n.init w = learn.Worth<number, number, number>(covers, says, outcome, price)\n"
+                ".output w.worth\n.output w.unshown\n";
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -255,6 +270,43 @@ int main(int argc, char** argv)
             second.push_back(run(3 + 2 * i));
         }
         fmt::print("  a decision that is looked at: median {} instr; one that follows it: {}\n", median(first), median(second));
+    }
+    else if (way == "measure" || way == "alike" || way == "worth" || way == "clash") {
+        uint64_t dice = 1;
+        const auto roll = [&](uint64_t of) {
+            dice = dice * 6364136223846793005u + 1442695040888963407u;
+            return int64_t((dice >> 33) % of);
+        };
+        // What is new, of the number c; and what is asked of it.
+        const auto comes = [&](int64_t c) {
+            if (way == "measure") {
+                change("of", {Word(uint64_t(roll(256)) << 56 | uint64_t(1) << 55), n(c % 1000), n(1 + c / 1000)}, 1);
+                return;
+            }
+            const char* const has = way == "alike" ? "has" : "sees";
+            int64_t f = roll(way == "alike" ? 400 : 3);
+            for (int k = 0; k < 5; k++, f += 1 + roll(way == "alike" ? 400 : 6)) change(has, {n(c), n(f)}, 1);
+            if (way != "alike") change("outcome", {n(c), n(roll(2))}, 1);
+        };
+        for (int c = 0; c < kept; c++) comes(c);
+        run(0);
+        for (int i = 0; i < steps; i++) {
+            comes(kept + i);
+            first.push_back(run(1 + 2 * i));
+            if (way != "measure" && way != "alike") continue;
+            // A question is there for one step.
+            const Word place = Word(uint64_t(roll(256)) << 56 | uint64_t(1) << 55), x = n(roll(1000));
+            const auto ask = [&](int64_t by) {
+                if (way == "measure") change("asked", {place, x}, by);
+                else change("asked", {n(kept + i)}, by);
+            };
+            ask(1);
+            second.push_back(run(2 + 2 * i));
+            ask(-1);
+            run(2 + 2 * i);
+        }
+        if (second.empty()) fmt::print("  a case comes: median {} instr\n", median(first));
+        else fmt::print("  something is seen: median {} instr; and is asked about: {}\n", median(first), median(second));
     }
     else if (way == "commit") {
         const auto decide = [&](int64_t c, int64_t a) { change("m.decide", {n(c), n(a)}, 1); };

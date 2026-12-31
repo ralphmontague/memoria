@@ -1,0 +1,41 @@
+// Which rules about cases are worth having (docs/deem-measure-design.md, 4)? Mushrooms: what one saw, and what became of who ate them.
+.use code
+.use learn
+.use measure
+.decl sees(c: number, a: symbol) state
+.decl saw(c: number, a: symbol) event
++sees(c, a) :- saw(c, a).
+.decl outcome(c: number, y: symbol) state
+.decl became(c: number, y: symbol) event
++outcome(c, y) :- became(c, y).
+
+.decl often(k: symbol, a: symbol, w: number)
+often("seen", a, w) :- sees(_, a), w = count : sees(_, a).
+.init m = measure.Counts<symbol, symbol>(often)
+
+// A rule is its conditions and what it says. The program tests it; it is not in force.
+.decl cond(r: symbol, a: symbol) input
+.decl says(r: symbol, y: symbol) input
+.decl fails(r: symbol, c: number)
+fails(r, c) :- cond(r, a), outcome(c, _), !sees(c, a).
+.decl covers(r: symbol, c: number)
+covers(r, c) :- cond(r, _), outcome(c, _), !fails(r, c).
+.decl price(r: symbol, b: number)
+price(r, b) :- cond(r, _), b = sum x : { cond(r, a), m.cost("seen", a, x) }.
+.init w = learn.Worth<symbol, number, symbol>(covers, says, outcome, price)
+.decl saves(r: symbol, bits: number)
+.output saves
+saves(r, b / 65536) :- w.gain(r, b).
+
+// Two that look the same, and one of them made somebody ill: what else is there to see? A question for a model or for a person.
+.init q = learn.Clash<number, symbol, symbol>(sees, outcome)
+.decl ask(c: number, d: number) action
+ask(c, d) :- +q.clash(c, d), c < d.
+
+// The cases to look at first when a new one comes.
+.decl new(c: number)
+new(c) :- sees(c, _), !outcome(c, _).
+.init a = code.Alike<number, symbol>(sees, new)
+.decl first(c: number, d: number, share: number)
+.output first
+first(c, d, s) :- a.near(c, d, s), s = max t : a.near(c, _, t).
