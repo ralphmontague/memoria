@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, RR-a to RR-e are built (section 11), RR-f is measured (section 12). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -14,7 +14,7 @@ Status: 2026-12-30, RR-a to RR-e are built (section 11), RR-f is measured (secti
 
 | Where | What it sees |
 |---|---|
-| the leader | every COMMIT that anybody was told of before the statement began, whichever server told it. Always; there is no switch |
+| the leader | every COMMIT that anybody was told of before the statement began, whichever server told it: by a COMMIT that returned, or by rows that were read, also on a follower. Always; there is no switch |
 | a follower | a state of the database that was confirmed, whole, and maybe old. A session does not go back in time on one server |
 | a follower, after `WAIT FOR LSN` | that, and at least all up to the place that was named |
 | a follower, with `follower_reads = fresh` | what a read on the leader is promised |
@@ -71,6 +71,14 @@ Heartbeats go out with each tick, so there is no round on demand. Without a leas
 
 **Not covered:** the roles that a session's rights are checked by come from the system database as this server last had it. A right that was taken away on another leader may hold for 2 s here, if the server is cut off. The rows are not old, or there are none.
 
+**The leader shows a commit after the group has it**, when its point is on the disk too. The followers must not be faster, or somebody reads a row there, asks the leader, and it is not there. So a follower shows only what the leader has shown (RR-g). The leader tells the others for each database up to which entry its sessions see all, and which statements on databases are done: with each tick, 10 ms after a change, and at once to a server that has just asked (section 7). It is a note and no message of the group. The group's thread gives a follower's database its entries up to that one and no further, and does the statements likewise.
+
+- A note may be lost, late or from a leader of before. The greatest entry that was heard counts, whoever said it. What an earlier leader showed was confirmed, so each later one shows it before it reads with a proof.
+- A server that leads the group has no bound: it needs all that is confirmed. The one before can't read with a proof any more by then.
+- While nobody leads the followers stay where they are.
+
+*Not taken: a read on the leader that waits until all that is confirmed is shown.* Where somebody always writes to a disk each statement would wait for a point, some 5 ms, and it takes 0.03 now.
+
 ## 5. Actors
 
 `Shards::look()` has the same two ways: with a lease it looks at once, without one it asks a round as today. The shard's thread has the state and the lease, so nothing else changes.
@@ -108,13 +116,14 @@ An entry with a statement on databases is given to nobody before this server has
 
 ## 7. A follower that is as fresh as the leader
 
-`SET follower_reads = fresh` (or in the connection's options); `old` is the default. Before a snapshot the follower asks the leader for its last confirmed entry, and waits until its own database shows that one.
+`SET follower_reads = fresh` (or in the connection's options); `old` is the default. Before a snapshot the follower asks the leader what its databases show, and waits until its own ones show that.
 
 - The question goes to the leader over the group's connections, as a note (`actors::Links::tell()`, as shards pass on calls): the group's own messages stay as they are. The leader answers when it has a proof that it led after the question came: at once with a lease.
 - One question of a server is under way at a time. All statements that come meanwhile share the next one.
 - A question or an answer may be lost, and the leader may be another one by then: with each tick the question goes again, to whoever leads now. Any answer to it will do, the first or a late one: each was confirmed after the question had begun.
 - Questions are numbered, and have a random number of the server's life. An answer to an earlier life would else be taken for one to a new question, and its place may be old.
-- With the answer the leader tells that server what is confirmed (`Core::tell()`). Else a follower hears it with the next heartbeat, 100 ms later, if nobody writes any more. `WAIT FOR LSN` asks too, for the same reason.
+- The answer has a place for each database that is led there: no session of the leader's was shown more. It is told before a point is shown, and the bound of section 4 after it. For any other database it is the last confirmed entry.
+- With the answer the leader tells that server what is confirmed (`Core::tell()`), and the bounds. Else a follower hears it with the next heartbeat, 100 ms later, if nobody writes any more. `WAIT FOR LSN` asks too, for the same reason.
 - A follower's sessions see points, which are made each 10 ms at most. If somebody waits, the next one is made as soon as all that came is applied (`Channel::wanted`).
 - If nobody answers within the statement's timeout it ends with 57014; if there is no leader known for 2 s, with 57P03, "no server leads the group".
 
@@ -135,6 +144,7 @@ They go on from RL12 of replication-design.md.
 - **RL13. One leader reads.** At no moment has a server a valid lease while another one has confirmed an entry of a later term. With clocks that run up to a tenth apart, threads and machines that stand still, servers that stop and start, hand-overs that are late, messages that are lost, doubled and delayed.
 - **RL14. The leader's reads are not old.** A statement on the leader sees each COMMIT that ended, on any server, before it began.
 - **RL15. What was waited for is there.** After `WAIT FOR LSN` returned, and with `follower_reads = fresh`, a statement sees each COMMIT that ended before the place was asked for.
+- **RL17. Nobody is ahead of the leader.** A statement on the leader sees all that a statement on any server had seen that ended before it began. So does one with `follower_reads = fresh`.
 - **RL16. A session on one server does not go back**, also over a change of leaders, of the state, or of the catalog.
 
 RL13 is checked in the simulation of the core, where each server gets a clock of its own speed. Each rule of section 3 is taken out once, and a test has to find it. RL14 to RL16 are checked by the random test of `[copies]`: writers note when a COMMIT returned, readers note when they began and what they saw.
@@ -154,6 +164,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 4. **RR-d. The place** (built): `pg_lsn`, the functions, `WAIT FOR LSN`, `msql_copies.entry` and `behind`. RL15.
 5. **RR-e. `follower_reads = fresh`** (built). RL15.
 6. **RR-f.** Q4: measured, then decided (section 12).
+7. **RR-g. Followers are not ahead of the leader** (section 4; built). RL17.
 
 ## 11. What was built and found
 
@@ -187,11 +198,20 @@ In msqld on one machine, in memory, a follower that reads right after a commit o
 | the same before the leader told what is confirmed with its answer | 99.6 ms |
 | and before a follower made its point at once | 9.8 ms |
 
+**Followers that were ahead** (RR-g), `lib/copies/bounds.cpp`. A check on real servers, 4 writers and 6 readers that note all that anybody was told of or saw, found the leader behind a follower in 1 to 2 of 100 reads, without any fault: the group has a commit before the leader's point is written. No read lacked a COMMIT that had returned. On the way two mistakes of the first attempt were found by the same check, once in some thousand reads each:
+
+- what the leader may have shown was computed before the questions were taken from the queue, and a COMMIT returned in between;
+- an entry has several transactions, and a point may end in the middle of it. The bound names the entry before, the answer has to name that entry.
+
+After that 9 runs, 7 of them with servers that stood still or were killed, had none. The check is a part of `msqld.copies` (`seen_by_all`), and found followers without a bound in 3 of 3 runs. The model of the questions has entries of two transactions and points that end in the middle; it finds an answer that is too low. The random test of `[copies]` looks for RL17 too, and saw followers without a bound in 2 of 4 runs.
+
+A fresh read after a commit takes 0.23 ms as before. `msql_copies.behind` counted from the last heartbeat whose entry is shown; while somebody always writes the last one never is, so the last 600 are kept.
+
 **Costs**, 2026-12-30:
 
 | | before | after |
 |---|---|---|
-| a row by its key, `commands_bench read 5000`, instructions | 43,540 | 43,660 |
+| a row by its key, `commands_bench read 5000`, instructions | 43,540 | 43,660; with RR-e and RR-g 43,750 |
 | questions to actors, 3 servers, 3 shards, 64 clients, `copies_bench`, answers a second | 360,000 | 1,130,000 |
 | the same, one waits | 0.17 ms | 0.05 ms |
 | half questions and half calls, answers a second | 107,000 | 103,000 |

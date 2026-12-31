@@ -108,6 +108,12 @@ struct Copies::Impl final: Confirmed, StateOf {
     bool no_statements{}, nobody{};     // nobody: the group's thread has ended
 
     FreshReads fresh_reads;
+    Bounds bounds;
+    uint64_t last_statement{};          // the entry of the last one that was given: this server may show it
+    struct Said {
+        uint64_t entry{}, at{};
+    };
+    std::deque<Said> saids;             // what was confirmed when, as the leader said: one for each tick
 
     mutable std::mutex status_lock;
     Status status;
@@ -131,7 +137,8 @@ struct Copies::Impl final: Confirmed, StateOf {
     void begin_taking();
     void offer_state();
     void to_be_done(Given g);
-    void tell_places();
+    void tell_places(bool tick);
+    uint64_t listed();                  // up to which entry the statements are done and served
     void tell(uint64_t entry, Expected<void> r);
     Expected<void> goes(const DatabaseStatement& s) const;
     Expected<std::optional<Kept>> state_now() override;
@@ -241,7 +248,8 @@ Expected<void> Copies::Impl::statements()
 {
     take_done();
     if (!under.empty() && under.front().made.term != led()) unknown("this server does not lead the group any more");
-    while (!given && looked < group->confirmed()) {
+    const uint64_t last = group->leads() ? group->confirmed() : std::min(group->confirmed(), bounds.statements());
+    while (!given && looked < last) {
         LOGOS_TRY(const auto e, entry(looked + 1, false));
         if (e && e->statement && looked + 1 > statements_done) {
             const uint64_t at = looked + 1;
@@ -259,6 +267,7 @@ Expected<void> Copies::Impl::statements()
                 continue;
             }
             given = true;
+            last_statement = at;
             to_be_done(std::move(g));
         }
         looked++;
@@ -599,6 +608,7 @@ Expected<void> Copies::Impl::step(bool tick)
             return {};
         }
     }
+    bounds.take();
     if (tick) {
         LOGOS_TRY_VOID(group->tick());
         states.tidy();
@@ -628,10 +638,10 @@ Expected<void> Copies::Impl::step(bool tick)
     }
     for (auto& [oid, d]: databases) {
         if (d.stopped.empty()) {
-            LOGOS_TRY_VOID(d.give(oid, *this));
+            LOGOS_TRY_VOID(d.give(oid, *this, group->leads() ? ~uint64_t{0} : bounds.of(oid)));
         }
     }
-    tell_places();
+    tell_places(tick);
     own.erase(own.begin(), own.upper_bound(std::min(looked, group->confirmed())));     // all that are led here have been told
     tell_leader();
     group->has_all();
@@ -639,18 +649,29 @@ Expected<void> Copies::Impl::step(bool tick)
     return {};
 }
 
-void Copies::Impl::tell_places()
+uint64_t Copies::Impl::listed()
 {
-    uint64_t most = looked;
-    {
-        const std::lock_guard guard(statements_lock);
-        if (unlisted) most = std::min(most, unlisted - 1);
-    }
+    const std::lock_guard guard(statements_lock);
+    return unlisted ? std::min(looked, unlisted - 1) : looked;
+}
+
+void Copies::Impl::tell_places(bool tick)
+{
+    const uint64_t most = listed();
     const auto said = group->said();
+    if (tick && said.at) {
+        saids.push_back({said.entry, said.at});
+        if (saids.size() > 600) saids.pop_front();
+    }
     for (auto& [oid, d]: databases) {
         if (!d.stopped.empty()) continue;
         if (const uint64_t at = std::min(most, d.shown()); at > d.to->place) d.to->place = at;
         if (d.to->place >= said.entry && said.at) d.to->fresh = said.at;
+        else {
+            // While somebody always writes it is always a little behind.
+            const auto after = std::ranges::upper_bound(saids, d.to->place.load(), {}, &Said::entry);
+            if (after != saids.begin()) d.to->fresh = std::max(d.to->fresh.load(), std::prev(after)->at);
+        }
     }
 }
 
@@ -665,13 +686,28 @@ void Copies::Impl::show_status()
 
 void Copies::Impl::tell_fresh(bool tick)
 {
+    Bounds::Shown may;
+    const auto may_show = [&] {
+        may = {};
+        for (const auto& [oid, d]: databases) if (d.stopped.empty()) may.databases[oid] = d.may_show(group->confirmed());
+        // The list of databases is seen in each one.
+        may.statements = std::max(last_statement, statements_done);
+        for (auto& [oid, entry]: may.databases) entry = std::max(entry, may.statements);
+        return may;
+    };
     const auto answered = fresh_reads.turn({.self = set.self, .leader = group ? group->leader() : 0, .term = group ? group->term() : 0, .confirmed = group ? group->confirmed() : 0,
-                      .leads = group && group->leads(), .proof = *proof, .links = set.links.get(), .databases = databases, .patience = 20 * set.tick, .tick = tick});
+                      .leads = group && group->leads(), .proof = *proof, .links = set.links.get(), .databases = databases, .may = may_show, .patience = 20 * set.tick, .tick = tick});
     // Else they hear only with the next heartbeat what is confirmed.
     for (const uint64_t to: answered) {
         if (!group) break;
         if (auto r = group->tell(to); !r) broken(r.error());
     }
+    if (!group || !group->leads() || !set.links) return bounds.nothing_to_tell();
+    Bounds::Shown now{listed(), {}};
+    for (const auto& [oid, d]: databases) if (d.stopped.empty()) now.databases[oid] = std::min(now.statements, d.shown());
+    std::set<uint64_t> servers;
+    for (const auto& [id, name]: set.servers) servers.insert(id);
+    bounds.tell(*set.links, set.self, servers, now, answered, may, tick);
 }
 
 // Another server is to lead, and this one goes when it does: the others need not find out that it is gone.
@@ -717,7 +753,7 @@ void Copies::Impl::run()
         if (!group) tell_leader();
         tell_fresh(tick);
         show_status();
-        bell->wait_until(std::min({next, group || taking ? next : try_at, fresh_reads.soonest()}));
+        bell->wait_until(std::min({next, group || taking ? next : try_at, fresh_reads.soonest(), bounds.soonest()}));
     }
     unknown("the server stops");
     if (aborts || !group) return;
@@ -1005,7 +1041,7 @@ Expected<void> Copies::start()
             }
             m.bell->ring();
         }, [&m](uint64_t from, uint64_t, std::vector<uint8_t> note) {
-            m.fresh_reads.heard(from, note);
+            if (!m.bounds.heard(note)) m.fresh_reads.heard(from, note);
             m.bell->ring();
         }));
     }

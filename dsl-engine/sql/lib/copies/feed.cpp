@@ -37,9 +37,21 @@ std::string Feed::look()
     }
     if (there) {
         on_disk = *there;
-        while (!past.empty() && past.front().number <= on_disk.number) past.pop_front();
+        while (!past.empty() && past.front().number <= on_disk.number) {
+            some_of = std::max(some_of, past.front().end);
+            past.pop_front();
+        }
     }
     return resigns;
+}
+
+uint64_t Feed::may_show(uint64_t confirmed) const
+{
+    const std::lock_guard guard(to->lock);
+    if (!led || to->shows_in != led) return confirmed;
+    uint64_t r = std::max(shown(), some_of);
+    for (const Transaction& t: past) if (t.whole && t.number <= to->shows) r = std::max(r, t.end);
+    return r;
 }
 
 void Feed::lose()
@@ -64,7 +76,11 @@ bool Feed::give_entry(uint32_t oid, uint64_t index, const Confirmed::Entry& entr
         else if (h.flags & Piece::LAST) (void)to->give({.kind = Event::Kind::AGREED, .number = h.number});
     }
     for (const Head& h: heads.parts) {
-        if (h.database != oid || h.number <= on_disk.number) continue;
+        if (h.database != oid) continue;
+        if (h.number <= on_disk.number) {
+            some_of = std::max(some_of, index);
+            continue;
+        }
         const bool open = !past.empty() && !past.back().whole;
         if (h.flags & (Piece::FIRST | Piece::GONE) && open) past.pop_back();
         if (h.flags & Piece::FIRST) past.push_back({h.number, index, false});
@@ -73,10 +89,10 @@ bool Feed::give_entry(uint32_t oid, uint64_t index, const Confirmed::Entry& entr
     return true;
 }
 
-Expected<void> Feed::give(uint32_t oid, Confirmed& log)
+Expected<void> Feed::give(uint32_t oid, Confirmed& log, uint64_t most)
 {
     for (;;) {
-        while (cursor < log.last()) {
+        while (cursor < std::min(log.last(), most)) {
             LOGOS_TRY(const auto e, log.entry(cursor + 1, !led));
             if (e) {
                 if (led && e->heads.term != led) {

@@ -48,6 +48,9 @@ struct CommandSink {
     virtual void goes_alone() noexcept {}
     // After committed_with(): the other transaction failed, and the commit that was made here is to be taken back.
     virtual void take_back(const std::string& why) noexcept { (void)why; }
+    // On the leader: its sessions see the commits up to `place` in a moment, and then: they do.
+    virtual void shows(const SWMRPlace& place) noexcept { (void)place; }
+    virtual void shown() noexcept {}
     // A piece's largest size.
     virtual size_t piece_bytes() const noexcept { return size_t(1) << 20; }
 };

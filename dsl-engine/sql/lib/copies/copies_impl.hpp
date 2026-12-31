@@ -122,6 +122,8 @@ struct Channel {
     std::deque<Piece> pieces;
     size_t piece_bytes{};
     std::optional<SWMRPlace> on_disk;   // the last confirmed transaction there
+    // While it is led here in the term `shows_in`: no session was shown a later transaction than `shows`. It is told before a point is shown, `on_disk` after it.
+    uint64_t shows_in{}, shows{};
     std::string stopped;
     std::optional<SWMRPlace> doubt;     // the last commit, of which nobody knows yet whether it is confirmed
     struct Copied {
@@ -143,6 +145,7 @@ struct Channel {
     bool nothing_new();
     void once_more();
     void told_on_disk(const SWMRPlace& place);
+    void about_to_show(uint64_t term, uint64_t number);
     void stop(std::string why);
     void resign(std::string why);
     std::string copy_wanted();      // not made yet
@@ -190,12 +193,15 @@ struct Feed {
         uint64_t end{};                 // the entry with its last piece, if it is whole
     };
     std::deque<Transaction> past;
+    uint64_t some_of{};             // the entry with the end of the last transaction that is on its disk. There may be others in it that are not
 
     uint64_t needs() const noexcept { return past.empty() ? cursor : past.front().entry - 1; }   // no entry up to this one
     // The last entry of which its sessions see all: what is on its disk is what they see.
     uint64_t shown() const noexcept { return past.empty() ? cursor : past.front().whole ? past.front().end - 1 : cursor; }
+    // No session of this server was shown anything after this entry, if the server leads: `confirmed`, the last confirmed one, if it is not known better.
+    uint64_t may_show(uint64_t confirmed) const;
     std::string look();                                 // what the database has said since the last time. Not empty: why this server is to give up its lead
-    Expected<void> give(uint32_t oid, Confirmed& log);  // the confirmed entries that it was not given
+    Expected<void> give(uint32_t oid, Confirmed& log, uint64_t most);   // the confirmed entries that it was not given, up to `most`
     void lose();
 
 private:

@@ -68,6 +68,7 @@ An entry has parts, and a part belongs to one database:
 The group's thread hands each confirmed entry to the databases, a part to each. Each database applies its parts in order, in a fiber on its home thread. So databases do not wait for each other (RL12).
 
 - A part with a number that the database has already is passed over.
+- A follower is given the entries up to which the leader has shown its database (docs/replica-reads-design.md, 4), and no further.
 - A transaction is applied by `Follower` and committed with its place. It is confirmed, so it can be shown at once: a point after several transactions, or at once after one that changed the catalog.
 - A piece that can't be applied, or a RID that differs, is an error of this database alone. It stops, says so in the log and in `msql_copies`, and serves no one until it gets a state (RD-d). The others go on.
 

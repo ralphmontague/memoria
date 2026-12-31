@@ -650,6 +650,84 @@ def killed(g, rounds):
     print("killed: %d told, %d not known, %d refused" % (len(told), len(unknown), len(none)))
 
 
+# Nobody reads less than anybody was told of or saw before, on the leader and with follower_reads = fresh on the others (RL14, RL15, RL17),
+# while servers stand still for a while.
+def seen_by_all(g, seconds):
+    lead = g.leader("app")
+    c = connect(g.servers[lead], "app")
+    q(c, "CREATE TABLE seen(id int PRIMARY KEY, v bigint)")
+    q(c, "INSERT INTO seen SELECT x, 0 FROM generate_series(0, 2) x")
+    c.terminate()
+    floor, lock, less, reads, writes = [0] * 3, threading.Lock(), [], [0] * 4, [0] * 3
+    till = time.time() + seconds
+
+    def session(n):
+        c = connect(g.servers[n], "app")
+        q(c, "SET follower_reads = fresh")
+        q(c, "SET statement_timeout = '5s'")
+        return c
+
+    def told(k, v):
+        with lock:
+            floor[k] = max(floor[k], v)
+
+    def writer(k):
+        c, n, i = None, lead, 0
+        while time.time() < till:
+            i += 1
+            try:
+                c = c or session(n)
+                _, err = c.query("UPDATE seen SET v = %d WHERE id = %d" % (i, k))
+            except (PgError, OSError, EOFError):
+                c, err = None, True
+            if err is None:
+                told(k, i)
+                writes[k] += 1
+                continue
+            if c:
+                c.terminate()
+            c, n = None, n % 3 + 1
+            time.sleep(0.01)
+
+    def reader(n):
+        c = None
+        while time.time() < till:
+            with lock:
+                before = list(floor)
+            try:
+                c = c or session(n)
+                res, err = c.query("SELECT v FROM seen ORDER BY id")
+            except (PgError, OSError, EOFError):
+                c, err = None, True
+            if err is not None:
+                time.sleep(0.01)
+                continue
+            now = [int(v) for v, in rows_of(res)]
+            if any(a < b for a, b in zip(now, before)):
+                less.append((n, before, now))
+            for k, v in enumerate(now):
+                told(k, v)
+            reads[n] += 1
+
+    all = [threading.Thread(target=writer, args=(k,)) for k in range(3)] + [threading.Thread(target=reader, args=(n,)) for n in (1, 2, 3, 1, 2, 3)]
+    for t in all:
+        t.start()
+    time.sleep(seconds / 4)
+    k = 0
+    while time.time() < till - 3:
+        p = g.servers[k % 3 + 1].p
+        p.send_signal(signal.SIGSTOP)
+        time.sleep((0.3, 1.5, 0.05, 0.95)[k % 4])
+        p.send_signal(signal.SIGCONT)
+        time.sleep(0.3)
+        k += 1
+    for t in all:
+        t.join()
+    print("seen_by_all: %d writes, reads %s, %d servers stood still" % (sum(writes), reads[1:], k))
+    check(not less, "%d reads showed less than was seen before, as %s" % (len(less), less[:3]))
+    check(sum(writes) > 100 and min(reads[1:]) > 100, "too little was done: %s, %s" % (writes, reads))
+
+
 # Sessions that are there when the lead goes.
 def watched(g):
     lead = g.leader("app")
@@ -721,6 +799,7 @@ def main():
         timed(sessions, g)
         timed(handed, g)
         timed(watched, g)
+        timed(seen_by_all, g, 10)
         timed(killed, g, 8)
         timed(databases, g)
         timed(databases_killed, g, 12)

@@ -231,6 +231,13 @@ void Channel::told_on_disk(const SWMRPlace& place)
     bell->ring();
 }
 
+void Channel::about_to_show(uint64_t term, uint64_t number)
+{
+    const std::lock_guard guard(lock);
+    shows = shows_in == term ? std::max(shows, number) : number;
+    shows_in = term;
+}
+
 void Channel::stop(std::string why)
 {
     {

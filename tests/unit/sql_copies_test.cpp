@@ -819,7 +819,7 @@ TEST_CASE("copies: which entries a database is given, and which it needs", "[sql
     constexpr uint8_t F = FIRST, L = LAST, FL = FIRST | LAST, G = GONE;
     Script log;
     auto f = feed();
-    const auto give = [&] { f.look(); must(f.give(5, log)); return heard(f); };
+    const auto give = [&] { f.look(); must(f.give(5, log, ~uint64_t{0})); return heard(f); };
     const auto on_disk = [&](uint64_t term, uint64_t number) { f.to->told_on_disk({term, number}); f.look(); };
     SECTION("those of others, and its own parts only") {
         log.add(1, {});
@@ -2437,6 +2437,13 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         });
     }
     // Who reads where it is led sees all that anybody was told of before (RL14), and nobody goes back on one server (RL16).
+    // And all that anybody has seen, on any server (RL17).
+    std::map<uint32_t, std::set<int>> seen_by_all;
+    const auto lacks = [](const std::set<int>& before, const std::set<int>& ids) {
+        std::vector<int> r;
+        std::ranges::set_difference(before, ids, std::back_inserter(r));
+        return r;
+    };
     std::vector<std::string> old;
     size_t led_reads = 0, reads = 0, lost_leads = 0, overlaps = 0;
     std::vector<fibers::fiber> readers;
@@ -2458,6 +2465,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 for (int i = 0; i < 20 && !s.closing && !s.quiets && !ends; i++) {
                     const bool leads = s.leads(oid);
                     const size_t known = told.size();
+                    const std::set<int> before = seen_by_all[oid];
                     std::set<int> ids;
                     auto q = own->prepare("select id from t where id < 1000000");
                     Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
@@ -2470,12 +2478,14 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                     }
                     if (ids.size() < seen) old.push_back(std::format("server {} showed {} rows and then {}", s.id, seen, ids.size()));
                     seen = ids.size();
+                    seen_by_all[oid].insert(ids.begin(), ids.end());
                     if (!leads) {
                         pass(1ms);
                         if (n < 2) break;
                         continue;
                     }
                     led_reads++;
+                    for (const int id: lacks(before, ids)) old.push_back(std::format("server {} led, and did not show {}, which somebody had seen", s.id, id));
                     for (size_t k = 0; k < known; k++) {
                         if (told[k].oid == oid && told[k].what == "ok" && !ids.contains(told[k].id)) {
                             old.push_back(std::format("server {} led, and did not show {}", s.id, told[k].id));
@@ -2556,6 +2566,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                     must(db.exec("set follower_reads = fresh; set statement_timeout = 400"));
                     for (int i = 0; i < 5 && !s.closing && !s.quiets && !ends; i++) {
                         const size_t known = told.size();
+                        const std::set<int> before = seen_by_all[oid];
                         std::set<int> ids;
                         auto q = db.prepare("select id from t where id < 1000000");
                         Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
@@ -2567,6 +2578,8 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                             continue;
                         }
                         fresh++;
+                        seen_by_all[oid].insert(ids.begin(), ids.end());
+                        for (const int id: lacks(before, ids)) old.push_back(std::format("server {} was asked for what is fresh, and did not show {}, which somebody had seen", s.id, id));
                         for (size_t k = 0; k < known; k++) {
                             if (told[k].oid == oid && told[k].what == "ok" && !ids.contains(told[k].id)) {
                                 old.push_back(std::format("server {} was asked for what is fresh, and did not show {}", s.id, told[k].id));

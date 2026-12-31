@@ -24,7 +24,7 @@ namespace memoria::sql::copies_impl {
 
 namespace {
 constexpr size_t MostNotes = 1024;      // that wait; those after them are lost
-constexpr size_t NoteBytes = 1 + 3 * 8;
+constexpr size_t NoteBytes = 1 + 3 * 8, PlaceBytes = 4 + 8;
 }
 
 FreshReads::FreshReads()
@@ -37,20 +37,32 @@ std::vector<uint8_t> FreshReads::bytes(const Note& n)
 {
     std::vector<uint8_t> r{uint8_t(n.answer ? 2 : 1)};
     for (const uint64_t x: {n.life, n.question, n.place}) for (int i = 0; i < 8; i++) r.push_back(uint8_t(x >> 8 * i));
+    for (const auto& [oid, place]: n.places) {
+        for (int i = 0; i < 4; i++) r.push_back(uint8_t(oid >> 8 * i));
+        for (int i = 0; i < 8; i++) r.push_back(uint8_t(place >> 8 * i));
+    }
     return r;
 }
 
 std::optional<FreshReads::Note> FreshReads::note(const std::vector<uint8_t>& b)
 {
-    if (b.size() != NoteBytes || (b[0] != 1 && b[0] != 2)) return std::nullopt;
+    if (b.size() < NoteBytes || (b[0] != 1 && b[0] != 2) || (b.size() - NoteBytes) % PlaceBytes) return std::nullopt;
     uint64_t x[3]{};
     for (size_t i = 0; i < 24; i++) x[i / 8] |= uint64_t(b[1 + i]) << i % 8 * 8;
-    return Note{b[0] == 2, x[0], x[1], x[2]};
+    Note r{b[0] == 2, x[0], x[1], x[2], {}};
+    for (size_t at = NoteBytes; at < b.size(); at += PlaceBytes) {
+        uint32_t oid = 0;
+        uint64_t place = 0;
+        for (size_t i = 0; i < 4; i++) oid |= uint32_t(b[at + i]) << i * 8;
+        for (size_t i = 0; i < 8; i++) place |= uint64_t(b[at + 4 + i]) << i * 8;
+        r.places[oid] = place;
+    }
+    return r;
 }
 
 Expected<bool> FreshReads::wait(Bell& bell, std::vector<uint32_t> of, Clock::time_point until, std::function<bool ()> gives_up)
 {
-    Waits w{std::move(of), until, std::move(gives_up), {}, 0};
+    Waits w{std::move(of), until, std::move(gives_up), {}, {}};
     auto later = w.answer.get_future();
     {
         const std::lock_guard guard(lock_);
@@ -94,14 +106,16 @@ std::vector<uint64_t> FreshReads::turn(const Turn& t)
 
     std::erase_if(placed_, [&](Waits& w) {
         bool all = true;
-        for (const uint32_t oid: w.of) {
+        for (size_t i = 0; i < w.of.size(); i++) {
+            const uint32_t oid = w.of[i];
+            const uint64_t place = w.places[i];
             const auto it = t.databases.find(oid);
             if (it != t.databases.end() && !it->second.stopped.empty()) {
                 w.answer.set_error(std::move(sql_error("57P03", std::format("a database stopped on this server: {}", it->second.stopped)).error()));
                 return true;
             }
-            const bool here = it != t.databases.end() && it->second.to && it->second.to->place >= w.place;
-            if (!here && it != t.databases.end() && it->second.to && it->second.to->wanted < w.place) it->second.to->wanted = w.place;
+            const bool here = it != t.databases.end() && it->second.to && it->second.to->place >= place;
+            if (!here && it != t.databases.end() && it->second.to && it->second.to->wanted < place) it->second.to->wanted = place;
             all &= here;
         }
         if (all) w.answer.set_value(true);
@@ -136,7 +150,7 @@ void FreshReads::ask(const Turn& t)
         asked_ = true;
     }
     if (!asked_ || !(anew || t.tick)) return;
-    const Note n{false, life_, number_, 0};
+    const Note n{false, life_, number_, 0, {}};
     if (t.leads) hear_question(t, t.self, n);
     else if (t.leader && t.leader != t.self && t.links) t.links->tell(t.leader, 0, bytes(n));
 }
@@ -154,14 +168,17 @@ void FreshReads::hear_answer(const Note& n)
     if (!asked_ || n.life != life_ || n.question != number_) return;
     asked_ = false;
     for (Waits& w: now_) {
-        w.place = n.place;
+        for (const uint32_t oid: w.of) {
+            const auto it = n.places.find(oid);
+            w.places.push_back(it == n.places.end() ? n.place : it->second);
+        }
         placed_.push_back(std::move(w));
     }
     now_.clear();
 }
 
-// Of the server that leads. Nobody else had confirmed anything when the question was here, so what this one knows to be confirmed has all that was there
-// when it was asked.
+// Of the server that leads. Nobody else had confirmed anything when the question was here, and the others show nothing that this one has not shown. So what it
+// may have shown by now has all that anybody had seen when it was asked.
 std::vector<uint64_t> FreshReads::answer(const Turn& t)
 {
     std::vector<uint64_t> answered;
@@ -169,10 +186,12 @@ std::vector<uint64_t> FreshReads::answer(const Turn& t)
         questions_.clear();
         return answered;
     }
+    if (questions_.empty()) return answered;
+    const Bounds::Shown may = t.may();              // now, and not before the questions were here
     std::erase_if(questions_, [&](const auto& x) {
         const auto& [from, q] = x;
         if (!t.proof.holds(t.term, q.at)) return false;
-        const Note n{true, q.life, q.number, t.confirmed};
+        const Note n{true, q.life, q.number, t.confirmed, may.databases};
         if (from == t.self) hear_answer(n);
         else if (t.links) {
             t.links->tell(from, 0, bytes(n));

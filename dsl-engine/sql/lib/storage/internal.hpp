@@ -1443,11 +1443,13 @@ struct Storage::Impl {
         // The threads that read take the point and the catalog that goes with it.
         const bool catalog = c.shows && c.shows_seq <= of.seq;
         if (catalog) sh->catalog_changing.store(true, std::memory_order_seq_cst);
+        if (sh->sink) sh->sink->shows(of.place);
         auto r = sh->oltp->confirm(of.id);
         if (r) {
             c.point_waits = false;
             while (!c.under.empty() && c.under.front().seq <= of.seq) c.under.pop_front();
             sh->set_durable(of.seq, {{sh, std::move(point)}});
+            if (sh->sink) sh->sink->shown();
             if (point_shown_hook) [[unlikely]] point_shown_hook();
             if (catalog) std::exchange(c.shows, nullptr)();
         }

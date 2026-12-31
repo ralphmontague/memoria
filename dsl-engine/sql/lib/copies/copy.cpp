@@ -129,6 +129,7 @@ Expected<void> Copy::Impl::leads(uint64_t term)
     if (begun) follower->drop();
     begun.reset();
     follower.reset();
+    to->about_to_show(term, st().last_place().number);
     LOGOS_TRY_VOID(st().lead(term, to->proof ? std::make_shared<Led>(to->proof) : nullptr));
     dirty = false;
     on_disk();

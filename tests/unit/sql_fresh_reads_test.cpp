@@ -64,23 +64,42 @@ struct Model {
         std::unique_ptr<FreshReads> reads;
         std::unique_ptr<replication::Proof> proof;
         std::unique_ptr<Links> links;
+        std::unique_ptr<Bounds> bounds;
         std::map<uint32_t, Feed> databases;
         Bell bell;
         bool leads{};
         uint64_t term{}, confirmed{}, until{};
-        uint64_t place() { return databases.at(A).to->place; }
+        uint64_t showing{}, shown{};        // the leader's, transactions
+        Feed& feed() { return databases.at(A); }
+        uint64_t place() { return feed().to->place; }
+        // The leader's: its database has all that is confirmed, and shows some of it.
+        void has_more()
+        {
+            Feed& f = feed();
+            for (uint64_t i = f.cursor + 1; f.led && i <= confirmed; i++) for (uint64_t k: {2 * i - 1, 2 * i}) f.past.push_back({k, i, true, i});
+            f.cursor = std::max(f.cursor, confirmed);
+        }
+        void shows(uint64_t number)
+        {
+            Feed& f = feed();
+            f.to->told_on_disk({term, number});
+            (void)f.look();
+            shown = number;
+            f.to->place = std::max(f.to->place.load(), f.shown());
+        }
     };
 
     std::mt19937_64 dice;
     bool calm{};
     uint64_t clock{1000};
     uint64_t truth{};                   // the last entry that was confirmed
+    uint64_t seen{};                    // the last transaction that any session saw; an entry i has 2 i - 1 and 2 i
     uint64_t term{1}, others_until{};   // before that moment an earlier leader may confirm, and the one that leads now does not
     std::vector<std::unique_ptr<Node>> nodes;
     Node* leader{};
     std::vector<Note> notes;
     std::vector<fibers::fiber> waiters;
-    size_t reached{}, ended{}, open{};
+    size_t reached{}, ended{}, open{}, led_reads{}, behind{};
     std::vector<std::string> wrong;
 
     explicit Model(uint64_t seed): dice(seed)
@@ -103,8 +122,10 @@ struct Model {
         if (n.reads) n.reads->end();
         fibers::this_fiber::yield();
         n.reads = std::make_unique<FreshReads>();
+        n.bounds = std::make_unique<Bounds>();
         n.databases.clear();
         n.databases[A].to = std::make_shared<Channel>();
+        n.databases[A].to->bell = std::make_shared<Bell>();
         n.databases[A].to->place = place;
         n.leads = false;
         n.until = 0;
@@ -117,6 +138,8 @@ struct Model {
         n.leads = true;
         n.term = ++term;
         n.confirmed = truth;
+        n.feed().led = 0;
+        n.feed().past.clear();
         // No proof before it could confirm something.
         replication::ProofTest::set(*n.proof, 0, 0, 0);
     }
@@ -129,6 +152,31 @@ struct Model {
             l.until = clock + Lease;
             replication::ProofTest::set(*l.proof, l.term, clock, l.until);
             if (what < 40 && !calm) l.confirmed = ++truth;
+            if (l.feed().led != l.term && (calm || pick(100) < 30)) {       // as Storage::lead() does
+                l.confirmed = truth;
+                l.has_more();
+                l.feed().to->about_to_show(l.term, 2 * truth);
+                l.feed().led = l.term;
+                l.shown = 2 * truth;
+                l.showing = 0;
+                l.feed().to->place = truth;
+            }
+        }
+        if (Node& l = *leader; l.feed().led == l.term) {
+            l.has_more();
+            // It is about to show a point, a session sees it, and then the others may be told.
+            if (l.showing) l.shows(std::exchange(l.showing, 0));
+            else if (2 * l.confirmed > l.shown && (calm || pick(100) < 30)) {
+                l.showing = calm ? 2 * l.confirmed : l.shown + 1 + pick(2 * l.confirmed - l.shown);
+                l.feed().to->about_to_show(l.term, l.showing);
+            }
+            const uint64_t sees = l.showing && pick(2) ? l.showing : l.shown;
+            if (l.proof->holds(l.term, clock)) {
+                led_reads++;
+                behind += sees < 2 * truth;
+                if (sees < seen) wrong.push_back(std::format("server {} leads and shows what is up to {}, and somebody saw {}", l.id, sees, seen));
+                seen = std::max(seen, sees);
+            }
         }
         if (!calm) {
             if (what >= 40 && what < 44) {
@@ -149,30 +197,38 @@ struct Model {
             const size_t i = pick(notes.size());
             const Note x = notes[i];
             if (calm || pick(100) < 70) notes.erase(notes.begin() + ptrdiff_t(i));
-            nodes[x.to - 1]->reads->heard(x.from, x.bytes);
+            if (!nodes[x.to - 1]->bounds->heard(x.bytes)) nodes[x.to - 1]->reads->heard(x.from, x.bytes);
         }
         if (notes.size() > 40) notes.erase(notes.begin());
         for (auto& n: nodes) {
-            if (calm) n->databases[A].to->place = truth;
-            else if (pick(100) < 30) n->databases[A].to->place += pick(truth - n->place() + 1);
+            n->bounds->take();
+            if (n.get() != leader && !n->leads) {           // one that does not know yet that it leads no more stays as it is
+                const uint64_t most = std::min(truth, n->bounds->of(A));
+                if (most > n->place() && (calm || pick(100) < 30)) n->feed().to->place += calm ? most - n->place() : 1 + pick(most - n->place());
+                seen = std::max(seen, 2 * n->place());
+            }
             if (!calm && pick(100) < 40) continue;
             // It may take an earlier leader for the one that leads.
             const uint64_t knows = n->leads ? n->id : calm || pick(100) < 70 ? leader->id : pick(3) + 1;
             const bool tick = calm || pick(100) < 20;
-            (void)n->reads->turn({.self = n->id, .leader = knows, .term = n->term, .confirmed = n->confirmed, .leads = n->leads, .proof = *n->proof,
-                                  .links = n->links.get(), .databases = n->databases, .patience = 1h, .tick = tick});
+            const bool leads = n->leads && n->proof->holds(n->term, 0);
+            Bounds::Shown may;
+            const auto asked = n->reads->turn({.self = n->id, .leader = knows, .term = n->term, .confirmed = n->confirmed, .leads = n->leads, .proof = *n->proof,
+                                  .links = n->links.get(), .databases = n->databases, .may = [&] { may.databases[A] = n->feed().may_show(n->confirmed); return may; }, .patience = 1h, .tick = tick});
+            if (leads) n->bounds->tell(*n->links, n->id, {1, 2, 3}, {0, {{A, n->feed().shown()}}}, asked, may, tick);
+            else n->bounds->nothing_to_tell();
             fibers::this_fiber::yield();
         }
     }
     void wait(Node& n)
     {
         open++;
-        waiters.emplace_back([this, &n, begun = truth] {
+        waiters.emplace_back([this, &n, begun = seen] {
             const auto r = n.reads->wait(n.bell, {A}, FreshReads::Clock::time_point::max(), {});
             open--;
             if (!r) ended++;
-            else if (reached++; n.place() < begun) {
-                wrong.push_back(std::format("server {} shows what is up to {}, and {} was there when it was asked", n.id, n.place(), begun));
+            else if (const uint64_t sees = n.leads && n.feed().led == n.term ? n.shown : 2 * n.place(); reached++, sees < begun) {
+                wrong.push_back(std::format("server {} shows what is up to {}, and somebody had seen {} when it was asked", n.id, sees, begun));
             }
         });
         fibers::this_fiber::yield();        // it waits now
@@ -183,7 +239,7 @@ struct Model {
 
 TEST_CASE("copies: questions for what is fresh, a model", "[sql][copies]")
 {
-    size_t reached = 0, ended = 0;
+    size_t reached = 0, ended = 0, led_reads = 0, behind = 0;
     for (uint64_t seed = 1; seed <= 400; seed++) {
         Model m(seed);
         for (int i = 0; i < 400; i++) m.step();
@@ -196,9 +252,11 @@ TEST_CASE("copies: questions for what is fresh, a model", "[sql][copies]")
         for (auto& n: m.nodes) n->reads->end();
         for (auto& w: m.waiters) (void)w.join();
         REQUIRE(m.wrong == std::vector<std::string>());
-        reached += m.reached, ended += m.ended;
+        reached += m.reached, ended += m.ended, led_reads += m.led_reads, behind += m.behind;
     }
     INFO(reached << " saw what is fresh, " << ended << " ended with their server");
     CHECK(reached > 10000);
     CHECK(ended > 100);
+    INFO(led_reads << " reads where it is led, " << behind << " of them of less than what is confirmed");
+    CHECK(behind > 1000);
 }

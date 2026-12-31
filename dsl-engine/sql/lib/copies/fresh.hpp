@@ -18,6 +18,8 @@
 
 #include "copies_impl.hpp"
 
+#include "bounds.hpp"
+
 #include <chrono>
 #include <functional>
 
@@ -40,6 +42,7 @@ public:
         const replication::Proof& proof;
         actors::Links* links{};
         std::map<uint32_t, Feed>& databases;        // what they show is told already
+        std::function<Bounds::Shown()> may;         // of the server that leads: what its sessions may have been shown by now
         std::chrono::milliseconds patience{};       // without a leader
         bool tick{};
     };
@@ -56,13 +59,14 @@ private:
         bool answer{};
         uint64_t life{}, question{};
         uint64_t place{};                           // of an answer
+        std::map<uint32_t, uint64_t> places;        // likewise: of the databases that are led there, instead of `place`
     };
     struct Waits {
         std::vector<uint32_t> of;
         Clock::time_point until;
         std::function<bool ()> gives_up;
         fibers::promise<bool> answer;
-        uint64_t place{};
+        std::vector<uint64_t> places;                // of each of `of`
     };
     struct Question {
         uint64_t life{}, number{};

@@ -45,6 +45,8 @@ struct Copy::Impl {
         bool committed_with(CommandSink& other) noexcept override;
         void goes_alone() noexcept override;
         void take_back(const std::string& why) noexcept override;
+        void shows(const SWMRPlace& at) noexcept override { of.to->about_to_show(at.term, at.number); }
+        void shown() noexcept override { of.on_disk(); }
         size_t piece_bytes() const noexcept override { return of.piece_bytes; }
         SWMRPlace place;
     };
