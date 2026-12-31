@@ -70,6 +70,7 @@ struct Model {
         bool leads{};
         uint64_t term{}, confirmed{}, until{};
         uint64_t showing{}, shown{};        // the leader's, transactions
+        Model* model{};
         Feed& feed() { return databases.at(A); }
         uint64_t place() { return feed().to->place; }
         // The leader's: its database has all that is confirmed, and shows some of it.
@@ -82,7 +83,9 @@ struct Model {
         void shows(uint64_t number)
         {
             Feed& f = feed();
-            f.to->told_on_disk({term, number});
+            // Some of it is on the disk.
+            const uint64_t disk = std::min(f.on_disk.number, number);
+            f.to->told({term, number}, {term, disk + model->pick(number - disk + 1)});
             (void)f.look();
             shown = number;
             f.to->place = std::max(f.to->place.load(), f.shown());
@@ -107,6 +110,7 @@ struct Model {
         for (uint64_t i = 1; i <= 3; i++) {
             auto n = std::make_unique<Node>();
             n->id = i;
+            n->model = this;
             n->proof = std::make_unique<replication::Proof>([this] { return clock; });
             n->links = std::make_unique<Links>(*this, i);
             nodes.push_back(std::move(n));

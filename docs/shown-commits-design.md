@@ -1,6 +1,6 @@
 # Commits that are shown before they are on the disk
 
-**Status:** 2026-12-31, accepted, SC-a is built (section 10). It is the last step of RP7 ([replica-reads-design.md](replica-reads-design.md), 12): RR-h. It changes a contract of the OLTP store. The decisions are in section 9.
+**Status:** 2026-12-31, accepted, SC-a and SC-b are built (sections 10 and 11). It is the last step of RP7 ([replica-reads-design.md](replica-reads-design.md), 12): RR-h. It changes a contract of the OLTP store. The decisions are in section 9.
 
 ## 1. Why
 
@@ -68,13 +68,13 @@ A context finds the upper blocks of the trees in memory then. Today it reads the
 
 ## 5. When a point is made
 
-By the database's own fiber (`Copy::Impl`), not by a COMMIT:
+By a fiber of the database's own (`Copy::Impl::points()`), not by a COMMIT:
 
 - a second after the last one, if anything was committed since;
 - before that, if more than 64 MiB of new blocks have come;
 - at a clean stop, and before a database's file is copied or given to another server.
 
-**Two rounds.** The first writes what is dirty while commits go on. The second is `flush_head()`, with what came meanwhile, and only this one holds up the writer's prepare (CC1). With one round the writer would wait for the writes of a whole second.
+**Little is left to write.** Each `show()` has written what was dirty, so a point writes what came since the last one, and then flushes. Only this holds up the writer's prepare (CC1). *Not needed, as built:* a round of writes of its own before that.
 
 **The rules of confirmed-points-design.md stay.** The point has the head, so its last commits may not be confirmed yet. The next point waits for them, showing does not. After a crash the last point is in doubt as today, and `go_back()` can drop it. It never drops the shown commit, which was confirmed.
 
@@ -115,7 +115,7 @@ How they are checked:
 ## 8. Steps
 
 1. **SC-a. `show()` in the store** (built), blocks written first. SC1, SC2, SC3. Instructions of a commit before and after (`confirmed_bench`).
-2. **SC-b. msqld**: a COMMIT is shown by `show()`, points once a second, `on_disk` apart from what is shown, on the leader and on followers. SC4. The table of section 1 again, with the slowest COMMITs, and the time of a start after a kill.
+2. **SC-b. msqld** (built): a COMMIT is shown by `show()`, points once a second, `on_disk` apart from what is shown, on the leader and on followers. SC4. The table of section 1 again, with the slowest COMMITs, and the time of a start after a kill.
 3. **SC-c. The table of blocks that are not written.** SC5. The same measurements.
 
 SC-b alone should give what the middle columns of section 1 have. SC-c is worth its code only if it comes near to the right ones. The probe can't tell: there the writes that remain, once a second, cost nothing. So it is decided after SC-b, with a trial.
@@ -131,7 +131,7 @@ All four were decided as recommended (the user, 2026-12-31).
 
 ## 10. SC-a as built
 
-`SWMRParams::shown_apart()`, `IOLTPStore::show()`; laws CF6, CF7 and BC21 of [store-spec.md](store-spec.md). Nobody uses it yet: msqld shows by points until SC-b.
+`SWMRParams::shown_apart()`, `IOLTPStore::show()`; laws CF6, CF7 and BC21 of [store-spec.md](store-spec.md). msqld uses it since SC-b.
 
 **Two flushes at once.** `show()` writes the dirty blocks beside a `flush_head()` that does the same. The first version kept them apart, so a COMMIT would have waited for the flush of each point, which is what this step is to end. Without that they hung. The block cache marked blocks as being written, met one that the other call was writing, and waited before it had submitted its own (E-R16). Now it waits only after its own writes have ended. A commit is shown while a point is flushed, and that has a test.
 
@@ -155,3 +155,54 @@ All four were decided as recommended (the user, 2026-12-31).
 | each commit confirmed and shown | 110,888 |
 
 What showing adds is the writes of the blocks. On the SATA SSD of section 1 such a commit takes 0.69 ms, and 0.34 ms if it is not shown. Several COMMITs that are shown at once share the writes.
+
+## 11. SC-b as built
+
+**The database** (`lib/storage`). `wait_agreed()` waits for the group and nothing else. The first session that waits shows the last commit that is confirmed, with all before it. A follower shows what it applied each 10 ms, and a change of the catalog at once. `make_point()` makes a point of the head and holds up no COMMIT but for its flush. It makes none while the last point has a commit that is not confirmed. `on_disk_place()` is the last confirmed commit that a point has. A point with commits that are not confirmed counts from the moment when they are.
+
+**The copy** (`lib/copies/copy.cpp`) has a third fiber for points: each `Copies::Settings::disk_every`, a second, or when more than 64 MiB of blocks are new. The last thing that a copy does is a point, so a clean stop leaves nothing to the log. CHECKPOINT makes one and waits until it counts.
+
+**The group** is told two places, what is shown and what is on the disk (`Channel::told()`):
+
+- *What is shown* says how far a follower's answers go, and from it comes how far others may show (RL13 to RL17).
+- *What is on the disk* says which entries the log has to keep (SC4).
+
+A follower's point may have what it applied and does not show yet. The group hears of such a point with the next show. The other way it would take a row for seen that nobody can read yet, and `follower_reads = fresh` or `WAIT FOR LSN` would return too early.
+
+**A failure to write** still stops the copy. The session whose COMMIT shows gets 58030 with "the transaction is committed, but this server can't write it to its database".
+
+**Mistakes made on purpose**, each found by a test:
+
+| Mistake | Found by |
+|---|---|
+| what is shown is said to be on the disk | 4 tests |
+| what is on the disk is told before it is shown | its own test |
+| the log is let go up to what is shown | 3 tests |
+| what is on the disk is taken for shown | 2 tests |
+| a point counts before its commits are confirmed | 3 tests |
+| a commit is shown before it is confirmed | 31 tests |
+| no point at the end | 2 tests |
+| a point that is confirmed as the lead is lost does not count | its own test, added for it |
+| 64 MiB of new blocks bring no point | its own test, added for it |
+
+**Measured** as in section 1, on the same SSD: the msqld before SC-b and this one in turn, medians of three or four runs of 4 s. Runs in which other programs wrote more than 10 MB/s to the disk are left out.
+
+| | Clients | commits/s before | now | | COMMIT, median, before | now | 99% before | now |
+|---|---|---|---|---|---|---|---|---|
+| INSERT | 1 | 162 | 311 | x1.9 | 6.0 ms | 3.2 ms | 9.7 ms | 6.4 ms |
+| | 8 | 835 | 1000 | x1.2 | 9.6 ms | 7.8 ms | 17.6 ms | 14.9 ms |
+| | 32 | 1970 | 3075 | x1.6 | 14.6 ms | 9.5 ms | 35.0 ms | 19.4 ms |
+| UPDATE | 1 | 168 | 279 | x1.7 | 5.9 ms | 3.5 ms | 9.0 ms | 5.4 ms |
+| | 8 | 957 | 1031 | x1.1 | 7.4 ms | 7.8 ms | 13.2 ms | 15.7 ms |
+| | 32 | 1689 | 2970 | x1.8 | 18.7 ms | 10.3 ms | 38.6 ms | 20.4 ms |
+
+- **The slowest COMMIT** of a run is as slow as before: 15 to 114 ms now, 16 to 164 ms before. A point a second is not to be seen there.
+- **A start after `kill -9`** in the middle of UPDATEs from 8 clients: 1.2 s until all that is confirmed is read there, 1.3 s before, medians of nine. The second of entries that is applied again is not to be seen in it.
+- **With 32 clients it is more than the probe of section 1 had**, 2312 and 2048. There each COMMIT still wrote a point's header, and one point waited for the last.
+
+**What is left for SC-c**: with the databases in memory, which is the bound, section 1 has 304, 1321 and 4019 INSERTs and 308, 1361 and 3462 UPDATEs. So the writes that remain cost nothing for one client and at most a quarter to a third of the commits with 8 and 32. *Recommended: not to build it now.* It would be a table that all threads read, for x1.2 to x1.3 at best, on a disk of this kind and with many clients.
+
+**What the tests found that is older than this step**
+
+- *A group could stand still for good after DROP DATABASE*, if all its servers were killed one after another while they wrote their states' files: [msqld-copies-design.md](msqld-copies-design.md), 16. Fixed.
+- *A server that refused to start in a group ended with an assertion* and not with its exit code: the databases were let go on the wrong thread. Fixed.

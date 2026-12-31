@@ -454,7 +454,8 @@ def databases_killed(g, seconds):
                 continue
             n += 1
             known = sorted(k for k in names if k not in maybe)
-            if n % 4 == 0 and known:
+            # Not too many: a server that starts opens them all, and more would come meanwhile than it opens.
+            if (n % 4 == 0 or len(known) > 20) and known:
                 what, name = "drop", known[0]
                 sql = "DROP DATABASE %s WITH (FORCE)" % name
             elif n % 4 == 2 and known:
@@ -545,7 +546,13 @@ def given(g):
     q(c, "DROP DATABASE gone")
     q(connect(g.servers[lead], "late"), "CREATE TABLE t(a int); INSERT INTO t VALUES (7)")
     want = ask(g.servers[lead], DATABASES)
-    soon("the log has lost its beginning", lambda: int(ask(g.servers[lead], "SELECT kept FROM msql_group WHERE here")[0][0]) > 100)
+    q(c, "CREATE TABLE more(a int)")
+
+    # The log loses its beginning with a write. `kept` is the first entry that it has, and that server needs the one after `had`.
+    def lost():
+        q(c, "INSERT INTO more VALUES (1)")
+        return int(ask(g.servers[lead], "SELECT kept FROM msql_group WHERE here")[0][0]) > had + 1
+    soon("the log has lost what that server lacks", lost)
     g.start(n)
     s = g.servers[n]
     g.shows(n, "SELECT count(*), sum(length(s)) FROM big", [["12000", str(12000 * 320)]], "app")
@@ -574,6 +581,7 @@ def given(g):
     now = g.leader("app")
     q(connect(g.servers[now], "app"), "INSERT INTO big VALUES (-1, 'next')")
     g.start(lead)
+    had = int(ask(g.servers[lead], "SELECT confirmed FROM msql_group WHERE here")[0][0])
     for x in (lead, n, m):
         g.shows(x, "SELECT s FROM big WHERE a = -1", [["next"]], "app")
     q(connect(g.servers[g.leader("late")], "late"), "INSERT INTO t VALUES (8)")

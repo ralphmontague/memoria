@@ -229,6 +229,10 @@ public:
         return store_->show();
     }
 
+    uint64_t blocks_since_point() const override {
+        return store_->blocks_since_point();
+    }
+
     uint64_t unconfirmed() const override {
         return store_->unconfirmed();
     }

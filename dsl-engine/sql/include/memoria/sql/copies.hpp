@@ -98,6 +98,7 @@ public:
         std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
         std::chrono::milliseconds state_every{5000};    // how often the state's file is written, if something changed
         std::chrono::milliseconds point_every{10};  // what a follower's sessions see is no older than this, if it has the time
+        std::chrono::milliseconds disk_every{1000}; // how often what was committed is made durable in a database's file. Till then it is in the log
         std::chrono::milliseconds leave{2000};
         uint64_t cache_mb{16};
         size_t entry_bytes{size_t(1) << 20};        // about: an entry of what waits

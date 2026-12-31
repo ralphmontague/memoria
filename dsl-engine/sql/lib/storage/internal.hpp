@@ -550,7 +550,11 @@ struct Storage::StoreHost {
             ApiProfileSnapshotID<P> id;
         };
         std::deque<Commit> under;    // the store has not been told that they are confirmed
-        bool point_waits{};          // the store's last consistency point has one of them
+        bool point_waits{};          // the store's last consistency point has one of them, this:
+        Commit point;
+        bool pointing{};             // one is being made
+        uint64_t point_commits{};    // StoreHost::commits when the last one was begun
+        SWMRPlace on_disk;           // of the last confirmed commit that a consistency point has
         uint64_t sure{};             // the lead is lost: the last commit that was confirmed
         size_t waits{};              // COMMITs in wait_agreed(): one that lost its lead has to see that before the next lead
         bool doubt{};                // since the open: is the last point confirmed?
@@ -1368,10 +1372,9 @@ struct Storage::Impl {
                                      "Look for what it wrote before it is tried again.");
     }
 
-    // The same of a database that has copies: until a consistency point has the commit, and the
-    // group has confirmed all that this point has. The two go on at the same time. The next point is
-    // made when this one is confirmed: the store keeps one that is not.
-    // `last`: the writer is held, so there is no commit after it, and the wait is not cancelled.
+    // The same of a database that has copies: until the group has confirmed the commit, and it is shown. The group's log is what makes it
+    // durable, and no consistency point is waited for (docs/shown-commits-design.md). One of those that wait shows all that are confirmed.
+    // `last`: the writer is held, and the wait is not cancelled.
     Expected<void> wait_agreed(uint64_t seq, bool last = false)
     {
         auto& c = *copied();
@@ -1398,63 +1401,124 @@ struct Storage::Impl {
         };
         const auto give_up = [] { return outcome_unknown("the wait for the other servers was cancelled"); };
         while (!settled()) {
-            // Without the lead a point that waits is go_back()'s.
-            if (sh->flushing || (!c.leads() && c.point_waits)) {
+            const auto of = std::ranges::find_if(c.under.rbegin(), c.under.rend(), [&](const auto& x) { return x.place <= c.agreed; });
+            if (sh->flushing || of == c.under.rend()) {
                 pause();
                 if (!settled() && cancelled()) return give_up();
                 continue;
             }
             sh->flushing = true;
-            struct Flushed {
+            struct Shown {
                 Shared& sh;
-                ~Flushed()
+                ~Shown()
                 {
                     sh.flushing = false;
                     std::lock_guard lk(sh.fiber_mutex);
                     sh.fiber_cv.notify_all();
                 }
-            } flushed{*sh};
-            if (!c.point_waits) {
-                if (!last) let_others_commit();
-                auto r = catch_as_error([&]{ sh->flush_store(); });
-                if (!r) return sql_error("58030", std::format("could not make the commit durable: {}", to_string(r.error())));
-                c.point_waits = true;
+            } shown{*sh};
+            if (auto r = show(StoreHost::Copied::Commit(*of)); !r) {
+                return sql_error("58030", std::format("the transaction is committed, but this server can't write it to its database: {}", to_string(r.error())));
             }
-            auto point = sh->oltp->open_point();
-            if (!point) return sql_error("58030", std::format("could not make the commit durable: {}", to_string(point.error())));
-            // The last commit that the point has.
-            const auto at = std::ranges::find_if(c.under, [id = (*point)->snapshot_id()](const auto& x) { return x.id == id; });
-            if (at == c.under.end()) return sql_error("XX000", "a consistency point of a commit that nobody waits for");
-            const auto of = *at;
-            while (of.place > c.agreed && c.leads()) {
-                pause();
-                if (of.place > c.agreed && cancelled()) return give_up();
-            }
-            if (of.place > c.agreed) continue;
-            LOGOS_TRY_VOID(show(of, std::move(*point)));
         }
         return result();
     }
 
-    // The group has confirmed the commit, and the store's last point is it.
-    Expected<void> show(const StoreHost::Copied::Commit& of, SharedPtr<ISWMRStoreReadOnlySnapshot<P>> point)
+    // The group has confirmed the commit, with all before it.
+    Expected<void> show(const StoreHost::Copied::Commit& of)
     {
         auto& c = *copied();
-        // The threads that read take the point and the catalog that goes with it.
+        // The threads that read take the commit and the catalog that goes with it.
         const bool catalog = c.shows && c.shows_seq <= of.seq;
         if (catalog) sh->catalog_changing.store(true, std::memory_order_seq_cst);
         if (sh->sink) sh->sink->shows(of.place);
-        auto r = sh->oltp->confirm(of.id);
+        auto r = [&]() -> Expected<SharedPtr<ISWMRStoreReadOnlySnapshot<P>>> {
+            LOGOS_TRY_VOID(sh->oltp->confirm(of.id));
+            return sh->oltp->show();
+        }();
         if (r) {
-            c.point_waits = false;
             while (!c.under.empty() && c.under.front().seq <= of.seq) c.under.pop_front();
-            sh->set_durable(of.seq, {{sh, std::move(point)}});
+            if (c.point_waits && c.point.seq <= of.seq) {
+                c.point_waits = false;
+                c.on_disk = c.point.place;
+            }
+            sh->set_durable(of.seq, {{sh, std::move(*r)}});
             if (sh->sink) sh->sink->shown();
             if (point_shown_hook) [[unlikely]] point_shown_hook();
             if (catalog) std::exchange(c.shows, nullptr)();
         }
         if (catalog) sh->catalog_changing.store(false, std::memory_order_seq_cst);
-        return r;
+        if (!r) return std::unexpected(std::move(r.error()));
+        return {};
+    }
+
+    // The same where nothing waits for the group: all commits are confirmed.
+    Expected<void> show_head()
+    {
+        const uint64_t target = sh->commits;
+        LOGOS_TRY(auto head, sh->oltp->show());
+        if (target > sh->durable) sh->set_durable(target, {{sh, std::move(head)}});
+        std::lock_guard lk(sh->fiber_mutex);
+        sh->fiber_cv.notify_all();
+        return {};
+    }
+
+    // What the store's last consistency point has, after one was made or taken back.
+    void look_at_point()
+    {
+        auto& c = *copied();
+        auto p = sh->oltp->open_point();
+        if (!p) return;
+        const auto at = std::ranges::find_if(c.under, [id = (*p)->snapshot_id()](const auto& x) { return x.id == id; });
+        c.point_waits = at != c.under.end();
+        if (c.point_waits) c.point = *at;
+        else c.on_disk = (*p)->place();
+    }
+
+    // Storage::make_point().
+    Expected<bool> make_point()
+    {
+        auto& c = *copied();
+        StackSuspend suspend;
+        const auto pause = [] { fibers::this_fiber::sleep_for(std::chrono::milliseconds(1)); };
+        while (c.pointing) pause();
+        // Without the lead a commit that waits is go_back()'s.
+        if (c.doubt || c.point_waits || (!c.leads() && !c.under.empty())) return false;
+        c.pointing = true;
+        const uint64_t before = sh->commits;
+        bool made = false;
+        auto r = catch_as_error([&]{ made = sh->oltp->flush_head(); });
+        c.pointing = false;
+        LOGOS_TRY_VOID(std::move(r));
+        c.point_commits = before;
+        look_at_point();        // the store's go_back() waited for the flush, and may have been here before this
+        return made;
+    }
+
+    // CHECKPOINT: when it returns, all that was committed before is in the file.
+    Expected<void> checkpoint_copied()
+    {
+        auto& c = *copied();
+        if (!c.leads()) {
+            if (c.doubt || !c.under.empty()) return {};
+            LOGOS_TRY_VOID(show_head());
+            LOGOS_TRY_VOID(make_point());
+            return {};
+        }
+        LOGOS_TRY_VOID(wait_agreed(sh->commits));
+        const auto confirmed = [&]() -> Expected<void> {
+            while (c.point_waits && c.leads()) {
+                if (interrupt && interrupt->requested()) {
+                    interrupt->clear();
+                    return sql_error("57014", "canceling statement due to user request");
+                }
+                fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
+            }
+            return {};
+        };
+        LOGOS_TRY_VOID(confirmed());
+        LOGOS_TRY_VOID(make_point());
+        return confirmed();
     }
 
     // The other sessions' commits join this consistency point:

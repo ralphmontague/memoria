@@ -46,7 +46,7 @@ struct Copy::Impl {
         void goes_alone() noexcept override;
         void take_back(const std::string& why) noexcept override;
         void shows(const SWMRPlace& at) noexcept override { of.to->about_to_show(at.term, at.number); }
-        void shown() noexcept override { of.on_disk(); }
+        void shown() noexcept override { of.tell(); }
         size_t piece_bytes() const noexcept override { return of.piece_bytes; }
         SWMRPlace place;
     };
@@ -56,23 +56,27 @@ struct Copy::Impl {
     Database session;
     Hooks hooks;
     size_t piece_bytes{};
-    std::chrono::milliseconds point_every{};
+    std::chrono::milliseconds point_every{}, disk_every{};
 
     std::optional<Follower> follower;
     std::optional<SWMRPlace> begun;     // the transaction that is being applied
     bool dirty{};                       // applied, and not seen by who reads
-    std::chrono::steady_clock::time_point point_at{};   // the last point
+    std::chrono::steady_clock::time_point shown_at{};   // the last time that it was
 
     std::string stopped;
     std::atomic<bool> usable{};
     bool ends{};
     SWMRPlace place;                    // of a new one, when it was attached
-    std::optional<SWMRPlace> told;      // what the group knows to be on the disk
+    std::optional<std::pair<SWMRPlace, SWMRPlace>> told;    // what the group knows to be shown, and to be on the disk
     fibers::mutex mutex;
     fibers::condition_variable shows;   // something was agreed on
+    fibers::condition_variable due;     // a consistency point is, before its time
+    bool much{};                        // so much has come
 
-    Impl(uint32_t database, const Database& s, std::shared_ptr<Channel> to, Hooks hooks, size_t piece_bytes, std::chrono::milliseconds point_every):
-        to(std::move(to)), database(database), session(s.session()), hooks(std::move(hooks)), piece_bytes(piece_bytes), point_every(point_every) {}
+    Impl(uint32_t database, const Database& s, std::shared_ptr<Channel> to, Hooks hooks, size_t piece_bytes, std::chrono::milliseconds point_every,
+         std::chrono::milliseconds disk_every):
+        to(std::move(to)), database(database), session(s.session()), hooks(std::move(hooks)), piece_bytes(piece_bytes), point_every(point_every),
+        disk_every(disk_every) {}
 
     Storage& st() const { return *DatabaseAccess::engine(session).st; }
     void run();
@@ -83,8 +87,11 @@ struct Copy::Impl {
     Expected<void> no_more_doubt(bool confirmed);
     Expected<void> go_back();
     Expected<void> leads(uint64_t term);
-    Expected<void> point();
-    void on_disk();
+    Expected<void> show_applied();
+    // What is shown and what is on the disk. `anyhow`: also when nobody is known to lead.
+    void tell(bool anyhow = false);
+    void points();
+    Expected<void> last_point();
     void show();
     void make_copy(const std::string& path);
     fibers::fiber copier;
@@ -93,15 +100,16 @@ struct Copy::Impl {
 
     static constexpr size_t Stack = size_t(8) << 20;                    // of a fiber that writes to the store
     static constexpr std::chrono::milliseconds LooksEvery{500};         // whether the store takes writers
+    static constexpr uint64_t MostNew{uint64_t(64) << 20};              // bytes of new blocks without a consistency point
 };
 
 // The group's part makes them, and a test that is the group itself.
 struct CopyAccess {
     static std::shared_ptr<Copy> make(uint32_t database, const Database& session, std::shared_ptr<copies_impl::Channel> to, Copy::Hooks hooks, size_t piece_bytes,
-                                      std::chrono::milliseconds point_every)
+                                      std::chrono::milliseconds point_every, std::chrono::milliseconds disk_every)
     {
         std::shared_ptr<Copy> c(new Copy());
-        c->impl_ = std::make_unique<Copy::Impl>(database, session, std::move(to), std::move(hooks), piece_bytes, point_every);
+        c->impl_ = std::make_unique<Copy::Impl>(database, session, std::move(to), std::move(hooks), piece_bytes, point_every, disk_every);
         return c;
     }
     static Copy::Impl& of(Copy& c) { return *c.impl_; }

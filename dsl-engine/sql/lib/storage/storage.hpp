@@ -405,8 +405,10 @@ public:
     // Shows what is agreed on and nobody waits for: a COMMIT's wait can be cancelled.
     Expected<void> show_agreed();
     bool all_shown() const noexcept;
-    // Of the last commit that others see. A consistency point has it.
+    // Of the last commit that others see. The group has it, and the disk may not (docs/shown-commits-design.md).
     SWMRPlace shown_place() const noexcept;
+    // Of the last commit that is confirmed and that a crash leaves there: a consistency point has it.
+    SWMRPlace on_disk_place() const noexcept;
     bool commits_wait() const noexcept;     // a COMMIT that waits for the group has not ended
     // Of a transaction that waits before its commit: an error if it was cancelled or can't be committed any more.
     Expected<void> still_writes();
@@ -420,7 +422,14 @@ public:
     bool can_go_back() const;
     Expected<void> go_back();
     void follow() noexcept;
-    // A consistency point of what a Follower has applied.
+    // What a Follower has applied is seen by the sessions.
+    Expected<void> show_applied();
+    // A consistency point of the last commit. False: none was made, since there is nothing new, or the last one has a commit that the group has not
+    // confirmed yet. Sessions go on meanwhile, but none commits while the disk is flushed.
+    Expected<bool> make_point();
+    bool point_lags() const noexcept;           // there are commits since the last one
+    uint64_t bytes_since_point() const noexcept;    // about
+    // Both.
     Expected<void> checkpoint();
     // Why its store takes no writers any more (IOLTPStore::writers_refused()); empty: it does.
     std::string writers_refused() const;

@@ -68,7 +68,8 @@ Expected<void> Storage::settle_doubt(bool confirmed)
     if (confirmed) {
         LOGOS_TRY_VOID(m.sh->oltp->confirm(m.sh->durable_view->snapshot_id()));
         c.doubt = false;
-        return {};
+        c.on_disk = c.place;
+        return m.show_head();
     }
     // The catalog was read from what is taken back.
     if (m.open() || explicit_) return make_error(ErrorCode::CONFLICT, "a transaction reads what is to be taken back");
@@ -95,7 +96,7 @@ Expected<void> Storage::lead(uint64_t term, std::shared_ptr<const LeadProof> pro
         return make_error(ErrorCode::CONFLICT, "{} can't be led in term {}: its last commit is {} of term {}{}", m.sh->path, term,
                           c.place.number, c.place.term, c.doubt ? ", and nobody knows whether it is confirmed" : "");
     }
-    LOGOS_TRY_VOID(m.make_durable());
+    LOGOS_TRY_VOID(m.show_head());
     c.term = term;
     set_leader("");
     if (c.proof != proof) c.proof = std::move(proof);
@@ -147,6 +148,7 @@ bool Storage::all_shown() const noexcept
 }
 
 SWMRPlace Storage::shown_place() const noexcept { return impl_->sh->durable_view ? impl_->sh->durable_view->place() : SWMRPlace{}; }
+SWMRPlace Storage::on_disk_place() const noexcept { return impl_->copied() ? impl_->copied()->on_disk : SWMRPlace{}; }
 
 bool Storage::commits_wait() const noexcept { return impl_->copied() && impl_->copied()->waits; }
 
@@ -201,9 +203,9 @@ Expected<void> Storage::go_back()
         m.sh->flushing = false;
         LOGOS_TRY_VOID(std::move(r));
         c.under.clear();
-        c.point_waits = false;
+        m.look_at_point();
         m.sh->changes->taken_back(c.sure);
-        LOGOS_TRY_VOID(m.make_durable());
+        LOGOS_TRY_VOID(m.show_head());
         c.place = m.sh->durable_view->place();
     }
     m.sh->keeper.reset();   // the views' circuit has what was taken back
@@ -218,7 +220,17 @@ void Storage::follow() noexcept
     if (!c.leads() && c.under.empty() && !c.doubt) c.role = CopyRole::follows;
 }
 
-Expected<void> Storage::checkpoint() { return impl_->make_durable(); }
+Expected<void> Storage::show_applied() { return impl_->show_head(); }
+Expected<bool> Storage::make_point() { return impl_->make_point(); }
+Expected<void> Storage::checkpoint() { return impl_->checkpoint_copied(); }
+
+bool Storage::point_lags() const noexcept
+{
+    const auto* c = impl_->copied();
+    return c && c->point_commits != impl_->sh->commits;
+}
+
+uint64_t Storage::bytes_since_point() const noexcept { return impl_->sh->oltp ? impl_->sh->oltp->blocks_since_point() * 4096 : 0; }
 
 bool Storage::reads_fresh() const
 {
@@ -1332,10 +1344,11 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         // open writer); the server's checkpoint writes the heads. The readers
         // of other threads open the points only (OLTPReaderHub): a server
         // of threads makes each commit one (no device flush: cheap).
-        const bool no_sync = store_no_sync();
-        // With copies the point waits until the group has confirmed the commit, unless it comes from there.
         auto* const cp = m.copied();
-        const bool point = (catalog && (!cp || m.applying)) || (no_sync && store_no_sync_points());
+        const bool no_sync = store_no_sync() && !cp;       // with copies a COMMIT waits for the group, whatever the file does
+        // With copies a commit is shown when the group has confirmed it, at once if it comes from there, and points are made apart from that.
+        const bool point = (catalog && !cp) || (no_sync && store_no_sync_points());
+        const bool shows = catalog && cp && m.applying;
         // P3.2: the readers of other threads wait while the head is
         // published before the catalog version that goes with it.
         struct Changing {
@@ -1343,8 +1356,8 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             bool on;
             void done() { if (std::exchange(on, false)) flag.store(false, std::memory_order_seq_cst); }
             ~Changing() { done(); }
-        } changing{m.sh->catalog_changing, catalog && point};
-        if (catalog && point) m.sh->catalog_changing.store(true, std::memory_order_seq_cst);
+        } changing{m.sh->catalog_changing, catalog && (point || shows)};
+        if (changing.on) m.sh->catalog_changing.store(true, std::memory_order_seq_cst);
         const auto id = m.owriter->snapshot_id();
         const SWMRPlace place = !cp ? SWMRPlace{} : m.applying ? m.applied_place : m.rec && m.rec->told_any() ? next_place() : cp->place;
         Expected<void> r = cp ? m.owriter->set_place(place) : Expected<void>{};
@@ -1365,6 +1378,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 cp->place = place;
                 if (m.applying) {
                     r = m.sh->oltp->confirm(id);
+                    if (r && shows) r = m.show_head();
                 }
                 else {
                     cp->under.push_back({seq, place, id});

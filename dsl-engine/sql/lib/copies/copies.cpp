@@ -214,7 +214,7 @@ Expected<void> Copies::Impl::begin()
     statements_done = kept.done;
     for (auto& [oid, d]: databases) {
         d.cursor = kept.state.index;
-        d.on_disk = kept.databases.at(oid).on_disk;
+        d.has({}, kept.databases.at(oid).on_disk);
         d.stopped = kept.databases.at(oid).stopped;
     }
     state_at = Clock::now() + set.state_every;
@@ -353,7 +353,7 @@ void Copies::Impl::take_done()
         f.to = i.to;
         // One that was opened again may have had something in its queue: it passes over what it has.
         f.cursor = old == databases.end() ? d->what.entry : old->second.needs();
-        f.on_disk = i.place;
+        f.has({}, i.place);
         f.after = group ? group->end() - 1 : 0;
         databases[oid] = std::move(f);
         (void)i.to->give({.kind = Event::Kind::LEADER, .text = leader});
@@ -504,7 +504,7 @@ void Copies::Impl::take_state(Done& d)
         if (const auto it = made.find(oid); it != made.end()) {
             auto& i = CopyAccess::of(*it->second);
             f.to = i.to;
-            f.on_disk = i.place;
+            f.has({}, i.place);
         }
         else if (was != old.end() && was->second.stopped.empty()) {
             f.to = was->second.to;
@@ -513,6 +513,7 @@ void Copies::Impl::take_state(Done& d)
         }
         else {
             f.to = channel_for();
+            f.seen = was->second.seen;
             f.stopped = "its file did not come";
         }
         f.cursor = kept.state.index;
@@ -820,7 +821,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach(uint32_t oid, const memoria::sql:
 {
     Impl& m = *impl_;
     if (m.thread.joinable() || m.attached.contains(oid)) return make_error(ErrorCode::CONFLICT, "database {} can't be added to the group now", oid);
-    auto c = CopyAccess::make(oid, session, m.channel_for(), std::move(hooks), m.set.piece_bytes, m.set.point_every);
+    auto c = CopyAccess::make(oid, session, m.channel_for(), std::move(hooks), m.set.piece_bytes, m.set.point_every, m.set.disk_every);
     auto& i = CopyAccess::of(*c);
     if (i.st().copy_role() == CopyRole::alone) return make_error(ErrorCode::INVALID_ARGUMENT, "database {} is not opened by Copies::open_database()", oid);
     const SWMRPlace place = i.st().last_place();
@@ -854,7 +855,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach(uint32_t oid, const memoria::sql:
 Expected<std::shared_ptr<Copy>> Copies::attach_new(uint32_t oid, const memoria::sql::Database& session, Copy::Hooks hooks)
 {
     Impl& m = *impl_;
-    auto c = CopyAccess::make(oid, session, m.channel_for(), std::move(hooks), m.set.piece_bytes, m.set.point_every);
+    auto c = CopyAccess::make(oid, session, m.channel_for(), std::move(hooks), m.set.piece_bytes, m.set.point_every, m.set.disk_every);
     auto& i = CopyAccess::of(*c);
     if (i.st().copy_role() == CopyRole::alone) return make_error(ErrorCode::INVALID_ARGUMENT, "database {} is not opened by Copies::open_database()", oid);
     // It was made of what is confirmed, or closed when all of it was.

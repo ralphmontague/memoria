@@ -87,7 +87,7 @@ void Copy::Impl::show()
     std::unique_lock lk(mutex);
     while (!ends) {
         if (!stopped.empty() || st().all_shown()) {
-            if (stopped.empty()) on_disk();
+            if (stopped.empty()) tell();
             shows.wait_for(lk, LooksEvery);
             // A COMMIT that failed may be the last thing that the store did.
             if (auto why = stopped.empty() && st().copy_role() == CopyRole::leads ? st().writers_refused() : std::string(); !why.empty()) {
@@ -99,18 +99,59 @@ void Copy::Impl::show()
         }
         lk.unlock();
         auto r = st().show_agreed();
-        if (!r) stop(std::format("a commit can't be made durable: {}", to_string(r.error())));
+        if (!r) stop(std::format("a commit can't be written: {}", to_string(r.error())));
         else if (!st().all_shown()) fibers::this_fiber::sleep_for(1ms);
         lk.lock();
     }
 }
 
-void Copy::Impl::on_disk()
+void Copy::Impl::tell(bool anyhow)
 {
-    const SWMRPlace place = st().shown_place();
-    if (st().copy_role() == CopyRole::waits || told == place) return;
-    told = place;
-    to->told_on_disk(place);
+    if (!anyhow && st().copy_role() == CopyRole::waits) return;
+    std::pair now{st().shown_place(), st().on_disk_place()};
+    // A point may have what was applied and is not shown yet. The group takes what is on the disk for seen, so it hears of that with the next show.
+    const bool ahead = now.second > now.first;
+    if (ahead && told) now.second = told->second;
+    if (told != now && (!ahead || told)) {
+        told = now;
+        to->told(now.first, now.second);
+    }
+    if (st().bytes_since_point() > MostNew && !std::exchange(much, true)) due.notify_all();
+}
+
+// The consistency points, apart from what is shown (docs/shown-commits-design.md, 5). A crash loses what came since the last one, and the log has it.
+void Copy::Impl::points()
+{
+    std::unique_lock lk(mutex);
+    bool again = false;         // the last one has a commit that is not confirmed yet
+    while (!ends) {
+        due.wait_for(lk, again ? std::min(disk_every, std::chrono::milliseconds(20)) : disk_every, [&] { return ends || (much && !again); });
+        if (ends) break;
+        again = false;
+        const bool wants = stopped.empty() && !st().doubt() && st().point_lags();
+        if (!wants) {
+            much = false;
+            continue;
+        }
+        lk.unlock();
+        auto r = st().make_point();
+        if (!r) stop(std::format("the database can't be written: {}", to_string(r.error())));
+        else {
+            again = !*r && st().point_lags();
+            if (!again) much = false;
+            tell();
+        }
+        lk.lock();
+    }
+}
+
+// Nothing is told to it any more, and no session writes. The next start needs nothing from the log then.
+Expected<void> Copy::Impl::last_point()
+{
+    LOGOS_TRY_VOID(show_applied());
+    LOGOS_TRY_VOID(st().make_point());
+    tell(true);
+    return {};
 }
 
 namespace {
@@ -132,7 +173,7 @@ Expected<void> Copy::Impl::leads(uint64_t term)
     to->about_to_show(term, st().last_place().number);
     LOGOS_TRY_VOID(st().lead(term, to->proof ? std::make_shared<Led>(to->proof) : nullptr));
     dirty = false;
-    on_disk();
+    tell();
     st().tell(std::make_unique<Sink>(*this));
     return {};
 }
@@ -158,18 +199,18 @@ Expected<void> Copy::Impl::go_back()
 Expected<void> Copy::Impl::follows()
 {
     st().follow();
-    on_disk();
+    tell();
     follower.emplace(st());
     usable = true;
     return {};
 }
 
-Expected<void> Copy::Impl::point()
+Expected<void> Copy::Impl::show_applied()
 {
-    LOGOS_TRY_VOID(st().checkpoint());
+    LOGOS_TRY_VOID(st().show_applied());
     dirty = false;
-    point_at = std::chrono::steady_clock::now();
-    on_disk();
+    shown_at = std::chrono::steady_clock::now();
+    tell();
     return {};
 }
 
@@ -298,17 +339,18 @@ void Copy::Impl::stop(std::string why)
 void Copy::Impl::run()
 {
     fibers::fiber shower(fibers::attributes{"copies: show", Stack}, [this] { show(); });
+    fibers::fiber pointer(fibers::attributes{"copies: points", Stack}, [this] { points(); });
     if (stopped.empty() && !st().doubt()) {
         if (auto r = follows(); !r) stop(to_string(r.error()));
     }
     while (!ends) {
         if (dirty && stopped.empty()) {
-            // What comes within a moment is of the same point.
-            const auto at = point_at + point_every;
+            // What comes within a moment is shown at once.
+            const auto at = shown_at + point_every;
             const auto wanted = [&] { return to->place < to->wanted; };
             while (std::chrono::steady_clock::now() < at && !wanted() && to->nothing_new()) fibers::this_fiber::sleep_for(1ms);
             if (std::chrono::steady_clock::now() >= at || (wanted() && to->nothing_new())) {
-                if (auto r = point(); !r) stop(std::format("what was applied can't be made durable: {}", to_string(r.error())));
+                if (auto r = show_applied(); !r) stop(std::format("what was applied can't be written: {}", to_string(r.error())));
             }
         }
         if (!dirty || !stopped.empty() || !to->nothing_new()) {
@@ -324,9 +366,17 @@ void Copy::Impl::run()
     if (begun) follower->drop();
     begun.reset();
     follower.reset();
+    {
+        const std::lock_guard lk(mutex);
+        due.notify_all();
+    }
+    (void)pointer.join();
     // What is not confirmed yet comes by the log, if it is one day.
     if (stopped.empty() && st().copy_role() == CopyRole::leads) {
         if (auto r = go_back(); !r) stop(to_string(r.error()));
+    }
+    if (stopped.empty() && !st().doubt()) {
+        if (auto r = last_point(); !r) stop(to_string(r.error()));
     }
     {
         const std::lock_guard lk(mutex);

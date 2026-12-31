@@ -388,7 +388,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
                 finish_resets(m);
             }
             else {
-                m.sh->oltp = open_oltp_store(U8String(m.sh->path), copied ? store_params().confirmed_apart() : store_params());
+                m.sh->oltp = open_oltp_store(U8String(m.sh->path), copied ? store_params().confirmed_apart().shown_apart() : store_params());
                 m.sh->oltp->set_async(false);
                 m.sh->hub = m.sh->oltp->reader_hub();
             }
@@ -398,6 +398,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
                 auto c = std::make_unique<StoreHost::Copied>();
                 c->place = m.sh->durable_view->place();
                 c->doubt = m.sh->oltp->unconfirmed() > 0;
+                c->on_disk = value_or_throw(m.sh->oltp->open_confirmed())->place();
                 m.sh->host->copied = std::move(c);
             }
         }));
@@ -538,7 +539,7 @@ Expected<void> Storage::save()
         // The file is the store: a consistency point if the head is not one.
         impl_->sh->dirty = false;
         StackSuspend suspend;   // the thread's other statements run during the flush's I/O
-        if (m.copied() && m.copied()->leads()) return m.wait_durable(m.sh->commits);
+        if (m.copied()) return m.checkpoint_copied();
         return m.make_durable();
     }
     // A database file we may not write is not replaced (review Q-R15: a

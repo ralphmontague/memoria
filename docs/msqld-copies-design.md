@@ -51,11 +51,11 @@ An entry has parts, and a part belongs to one database:
 4. A majority has it. The group tells the database, and the database says `confirm()` to its store.
 5. The commit is shown to the sessions, and the COMMIT returns.
 
-**Points.** Readers of other threads see consistency points only, so a commit is shown by a point. The first session that waits makes one, as today, of all commits that are there. While it is written the entries are under way. The point is shown when its last commit is confirmed, and then the next one can be made. So a COMMIT waits for the slower of two: the point's flush, or the log's flush and a majority. A commit that the group has confirmed can also wait for later ones that are in the same point.
+**Shown, and later on the disk** (since 2026-12-31, [shown-commits-design.md](shown-commits-design.md)). When the group has a commit, the first session that waits shows it with all that are confirmed before it (`IOLTPStore::show()`). Its blocks are written, nothing is flushed, and no COMMIT waits for a consistency point. The group's log is what makes the commit durable. A point is made once a second by a fiber of the database's own, and after a crash the server takes what came after the last one from the log.
 
-*Put off:* a COMMIT that returns when the group has it, without the point. The log is durable, so it could. It is a matter of speed, for RP7.
+*Until then* a commit was shown by a point, and a COMMIT waited for the slower of two: the point's flush, or the log's flush and a majority.
 
-**DDL does not run ahead.** A transaction that changed the catalog keeps the writer until it is confirmed. Then its catalog and its point are shown together. Otherwise there would be two catalogs, the last one for writers and a confirmed one for readers, and plans of both. The price is that DDL statements of one database come one after another with a round each. This wait can't be cancelled, since the catalog that the session goes on with depends on its end.
+**DDL does not run ahead.** A transaction that changed the catalog keeps the writer until it is confirmed. Then its catalog and its rows are shown together. Otherwise there would be two catalogs, the last one for writers and a confirmed one for readers, and plans of both. The price is that DDL statements of one database come one after another with a round each. This wait can't be cancelled, since the catalog that the session goes on with depends on its end.
 
 **A COMMIT's wait can be cancelled.** The session gets 40003 and goes on. Its commit is shown later, when the group has it. If no session waits then, the database's part shows it (`show_agreed()`).
 
@@ -69,7 +69,7 @@ The group's thread hands each confirmed entry to the databases, a part to each. 
 
 - A part with a number that the database has already is passed over.
 - A follower is given the entries up to which the leader has shown its database (docs/replica-reads-design.md, 4), and no further.
-- A transaction is applied by `Follower` and committed with its place. It is confirmed, so it can be shown at once: a point after several transactions, or at once after one that changed the catalog.
+- A transaction is applied by `Follower` and committed with its place. It is confirmed, so it can be shown at once: several transactions together, each 10 ms, or at once one that changed the catalog. Points are made as on the leader, once a second.
 - A piece that can't be applied, or a RID that differs, is an error of this database alone. It stops, says so in the log and in `msql_copies`, and serves no one until it gets a state (RD-d). The others go on.
 
 **Sessions on a follower read.** What they see is confirmed and may be old. A statement that writes is refused with 25006, and the message names the server that leads. `transaction_read_only` and `in_hot_standby` are `on` and `pg_is_in_recovery()` is true, so a client of libpq with several hosts and `target_session_attrs=read-write` finds the leader.
@@ -90,7 +90,7 @@ The group's thread sees another term, or that it does not lead any more. It tell
 
 ## 7. A start
 
-A database's store opens at its last consistency point. That one may have commits that nobody confirmed. So a server serves no one until it knows.
+A database's store opens at its last consistency point, which may be a second older than what its sessions saw. That one may have commits that nobody confirmed. So a server serves no one until it knows.
 
 What it has: the point's place, the place of the point before, and the log. The log may begin before the points, so a file beside it says what the group's state had: the index of an entry, its term, the members, and for each database the place it surely had then.
 
@@ -149,9 +149,9 @@ The database is opened by `DatabaseAccess::open_copied()`, and whoever speaks fo
 | after the open | `last_place()`, `place_before()`, `settle_doubt(confirmed)` |
 | the lead | `lead(term)`, `next_place()` for what is being told, `agreed(number)`, `show_agreed()` |
 | the lead is lost | `stop_leading()`, `set_leader(who)`, then `go_back()` as soon as `can_go_back()` |
-| a follower | `follow()`, `Follower::commit(place)`, `checkpoint()` |
+| a follower | `follow()`, `Follower::commit(place)`, `show_applied()` |
 
-A follower's rows are seen after `checkpoint()`, a change of the catalog at once.
+A follower's rows are seen after `show_applied()`, a change of the catalog at once.
 
 `lead()` is refused with CONFLICT while a COMMIT of the last lead has not seen yet that it is lost. A COMMIT of a transaction that wrote nothing gets 40003 too if it saw what was taken back.
 
@@ -226,7 +226,7 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 
 **The start in doubt.** The database's place is (t, n). It is confirmed if the state's file says so or a last piece with (t, n) comes. It is not if `Reached` comes first with a later term: whatever is confirmed of the term t is before that. Then the database goes back and asks to be given everything again from the file's index on. Parts with a number that the database has are passed over; the last of them has to have the same term. A number that is left out is an error.
 
-**What the log keeps.** For each database the group's thread has a list of the transactions that are past its last point on the disk, with the entry in which each begins. The state's index is the entry before the first of all these. A database says where its point is after each one.
+**What the log keeps.** For each database the group's thread has a list of the transactions that are past its last point on the disk, with the entry in which each begins. The state's index is the entry before the first of all these. A database says two places: what its sessions see, for what a follower may be asked, and where its last confirmed point is, for this list.
 
 **The state's file** is text with a checksum: the server, the index, its term, the members, and for each database its place on the disk or why it stopped. It is written aside, flushed and renamed, every 5 seconds if something changed, before the group is opened again and at the stop. `Group::point()` comes after that.
 

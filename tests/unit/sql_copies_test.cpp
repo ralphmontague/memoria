@@ -19,6 +19,7 @@
 #include "../../dsl-engine/sql/lib/session/internal.hpp"
 #include "../../dsl-engine/sql/lib/copies/copy.hpp"
 
+#include <iostream>
 #include <memoria/fibers/fiber.hpp>
 #include <memoria/sql/copies.hpp>
 
@@ -357,6 +358,7 @@ struct Server {
         s.state_every = 50ms;
         s.cache_mb = 4;
         s.point_every = 2ms;
+        s.disk_every = 30ms;
         if (with) with(s);
         LOGOS_TRY(copies, Copies::open(std::move(s)));
         for (const uint32_t oid: oids) {
@@ -534,13 +536,13 @@ struct Alone {
     using Piece = copies_impl::Piece;
     using Kind = Event::Kind;
 
-    explicit Alone(const Dir& d, std::chrono::milliseconds point_every = 0ms, bool settled = true): dir(d)
+    explicit Alone(const Dir& d, std::chrono::milliseconds point_every = 0ms, bool settled = true, std::chrono::milliseconds disk_every = 5ms): dir(d)
     {
         db.emplace(must(Copies::open_database(dir.file(5))));
         if (settled && storage(*db).doubt()) must(storage(*db).settle_doubt(true));
         channel->most = 100000;
         channel->bell = std::make_shared<copies_impl::Bell>();
-        copy = CopyAccess::make(5, *db, channel, {.lost = [this] { if (lost) lost(); }, .end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every);
+        copy = CopyAccess::make(5, *db, channel, {.lost = [this] { if (lost) lost(); }, .end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every, disk_every);
         runs = fibers::fiber([this] { copy->run(); });
     }
     ~Alone() { stop(); }
@@ -576,6 +578,11 @@ struct Alone {
     {
         const std::lock_guard guard(channel->lock);
         return channel->on_disk ? std::format("{}/{}", channel->on_disk->term, channel->on_disk->number) : "";
+    }
+    std::string shown()
+    {
+        const std::lock_guard guard(channel->lock);
+        return channel->shown ? std::format("{}/{}", channel->shown->term, channel->shown->number) : "";
     }
     bool again() { const std::lock_guard guard(channel->lock); return std::exchange(channel->again, false); }
 };
@@ -823,7 +830,7 @@ TEST_CASE("copies: which entries a database is given, and which it needs", "[sql
     Script log;
     auto f = feed();
     const auto give = [&] { f.look(); must(f.give(5, log, ~uint64_t{0})); return heard(f); };
-    const auto on_disk = [&](uint64_t term, uint64_t number) { f.to->told_on_disk({term, number}); f.look(); };
+    const auto on_disk = [&](uint64_t term, uint64_t number) { f.to->told({term, number}, {term, number}); f.look(); };
     SECTION("those of others, and its own parts only") {
         log.add(1, {});
         log.add(1, {{1, FL}, {8, F, 6}});
@@ -844,9 +851,38 @@ TEST_CASE("copies: which entries a database is given, and which it needs", "[sql
         on_disk(2, 4);
         CHECK(f.needs() == 6);
     }
+    SECTION("what is shown and not on the disk") {
+        for (uint64_t i = 1; i < 6; i++) log.add(1, {{i, FL}});
+        CHECK(give() == "1/1FL 1/2FL 1/3FL 1/4FL 1/5FL reached:1");
+        CHECK(f.shown() == 0);
+        f.to->told({1, 3}, {1, 1});
+        f.look();
+        CHECK(f.shown() == 3);
+        CHECK(f.needs() == 1);              // the log is not to lose the entries of the second and the third
+        f.to->told({1, 5}, {1, 1});
+        f.look();
+        CHECK(f.shown() == 5);
+        CHECK(f.needs() == 1);
+        CHECK(f.on_disk == SWMRPlace{1, 1});
+        f.to->told({1, 5}, {1, 5});
+        f.look();
+        CHECK(f.shown() == 5);
+        CHECK(f.needs() == 5);
+        // Two in one entry, of which one is shown.
+        log.add(1, {{6, FL}, {7, FL}});
+        CHECK(give() == "1/6FL 1/7FL");
+        CHECK(f.shown() == 5);
+        f.to->told({1, 6}, {1, 5});
+        f.look();
+        CHECK(f.shown() == 5);
+        CHECK(f.needs() == 5);
+        f.led = 1;                          // and its leader may have shown some of it
+        f.to->about_to_show(1, 6);
+        CHECK(f.may_show(100) == 6);
+    }
     SECTION("those that it has hold nothing") {
         for (uint64_t i = 1; i < 6; i++) log.add(1, {{i, FL}});
-        f.on_disk = {1, 3};
+        f.has({}, {1, 3});
         CHECK(give() == "1/1FL 1/2FL 1/3FL 1/4FL 1/5FL reached:1");
         CHECK(f.needs() == 3);
     }
@@ -1003,7 +1039,8 @@ TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
         for (const auto& t: all) for (const auto& p: t) a.give(p);
         CHECK(a.stopped == "");
         CHECK(rows(a) == "32");
-        CHECK(a.on_disk() == "1/3");
+        CHECK(a.shown() == "1/3");
+        CHECK(until([&] { return a.on_disk() == "1/3"; }));
         // Once more: it has them.
         for (const auto& t: all) for (const auto& p: t) a.give(p);
         CHECK(a.stopped == "");
@@ -1011,7 +1048,7 @@ TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
     }
     SECTION("while its point waits") {
         // The first point is at once; the ones after it in an hour.
-        Alone a(d, 3600s);
+        Alone a(d, 3600s, true, 3600s);
         a.give(all[0][0]);
         a.give(all[1][0]);
         a.give(all[2][0]);
@@ -1020,6 +1057,40 @@ TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
         a.say(Kind::LEAD, 2);                   // that one shows it
         CHECK(a.copy->status().leads);
         CHECK(rows(a) == "2");
+        CHECK(a.shown() == "1/2");
+        CHECK(a.on_disk() == "0/0");            // the log is to keep both
+        a.stop();
+        CHECK(a.on_disk() == "1/2");            // the last thing that it does
+    }
+    SECTION("much that is new is not left for later") {
+        Alone a(d, 0ms, true, 3600s);
+        a.say(Kind::LEAD, 1);
+        const auto runs = [&](const std::string& text, uint64_t number) {
+            fibers::fiber f([&] { CHECK(tried(*a.db, text) == "ok"); });
+            REQUIRE(until([&] { return std::ranges::any_of(a.sent(), [](const Piece& p) { return p.flags & Piece::LAST; }); }));
+            a.say(Kind::AGREED, number);
+            (void)f.join();
+        };
+        runs("insert into t values (1, 'one')", 1);
+        pass(30ms);
+        CHECK(a.on_disk() == "0/0");
+        runs("insert into t select i, repeat('x', 3500) from generate_series(2, 22000) i", 2);
+        CHECK(until([&] { return a.on_disk() == "1/2"; }));
+        CHECK(storage(*a.db).bytes_since_point() < (1u << 20));
+    }
+    SECTION("what is on the disk is not told before it is seen") {
+        Alone a(d, 3600s, true, 2ms);
+        a.give(all[0][0]);
+        CHECK(until([&] { return a.on_disk() == "1/1"; }));
+        a.give(all[1][0]);
+        REQUIRE(until([&] { return storage(*a.db).on_disk_place() == SWMRPlace{1, 2}; }));
+        pass(20ms);
+        CHECK(rows(a) == "1");
+        CHECK(a.shown() == "1/1");
+        CHECK(a.on_disk() == "1/1");
+        a.say(Kind::LEAD, 2);
+        CHECK(rows(a) == "2");
+        CHECK(a.shown() == "1/2");
         CHECK(a.on_disk() == "1/2");
     }
     SECTION("a transaction that is gone, and another one with its number") {
@@ -1182,7 +1253,8 @@ TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
         CHECK(one == "ok");
         CHECK(two == "40003");
         CHECK(ask(*a.db, "select * from t") == "1,one");
-        CHECK(a.on_disk() == "1/1");
+        CHECK(a.shown() == "1/1");
+        CHECK(until([&] { return a.on_disk() == "1/1"; }));
     }
 }
 
@@ -1829,13 +1901,15 @@ TEST_CASE("copies: a leader that begins with a commit that is in no log", "[sql]
     g.make_lead(A, s);
     CHECK(tried(s.db(A), "insert into t values (1, 'one')") == "ok");
     g.net.cut(1);
-    disks[1].fails = true;
+    disks[1].stalls = true;
     {
-        // The store has it, and the log could not take it.
+        // The store has it, in a point, and the log could not take it.
         Database db = s.db(A).session();
         fibers::fiber f([&] { CHECK(tried(db, "insert into t values (2, 'nowhere')") == "40003"); });
-        REQUIRE(until([&] { return s.dbs.at(A).copy->status().number == 2 || !s.leads(A); }));
-        CHECK(s.dbs.at(A).copy->status().number == 2);
+        REQUIRE(until([&] { return s.dbs.at(A).copy->status().number == 2; }));
+        REQUIRE(until([&] { return !storage(s.db(A)).point_lags(); }));
+        disks[1].fails = true;
+        disks[1].stalls = false;
         s.kill();
         (void)f.join();
     }
@@ -1999,6 +2073,9 @@ TEST_CASE("copies: a server that was away for too long gets the databases", "[sq
     CHECK(tried(g.led(B).db(B), "insert into t values (1, 'r')") == "ok");
     g.same(A);
     g.same(B);
+    // A crash leaves it there.
+    must(away.db(B).checkpoint());
+    REQUIRE(until([&] { return must(copies_impl::read_kept((away.dir.path / "group.state").string()))->databases.at(B).on_disk.number == 1; }));
     away.kill();
     int next = 1;
     const auto writes = [&](int n) { for (int i = 0; i < n; i++) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, repeat('r', 1000))", next++)) == "ok"); };
@@ -2361,6 +2438,19 @@ TEST_CASE("copies: roles are on every server", "[sql][copies]")
     CHECK(ask(s.db(B), "select rolname, (select count(*) from t) from pg_roles where rolname = 'r6'") == "r6,11");
 }
 
+// A check that fails among fibers that run: what the servers are at is said, and the fibers end before they are destroyed. Else all of it is an abort().
+struct LetGo {
+    Group& group;
+    bool& ends;
+    std::vector<std::vector<fibers::fiber>*> fibers;
+    ~LetGo()
+    {
+        if (std::uncaught_exceptions()) std::cerr << "a check failed\n" << group.tell(A) << group.tell(B) << std::flush;
+        ends = true;
+        for (auto* some: fibers) for (auto& f: *some) if (f.joinable()) (void)f.join();
+    }
+};
+
 TEST_CASE("copies: a transaction of two databases is there as a whole, or not at all", "[sql][copies]")
 {
     const char* const other = std::getenv("MEMORIA_COPIES_SEED");
@@ -2418,6 +2508,7 @@ TEST_CASE("copies: a transaction of two databases is there as a whole, or not at
             }
         });
     }
+    const LetGo let_go{g, ends, {&writers}};
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
     while (Clock::now() < end) {
         pass(std::chrono::milliseconds(20 + pick(150)));
@@ -2643,7 +2734,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 s.busy++, s.reading++;
                 {
                     Database db = s.db(oid).session();
-                    must(db.exec("set follower_reads = fresh; set statement_timeout = 400"));
+                    if (auto r = db.exec("set follower_reads = fresh; set statement_timeout = 400"); !r) old.push_back(to_string(r.error()));
                     for (int i = 0; i < 5 && !s.closing && !s.quiets && !ends; i++) {
                         const size_t known = told.size();
                         const std::set<int> before = seen_by_all[oid];
@@ -2671,6 +2762,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             }
         });
     }
+    const LetGo let_go{g, ends, {&writers, &readers}};
     // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
     // On a machine that is full all of it takes longer.

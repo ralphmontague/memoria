@@ -257,13 +257,14 @@ TEST_CASE("copied: a COMMIT is seen when the group has it, and returns then", "[
     a->st().agreed(2);
     CHECK(one.ends());
     CHECK(one.result == "ok");
-    CHECK(ask(other, "select max(id) from t") == "1");
-    CHECK(ask_elsewhere(*a->db, "select max(id) from t") == "1");
-    // The next point has both of the others, so it waits for the last one.
+    CHECK(two.ends());
+    // The third one waits, and holds up nobody.
     pass();
-    CHECK((two.result + three.result) == "");
+    CHECK((two.result + three.result) == "ok");
+    CHECK(ask(other, "select max(id) from t") == "2");
+    CHECK(ask_elsewhere(*a->db, "select max(id) from t") == "2");
     a->st().agreed(3);
-    CHECK((two.ends() && three.ends()));
+    CHECK(three.ends());
     CHECK((two.result + three.result) == "okok");
     CHECK(ask_elsewhere(*a->db, "select max(id) from t") == "3");
 
@@ -834,12 +835,15 @@ TEST_CASE("copied: an open in doubt", "[sql][copied]")
     a->lead(1);
     b->follow();
     exec(*a->db, "insert into t values (2, 'two')");
+    CHECK(must(a->st().make_point()));
     a->at_once = false;
     const bool ddl = GENERATE(false, true);
     const bool confirmed = GENERATE(false, true);
     INFO("a catalog: " << ddl << ", confirmed: " << confirmed);
     Running last(*a->db, ddl ? "begin; create table n as select * from t; alter table t add c int default 7; commit" : "insert into t values (3, 'three')");
     pass();
+    CHECK(must(a->st().make_point()));
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 1});
     // Its point is on the disk, and the group has not answered.
     {
         Server c(a->file.copy());
@@ -887,6 +891,145 @@ TEST_CASE("copied: an open in doubt", "[sql][copied]")
     }
     a->st().agreed(2);
     CHECK(last.ends());
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 2});
+}
+
+namespace {
+// What is surely confirmed in the file that a crash leaves now. The file doubts its last commit, and the group knows how far it was: what it
+// was told of is confirmed.
+SWMRPlace after_a_crash(Server& s)
+{
+    Server c(s.file.copy());
+    const SWMRPlace last = c.st().last_place();
+    return last == s.st().on_disk_place() ? last : c.st().place_before().value_or(last);
+}
+}
+
+// docs/shown-commits-design.md
+TEST_CASE("copied: what is shown is on the disk later", "[sql][copied][shown]")
+{
+    const File f = made("");
+    auto a = server(f), b = server(f);
+    const SWMRPlace none{};
+    a->lead(1);
+    b->follow();
+    exec(*a->db, "insert into t values (1, 'one')");
+    exec(*a->db, "create table n as select 7 as x");
+    // A COMMIT makes no point, nor does a change of the catalog, on either server.
+    for (const Sent& s: a->sent) b->apply(s);
+    must(b->st().show_applied());
+    for (Server* s: {&*a, &*b}) {
+        CHECK(s->st().shown_place() == SWMRPlace{1, 2});
+        CHECK(ask_elsewhere(*s->db, "select x from n") == "7");
+        CHECK(ask_elsewhere(*s->db, "select id from t") == "1");
+        CHECK(s->st().on_disk_place() == none);
+        CHECK(after_a_crash(*s) == none);
+        CHECK(s->st().point_lags());
+        CHECK(s->st().bytes_since_point() > 0);
+        CHECK(must(s->st().make_point()));
+        CHECK(s->st().on_disk_place() == SWMRPlace{1, 2});
+        CHECK(after_a_crash(*s) == SWMRPlace{1, 2});
+        CHECK_FALSE(s->st().point_lags());
+        CHECK_FALSE(must(s->st().make_point()));
+    }
+    // A point has commits that nobody has confirmed: it counts when they are, and no other is made before.
+    a->at_once = false;
+    Running third(*a->db, "insert into t values (3, 'three')");
+    pass();
+    CHECK(must(a->st().make_point()));
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 2});
+    Running fourth(*a->db, "insert into t values (4, 'four')");
+    pass();
+    CHECK_FALSE(must(a->st().make_point()));
+    CHECK(a->st().point_lags());
+    CHECK(after_a_crash(*a) == SWMRPlace{1, 2});
+    a->st().agreed(3);
+    CHECK(third.ends());
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 3});
+    // CHECKPOINT waits for its own commits, and makes a point that counts.
+    Running checkpoint(*a->db, "checkpoint");
+    pass();
+    CHECK(checkpoint.result == "");
+    a->st().agreed(4);
+    CHECK(checkpoint.ends());
+    CHECK(checkpoint.result == "ok");
+    CHECK(fourth.ends());
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 4});
+    CHECK(after_a_crash(*a) == SWMRPlace{1, 4});
+
+    // The lead is lost, with a point of what is taken back.
+    Running fifth(*a->db, "insert into t values (5, 'five')");
+    pass();
+    CHECK(must(a->st().make_point()));
+    a->st().stop_leading();
+    CHECK_FALSE(must(a->st().make_point()));
+    a->go_back();
+    CHECK(fifth.ends());
+    CHECK(fifth.result == "40003");
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 4});
+    CHECK(after_a_crash(*a) == SWMRPlace{1, 4});
+    CHECK(ask_elsewhere(*a->db, "select max(id) from t") == "4");
+}
+
+TEST_CASE("copied: the lead is lost while a point is made", "[sql][copied][shown]")
+{
+    auto a = server(made(""));
+    a->lead(1);
+    for (uint64_t n = 1; n <= 20; n++) {
+        exec(*a->db, std::format("insert into t values ({}, 's')", n));
+        a->at_once = false;
+        Running lost(*a->db, std::format("insert into t select {} + i, repeat('x', 500) from generate_series(1, 300) i", n * 1000));
+        pass();
+        const SWMRPlace last = a->st().shown_place();
+        bool begun = false;
+        fibers::fiber f([&] {
+            begun = true;
+            must(a->st().make_point());
+        });
+        while (!begun) fibers::this_fiber::yield();
+        a->st().stop_leading();
+        a->go_back();
+        f.join();
+        CHECK(lost.ends());
+        CHECK(lost.result == "40003");
+        CHECK(a->st().shown_place() == last);
+        // The point is gone with what it had, and the next one is not held up by it.
+        CHECK(a->st().on_disk_place() <= last);
+        if (n % 2) {
+            must(a->st().make_point());
+            CHECK(a->st().on_disk_place() == last);
+            CHECK(after_a_crash(*a) == last);
+        }
+        CHECK(ask(*a->db, "select count(*) from t") == std::to_string(n));
+        a->st().tell(nullptr);
+        a->sent.clear();
+        a->lead(n + 1);
+        a->at_once = true;
+    }
+}
+
+TEST_CASE("copied: a point is confirmed as the lead is lost", "[sql][copied][shown]")
+{
+    auto a = server(made(""));
+    a->lead(1);
+    a->at_once = false;
+    Running one(*a->db, "insert into t values (1, 'one')");
+    pass();
+    CHECK(must(a->st().make_point()));
+    Running two(*a->db, "insert into t values (2, 'two')");
+    pass();
+    CHECK(a->st().on_disk_place() == SWMRPlace{});
+    // Nobody has shown it when the lead goes.
+    a->st().agreed(1);
+    a->st().stop_leading();
+    a->go_back();
+    CHECK(one.ends());
+    CHECK(two.ends());
+    CHECK(one.result == "ok");
+    CHECK(two.result == "40003");
+    CHECK(a->st().shown_place() == SWMRPlace{1, 1});
+    CHECK(a->st().on_disk_place() == SWMRPlace{1, 1});
+    CHECK(after_a_crash(*a) == SWMRPlace{1, 1});
 }
 
 TEST_CASE("copied: a server that led has the tables that its other sessions made", "[sql][copied]")
@@ -1040,6 +1183,15 @@ TEST_CASE("copied: a random schedule", "[sql][copied]")
     for (int step = 0; step < 60; step++) {
         Server& l = *all[lead];
         Server& o = *all[1 - lead];
+        if (chance(4)) {
+            // SC4: what is said to be on the disk is there after a crash, and no more is taken for confirmed than was.
+            Server& s = *all[rng() % 2];
+            if (chance(2)) must(s.st().make_point());
+            const SWMRPlace said = s.st().on_disk_place();
+            const SWMRPlace sure = after_a_crash(s);
+            CHECK(sure >= said);
+            CHECK(sure.number <= agreed);
+        }
         switch (rng() % 8) {
             case 0: case 1: case 2: case 3: {
                 const int n = ++id;

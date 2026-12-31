@@ -938,6 +938,10 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
     // How many commits wait for confirm().
     virtual uint64_t unconfirmed() const = 0;
 
+    // The blocks that commits have made since the last consistency point, and
+    // that no later one has dropped: what the next point is to have.
+    virtual uint64_t blocks_since_point() const = 0;
+
     // Why it takes no writers until it is opened again: a write to the device failed, and what is
     // on the disk is not known. Empty: it takes them.
     virtual std::string writers_refused() const = 0;

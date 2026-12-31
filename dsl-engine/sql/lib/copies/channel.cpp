@@ -221,11 +221,12 @@ void Channel::once_more()
     bell->ring();
 }
 
-void Channel::told_on_disk(const SWMRPlace& place)
+void Channel::told(const SWMRPlace& sees, const SWMRPlace& there)
 {
     {
         const std::lock_guard guard(lock);
-        on_disk = place;
+        shown = sees;
+        on_disk = there;
         doubt.reset();
     }
     bell->ring();

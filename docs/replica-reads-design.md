@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a design of its own and its first step is built, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a design of its own and its first two steps are built, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 
@@ -71,7 +71,7 @@ Heartbeats go out with each tick, so there is no round on demand. Without a leas
 
 **Not covered:** the roles that a session's rights are checked by come from the system database as this server last had it. A right that was taken away on another leader may hold for 2 s here, if the server is cut off. The rows are not old, or there are none.
 
-**The leader shows a commit after the group has it**, when its point is on the disk too. The followers must not be faster, or somebody reads a row there, asks the leader, and it is not there. So a follower shows only what the leader has shown (RR-g). The leader tells the others for each database up to which entry its sessions see all, and which statements on databases are done: with each tick, 10 ms after a change, and at once to a server that has just asked (section 7). It is a note and no message of the group. The group's thread gives a follower's database its entries up to that one and no further, and does the statements likewise.
+**The leader shows a commit after the group has it**, and after it has written its blocks. The followers must not be faster, or somebody reads a row there, asks the leader, and it is not there. So a follower shows only what the leader has shown (RR-g). The leader tells the others for each database up to which entry its sessions see all, and which statements on databases are done: with each tick, 10 ms after a change, and at once to a server that has just asked (section 7). It is a note and no message of the group. The group's thread gives a follower's database its entries up to that one and no further, and does the statements likewise.
 
 - A note may be lost, late or from a leader of before. The greatest entry that was heard counts, whoever said it. What an earlier leader showed was confirmed, so each later one shows it before it reads with a proof.
 - A server that leads the group has no bound: it needs all that is confirmed. The one before can't read with a proof any more by then.
@@ -122,7 +122,7 @@ An entry with a statement on databases is given to nobody before this server has
 - One question of a server is under way at a time. All statements that come meanwhile share the next one.
 - A question or an answer may be lost, and the leader may be another one by then: with each tick the question goes again, to whoever leads now. Any answer to it will do, the first or a late one: each was confirmed after the question had begun.
 - Questions are numbered, and have a random number of the server's life. An answer to an earlier life would else be taken for one to a new question, and its place may be old.
-- The answer has a place for each database that is led there: no session of the leader's was shown more. It is told before a point is shown, and the bound of section 4 after it. For any other database it is the last confirmed entry.
+- The answer has a place for each database that is led there: no session of the leader's was shown more. It is told before a commit is shown, and the bound of section 4 after it. For any other database it is the last confirmed entry.
 - With the answer the leader tells that server what is confirmed (`Core::tell()`), and the bounds. Else a follower hears it with the next heartbeat, 100 ms later, if nobody writes any more. `WAIT FOR LSN` asks too, for the same reason.
 - A follower's sessions see points, which are made each 10 ms at most. If somebody waits, the next one is made as soon as all that came is applied (`Channel::wanted`).
 - If nobody answers within the statement's timeout it ends with 57014; if there is no leader known for 2 s, with 57P03, "no server leads the group".
@@ -165,7 +165,7 @@ RL13 is checked in the simulation of the core, where each server gets a clock of
 5. **RR-e. `follower_reads = fresh`** (built). RL15.
 6. **RR-f.** Q4: measured, then decided (section 12).
 7. **RR-g. Followers are not ahead of the leader** (section 4; built). RL17.
-8. **RR-h. Commits that are shown before they are on the disk** (accepted, SC-a built: [shown-commits-design.md](shown-commits-design.md)).
+8. **RR-h. Commits that are shown before they are on the disk** (accepted, SC-a and SC-b built: [shown-commits-design.md](shown-commits-design.md)).
 
 ## 11. What was built and found
 
@@ -244,6 +244,6 @@ With one client the point is half of a COMMIT. With more it is hardly waited for
 
 **Decided: a COMMIT does not return before its point.** It would help one client that only writes. The promise of section 2 stays, so whoever reads next would wait for the point instead. On a server where somebody always writes that is each statement, 5 ms where it is 0.03 now. And the disk would write as many points as before.
 
-**Proposed instead, a step of its own: points that are shown and not flushed.** In a group the log is what makes a commit durable. A point is needed to show commits to the readers of other threads, and to open the store after a crash. Only the second one needs a flush, and not with each commit: the log has what came after the last point on the disk, and a start goes through it already. So a database would write its points as now and show them without a flush, and flush one now and then. It gives up to 2.4 times the commits, and the followers would flush less too. *Corrected 2026-12-31:* that number is for databases in memory, so it leaves out their writes as well. Without the flushes alone it is 1.1 to 1.8 times.
+**Proposed instead, a step of its own: points that are shown and not flushed.** In a group the log is what makes a commit durable. A point is needed to show commits to the readers of other threads, and to open the store after a crash. Only the second one needs a flush, and not with each commit: the log has what came after the last point on the disk, and a start goes through it already. So a database would write its points as now and show them without a flush, and flush one now and then. It gives up to 2.4 times the commits, and the followers would flush less too. *Corrected 2026-12-31:* that number is for databases in memory, so it leaves out their writes as well. Without the flushes alone it is 1.1 to 1.8 times. It was built another way, without such points at all: [shown-commits-design.md](shown-commits-design.md).
 
 It changes a contract of the OLTP store: it has to keep the blocks of the last point on the disk until a later one is there, while readers go on with newer ones, and `on_disk` and `shown` would be two places. Its design is [shown-commits-design.md](shown-commits-design.md), which does without the first of these.

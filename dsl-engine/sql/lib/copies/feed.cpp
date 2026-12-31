@@ -18,16 +18,27 @@
 
 namespace memoria::sql::copies_impl {
 
+void Feed::has(const SWMRPlace& shown, const SWMRPlace& there)
+{
+    on_disk = there;
+    seen = std::max({seen, shown.number, there.number});
+    if (const auto next = after_number(seen); next != past.begin()) {
+        if (const Transaction& t = *std::prev(next); t.whole) some_of = std::max(some_of, t.end);
+    }
+    while (!past.empty() && past.front().number <= on_disk.number) past.pop_front();
+}
+
 std::string Feed::look()
 {
     bool again;
     std::string resigns;
-    std::optional<SWMRPlace> there;
+    std::optional<SWMRPlace> shown, there;
     {
         const std::lock_guard guard(to->lock);
         again = std::exchange(to->again, false);
         resigns = std::exchange(to->resigns, {});
         there = std::exchange(to->on_disk, std::nullopt);
+        shown = std::exchange(to->shown, std::nullopt);
         if (stopped.empty()) stopped = to->stopped;
     }
     if (again) {
@@ -35,13 +46,7 @@ std::string Feed::look()
         past.clear();
         led = 0;
     }
-    if (there) {
-        on_disk = *there;
-        while (!past.empty() && past.front().number <= on_disk.number) {
-            some_of = std::max(some_of, past.front().end);
-            past.pop_front();
-        }
-    }
+    if (there) has(shown.value_or(*there), *there);
     return resigns;
 }
 
@@ -50,7 +55,9 @@ uint64_t Feed::may_show(uint64_t confirmed) const
     const std::lock_guard guard(to->lock);
     if (!led || to->shows_in != led) return confirmed;
     uint64_t r = std::max(shown(), some_of);
-    for (const Transaction& t: past) if (t.whole && t.number <= to->shows) r = std::max(r, t.end);
+    for (auto t = after_number(to->shows); t != past.begin();) {
+        if ((--t)->whole) return std::max(r, t->end);
+    }
     return r;
 }
 
@@ -77,10 +84,8 @@ bool Feed::give_entry(uint32_t oid, uint64_t index, const Confirmed::Entry& entr
     }
     for (const Head& h: heads.parts) {
         if (h.database != oid) continue;
-        if (h.number <= on_disk.number) {
-            some_of = std::max(some_of, index);
-            continue;
-        }
+        if (h.number <= seen) some_of = std::max(some_of, index);
+        if (h.number <= on_disk.number) continue;
         const bool open = !past.empty() && !past.back().whole;
         if (h.flags & (Piece::FIRST | Piece::GONE) && open) past.pop_back();
         if (h.flags & Piece::FIRST) past.push_back({h.number, index, false});

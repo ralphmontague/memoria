@@ -24,6 +24,7 @@
 #include <memoria/replication/proof.hpp>
 #include <memoria/sql/copies.hpp>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -121,8 +122,9 @@ struct Channel {
     std::optional<fibers::promise<void>> sleeps;   // the database's fiber
     std::deque<Piece> pieces;
     size_t piece_bytes{};
-    std::optional<SWMRPlace> on_disk;   // the last confirmed transaction there
-    // While it is led here in the term `shows_in`: no session was shown a later transaction than `shows`. It is told before a point is shown, `on_disk` after it.
+    // The last transaction that the sessions see, and the last confirmed one that a crash leaves in its file. The first is the later one, or the same.
+    std::optional<SWMRPlace> shown, on_disk;
+    // While it is led here in the term `shows_in`: no session was shown a later transaction than `shows`. It is told before that, `shown` after it.
     uint64_t shows_in{}, shows{};
     std::string stopped;
     std::optional<SWMRPlace> doubt;     // the last commit, of which nobody knows yet whether it is confirmed
@@ -144,7 +146,7 @@ struct Channel {
     std::deque<Event> take();
     bool nothing_new();
     void once_more();
-    void told_on_disk(const SWMRPlace& place);
+    void told(const SWMRPlace& shown, const SWMRPlace& on_disk);
     void about_to_show(uint64_t term, uint64_t number);
     void may_show_all();            // that is confirmed: from now on it is not told what is shown
     void stop(std::string why);
@@ -186,21 +188,29 @@ struct Feed {
     // was given: they come first, or their numbers would be there twice.
     uint64_t after{};
     SWMRPlace on_disk;
+    uint64_t seen{};                // the number of the last transaction that its sessions see, on its disk or not
     std::string stopped;
-    // The confirmed transactions that are not on its disk, and where each begins. The last one may have no end yet.
+    // The confirmed transactions that are not on its disk, and where each begins, by their numbers. The last one may have no end yet.
     struct Transaction {
         uint64_t number{}, entry{};
         bool whole{};
         uint64_t end{};                 // the entry with its last piece, if it is whole
     };
     std::deque<Transaction> past;
-    uint64_t some_of{};             // the entry with the end of the last transaction that is on its disk. There may be others in it that are not
+    uint64_t some_of{};             // the entry with the end of the last transaction that its sessions see. There may be others in it that they do not
 
     uint64_t needs() const noexcept { return past.empty() ? cursor : past.front().entry - 1; }   // no entry up to this one
-    // The last entry of which its sessions see all: what is on its disk is what they see.
-    uint64_t shown() const noexcept { return past.empty() ? cursor : past.front().whole ? past.front().end - 1 : cursor; }
+    // The first of `past` with a larger number.
+    std::deque<Transaction>::const_iterator after_number(uint64_t number) const { return std::ranges::upper_bound(past, number, {}, &Transaction::number); }
+    // The last entry of which its sessions see all.
+    uint64_t shown() const
+    {
+        const auto next = after_number(seen);
+        return next == past.end() || !next->whole ? cursor : next->end - 1;
+    }
     // No session of this server was shown anything after this entry, if the server leads: `confirmed`, the last confirmed one, if it is not known better.
     uint64_t may_show(uint64_t confirmed) const;
+    void has(const SWMRPlace& shown, const SWMRPlace& on_disk);
     std::string look();                                 // what the database has said since the last time. Not empty: why this server is to give up its lead
     Expected<void> give(uint32_t oid, Confirmed& log, uint64_t most);   // the confirmed entries that it was not given, up to `most`
     void lose();

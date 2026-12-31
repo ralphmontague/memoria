@@ -1109,6 +1109,8 @@ public:
         });
     }
 
+    uint64_t blocks_since_point() const noexcept { return born_since_cp_.size(); }
+
     // docs/shown-commits-design.md, 2.
     Expected<ReadOnlySnapshotPtr> show()
     {
