@@ -1,0 +1,86 @@
+// What matters now and how much, and which act serves it best.
+
+// Choice<C, A>(weight, serves, never):
+//   weight(k, w)         the need k counts w. It is certain
+//   serves(c, a, k, g)   in the matter c the act a does g for the need k; below 0 it does harm. An act that serves nothing has a row with 0.
+//                        The acts of a matter are those that are here. Rows may be in the gap
+//   never(c, a)          the act is not allowed, whatever it would bring
+//
+//   .init h = need.Choice<number, symbol>(weight, serves, never)
+//   go(c, a) :- h.choice(c, a).
+//   look_closer(c) :- h.conflict(c).
+.comp Choice<C, A>(weight(k: symbol, w: number), serves(c: C, a: A, k: symbol, gain: number), never(c: C, a: A)) {
+    // A lead of n or less is none. A fact, or a rule's; the greatest holds.
+    .decl close(n: number)
+    close(0).
+    // Certain if one act is chosen. If not, all that may be are in the gap.
+    .decl choice(c: C, a: A) key c
+    .decl conflict(c: C)
+    // No act is allowed, for certain.
+    .decl stuck(c: C)
+    // What this need alone would choose.
+    .decl pulls(c: C, k: symbol, a: A)
+    // Of a conflict: how much the worst of those that may be chosen can fall behind the best.
+    .decl stake(c: C, n: number)
+
+    .decl act(c: C, a: A)
+    act(c, a) :- may serves(c, a, _, _).
+    .decl open(c: C, a: A, k: symbol, gain: number)
+    open(c, a, k, g) :- gap serves(c, a, k, g).
+    // What a row brings, at the least and at the most.
+    .decl part(c: C, a: A, k: symbol, gain: number, least: number, most: number)
+    part(c, a, k, g, n, n) :- may serves(c, a, k, g), !open(c, a, k, g), weight(k, w), n = w * g.
+    part(c, a, k, g, n, 0) :- open(c, a, k, g), weight(k, w), n = w * g, n < 0.
+    part(c, a, k, g, 0, n) :- open(c, a, k, g), weight(k, w), n = w * g, n >= 0.
+    .decl value(c: C, a: A, least: number, most: number)
+    value(c, a, l, m) :- act(c, a), l = sum x : part(c, a, _, _, x, _), m = sum y : part(c, a, _, _, _, y).
+
+    .decl lead(n: number)
+    lead(n) :- close(n), n = max m : close(m).
+    // b is better than a, whatever the gap turns out to be.
+    .decl better(c: C, b: A, a: A)
+    better(c, b, a) :- value(c, b, l, _), value(c, a, _, m), lead(n), l > m + n.
+    .decl allowed(c: C, a: A)
+    allowed(c, a) :- act(c, a), !never(c, a).
+    .decl beaten(c: C, a: A)
+    beaten(c, a) :- better(c, b, a), allowed(c, b).
+    best: choice(c, a) :- allowed(c, a), !beaten(c, a).
+
+    // Of any act: `gap choice(c, _)` would ask whether there is one at all.
+    conflict(c) :- gap choice(c, a).
+    .decl some(c: C)
+    some(c) :- may allowed(c, _).
+    stuck(c) :- act(c, _), !some(c).
+
+    .decl alone(c: C, k: symbol, a: A, n: number)
+    alone(c, k, a, n) :- part(c, _, k, _, _, _), act(c, a), n = sum y : part(c, a, k, _, _, y).
+    pulls(c, k, a) :- alone(c, k, a, n), n = max m : alone(c, k, _, m).
+    .decl candidate(c: C, a: A)
+    candidate(c, a) :- may choice(c, a).
+    stake(c, m - l) :- conflict(c), m = max y : { candidate(c, a), value(c, a, _, y) }, l = min x : { candidate(c, a), value(c, a, x, _) }.
+}
+
+// Level<K>(want): a target held against what really came.
+//   want(k, target)
+//
+//   .init l = need.Level<symbol>(want)
+//   +l.got("arrive", n) :- +arrived(n).
+//   weight(k, b * d) :- base(k, b), l.off(k, d), d > 0.
+.comp Level<K>(want(k: K, target: number)) {
+    // What came, from outside. Of several in one step the least holds.
+    .decl got(k: K, value: number) event
+    // The last that came.
+    .decl is(k: K, value: number) state
+    // How much is lacking; below 0 there is more than wanted.
+    .decl off(k: K, d: number)
+    // How much more is lacking than before the last came; below 0 it gets better.
+    .decl trend(k: K, d: number) state
+
+    .decl came(k: K, value: number)
+    came(k, v) :- got(k, v), v = min m : got(k, m).
+    -is(k, w) :- came(k, _), is(k, w).
+    +is(k, v) :- came(k, v).
+    -trend(k, d) :- came(k, _), trend(k, d).
+    +trend(k, w - v) :- came(k, v), is(k, w).
+    off(k, t - v) :- want(k, t), is(k, v).
+}

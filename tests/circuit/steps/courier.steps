@@ -1,0 +1,40 @@
+// No conflict: the way is short.
+trip("sun", "bridge").
+@1
+// The search goes further once, and finds it.
+trip("sat", "lake").
+@@2
+@@2
+? danger
+? h.choice
+@2
+? look
+? danger
+// It goes as far as it may, and the question goes out.
+trip("mon", "ford").
+@10
+? h.conflict
+? act
+? q.waits
+// An answer that cannot be.
+q.answer("mon", 1, fact danger("mon")).
+@20
+// No answer: what can be taken back.
+@80
+? m.bound
+? danger
+// A like case follows, without a search for more and without a question.
+trip("tue", "ford").
+@100
+? act
+? m.rests
+// The answer comes, and is a reason.
+@110 q.answer("mon", 1, fact !danger("mon")).
+? m.heard
+? m.shaken
+? why m.bound("mon", "river")
+? look
+// The river is shut: that is not weighed.
+trip("wed", "old ford"). road("old ford", "town"). shut("old ford").
+@200
+? h.choice

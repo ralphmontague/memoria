@@ -1,0 +1,12 @@
+// The library's commit: a decision binds until there is a reason that was not known then.
+.use commit
+.decl like(c: symbol, p: symbol) input
+.decl ice(c: symbol) state open
+.decl late(c: symbol) state
+may ice(c) :- like(c, _).
+.decl reason(c: symbol, f: fact)
+reason(c, fact ice(c)) :- ice(c).
+reason(c, fact !ice(c)) :- !ice(c), like(c, _).
+reason(c, fact late(c)) :- late(c).
+.init m = commit.Commit<symbol, symbol>(like, reason)
+like("tue", "mon"). like("wed", "tue"). like("thu", "mon"). like("thu", "wed"). like("mon", "mon").

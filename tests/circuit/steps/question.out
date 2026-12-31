@@ -1,0 +1,65 @@
+@1
+@1 +8
+  q.put("a", 1)
+  q.put("b", 1)
+@5
+  q.refused("a", 2, fact consent("a"), "not asked")
+  q.refused("b", 1, fact consent("b"), "not a way")
+@5 +3
+  q.put("a", 2)
+q.waits
+  q.waits("a", 2, 5)
+  q.waits("b", 1, 1)
+q.closed
+  q.closed("a", 1, "answered")
+@10
+@10 +1
+  q.refused("b", 1, fact !harm("b"), "not one")
+  q.refused("b", 1, fact harm("b"), "not one")
+@10 +3
+  do("a", "go")
+h.choice
+  h.choice("a", "go")
+  ? h.choice("b", "go")
+  ? h.choice("b", "wait")
+@20
+@20 +3
+  q.put("b", 2)
+@30
+@30 +1
+  q.against("b", 2, fact consent("b"), fact consent("b"))
+  q.refused("b", 2, fact consent("b"), "wrong")
+q.waits
+  q.waits("b", 2, 20)
+@200
+q.closed
+  q.closed("a", 1, "answered")
+  q.closed("a", 2, "answered")
+  q.closed("b", 1, "answered")
+  q.closed("b", 2, "late")
+@201
+@201 +3
+  do("b", "wait")
+h.choice
+  h.choice("a", "go")
+  h.choice("b", "wait")
+q.closed
+  q.closed("a", 1, "answered")
+  q.closed("a", 2, "answered")
+  q.closed("b", 1, "answered")
+  q.closed("b", 2, "answered")
+@300
+@300 +6
+  q.put("c", 2)
+@301
+@301 +1
+  q.refused("c", 2, fact consent("c"), "not tried")
+@302
+@302 +3
+  do("c", "go")
+q.closed
+  q.closed("a", 1, "answered")
+  q.closed("a", 2, "answered")
+  q.closed("b", 1, "answered")
+  q.closed("b", 2, "answered")
+  q.closed("c", 2, "answered")

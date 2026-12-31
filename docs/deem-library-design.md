@@ -1,6 +1,6 @@
 # Deem: the standard library
 
-**Status:** draft 2026-12-29. Built 2026-12-30: how components are delivered, and `time`, `tree`, `precedent` (LB1, [deem-components-design.md](deem-components-design.md)); that document says what they are now, and the sections here what was thought before. Second of three documents, after [deem-language-design.md](deem-language-design.md) (the language, the split into three parts, the marks) and before [deem-structures-design.md](deem-structures-design.md). What the user decided is marked **(user)**.
+**Status:** draft 2026-12-29. Built 2026-12-30: how components are delivered, and `time`, `tree`, `precedent` (LB1, [deem-components-design.md](deem-components-design.md)); that document says what they are now, and the sections here what was thought before. Built 2026-12-31: `need`, `question`, `commit` and the first agent (LB2, [deem-decisions-design.md](deem-decisions-design.md)). Second of three documents, after [deem-language-design.md](deem-language-design.md) (the language, the split into three parts, the marks) and before [deem-structures-design.md](deem-structures-design.md). What the user decided is marked **(user)**.
 
 General concepts, ready to use, written in the language **(user)**. Each is a component of rules. A model takes one, gives it its relations, and adds its own rules beside. It can also read the component's rules, ask `why` of its rows and replace it.
 
@@ -320,7 +320,7 @@ The smallest program that uses the parts together, and the test of the first ste
 ## 8. Steps and questions
 
 1. **LB1.** `.use`, definitions that a machine keeps, relations as parameters; then `time`, `tree`, `precedent`: rules, after DL1 and DL2. `cases` after `sys_suppose`. Built.
-2. **LB2.** `need`, `question`, `commit`, and the first agent up to its step 3.
+2. **LB2.** `need`, `question`, `commit`, and the first agent but for its step 4. Built: [deem-decisions-design.md](deem-decisions-design.md).
 3. **LB3.** `forecast`, `observer`, after DL3. The whole of the first agent.
 4. **LB4.** `measure`, `code`, `learn`, after DL4 and the first structures.
 

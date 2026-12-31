@@ -1,0 +1,86 @@
+// The first agent (docs/deem-library-design.md, 7): a courier with two needs, to arrive and to stay safe. A conflict of the two is taken to work, to a
+// question, and to a decision that is kept.
+.use need
+.use cases
+.use question
+.use commit
+
+.decl trip(c: symbol, from: symbol) input
+.decl road(x: symbol, y: symbol) input
+.decl ice(x: symbol) input
+
+// The search for ice goes so many places ahead. What lies behind them is not known, and `danger` is open.
+.decl look(c: symbol, far: number) state
+.decl most(far: number) input
++look(c, 3) :- +trip(c, _).
+.decl ahead(c: symbol, y: symbol, n: number)
+ahead(c, y, 1) :- trip(c, x), road(x, y).
+ahead(c, z, n + 1) :- ahead(c, y, n), road(y, z), look(c, far), n < far.
+.decl more(c: symbol)
+more(c) :- look(c, far), ahead(c, y, far), road(y, _).
+.decl found(c: symbol)
+found(c) :- ahead(c, y, _), ice(y).
+.decl danger(c: symbol) state open
+may danger(c) :- trip(c, _).
++danger(c) :- found(c).
++!danger(c) :- look(c, _), !found(c), !more(c).
+
+.decl weight(k: symbol, w: number) input
+weight("arrive", 1). weight("safe", 1).
+.decl serves(c: symbol, a: symbol, k: symbol, gain: number)
+serves(c, "river", "arrive", 5) :- trip(c, _).
+serves(c, "river", "safe", -50) :- danger(c).
+serves(c, "stay", "safe", 1) :- trip(c, _).
+.decl shut(x: symbol) input
+.decl never(c: symbol, a: symbol)
+never(c, "river") :- trip(c, x), shut(x).
+.init h = need.Choice<symbol, symbol>(weight, serves, never)
+
+// What was decided of a trip from the same place goes before the choice of the moment.
+.decl like(c: symbol, p: symbol)
+like(c, p) :- trip(c, x), trip(p, x), c != p.
+.decl reason(c: symbol, f: fact)
+reason(c, fact danger(c)) :- danger(c).
+reason(c, fact !danger(c)) :- trip(c, _), !danger(c).
+.init m = commit.Commit<symbol, symbol>(like, reason)
+.decl act(c: symbol, a: symbol) key c
+kept: act(c, a) :- m.follows(c, a).
+best: act(c, a) :- h.choice(c, a).
+.over kept best
++m.decide(c, a) :- +act(c, a).
++m.decide(c, a) :- +h.choice(c, a), m.news(c, _).
+.decl go(c: symbol, a: symbol) action
+go(c, a) :- +m.bound(c, a).
+
+// A conflict: first the search goes further.
+most(12).
+-look(c, n) :- h.conflict(c), more(c), look(c, n), most(m), n < m, !m.follows(c, _).
++look(c, 2 * n) :- h.conflict(c), more(c), look(c, n), most(m), n < m, !m.follows(c, _).
+
+// Then: does it turn on what is not known? Somebody at the river is asked, for a minute.
+.decl way(c: symbol, n: number, f: fact)
+way(c, 1, fact danger(c)) :- gap danger(c).
+way(c, 1, fact !danger(c)) :- gap danger(c).
+.decl out(c: symbol, o: fact)
+out(c, fact h.choice(c, a)) :- h.choice(c, a).
+.init k = cases.Cases<symbol>(way, out)
++k.ask(c, 5000) :- +look(c, n), most(n), more(c), !m.follows(c, _).
+.decl worth(c: symbol, n: number, w: number)
+worth(c, n, w) :- k.done(c), k.turns_on(c, n), h.stake(c, w).
+// Where it is warm there is no ice, whoever says so.
+.decl warm(x: symbol) input
+.decl wrong(g: fact)
+wrong(fact danger(c)) :- danger(c), trip(c, x), warm(x).
+.init q = question.Question<symbol>(way, worth, wrong)
+q.limit(60).
++danger(c) :- q.said(_, _, fact danger(c)).
++!danger(c) :- q.said(_, _, fact !danger(c)).
+
+// Nobody said anything: the act that can be taken back.
++m.decide(c, "stay") :- +q.closed(c, _, "late"), h.conflict(c).
+
+road("ford", "p1"). road("p1", "p2"). road("p2", "p3"). road("p3", "p4"). road("p4", "p5"). road("p5", "p6"). road("p6", "p7"). road("p7", "p8").
+road("p8", "p9"). road("p9", "p10"). road("p10", "p11"). road("p11", "p12"). road("p12", "p13"). road("p13", "p14"). road("p14", "p15").
+road("p15", "p16"). road("p16", "p17"). road("p17", "p18"). road("p18", "p19"). road("p19", "p20"). road("p20", "p21"). road("p21", "p22").
+road("bridge", "town"). warm("ford").
+road("lake", "l1"). road("l1", "l2"). road("l2", "l3"). road("l3", "l4"). road("l4", "l5"). road("l5", "l6"). road("l6", "l7"). ice("l5").

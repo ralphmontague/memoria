@@ -1,0 +1,77 @@
+// What was decided binds, until there is a reason that was not known then.
+
+// Commit<C, A>(like, reason):
+//   like(c, p)      the matter c is like p: what was decided of p is for c too
+//   reason(c, f)    what speaks in the matter c, now, and is known to. That something is not so any more is a reason of its own, as fact !ice(c)
+//
+//   .init m = commit.Commit<number, symbol>(like, reason)
+//   +m.decide(c, a) :- go(c), h.choice(c, a).
+//   kept: act(c, a) :- m.follows(c, a).
+//   best: act(c, a) :- h.choice(c, a).
+//   .over kept best
+.comp Commit<C, A>(like(c: C, p: C), reason(c: C, f: fact)) {
+    // This is the decision. It is taken if nothing was decided, or if there is news.
+    .decl decide(c: C, a: A) event
+    // It was decided so, at the time t, and holds.
+    .decl bound(c: C, a: A) state
+    .decl since(c: C, t: number) state
+    // What c is bound to by itself, or else by what it is like. Matters that were decided differently leave it in the gap.
+    .decl follows(c: C, a: A) key c
+    // The reasons that were known at the decision, and those that came after it.
+    .decl heard(c: C, f: fact) state
+    .decl news(c: C, f: fact)
+    // Another decision without news, or two at once.
+    .decl refused(c: C, a: A) action
+    // c was decided as p was, when it followed p.
+    .decl rests(c: C, p: C) state
+    // How many decisions rest on this one, one upon another.
+    .decl cost(c: C, n: number)
+    // c rests on p, and p has been decided otherwise since.
+    .decl shaken(c: C, p: C)
+    // How long a decision holds, in seconds; without it, until there is another. Of those that are made from then on.
+    .decl span(seconds: number) input
+
+    // What may be a reason and is not known to be is none.
+    .decl unsure(c: C, f: fact)
+    unsure(c, f) :- gap reason(c, f).
+    .decl known(c: C, f: fact)
+    known(c, f) :- may reason(c, f), !unsure(c, f).
+    news(c, f) :- bound(c, _), known(c, f), !heard(c, f).
+    .decl several(c: C)
+    several(c) :- decide(c, a), decide(c, b), a != b.
+    .decl own(c: C)
+    own(c) :- bound(c, _).
+    .decl free(c: C)
+    free(c) :- decide(c, _), !own(c).
+    free(c) :- news(c, _).
+    .decl take(c: C, a: A)
+    take(c, a) :- decide(c, a), free(c), !several(c).
+    refused(c, a) :- decide(c, a), !free(c), !bound(c, a).
+    refused(c, a) :- decide(c, a), free(c), several(c).
+
+    -bound(c, b) :- take(c, _), bound(c, b).
+    +bound(c, a) :- take(c, a).
+    -since(c, s) :- take(c, _), since(c, s).
+    +since(c, t) :- take(c, _), now(t).
+    +heard(c, f) :- take(c, _), known(c, f).
+    -rests(c, p) :- take(c, _), rests(c, p).
+    +rests(c, p) :- take(c, a), like(c, p), bound(p, a), c != p.
+
+    .decl due(t: number, c: C, since: number) timer
+    +due(t + s, c, t) :- take(c, _), now(t), span(s).
+    .decl over(c: C)
+    over(c) :- due(_, c, t), since(c, t).
+    -bound(c, a) :- over(c), bound(c, a).
+    -since(c, t) :- over(c), since(c, t).
+    -heard(c, f) :- over(c), heard(c, f).
+    -rests(c, p) :- over(c), rests(c, p).
+
+    follows(c, a) :- bound(c, a).
+    follows(c, a) :- like(c, p), bound(p, a), !own(c).
+
+    .decl upon(p: C, c: C)
+    upon(p, c) :- rests(c, p).
+    upon(p, d) :- upon(p, c), rests(d, c).
+    cost(p, n) :- bound(p, _), n = count : upon(p, _).
+    shaken(c, p) :- rests(c, p), bound(c, a), bound(p, b), a != b.
+}

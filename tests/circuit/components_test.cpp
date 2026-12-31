@@ -19,7 +19,9 @@
 
 #include <memoria/deem/library.hpp>
 
+#include <numeric>
 #include <regex>
+#include <sstream>
 
 namespace {
 
@@ -686,4 +688,545 @@ TEST_CASE("the library: cases.Cases", "[machine][components][library]")
     CHECK(turns > 500);
     CHECK(left > 100);
     CHECK(at_once > 100);
+}
+
+TEST_CASE("the library: need.Choice (N1, N2)", "[machine][components][library]")
+{
+    // Of a matter, rows that are there for certain, and those that hang on one of the open facts u(c, 0) .. u(c, 2).
+    constexpr int MATTERS = 2, ACTS = 3, NEEDS = 2, OPEN = 3;
+    using Serves = std::tuple<int, int, int, int, int, int>;    // c, a, k, gain, the open fact or -1, whether it is so
+    using Never = std::tuple<int, int, int, int>;               // c, a, the open fact or -1, whether it is so
+    const std::string text = ".use need\n.decl mat(c: number) input\n.decl num(n: number) input\n.decl u(c: number, n: number) state open\nmay u(c, n) :- mat(c), num(n).\n"
+                             ".decl weight(k: symbol, w: number) input\n.decl s0(c: number, a: number, k: symbol, g: number, n: number) input\n"
+                             ".decl s1(c: number, a: number, k: symbol, g: number, n: number) input\n.decl s(c: number, a: number, k: symbol, g: number, n: number) input\n"
+                             ".decl n0(c: number, a: number, n: number) input\n.decl n1(c: number, a: number, n: number) input\n.decl n(c: number, a: number, n: number) input\n"
+                             ".decl serves(c: number, a: number, k: symbol, g: number)\nserves(c, a, k, g) :- s(c, a, k, g, _).\n"
+                             "serves(c, a, k, g) :- s1(c, a, k, g, n), u(c, n).\nserves(c, a, k, g) :- s0(c, a, k, g, n), !u(c, n).\n"
+                             ".decl never(c: number, a: number)\nnever(c, a) :- n(c, a, _).\nnever(c, a) :- n1(c, a, n), u(c, n).\nnever(c, a) :- n0(c, a, n), !u(c, n).\n"
+                             ".decl near(n: number) input\n.init h = need.Choice<number, number>(weight, serves, never)\nh.close(n) :- near(n).\n";
+    size_t chosen = 0, conflicts = 0, stuck = 0, by_gap = 0, narrow = 0;
+    for (const uint64_t seed: seeds(300)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(text);
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        k.give("mat(0). mat(1). num(0). num(1). num(2).");
+        std::set<std::string> there;
+        for (int64_t time = 1; time < 6; time++) {
+            const int weights[NEEDS] = {int(dice(4)), int(dice(4))}, close = int(dice(4));
+            std::set<Serves> serves;
+            std::set<Never> never;
+            std::map<std::pair<int, int>, bool> known;
+            for (int c = 0; c < MATTERS; c++) {
+                for (size_t i = 1 + dice(7); i-- > 0;) {
+                    const int on = dice(2) ? int(dice(OPEN)) : -1;
+                    serves.emplace(c, int(dice(ACTS)), int(dice(NEEDS)), int(dice(9)) - 3, on, on < 0 ? 1 : int(dice(2)));
+                }
+                for (size_t i = dice(4); i-- > 0;) {
+                    const int on = dice(3) ? int(dice(OPEN)) : -1;
+                    never.emplace(c, int(dice(ACTS)), on, on < 0 ? 1 : int(dice(2)));
+                }
+                for (int u = 0; u < OPEN; u++) if (dice(3) == 0) known[{c, u}] = dice(2);
+            }
+            std::set<std::string> facts;
+            for (int i = 0; i < NEEDS; i++) facts.insert(std::format("weight(\"k{}\", {}).\n", i, weights[i]));
+            if (dice(3)) facts.insert(std::format("near({}).\n", close));
+            else facts.insert(std::format("near({}).\nnear({}).\n", close, close / 2));
+            for (const auto& [c, a, n, g, on, is]: serves) facts.insert(std::format("{}({}, {}, \"k{}\", {}, {}).\n", on < 0 ? "s" : is ? "s1" : "s0", c, a, n, g, std::max(on, 0)));
+            for (const auto& [c, a, on, is]: never) facts.insert(std::format("{}({}, {}, {}).\n", on < 0 ? "n" : is ? "n1" : "n0", c, a, std::max(on, 0)));
+            for (const auto& [of, is]: known) facts.insert(std::format("{}u({}, {}).\n", is ? "" : "!", of.first, of.second));
+            std::string come, gone;
+            for (const auto& f: facts) if (!there.contains(f)) come += f;
+            for (const auto& f: there) if (!facts.contains(f)) gone += f;
+            there = std::move(facts);
+            INFO(come << "gone\n" << gone);
+            k.step(time, come, gone);
+            const auto must = k.rows("h.choice"), may = k.rows("h.choice", true), is_stuck = k.rows("h.stuck"), conflict = k.rows("h.conflict");
+            // Whether there is a conflict is not itself in the gap.
+            for (const char* const r: {"h.stuck", "h.conflict", "h.stake", "h.pulls"}) REQUIRE(!k.m.has_sides(size_t(k.m.declared().find_rel(r))));
+            const auto stakes = k.rows("h.stake"), values = k.rows("h.value"), pulls = k.rows("h.pulls");
+            for (int c = 0; c < MATTERS; c++) {
+                INFO("matter " << c);
+                std::set<int> acts;
+                std::set<int> needs;
+                for (const auto& s: serves) {
+                    const int on = std::get<4>(s);
+                    if (std::get<0>(s) != c || (on >= 0 && known.contains({c, on}) && known[{c, on}] != bool(std::get<5>(s)))) continue;
+                    acts.insert(std::get<1>(s));
+                    needs.insert(std::get<2>(s));
+                }
+                const auto named = [&](const std::set<std::string>& rows, int a) { return rows.contains(std::format("{} {}", c, a)); };
+                size_t ways = 0;
+                bool all_stuck = true, all_sure = true;
+                int64_t stake = 0;
+                std::map<int, std::pair<int64_t, int64_t>> range;
+                std::set<int> last;
+                for (int way = 0; way < 1 << OPEN; way++) {
+                    bool can = true;
+                    for (int u = 0; u < OPEN; u++) can &= !known.contains({c, u}) || known[{c, u}] == bool(way >> u & 1);
+                    if (!can) continue;
+                    ways++;
+                    const auto so = [&](int on, int is) { return on < 0 || int(way >> on & 1) == is; };
+                    std::map<int, std::set<std::pair<int, int>>> rows;      // of an act: need, gain
+                    for (const int a: acts) rows[a];
+                    for (const auto& [d, a, n, g, on, is]: serves) if (d == c && so(on, is)) rows[a].emplace(n, g);
+                    std::map<int, int64_t> value;
+                    for (const auto& [a, r]: rows) {
+                        int64_t v = 0;
+                        for (const auto& [n, g]: r) v += weights[n] * g;
+                        const auto [it, first] = range.try_emplace(a, v, v);
+                        it->second = {std::min(it->second.first, v), std::max(it->second.second, v)};
+                        if (!std::ranges::any_of(never, [&](const Never& x) { return std::get<0>(x) == c && std::get<1>(x) == a && so(std::get<2>(x), std::get<3>(x)); })) {
+                            value[a] = v;
+                        }
+                    }
+                    last.clear();
+                    for (const auto& [a, v]: value) {
+                        if (std::ranges::none_of(value, [&](const auto& b) { return b.first != a && b.second > v + close; })) last.insert(a);
+                    }
+                    all_stuck &= value.empty();
+                    for (const int a: last) REQUIRE((named(must, a) || named(may, a)));
+                    for (const int a: acts) if (named(must, a)) REQUIRE(last == std::set{a});
+                    if (last.size() > 1) {
+                        const auto of = last | std::views::transform([&](int a) { return value[a]; });
+                        stake = std::max(stake, std::ranges::max(of) - std::ranges::min(of));
+                    }
+                }
+                for (const auto& [a, r]: range) {
+                    // The interval has every value, and is the narrowest if no open fact is there twice.
+                    const auto [least, most] = r;
+                    std::set<int> facts_of;
+                    std::set<std::pair<int, int>> gains;
+                    bool twice = false;
+                    for (const auto& [d, b, n, g, on, is]: serves) {
+                        if (d != c || b != a) continue;
+                        twice |= (on >= 0 && !facts_of.insert(on).second) || !gains.emplace(n, g).second;
+                    }
+                    const std::string of = std::format("{} {} ", c, a);
+                    const auto row = std::ranges::find_if(values, [&](const auto& v) { return v.starts_with(of); });
+                    REQUIRE(row != values.end());
+                    int64_t l = 0, m = 0;
+                    std::istringstream(row->substr(of.size())) >> l >> m;
+                    INFO(*row << ", is " << least << " " << most);
+                    REQUIRE((l <= least && m >= most));
+                    if (!twice) REQUIRE((l == least && m == most));
+                    narrow += !twice && l < m;
+                }
+                for (const auto& s: serves) all_sure &= std::get<0>(s) != c || std::get<4>(s) < 0 || known.contains({c, std::get<4>(s)});
+                for (const auto& s: never) all_sure &= std::get<0>(s) != c || std::get<2>(s) < 0 || known.contains({c, std::get<2>(s)});
+                const auto one = std::to_string(c);
+                const bool in_gap = std::ranges::any_of(acts, [&](int a) { return named(may, a); });
+                REQUIRE(conflict.contains(one) == in_gap);
+                if (is_stuck.contains(one)) REQUIRE((all_stuck && !acts.empty()));
+                const auto at_stake = std::ranges::find_if(stakes, [&](const auto& v) { return v.starts_with(one + " "); });
+                REQUIRE((at_stake != stakes.end()) == in_gap);
+                if (in_gap) REQUIRE(std::stoll(at_stake->substr(2)) >= stake);
+                if (all_sure) {
+                    for (const int a: acts) {
+                        REQUIRE(named(must, a) == (last == std::set{a}));
+                        REQUIRE(named(may, a) == (last.size() > 1 && last.contains(a)));
+                    }
+                    REQUIRE(is_stuck.contains(one) == (last.empty() && !acts.empty()));
+                    if (in_gap) REQUIRE(std::stoll(at_stake->substr(2)) == stake);
+                    std::set<std::string> want;
+                    for (const int n: needs) {
+                        std::map<int, int64_t> by;
+                        for (const int a: acts) {
+                            std::set<int> gains;
+                            for (const auto& [d, b, m, g, on, is]: serves) {
+                                if (d == c && b == a && m == n && (on < 0 || known[{c, on}] == bool(is))) gains.insert(g);
+                            }
+                            by[a] = std::accumulate(gains.begin(), gains.end(), 0) * weights[n];
+                        }
+                        const int64_t best = std::ranges::max(by | std::views::values);
+                        for (const auto& [a, v]: by) if (v == best) want.insert(std::format("{} k{} {}", c, n, a));
+                    }
+                    std::set<std::string> have;
+                    for (const auto& p: pulls) if (p.starts_with(one + " ")) have.insert(p);
+                    REQUIRE(have == want);
+                }
+                chosen += std::ranges::any_of(acts, [&](int a) { return named(must, a); });
+                conflicts += in_gap;
+                stuck += is_stuck.contains(one);
+                by_gap += ways > 1 && std::ranges::any_of(acts, [&](int a) { return named(must, a); });
+            }
+        }
+    }
+    CAPTURE(chosen, conflicts, stuck, by_gap, narrow);
+    CHECK(chosen > 500);
+    CHECK(conflicts > 500);
+    CHECK(stuck > 50);
+    CHECK(by_gap > 200);
+    CHECK(narrow > 200);
+}
+
+TEST_CASE("the library: need.Level", "[machine][components][library]")
+{
+    for (const uint64_t seed: seeds(100)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(".use need\n.decl want(k: number, t: number) input\n.init l = need.Level<number>(want)\n");
+        REQUIRE(k.refused == 0);
+        std::map<int, int> target, is, trend;
+        for (int64_t time = 1; time < 30; time++) {
+            std::string come, gone;
+            for (int n = 0; n < 3; n++) {
+                if (dice(5) == 0) {
+                    if (target.contains(n)) gone += std::format("want({}, {}). ", n, target[n]);
+                    if (dice(4)) come += std::format("want({}, {}). ", n, target[n] = 100 + int(dice(50)) + int(time) * 100);
+                    else target.erase(n);
+                }
+                if (dice(3)) continue;
+                int least = 1000;
+                for (size_t i = 1 + dice(2); i-- > 0;) {
+                    const int v = int(dice(10));
+                    least = std::min(least, v);
+                    come += std::format("l.got({}, {}). ", n, v);
+                }
+                if (is.contains(n)) trend[n] = is[n] - least;
+                is[n] = least;
+            }
+            INFO(come << " gone " << gone);
+            k.step(time, come, gone);
+            while (k.m.waiting()) k.step(time);
+            std::set<std::string> off, was, now;
+            for (const auto& [n, v]: is) {
+                now.insert(std::format("{} {}", n, v));
+                if (target.contains(n)) off.insert(std::format("{} {}", n, target[n] - v));
+            }
+            for (const auto& [n, d]: trend) was.insert(std::format("{} {}", n, d));
+            REQUIRE(k.rows("l.is") == now);
+            REQUIRE(k.rows("l.off") == off);
+            REQUIRE(k.rows("l.trend") == was);
+        }
+    }
+}
+
+TEST_CASE("the library: question.Question (N3)", "[machine][components][library]")
+{
+    constexpr int MATTERS = 2, UNKNOWN = 3, LIMIT = 5;
+    const std::string text = ".use question\n.decl mat(c: number) input\n.decl num(n: number) input\n.decl u(c: number, n: number) state open\nmay u(c, n) :- mat(c), num(n).\n"
+                             ".decl way(c: number, n: number, f: fact)\nway(c, n, fact u(c, n)) :- gap u(c, n), mat(c), num(n).\nway(c, n, fact !u(c, n)) :- gap u(c, n), mat(c), num(n).\n"
+                             ".decl worth(c: number, n: number, w: number) input\n.decl bad(c: number, n: number) input\n.decl wrong(g: fact)\nwrong(fact u(c, n)) :- u(c, n), bad(c, n).\n"
+                             ".init q = question.Question<number>(way, worth, wrong)\nq.limit(5).\n+u(c, n) :- q.said(_, _, fact u(c, n)).\n+!u(c, n) :- q.said(_, _, fact !u(c, n)).\n";
+    using At = std::pair<int, int>;                             // a matter and an unknown
+    size_t answered = 0, late = 0, moot = 0, misses = 0, wrong = 0, several = 0, belated = 0, untried = 0, anew = 0, overtaken = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(text);
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        k.give("mat(0). mat(1). num(0). num(1). num(2).");
+        std::map<At, int> worth;
+        std::set<At> bad;
+        std::map<At, bool> known;
+        std::map<int, std::pair<int, int64_t>> waits;
+        std::map<At, std::string> closed;
+        std::set<std::tuple<int, int, bool, bool>> tried;       // and whether it is wrong
+        std::set<std::tuple<int, int, bool>> said;
+        std::set<At> put;
+        int64_t time = 0;
+        std::string story;
+        for (int turn = 0; turn < 25; turn++) {
+            time += 1 + int64_t(dice(4));
+            std::string come, gone;
+            std::set<std::tuple<int, int, bool>> answers;
+            std::set<At> missed;
+            std::set<int> again;
+            // Nobody else speaks of what an answer is about to bring.
+            const auto on_its_way = [&](int c, int n) {
+                const auto of = [&](const auto& s) { return s.contains({c, n, false}) || s.contains({c, n, true}); };
+                return of(said);
+            };
+            for (int c = 0; c < MATTERS; c++) {
+                for (int n = 0; n < UNKNOWN; n++) {
+                    if (dice(6) == 0) {
+                        if (worth.contains({c, n})) gone += std::format("worth({}, {}, {}). ", c, n, worth[{c, n}]);
+                        worth[{c, n}] = int(dice(5)) - 1 + turn * 10 * int(dice(2));
+                        come += std::format("worth({}, {}, {}). ", c, n, worth[{c, n}]);
+                    }
+                    if (dice(10) == 0) {
+                        if (bad.erase({c, n})) gone += std::format("bad({}, {}). ", c, n);
+                        else { bad.insert({c, n}); come += std::format("bad({}, {}). ", c, n); }
+                    }
+                    const size_t luck = dice(24);
+                    if (on_its_way(c, n)) continue;
+                    if (luck == 0) { known[{c, n}] = dice(2); come += std::format("{}u({}, {}). ", known[{c, n}] ? "" : "!", c, n); }
+                    else if (luck < 4 && known.contains({c, n})) {       // it is not known any more
+                        gone += std::format("{}u({}, {}). ", known[{c, n}] ? "" : "!", c, n);
+                        known.erase({c, n});
+                    }
+                }
+                if (dice(2)) {
+                    const int n = waits.contains(c) && dice(5) ? waits[c].first : int(dice(UNKNOWN));
+                    const bool is = dice(2);
+                    answers.emplace(c, n, is);
+                    if (dice(5) == 0) answers.emplace(c, n, !is);
+                }
+                if (dice(8) == 0) missed.emplace(c, waits.contains(c) ? waits[c].first : int(dice(UNKNOWN)));
+                if (dice(8) == 0) again.insert(c);
+            }
+            for (const auto& [c, n, is]: answers) come += std::format("q.answer({0}, {1}, fact {2}u({0}, {1})). ", c, n, is ? "" : "!");
+            for (const auto& [c, n]: missed) come += std::format("q.misses({}, {}, \"no\"). ", c, n);
+            for (const int c: again) come += std::format("q.again({}). ", c);
+            // It is there from the step's beginning; what an answer brings is written at the end of the step that knows of it.
+            for (int step = 0;; step++) {
+                // While an answer is tried, the same may come to be known, or the question to be wrong.
+                if (step && !tried.empty() && dice(4) == 0) {
+                    const auto [c, n, is, no] = *tried.begin();
+                    if (dice(2)) {
+                        missed.emplace(c, n);
+                        come += std::format("q.misses({}, {}, \"no\"). ", c, n);
+                    }
+                    else if (!known.contains({c, n}) && !on_its_way(c, n)) {
+                        known[{c, n}] = is;
+                        come += std::format("{}u({}, {}). ", is ? "" : "!", c, n);
+                        overtaken++;
+                    }
+                }
+                story += std::format("at {}, step {}: {} gone {}\n", time, step, come, gone);
+                INFO(story);
+                REQUIRE(step < 50);
+                std::set<std::string> refuse, against;
+                std::set<At> puts = std::exchange(put, {}), taken;
+                const auto open = [&](int c, int n) { return !known.contains({c, n}); };
+                const auto is_closed = [&](int c, int n, const char* how) { const auto it = closed.find({c, n}); return it != closed.end() && it->second == how; };
+                const auto asked = [&](int c, int n) { return (waits.contains(c) && waits[c].first == n) || is_closed(c, n, "late"); };
+                const auto refused = [&](int c, int n, bool is, const char* how) { refuse.insert(std::format("{0} {1} fact {2}u({0}, {1}) {3} ", c, n, is ? "" : "!", how)); };
+                std::map<At, std::set<bool>> good;
+                for (const auto& [c, n, is, no]: std::exchange(tried, {})) {
+                    if (!asked(c, n)) refused(c, n, is, "not asked");
+                    else if (!open(c, n)) refused(c, n, is, "not a way");
+                    else if (no) {
+                        refused(c, n, is, "wrong");
+                        against.insert(std::format("{0} {1} fact u({0}, {1}) fact u({0}, {1}) ", c, n));
+                        wrong++;
+                    }
+                    else good[{c, n}].insert(is);
+                }
+                std::set<std::tuple<int, int, bool>> says;
+                for (const auto& [at, is]: good) {
+                    if (is.size() > 1) {
+                        for (const bool one: is) refused(at.first, at.second, one, "not one");
+                        several++;
+                        continue;
+                    }
+                    taken.insert(at);
+                    says.emplace(at.first, at.second, *is.begin());
+                    answered++;
+                    belated += is_closed(at.first, at.second, "late");
+                }
+                std::vector<std::tuple<int, int, bool>> to_try;
+                for (const auto& [c, n, is]: answers) {
+                    if (!asked(c, n)) { refused(c, n, is, "not asked"); untried++; }
+                    else if (!open(c, n)) refused(c, n, is, "not a way");
+                    else to_try.emplace_back(c, n, is);
+                }
+                std::map<At, std::string> ends;
+                for (int c = 0; c < MATTERS; c++) {
+                    for (int n = 0; n < UNKNOWN; n++) {
+                        const bool waiting = waits.contains(c) && waits[c].first == n;
+                        if (taken.contains({c, n})) ends[{c, n}] = "answered";
+                        else if (missed.contains({c, n}) && asked(c, n)) { ends[{c, n}] = "misses"; misses++; }
+                        else if (waiting && !open(c, n)) { ends[{c, n}] = "moot"; moot++; }
+                        else if (waiting && time >= waits[c].second + LIMIT) { ends[{c, n}] = "late"; late++; }
+                    }
+                }
+                std::map<int, std::pair<int, int64_t>> next = waits;
+                for (int c = 0; c < MATTERS; c++) {
+                    if (waits.contains(c)) continue;
+                    int best = 0, which = -1;
+                    for (int n = 0; n < UNKNOWN; n++) {
+                        const auto w = worth.find({c, n});
+                        if (w != worth.end() && w->second > best && open(c, n) && !closed.contains({c, n})) { best = w->second; which = n; }
+                    }
+                    if (which >= 0) { next[c] = {which, time}; put.emplace(c, which); }
+                }
+                for (auto it = closed.begin(); it != closed.end();) {
+                    if (again.contains(it->first.first)) { it = closed.erase(it); anew++; }
+                    else ++it;
+                }
+                for (const auto& [at, how]: ends) {
+                    if (next.contains(at.first) && waits.contains(at.first) && next[at.first].first == at.second) next.erase(at.first);
+                    closed[at] = how;
+                }
+                waits = std::move(next);
+                for (const auto& [c, n, is]: std::exchange(said, std::move(says))) known[{c, n}] = is;
+                k.step(time, std::exchange(come, {}), std::exchange(gone, {}));
+                for (const auto& [c, n, is]: to_try) tried.emplace(c, n, is, is && bad.contains({c, n}) && !(known.contains({c, n}) && known[{c, n}]));
+                answers.clear();
+                missed.clear();
+                again.clear();
+                const auto is = told(k.m, false);
+                const auto rows = [&](const char* rel) { return std::set<std::string>(std::from_range, is.at(rel)); };
+                std::set<std::string> w, c, p;
+                for (const auto& [m, at]: waits) w.insert(std::format("{} {} {} ", m, at.first, at.second));
+                for (const auto& [at, how]: closed) c.insert(std::format("{} {} {} ", at.first, at.second, how));
+                for (const auto& [m, n]: puts) p.insert(std::format("{} {} ", m, n));
+                REQUIRE(rows("q.refused") == refuse);
+                REQUIRE(rows("q.against") == against);
+                REQUIRE(rows("q.put") == p);
+                REQUIRE(rows("q.waits") == w);
+                REQUIRE(rows("q.closed") == c);
+                if (!k.m.waiting() || dice(10) == 0) break;     // or time goes on before all is done
+            }
+        }
+        REQUIRE(!k.m.has_sides(size_t(k.m.declared().find_rel("q.good"))));
+    }
+    CAPTURE(overtaken, answered, late, moot, misses, wrong, several, belated, untried, anew);
+    CHECK(answered > 200);
+    CHECK(late > 100);
+    CHECK(moot > 50);
+    CHECK(misses > 50);
+    CHECK(wrong > 50);
+    CHECK(several > 20);
+    CHECK(belated > 20);
+    CHECK(untried > 100);
+    CHECK(anew > 50);
+    CHECK(overtaken > 20);
+}
+
+TEST_CASE("the library: commit.Commit (N4)", "[machine][components][library]")
+{
+    constexpr int MATTERS = 5, ACTS = 3, REASONS = 3, SPAN = 6;
+    const std::string text = ".use commit\n.decl like(c: number, p: number) input\n.decl mat(c: number) input\n.decl r(c: number, n: number) input\n.decl o(c: number) state open\n"
+                             "may o(c) :- mat(c).\n.decl reason(c: number, f: fact)\nreason(c, fact r(c, n)) :- r(c, n).\nreason(c, fact o(c)) :- o(c).\nreason(c, fact !o(c)) :- mat(c), !o(c).\n"
+                             ".init m = commit.Commit<number, number>(like, reason)\n";
+    size_t bound_ = 0, pressed = 0, revised = 0, ended = 0, rested = 0, in_gap = 0, shaky = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(text);
+        INFO(k.last);
+        REQUIRE(k.refused == 0);
+        REQUIRE(!k.m.has_sides(size_t(k.m.declared().find_rel("m.news"))));
+        const bool span = dice(3);
+        if (span) k.give(std::format("m.span({}).", SPAN));
+        for (int c = 0; c < MATTERS; c++) k.give(std::format("mat({}).", c));
+        std::set<std::pair<int, int>> like, given, rests;
+        std::map<int, bool> open;
+        std::map<int, int> bound;
+        std::map<int, int64_t> since;
+        std::map<int, std::set<int>> heard;                     // the reasons; -1 and -2: o is so, or not
+        const auto known = [&](int c) {
+            std::set<int> s;
+            for (const auto& [d, n]: given) if (d == c) s.insert(n);
+            if (open.contains(c)) s.insert(open[c] ? -1 : -2);
+            return s;
+        };
+        int64_t time = 0;
+        for (int turn = 0; turn < 30; turn++) {
+            time += 1 + int64_t(dice(3));
+            std::string come, gone;
+            const auto like_was = like, given_was = given;
+            for (size_t i = dice(3); i-- > 0;) {
+                const std::pair p{int(dice(MATTERS)), int(dice(MATTERS))};
+                if (!like.erase(p)) like.insert(p);
+            }
+            for (size_t i = dice(2); i-- > 0;) {
+                const std::pair p{int(dice(MATTERS)), int(dice(REASONS))};
+                if (!given.erase(p)) given.insert(p);
+            }
+            Changes changes;
+            changes.of("like", like_was, like);
+            changes.of("r", given_was, given);
+            come += changes.in;
+            gone += changes.out;
+            if (dice(8) == 0) {
+                const int c = int(dice(MATTERS));
+                come += std::format("{}o({}). ", (open[c] = dice(2)) ? "" : "!", c);
+            }
+            std::map<int, std::set<int>> decide;
+            for (size_t i = dice(4); i-- > 0;) decide[int(dice(MATTERS))].insert(int(dice(ACTS)));
+            for (const auto& [c, acts]: decide) for (const int a: acts) come += std::format("m.decide({}, {}). ", c, a);
+            INFO("at " << time << ": " << come << " gone " << gone);
+            std::set<std::string> refused;
+            const auto was = bound;
+            const auto was_since = since;
+            std::set<int> over;
+            for (const auto& [c, t]: was_since) if (span && time >= t + SPAN) over.insert(c);
+            std::map<int, int> take;
+            for (const auto& [c, acts]: decide) {
+                const auto now = known(c);
+                const bool news = was.contains(c) && !std::ranges::includes(heard[c], now);
+                const bool free = !was.contains(c) || news;
+                for (const int a: acts) {
+                    if (free ? acts.size() > 1 : was.at(c) != a) refused.insert(std::format("{} {} ", c, a));
+                }
+                if (free && acts.size() == 1) {
+                    take[c] = *acts.begin();
+                    revised += news && was.at(c) != take[c];
+                }
+            }
+            pressed += refused.size();
+            ended += over.size();
+            for (const int c: over) {
+                bound.erase(c);
+                since.erase(c);
+                heard.erase(c);
+                std::erase_if(rests, [&](const auto& r) { return r.first == c; });
+            }
+            for (const auto& [c, a]: take) {
+                bound[c] = a;
+                since[c] = time;
+                heard[c].insert_range(known(c));
+                std::erase_if(rests, [&](const auto& r) { return r.first == c; });
+                for (const auto& [d, p]: like) if (d == c && p != c && was.contains(p) && was.at(p) == a) rests.emplace(c, p);
+                bound_++;
+            }
+            k.step(time, come, gone);
+            {
+                const auto is = told(k.m, false);
+                REQUIRE(std::set<std::string>(std::from_range, is.at("m.refused")) == refused);
+            }
+            while (k.m.waiting()) k.step(time);
+            k.step(time);                                       // what is derived, of the states as they are now
+            std::set<std::string> b, s, r, must, may, news, costs, shaken;
+            for (const auto& [c, a]: bound) b.insert(std::format("{} {}", c, a));
+            for (const auto& [c, t]: since) s.insert(std::format("{} {}", c, t));
+            for (const auto& [c, p]: rests) {
+                r.insert(std::format("{} {}", c, p));
+                if (bound.contains(p) && bound[p] != bound[c]) shaken.insert(std::format("{} {}", c, p));
+            }
+            for (int c = 0; c < MATTERS; c++) {
+                std::set<int> acts;
+                if (bound.contains(c)) acts.insert(bound[c]);
+                else for (const auto& [d, p]: like) if (d == c && bound.contains(p)) acts.insert(bound[p]);
+                for (const int a: acts) (acts.size() == 1 ? must : may).insert(std::format("{} {}", c, a));
+                if (!bound.contains(c)) continue;
+                if (!std::ranges::includes(heard[c], known(c))) news.insert(std::to_string(c));
+                std::set<int> upon;
+                std::vector<int> todo{c};
+                while (!todo.empty()) {
+                    const int p = todo.back();
+                    todo.pop_back();
+                    for (const auto& [d, q]: rests) if (q == p && upon.insert(d).second) todo.push_back(d);
+                }
+                costs.insert(std::format("{} {}", c, upon.size()));
+            }
+            rested += rests.size();
+            in_gap += may.size();
+            shaky += shaken.size();
+            REQUIRE(k.rows("m.bound") == b);
+            REQUIRE(k.rows("m.since") == s);
+            REQUIRE(k.rows("m.rests") == r);
+            REQUIRE(k.rows("m.follows") == must);
+            REQUIRE(k.rows("m.follows", true) == may);
+            REQUIRE(k.rows("m.cost") == costs);
+            REQUIRE(k.rows("m.shaken") == shaken);
+            std::set<std::string> new_of;
+            for (const auto& row: k.rows("m.news")) new_of.insert(row.substr(0, 1));
+            REQUIRE(new_of == news);
+        }
+    }
+    CAPTURE(bound_, pressed, revised, ended, rested, in_gap, shaky);
+    CHECK(bound_ > 1000);
+    CHECK(pressed > 500);
+    CHECK(revised > 100);
+    CHECK(ended > 200);
+    CHECK(rested > 200);
+    CHECK(in_gap > 200);
+    CHECK(shaky > 50);
 }

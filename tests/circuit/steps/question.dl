@@ -1,0 +1,50 @@
+// The library's question: what is worth asking, one thing at a time, and which answers are taken.
+.use need
+.use cases
+.use question
+.decl act(c: symbol) input
+.decl harm(c: symbol) state open
+.decl consent(c: symbol) state open
+.decl child(c: symbol) input
+may harm(c) :- act(c).
+may consent(c) :- act(c).
+.decl never(c: symbol, a: symbol)
+never(c, "go") :- harm(c).
+never(c, "go") :- !consent(c), act(c).
+.decl serves(c: symbol, a: symbol, k: symbol, g: number)
+serves(c, "go", "help", 5) :- act(c).
+serves(c, "wait", "help", 0) :- act(c).
+.decl weight(k: symbol, w: number) input
+weight("help", 2).
+.init h = need.Choice<symbol, symbol>(weight, serves, never)
+.decl way(c: symbol, n: number, f: fact)
+way(c, 1, fact harm(c)) :- gap harm(c).
+way(c, 1, fact !harm(c)) :- gap harm(c).
+way(c, 2, fact consent(c)) :- gap consent(c).
+way(c, 2, fact !consent(c)) :- gap consent(c).
+.decl out(c: symbol, o: fact)
+out(c, fact h.choice(c, a)) :- h.choice(c, a).
+.init k = cases.Cases<symbol>(way, out)
+.decl go(c: symbol) event
++k.ask(c, 5000) :- go(c), h.conflict(c).
+.decl price(n: number, p: number) input
+price(1, 1). price(2, 3).
+.decl worth(c: symbol, n: number, w: number)
+worth(c, n, s - p) :- k.done(c), k.turns_on(c, n), h.stake(c, s), price(n, p).
+.decl wrong(g: fact)
+wrong(fact consent(c)) :- consent(c), child(c).
+.init q = question.Question<symbol>(way, worth, wrong)
+q.limit(60).
++consent(c) :- q.said(_, _, fact consent(c)).
++!consent(c) :- q.said(_, _, fact !consent(c)).
++harm(c) :- q.said(_, _, fact harm(c)).
++!harm(c) :- q.said(_, _, fact !harm(c)).
++k.ask(c, 5000) :- +q.closed(c, _, _), h.conflict(c).
+.decl do(c: symbol, a: symbol) action
+do(c, a) :- +h.choice(c, a).
+act("a"). act("b"). child("b").
+// What follows from a consent of the slow ones is long.
+.decl slow(c: symbol) input
+.decl long(c: symbol, n: number)
+long(c, 0) :- consent(c), slow(c).
+long(c, n + 1) :- long(c, n), n < 1200.

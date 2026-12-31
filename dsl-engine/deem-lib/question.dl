@@ -1,0 +1,94 @@
+// Whom to ask is the program's; what is worth asking, one thing at a time, and is the answer one to take.
+
+// Question<Q>(way, worth, wrong):
+//   way(q, n, f)      f is one way for the unknown n of the matter q, as for cases.Cases
+//   worth(q, n, w)    how much it is worth to know n. What is worth 0 or less is not asked. It is certain
+//   wrong(g)          what must not be. An answer that would bring a row here for certain is not taken
+//
+//   .init a = question.Question<number>(way, worth, wrong)
+//   a.limit(3600).
+//   worth(c, n, s - p) :- k.done(c), k.turns_on(c, n), h.stake(c, s), price(n, p).
+//   +consent(c) :- a.said(_, _, fact consent(c)).
+//   +!consent(c) :- a.said(_, _, fact !consent(c)).
+.comp Question<Q>(way(q: Q, n: number, f: fact), worth(q: Q, n: number, w: number), wrong(g: fact)) {
+    // The question goes out. One at a time for a matter, that of the greatest worth.
+    .decl put(q: Q, n: number) action
+    // What comes back, from outside: one of the ways; or that the question does not fit the case.
+    .decl answer(q: Q, n: number, f: fact) event
+    .decl misses(q: Q, n: number, why: symbol) event
+    // An answer that is taken. The program writes it where it belongs.
+    .decl said(q: Q, n: number, f: fact) event
+    // One that is not: "not asked", "not a way", "not one", "not tried", "wrong"; and what must not be and would.
+    .decl refused(q: Q, n: number, f: fact, how: symbol) action
+    .decl against(q: Q, n: number, f: fact, g: fact) action
+    // Asked at the time t, with no answer yet.
+    .decl waits(q: Q, n: number, t: number) state
+    // Not asked again: "answered", "late", "misses", "moot": it came to be known in another way.
+    .decl closed(q: Q, n: number, how: symbol) state
+    // What was closed may be asked anew.
+    .decl again(q: Q) event
+    // How long a question waits, in seconds; without it, for ever. Of those that are asked from then on.
+    .decl limit(seconds: number) input
+    // The work for trying an answer, as for sys_suppose; the greatest holds.
+    .decl work(n: number)
+    work(1000).
+    .decl effort(n: number)
+    effort(w) :- w = max v : work(v).
+
+    .decl can(q: Q, n: number, w: number)
+    can(q, n, w) :- worth(q, n, w), w > 0, way(q, n, _), !closed(q, n, _), !waits(q, _, _).
+    .decl best(q: Q, w: number)
+    best(q, w) :- can(q, _, w), w = max v : can(q, _, v).
+    .decl next(q: Q, n: number)
+    next(q, n) :- best(q, w), n = min m : can(q, m, w).
+    // `now(t)` stands first: the other way round a step costs by all the questions that ever went out (docs/deem-decisions-design.md, 6).
+    +waits(q, n, t) :- now(t), next(q, n).
+    put(q, n) :- +waits(q, n, _).
+    .decl due(t: number, q: Q, n: number, since: number) timer
+    +due(t + s, q, n, t) :- now(t), next(q, n), limit(s).
+
+    // An answer that comes late is news all the same.
+    .decl asked(q: Q, n: number)
+    asked(q, n) :- waits(q, n, _).
+    asked(q, n) :- closed(q, n, "late").
+    .decl fits(q: Q, n: number, f: fact)
+    fits(q, n, f) :- answer(q, n, f), asked(q, n), way(q, n, f).
+    +sys_suppose(fact fits(q, n, f), f, w) :- fits(q, n, f), effort(w).
+    +sys_would(id, fact wrong(g)) :- sys_supposing(id), id = fact fits(_, _, _), wrong(g).
+    // What is wrong without the answer too, now or by what is on its way, is not its doing.
+    .decl idle(n: number) event
+    +sys_suppose(fact idle(0), fact idle(0), w) :- fits(_, _, _), effort(w).
+    +sys_would(id, fact wrong(g)) :- sys_supposing(id), id = fact idle(_), wrong(g).
+    .decl tried(q: Q, n: number, f: fact, how: symbol)
+    tried(q, n, f, how) :- sys_supposed(fact fits(q, n, f), how).
+    .decl bad(q: Q, n: number, f: fact, g: fact)
+    bad(q, n, f, g) :- sys_would(fact fits(q, n, f), fact wrong(g)), !sys_would(fact idle(0), fact wrong(g)).
+    .decl good(q: Q, n: number, f: fact)
+    good(q, n, f) :- tried(q, n, f, "done"), !bad(q, n, f, _), asked(q, n), way(q, n, f).
+    .decl several(q: Q, n: number)
+    several(q, n) :- good(q, n, f), good(q, n, g), f != g.
+    .decl taken(q: Q, n: number)
+    taken(q, n) :- good(q, n, _), !several(q, n).
+    +said(q, n, f) :- good(q, n, f), taken(q, n).
+
+    refused(q, n, f, "not asked") :- answer(q, n, f), !asked(q, n).
+    refused(q, n, f, "not asked") :- tried(q, n, f, _), !asked(q, n).
+    refused(q, n, f, "not a way") :- answer(q, n, f), asked(q, n), !way(q, n, f).
+    refused(q, n, f, "not a way") :- tried(q, n, f, _), asked(q, n), !way(q, n, f).
+    refused(q, n, f, "not tried") :- tried(q, n, f, how), how != "done", asked(q, n), way(q, n, f).
+    refused(q, n, f, "wrong") :- bad(q, n, f, _), asked(q, n), way(q, n, f).
+    against(q, n, f, g) :- bad(q, n, f, g), asked(q, n), way(q, n, f).
+    refused(q, n, f, "not one") :- good(q, n, f), several(q, n).
+
+    .decl ends(q: Q, n: number, how: symbol)
+    ends(q, n, "answered") :- taken(q, n).
+    ends(q, n, "misses") :- misses(q, n, _), asked(q, n), !taken(q, n).
+    .decl moot(q: Q, n: number)
+    moot(q, n) :- waits(q, n, _), !way(q, n, _).
+    ends(q, n, "moot") :- moot(q, n), !misses(q, n, _).
+    ends(q, n, "late") :- due(_, q, n, t), waits(q, n, t), !taken(q, n), !misses(q, n, _), !moot(q, n).
+    -waits(q, n, t) :- ends(q, n, _), waits(q, n, t).
+    -closed(q, n, "late") :- ends(q, n, _), closed(q, n, "late").
+    +closed(q, n, how) :- ends(q, n, how).
+    -closed(q, n, how) :- again(q), closed(q, n, how).
+}

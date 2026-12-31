@@ -1,0 +1,28 @@
+@1 ask("a").
+? h.value
+? h.choice
+? h.conflict
+? h.pulls
+!ice("a").
+@2 ask("a").
+? h.choice
+may_harm("a", "river").
+@3 ask("a").
+? h.choice
+harm("a", "river").
+@4 ask("a").
+? h.choice
+harm("a", "stay").
+@5 ask("a").
+? h.stuck
+// A lead that is none.
+act("b", "nap", "sleep", 2). act("b", "eat", "food", 4). act("b", "eat", "sleep", 0).
+@6 l.got("sleep", 5). l.got("food", 1). l.got("food", 2). ask("b").
+? l.off
+? h.choice
+h.close(4).
+@7 ask("b").
+? h.choice
+@8 l.got("sleep", 7).
+? l.trend
+? h.pulls

@@ -1,0 +1,29 @@
+late("mon").
+@1 m.decide("mon", "stay").
+? m.bound
+? m.follows
+// Pressure.
+@2 m.decide("mon", "go").
+@3 m.decide("mon", "stay").
+@4 m.decide("tue", "stay"). m.decide("wed", "stay").
+? m.cost
+? m.rests
+- late("mon").
+@5 m.decide("mon", "go").
+late("mon").
+@6 m.decide("mon", "go").
+!ice("mon").
+@7 m.decide("mon", "go"). m.decide("mon", "swim").
+? m.news
+@8 m.decide("mon", "go").
+? m.news
+? m.follows
+? m.shaken
+m.span(10).
+!ice("wed").
+@20 m.decide("wed", "go").
+? m.follows
+@30
+? m.bound
+? m.since
+? m.follows

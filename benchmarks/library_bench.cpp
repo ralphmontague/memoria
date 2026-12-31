@@ -14,12 +14,14 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent|cases [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases|need|question|commit [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
 // decided ones. cases: whether the outcome of a matter is the same whatever one, two or three open facts are, each of which leaves one more outcome; KEPT
-// matters are open.
+// matters are open. need: a matter with three acts and two needs comes, and an open fact on which its choice rests is told. question: a question goes
+// out, and its answer comes back. commit: a matter that is like the one before is decided as that was, and is pressed to be decided otherwise. KEPT matters
+// are there from before.
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/deem/library.hpp>
@@ -113,8 +115,25 @@ int main(int argc, char** argv)
             text += fmt::format(".decl {0}(c: number) state open\nmay {0}(c) :- q(c).\nway(c, {1}, fact {0}(c)) :- gap {0}(c).\nway(c, {1}, fact !{0}(c)) :- gap {0}(c).\n", u, u[1]);
         }
     }
+    else if (way == "need") {
+        text = ".use need\n.decl q(c: number) input\n.decl weight(k: symbol, w: number) input\n.decl serves(c: number, a: symbol, k: symbol, g: number)\n"
+               ".decl never(c: number, a: symbol)\n.decl ice(c: number) state open\nmay ice(c) :- q(c).\n.decl tell(c: number) event\n+!ice(c) :- tell(c).\n.init h = need.Choice<number, symbol>(weight, serves, never)\n"
+               "serves(c, \"river\", \"arrive\", 5) :- q(c).\nserves(c, \"river\", \"safe\", -20) :- ice(c).\nserves(c, \"road\", \"arrive\", 2) :- q(c).\n"
+               "serves(c, \"stay\", \"safe\", 1) :- q(c).\nnever(c, \"road\") :- q(c), c < 0.\nweight(\"arrive\", 2). weight(\"safe\", 1).\n"
+               ".decl go(c: number, a: symbol) action\ngo(c, a) :- +h.choice(c, a).\n";
+    }
+    else if (way == "question") {
+        text = ".use question\n.decl q(c: number) input\n.decl u(c: number) state open\nmay u(c) :- q(c).\n.decl way(c: number, n: number, f: fact)\n"
+               "way(c, 1, fact u(c)) :- gap u(c).\nway(c, 1, fact !u(c)) :- gap u(c).\n.decl worth(c: number, n: number, w: number)\nworth(c, 1, 5) :- q(c).\n"
+               ".decl wrong(g: fact)\nwrong(fact u(c)) :- u(c), c < 0.\n.init a = question.Question<number>(way, worth, wrong)\na.limit(1000000).\n"
+               "+u(c) :- a.said(_, _, fact u(c)).\n+!u(c) :- a.said(_, _, fact !u(c)).\n+a.answer(c, 1, fact !u(c)) :- tell(c).\n.decl tell(c: number) event\n";
+    }
+    else if (way == "commit") {
+        text = ".use commit\n.decl like(c: number, p: number) input\n.decl r(c: number, n: number) input\n.decl reason(c: number, f: fact)\n"
+               "reason(c, fact r(c, n)) :- r(c, n).\n.init m = commit.Commit<number, number>(like, reason)\n.output m.follows\n";
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -174,6 +193,41 @@ int main(int argc, char** argv)
             back.push_back(run(3 + 3 * i));
         }
         fmt::print("  a leaf at depth {}: median {} instr; a value at a node: {}, and back: {}\n", depth, median(first), median(second), median(back));
+    }
+    else if (way == "need" || way == "question") {
+        for (int c = 0; c < kept; c++) change("q", {n(c)}, 1);
+        run(0);
+        for (int i = 0; i < steps; i++) {
+            const int64_t c = kept + i;
+            change("q", {n(c)}, 1);
+            first.push_back(run(1 + 2 * i));
+            change("tell", {n(c)}, 1);
+            second.push_back(run(2 + 2 * i));
+        }
+        fmt::print("  {}: median {} instr; {}: {}; {} acts\n", way == "need" ? "a matter comes" : "a question goes out", median(first),
+                   way == "need" ? "the open fact is told" : "the answer comes", median(second), acted);
+    }
+    else if (way == "commit") {
+        const auto decide = [&](int64_t c, int64_t a) { change("m.decide", {n(c), n(a)}, 1); };
+        // Chains of eight, each like the one before.
+        const auto comes = [&](int64_t c) {
+            change("r", {n(c), n(1)}, 1);
+            if (c % 8) change("like", {n(c), n(c - 1)}, 1);
+        };
+        for (int c = 0; c < kept; c++) {
+            comes(c);
+            decide(c, 1);
+        }
+        run(0);
+        for (int i = 0; i < steps; i++) {
+            const int64_t c = kept + i;
+            comes(c);
+            decide(c, 1);
+            first.push_back(run(1 + 2 * i));
+            decide(c, 2);
+            second.push_back(run(2 + 2 * i));
+        }
+        fmt::print("  a decision: median {} instr; one that is refused: {}; {} acts\n", median(first), median(second), acted);
     }
     else if (way == "cases") {
         for (int c = 0; c < kept; c++) change("q", {n(c)}, 1);

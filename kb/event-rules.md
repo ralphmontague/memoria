@@ -41,8 +41,8 @@
     "deem.library": "69633b07d6bc77f9",
     "docs.deem.library": "ca582d9ceb22326c"
   },
-  stamped_at: "80d6fa3ad",
-  docs: ["docs/deem-language-design.md", "docs/deem-components-design.md", "docs/datalog-events-design.md", "docs/datalog-why-design.md", "docs/datalog-state-design.md"],
+  stamped_at: "61c18e1d9",
+  docs: ["docs/deem-language-design.md", "docs/deem-components-design.md", "docs/deem-decisions-design.md", "docs/datalog-events-design.md", "docs/datalog-why-design.md", "docs/datalog-state-design.md"],
   examples: ["kb/examples/event-rules/house.cpp"],
   related: ["embedded-sql"]
 }
@@ -82,7 +82,11 @@ makes an instance over a relation of one's own. `deem --library` lists them.
 |---|---|---|
 | `time.Held(on)` | since when a row has been there without a break; when so many seconds are over | something that may flicker: a step without the row begins it anew |
 | `tree.Tree(up)`, `tree.Default(within, depth, given)` | what lies within what, the nearest common node; a value given high up holds below, unless a nearer one is given | deep chains: `within` has a row for each node and each of its ancestors |
-| `precedent.Precedent(level, favours, decided, asked)` | a case is decided as an earlier one was, if it is at least as strong in all that spoke for that outcome; if none fits, or two disagree, all outcomes are possible and none is certain | weighing one factor against another: that is a rule of one's own, or somebody's decision |
+| `precedent.Precedent(level, favours, decided, asked)` | a case is decided as an earlier one was, if it is at least as strong in all that spoke for that outcome; if none fits, or two disagree, all outcomes are possible and none is certain | weighing one factor against another: that is `need`, or somebody's decision |
+| `cases.Cases(way, outcome)` | whether something comes out whichever way the unknown facts turn out, and which of them it turns on | many unknowns at once: each doubles the cases that are still open |
+| `need.Choice(weight, serves, never)` | the act that serves the needs best among those allowed; a conflict, if that is not known or the lead is small | needs that cannot be measured by numbers against each other: a rule with labels |
+| `question.Question(way, worth, wrong)` | which question goes out next, how long it waits, which answers are taken | the asking itself: an action goes out, and somebody answers |
+| `commit.Commit(like, reason)` | a decision binds it and like cases, until there is a reason that was not known then | what is to be weighed anew each time |
 
 **What is not known.** A relation with `key` has one value a key. Where rules disagree and
 no label is over the other, no value is certain, and the candidates are in the relation's
@@ -107,7 +111,10 @@ without them.
 | `time.Held`: something begins to be so | 244,752 | 263,458 |
 | `tree`: a leaf comes, with its inherited value | 625,597 | 795,747 |
 | `precedent`: a case is asked about | 2,970,600 | 167,252,281 |
+| `need`: a matter with three acts comes | 2,269,065 | 2,444,830 |
+| `question`: an answer is tried and taken | 3,406,716 | 3,521,542 |
+| `commit`: a decision that rests on another | 1,753,841 | 1,820,923 |
 
-So an event costs some tens of microseconds, whatever is there already. `precedent` compares a
+So an event costs some tens to some hundreds of microseconds, whatever is there already. `precedent` compares a
 case with each decided one: with many thousands of them give it a relation of those that
 matter. A rule takes 2 to 3 KB (docs/datalog-memory-design.md).

@@ -1,0 +1,81 @@
+@1
+@1 +4
+  go("sun", "river")
+@2
+@2
+danger
+  ? danger("sat")
+h.choice
+  h.choice("sun", "river")
+  ? h.choice("sat", "river")
+  ? h.choice("sat", "stay")
+@2
+@2 +3
+  go("sat", "stay")
+look
+  look("sat", 12)
+  look("sun", 3)
+danger
+  danger("sat")
+@10
+@10 +9
+  q.put("mon", 1)
+h.conflict
+  h.conflict("mon")
+act
+  act("sat", "stay")
+  act("sun", "river")
+  ? act("mon", "river")
+  ? act("mon", "stay")
+q.waits
+  q.waits("mon", 1, 10)
+@20
+@20 +1
+  q.against("mon", 1, fact danger("mon"), fact danger("mon"))
+  q.refused("mon", 1, fact danger("mon"), "wrong")
+@80
+@80 +3
+  go("mon", "stay")
+m.bound
+  m.bound("mon", "stay")
+  m.bound("sat", "stay")
+  m.bound("sun", "river")
+danger
+  danger("sat")
+  ? danger("mon")
+@100
+@100 +2
+  go("tue", "stay")
+act
+  act("mon", "stay")
+  act("sat", "stay")
+  act("sun", "river")
+  act("tue", "stay")
+m.rests
+  m.rests("tue", "mon")
+@110
+@110 +5
+  go("mon", "river")
+m.heard
+  m.heard("mon", fact !danger("mon"))
+  m.heard("sat", fact danger("sat"))
+  m.heard("sun", fact !danger("sun"))
+m.shaken
+  m.shaken("tue", "mon")
+why
+  m.bound("mon", "river")  given
+look
+  look("mon", 12)
+  look("sat", 12)
+  look("sun", 3)
+  look("tue", 3)
+@200
+@200 +2
+  go("wed", "stay")
+h.choice
+  h.choice("mon", "river")
+  h.choice("sat", "stay")
+  h.choice("sun", "river")
+  h.choice("wed", "stay")
+  ? h.choice("tue", "river")
+  ? h.choice("tue", "stay")

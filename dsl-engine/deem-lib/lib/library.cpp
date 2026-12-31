@@ -27,8 +27,17 @@ namespace {
 constexpr char CASES[] = {
 #embed "../cases.dl"
 };
+constexpr char COMMIT[] = {
+#embed "../commit.dl"
+};
+constexpr char NEED[] = {
+#embed "../need.dl"
+};
 constexpr char PRECEDENT[] = {
 #embed "../precedent.dl"
+};
+constexpr char QUESTION[] = {
+#embed "../question.dl"
 };
 constexpr char TIME[] = {
 #embed "../time.dl"
@@ -42,7 +51,10 @@ struct Text {
 };
 constexpr Text TEXTS[] = {
     {"cases", {CASES, sizeof CASES}},
+    {"commit", {COMMIT, sizeof COMMIT}},
+    {"need", {NEED, sizeof NEED}},
     {"precedent", {PRECEDENT, sizeof PRECEDENT}},
+    {"question", {QUESTION, sizeof QUESTION}},
     {"time", {TIME, sizeof TIME}},
     {"tree", {TREE, sizeof TREE}},
 };

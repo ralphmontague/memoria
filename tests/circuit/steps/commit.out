@@ -1,0 +1,54 @@
+@1
+m.bound
+  m.bound("mon", "stay")
+m.follows
+  m.follows("mon", "stay")
+  m.follows("thu", "stay")
+  m.follows("tue", "stay")
+@2
+  m.refused("mon", "go")
+@3
+@4
+m.cost
+  m.cost("mon", 1)
+  m.cost("tue", 0)
+  m.cost("wed", 0)
+m.rests
+  m.rests("tue", "mon")
+@5
+  m.refused("mon", "go")
+@6
+  m.refused("mon", "go")
+@7
+  m.refused("mon", "go")
+  m.refused("mon", "swim")
+m.news
+  m.news("mon", fact !ice("mon"))
+@8
+m.news
+m.follows
+  m.follows("mon", "go")
+  m.follows("tue", "stay")
+  m.follows("wed", "stay")
+  ? m.follows("thu", "go")
+  ? m.follows("thu", "stay")
+m.shaken
+  m.shaken("tue", "mon")
+@20
+m.follows
+  m.follows("mon", "go")
+  m.follows("thu", "go")
+  m.follows("tue", "stay")
+  m.follows("wed", "go")
+@30
+m.bound
+  m.bound("mon", "go")
+  m.bound("tue", "stay")
+m.since
+  m.since("mon", 8)
+  m.since("tue", 4)
+m.follows
+  m.follows("mon", "go")
+  m.follows("thu", "go")
+  m.follows("tue", "stay")
+  m.follows("wed", "stay")

@@ -1,0 +1,32 @@
+// The library's need: which act serves best, and when that is not known.
+.use need
+.decl w(k: symbol, n: number) input
+.decl act(c: symbol, a: symbol, k: symbol, g: number) input
+.decl ice(c: symbol) state open
+may ice(c) :- act(c, _, _, _).
+.decl serves(c: symbol, a: symbol, k: symbol, g: number)
+serves(c, a, k, g) :- act(c, a, k, g).
+serves(c, "river", "safe", -20) :- act(c, "river", _, _), ice(c).
+.decl never(c: symbol, a: symbol)
+.decl harm(c: symbol, a: symbol) state open
+.decl may_harm(c: symbol, a: symbol) input
+may harm(c, a) :- may_harm(c, a).
+never(c, a) :- harm(c, a).
+.init h = need.Choice<symbol, symbol>(w, serves, never)
+.decl go(c: symbol, a: symbol) action
+.decl ask(c: symbol) event
+.decl think(c: symbol, n: number) action
+go(c, a) :- ask(c), h.choice(c, a).
+think(c, n) :- ask(c), h.stake(c, n).
+w("arrive", 3). w("safe", 1).
+act("a", "river", "arrive", 5). act("a", "stay", "arrive", 0). act("a", "stay", "safe", 1).
+
+// A row in the gap that is worth nothing: the need is there all the same.
+serves(c, "nap", "calm", 0) :- act(c, "nap", _, _), ice(c).
+w("calm", 1).
+
+// What is lacking makes the weight.
+.decl want(k: symbol, t: number) input
+want("sleep", 8). want("food", 3).
+.init l = need.Level<symbol>(want)
+w(k, d) :- l.off(k, d), d > 0.

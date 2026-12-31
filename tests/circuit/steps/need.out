@@ -1,0 +1,51 @@
+@1
+  think("a", 20)
+h.value
+  h.value("a", "river", -5, 15)
+  h.value("a", "stay", 1, 1)
+h.choice
+  ? h.choice("a", "river")
+  ? h.choice("a", "stay")
+h.conflict
+  h.conflict("a")
+h.pulls
+  h.pulls("a", "arrive", "river")
+  h.pulls("a", "safe", "stay")
+@2
+  go("a", "river")
+h.choice
+  h.choice("a", "river")
+@3
+  think("a", 14)
+h.choice
+  ? h.choice("a", "river")
+  ? h.choice("a", "stay")
+@4
+  go("a", "stay")
+h.choice
+  h.choice("a", "stay")
+@5
+h.stuck
+  h.stuck("a")
+@6
+  think("b", 0)
+l.off
+  l.off("food", 2)
+  l.off("sleep", 3)
+h.choice
+  h.choice("b", "eat")
+@7
+  think("b", 2)
+h.choice
+  ? h.choice("b", "eat")
+  ? h.choice("b", "nap")
+@8
+l.trend
+  l.trend("sleep", -2)
+h.pulls
+  h.pulls("a", "arrive", "river")
+  h.pulls("a", "safe", "stay")
+  h.pulls("b", "calm", "eat")
+  h.pulls("b", "calm", "nap")
+  h.pulls("b", "food", "eat")
+  h.pulls("b", "sleep", "nap")

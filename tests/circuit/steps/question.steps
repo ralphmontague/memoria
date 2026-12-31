@@ -1,0 +1,22 @@
+@1 go("a"). go("b").
+@5 q.answer("a", 1, fact !harm("a")). q.answer("a", 2, fact consent("a")). q.answer("b", 1, fact consent("b")).
+? q.waits
+? q.closed
+@10 q.answer("a", 2, fact consent("a")). q.answer("b", 1, fact harm("b")). q.answer("b", 1, fact !harm("b")).
+? h.choice
+@20 q.answer("b", 1, fact !harm("b")).
+@30 q.answer("b", 2, fact consent("b")).
+? q.waits
+@200
+? q.closed
+@201 q.answer("b", 2, fact !consent("b")).
+? h.choice
+? q.closed
+// The greatest work holds, and does not suffice for this one.
+q.work(1).
+act("c"). !harm("c"). slow("c").
+@300 go("c").
+@301 q.answer("c", 2, fact consent("c")).
+q.work(100000).
+@302 q.answer("c", 2, fact consent("c")).
+? q.closed
