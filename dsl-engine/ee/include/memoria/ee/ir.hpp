@@ -207,6 +207,8 @@ struct Program {
     // A fact as a value (docs/deem-traces-design.md, 1): the type `fact`, and for each relation `r` that some text makes one of, the record type `fact r`:
     // the relation's name, then the columns. `fact !r` is of a row known not to be so, and its name is `!r`. A machine has these types for the facts that it met.
     static constexpr std::string_view FACT = "fact";
+    // A name for `unsigned` that is there without a declaration: a place in a tree (memoria/ee/path.hpp).
+    static constexpr std::string_view PATH = "path";
     static std::string fact_type(std::string_view name) { return std::string(FACT) + " " + std::string(name); }
     static std::vector<Attr> fact_fields(const RelDecl& r)
     {

@@ -1,0 +1,15 @@
+// Rooms that are booked: which bookings clash, and how they lie (docs/deem-values-design.md, 4).
+.use time
+.decl booked(x: symbol, room: symbol, a: number, b: number) state
+.decl book(x: symbol, room: symbol, a: number, b: number) event
+.decl cancel(x: symbol) event
++booked(x, r, a, b) :- book(x, r, a, b).
+-booked(x, r, a, b) :- cancel(x), booked(x, r, a, b).
+.decl span(x: symbol, a: number, b: number)
+span(x, a, b) :- booked(x, _, a, b).
+.init s = time.Spans<symbol>(span)
+.init lie = time.Allen<symbol>(span, s.meet)
+.decl clash(x: symbol, y: symbol, how: symbol)
+clash(x, y, how) :- lie.how(x, y, how), booked(x, r, _, _), booked(y, r, _, _), x < y.
+.output clash
+.output lie.next

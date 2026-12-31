@@ -172,4 +172,4 @@ Put off:
 - a type argument found from the relation that is given (section 2);
 - `.use` in views and in modules of Reeve, which need the text stored with the program (section 5);
 - one command that takes an instance out (section 4), with DL5;
-- Allen's relations, with DL4.
+- Allen's relations: built with DL4, `time.Spans` and `time.Allen` ([deem-values-design.md](deem-values-design.md), 4).

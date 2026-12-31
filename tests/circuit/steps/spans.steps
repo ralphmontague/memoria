@@ -1,0 +1,17 @@
+book("a", "red", 900, 1000). book("b", "red", 930, 1100). book("c", "blue", 900, 1000). book("d", "red", 1100, 1200).
+@1
+@2
+? clash
+? lie.how
+? lie.next
+// One that is no time at all clashes with nothing.
+book("e", "red", 950, 950). book("f", "red", 0, 5000). book("g", "red", 930, 1100).
+@3
+@4
+? clash
+cancel("b"). cancel("f").
+@5
+@6
+? clash
+? lie.next
+? why clash("a", "g", "overlaps")

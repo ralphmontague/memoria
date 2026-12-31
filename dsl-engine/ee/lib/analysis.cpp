@@ -30,7 +30,7 @@ namespace memoria::ee {
 namespace {
 
 enum class FClass { arith, bits, logic, cmp_eq, cmp_ord, cat, strlen, substr, ord, to_number, to_string,
-                    to_unsigned, to_float, match, boolean, negate, autoinc, pack, rec_field, bits_of, lot };
+                    to_unsigned, to_float, match, boolean, negate, autoinc, pack, rec_field, bits_of, lot, path, steps, len, up, common };
 
 struct FunctorInfo {
     FClass cls;
@@ -61,6 +61,8 @@ const std::map<std::string, FunctorInfo, std::less<>>& functors()
         {"not", {FClass::negate, 1, 1}},
         // bits(w, s): the length of a code; lot(w, seed, ..): a number for a draw (docs/deem-values-design.md).
         {"bits", {FClass::bits_of, 2, 2}}, {"lot", {FClass::lot, 2, -1}},
+        {"path", {FClass::path, 1, 2}}, {"steps", {FClass::steps, 1, 1}}, {"len", {FClass::len, 1, 1}}, {"up", {FClass::up, 2, 2}},
+        {"common", {FClass::common, 2, 2}},
         // range(from, to[, step]): the values, one tuple each; only as `X = range(...)`.
         {"range", {FClass::arith, 2, 3}},
         {"autoinc", {FClass::autoinc, 0, 0}},
@@ -457,6 +459,20 @@ private:
                     type(e->args[i], i == 0 ? std::optional(Kind::number) : std::nullopt);
                 }
                 return result(Kind::number);
+            case FClass::path:
+                all(n == 1 ? Kind::symbol : Kind::number);
+                return result(Kind::unsigned_);
+            case FClass::steps:
+            case FClass::len:
+                all(Kind::unsigned_);
+                return result(fi.cls == FClass::len ? Kind::number : Kind::symbol);
+            case FClass::up:
+                type(e->args[0], Kind::unsigned_);
+                type(e->args[1], Kind::number);
+                return result(Kind::unsigned_);
+            case FClass::common:
+                all(Kind::unsigned_);
+                return result(Kind::unsigned_);
             case FClass::substr:
                 type(e->args[0], Kind::symbol);
                 type(e->args[1], Kind::number);

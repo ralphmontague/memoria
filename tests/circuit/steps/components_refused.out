@@ -30,5 +30,5 @@ refused: components_refused.dl:18:31: component 'Writes' writes into 'on', which
 @1
 a.held
   a.held("oven")
-refused: components_refused.steps:36:11: component 'time.Hold' is not defined: the library's text has time.Held
+refused: components_refused.steps:36:11: component 'time.Hold' is not defined: the library's text has time.Allen, time.Held, time.Spans
 refused: components_refused.steps:37:11: component 'time.Held' takes on(x: number), and the column 'm' of 'hot' is a symbol

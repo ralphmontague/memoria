@@ -390,6 +390,70 @@ TEST_CASE("the library: time.Held", "[machine][components][library]")
     CHECK(held > 3000);
 }
 
+TEST_CASE("the library: time.Spans and time.Allen (V6)", "[machine][components][library]")
+{
+    std::map<std::string, size_t> seen;
+    size_t apart = 0, never = 0;
+    for (const uint64_t seed: seeds(120)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        Kept k(".use time\n.decl at(x: number, a: number, b: number) input\n.init s = time.Spans<number>(at)\n.init h = time.Allen<number>(at, s.meet)\n.output h.how\n.output h.next\n");
+        REQUIRE(k.refused == 0);
+        // Few places and many ends that are equal; or long ones, far from 0 on either side.
+        const int64_t wide = std::array<int64_t, 4>{8, 40, int64_t(1) << 33, int64_t(1) << 61}[dice(4)], from = dice(2) ? -wide / 2 : dice(2) ? 0 : -wide;
+        std::map<int, std::pair<int64_t, int64_t>> is;
+        std::string log;
+        for (int64_t step = 1; step < 14; step++) {
+            std::string in, out;
+            for (int x = 0; x < 9; x++) {
+                if (dice(3)) continue;
+                if (const auto was = is.find(x); was != is.end()) {
+                    out += std::format("at({}, {}, {}). ", x, was->second.first, was->second.second);
+                    is.erase(was);
+                    if (dice(2)) continue;
+                }
+                int64_t a = from + int64_t(dice.rnd() % uint64_t(wide)), b = from + int64_t(dice.rnd() % uint64_t(wide));
+                if (a > b && dice(8)) std::swap(a, b);
+                if (!is.empty() && dice(3) == 0) a = is.begin()->second.first;
+                if (!is.empty() && dice(3) == 0) b = is.rbegin()->second.second;
+                if (!is.empty() && dice(5) == 0) a = is.begin()->second.second;
+                is[x] = {a, b};
+                in += std::format("at({}, {}, {}). ", x, a, b);
+            }
+            log += std::format("@{} +{} -{}\n", step, in, out);
+            INFO(log);
+            k.step(step, in, out);
+            std::set<std::string> meet, how, next;
+            for (const auto& [x, p]: is) {
+                const auto [a, b] = p;
+                never += a >= b;
+                for (const auto& [y, q]: is) {
+                    const auto [c, d] = q;
+                    if (x == y || a >= b || c >= d) continue;
+                    if (b == c) next.insert(std::format("{} {}", x, y));
+                    if (b <= c || d <= a) {
+                        apart++;
+                        continue;
+                    }
+                    meet.insert(std::format("{} {}", x, y));
+                    const std::string r = a == c ? (b == d ? "equals" : b < d ? "starts" : "started")
+                                        : b == d ? (a > c ? "finishes" : "finished")
+                                        : a < c ? (b < d ? "overlaps" : "contains") : (b < d ? "during" : "overlapped");
+                    how.insert(std::format("{} {} {}", x, y, r));
+                    seen[r]++;
+                }
+            }
+            REQUIRE(k.rows("s.meet") == meet);
+            REQUIRE(k.rows("h.how") == how);
+            REQUIRE(k.rows("h.next") == next);
+        }
+    }
+    CHECK(seen.size() == 9);
+    for (const auto& [r, n]: seen) CHECK(n > 300);
+    CHECK(apart > 2000);
+    CHECK(never > 100);
+}
+
 TEST_CASE("the library: tree.Tree and tree.Default", "[machine][components][library]")
 {
     size_t circles = 0, values = 0, commons = 0;

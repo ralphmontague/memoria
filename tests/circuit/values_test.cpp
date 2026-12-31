@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Lengths of codes and lots (docs/deem-values-design.md, 5).
+// Lengths of codes, lots, places in a tree (docs/deem-values-design.md, 5).
 
 #include "seeds.hpp"
 #include "stories.hpp"
 
 #include <memoria/ee/analysis.hpp>
 #include <memoria/ee/chance.hpp>
+#include <memoria/ee/path.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -165,6 +166,45 @@ TEST_CASE("lot: some values, for every machine (V4)", "[values]")
     CHECK(!l.of(ee::Lot::MAX_WEIGHT + 1));
 }
 
+// The rows of these relations by the engine over batches, and by a machine that has met other texts before.
+size_t both_have(const std::string& text, const std::vector<std::string>& rels)
+{
+    INFO(text);
+    auto p = sql::parse_datalog(text, "t.dl");
+    if (!p) FAIL(p.error().message());
+    auto q = ee::analyse(std::move(*p));
+    if (!q) FAIL(q.error().message());
+    sql::DatalogEngine e(std::move(*q));
+    if (auto run = e.run(); !run) FAIL(run.error().message());
+    // Other texts first, so that a symbol's number is another one.
+    Machine m;
+    const std::string other = ".decl before(y: symbol) input\nbefore(\"" + std::string(5, 'b') + "\"). before(\"zz\").\n";
+    for (const std::string& t: {other, text}) {
+        const auto more = sql::parse_datalog(t, "t.dl", &m.declared());
+        if (!more) FAIL(more.error().message());
+        if (auto d = m.declare(*more); !d) FAIL(d.error().message());
+        for (const auto& r: more->rules) {
+            if (auto a = m.add(r, "t.dl"); !a) FAIL(a.error().message());
+        }
+    }
+    if (auto s = m.step(1); !s) FAIL(s.error().message());
+    size_t rows = 0;
+    for (const std::string& rel: rels) {
+        const auto lines = e.lines(rel);
+        const std::set<std::string> want(lines.begin(), lines.end());
+        std::set<std::string> is;
+        const size_t r = size_t(m.declared().find_rel(rel));
+        m.rows(r, [&](auto row) {
+            std::string s;
+            for (size_t i = 0; i < row.size(); i++) s += (i ? "\t" : "") + deem::circuit_text(m, m.declared(), "", m.declared().rels[r].attrs[i].kind, row[i], false);
+            is.insert(s);
+        });
+        REQUIRE(is == want);
+        rows += is.size();
+    }
+    return rows;
+}
+
 TEST_CASE("bits and lot: the circuit has what the engine has (V4)", "[values]")
 {
     size_t rows = 0;
@@ -179,38 +219,7 @@ TEST_CASE("bits and lot: the circuit has what the engine has (V4)", "[values]")
             const auto v = [&] { return int64_t(rnd() >> (rnd() % 64)) * (rnd() % 9 ? 1 : -1); };
             text += std::format("r({}, {}, \"{}\", {}.5, {}).\n", v() / 2, rnd() % 3 ? int64_t(rnd() % 4) : v() / 2, std::string(rnd() % 20, char('a' + rnd() % 3)), rnd() % 9, rnd());
         }
-        INFO(text);
-        auto p = sql::parse_datalog(text, "t.dl");
-        if (!p) FAIL(p.error().message());
-        auto q = ee::analyse(std::move(*p));
-        if (!q) FAIL(q.error().message());
-        sql::DatalogEngine e(std::move(*q));
-        if (auto run = e.run(); !run) FAIL(run.error().message());
-        // Other texts first, so that a symbol's number is another one.
-        Machine m;
-        const std::string other = ".decl before(y: symbol) input\nbefore(\"" + std::string(5, 'b') + "\"). before(\"zz\").\n";
-        for (const std::string& t: {other, text}) {
-            const auto more = sql::parse_datalog(t, "t.dl", &m.declared());
-            if (!more) FAIL(more.error().message());
-            if (auto d = m.declare(*more); !d) FAIL(d.error().message());
-            for (const auto& r: more->rules) {
-                if (auto a = m.add(r, "t.dl"); !a) FAIL(a.error().message());
-            }
-        }
-        if (auto s = m.step(1); !s) FAIL(s.error().message());
-        for (const std::string rel: {"b", "l", "m", "won"}) {
-            const auto lines = e.lines(rel);
-            const std::set<std::string> want(lines.begin(), lines.end());
-            std::set<std::string> is;
-            const size_t r = size_t(m.declared().find_rel(rel));
-            m.rows(r, [&](auto row) {
-                std::string s;
-                for (size_t i = 0; i < row.size(); i++) s += (i ? "\t" : "") + deem::circuit_text(m, m.declared(), "", m.declared().rels[r].attrs[i].kind, row[i], false);
-                is.insert(s);
-            });
-            REQUIRE(is == want);
-            rows += is.size();
-        }
+        rows += both_have(text, {"b", "l", "m", "won"});
     }
     CHECK(rows > 2000);
 }
@@ -249,4 +258,79 @@ TEST_CASE("lot: names for seeds, and what it refuses", "[values]")
     CHECK_THAT(refused(".decl r(x: symbol)", "a(lot(x, 1)) :- r(x)."), Catch::Matchers::ContainsSubstring("variable x is a symbol, not a number"));
     CHECK_THAT(refused(".decl r(x: float)", "a(bits(x, 1)) :- r(x)."), Catch::Matchers::ContainsSubstring("variable x is a float, not a number"));
     CHECK(refused(".decl r(x: float)", "a(bits(1, 2)).\na(lot(1, x, x, \"s\")) :- r(x).").empty());
+}
+
+TEST_CASE("path: places as strings of steps (V5)", "[values]")
+{
+    std::mt19937_64 rnd(3);
+    const auto some = [&](size_t most) {
+        std::string s(rnd() % (most + 1), '0');
+        for (char& c: s) c = char('0' + rnd() % 2);
+        return s;
+    };
+    std::vector<std::pair<std::string, uint64_t>> all;
+    for (int i = 0; i < 100'000; i++) {
+        const std::string a = some(i % 3 ? 63 : 5), b = i % 2 ? a.substr(0, rnd() % (a.size() + 1)) + some(3) : some(i % 3 ? 63 : 5);
+        CAPTURE(a, b);
+        const auto p = ee::path_of(a), q = ee::path_of(b);
+        REQUIRE(p);
+        REQUIRE(*p != 0);
+        REQUIRE(ee::path_steps(*p) == a);
+        REQUIRE(ee::path_len(*p) == int(a.size()));
+        const int64_t n = int64_t(rnd() % 67) - 2;
+        const auto up = ee::path_up(*p, n);
+        REQUIRE(up.has_value() == (n >= 0 && n <= int64_t(a.size())));
+        if (up) REQUIRE(ee::path_steps(*up) == a.substr(0, size_t(n)));
+        REQUIRE(q.has_value() == (b.size() <= 63));
+        if (!q) continue;
+        REQUIRE((*p == *q) == (a == b));
+        const size_t same = size_t(std::ranges::mismatch(a, b).in1 - a.begin());
+        const auto common = ee::path_common(*p, *q);
+        REQUIRE(common);
+        REQUIRE(ee::path_steps(*common) == a.substr(0, same));
+        REQUIRE(ee::path_common(*q, *p) == common);
+        // From left to right, a node between its sides.
+        const auto less = [&](std::string x, std::string y) {
+            for (std::string* s: {&x, &y}) for (char& c: *s) c = c == '0' ? 'a' : 'c';
+            return x + "b" < y + "b";
+        };
+        if (a != b) REQUIRE((*p < *q) == less(a, b));
+        // The first steps of a number.
+        const int64_t v = int64_t(rnd() >> 1);
+        std::string bits;
+        for (int k = 62; k >= 0; k--) bits += char('0' + (v >> k & 1));
+        const auto of = ee::path_of(v, n);
+        REQUIRE(of.has_value() == (n >= 0 && n <= 63));
+        if (of) REQUIRE(ee::path_steps(*of) == bits.substr(0, size_t(n)));
+        REQUIRE(!ee::path_of(-1 - v, 3));
+    }
+    CHECK(!ee::path_of(std::string(64, '0')));
+    CHECK(!ee::path_of("01x"));
+    CHECK(!ee::path_of("0/"));
+    CHECK(ee::path_of("") == uint64_t(1) << 63);
+    CHECK(!ee::path_up(0, 0));
+    CHECK(!ee::path_common(0, 1));
+    CHECK(!ee::path_common(1, 0));
+    CHECK(!ee::path_steps(0));
+}
+
+TEST_CASE("path: the circuit has what the engine has (V4)", "[values]")
+{
+    size_t rows = 0;
+    for (const uint64_t seed: seeds(40)) {
+        INFO("seed " << seed);
+        std::mt19937_64 rnd(seed);
+        std::string text = ".decl r(s: symbol, v: number, n: number, z: unsigned) input\n.decl at(p: path, s: symbol, n: number)\n.decl of(p: path, s: symbol)\n.decl up(p: path, q: path)\n"
+                           ".decl both(p: path, q: path, c: path)\n.decl in(s: symbol, t: symbol)\n"
+                           "at(p, steps(p), len(p)) :- r(s, _, _, _), p = path(s).\nat(z, steps(z), -1) :- r(_, _, _, z).\nat(z, \"\", len(z)) :- r(_, _, _, z).\nof(p, steps(p)) :- r(_, v, n, _), p = path(v, n).\nup(p, up(p, n)) :- at(p, _, _), r(_, _, n, _).\n"
+                           "both(p, q, common(p, q)) :- at(p, _, _), at(q, _, _).\nin(s, t) :- at(p, s, _), n = range(0, len(p) + 1), q = up(p, n), at(q, t, _).\n";
+        for (int i = 0; i < 12; i++) {
+            std::string s(rnd() % 6, '0');
+            for (char& c: s) c = char('0' + rnd() % 2);
+            if (rnd() % 8 == 0) s += "x";
+            text += std::format("r(\"{}\", {}, {}, {}).\n", s, int64_t(rnd()) >> (rnd() % 9), int64_t(rnd() % 68) - 2, rnd() % 3 ? rnd() << (rnd() % 64) : 0);
+        }
+        rows += both_have(text, {"at", "of", "up", "both", "in"});
+    }
+    CHECK(rows > 4000);
 }

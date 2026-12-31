@@ -460,6 +460,9 @@ std::optional<DatalogError> DatalogState::finish()
         if (it == types_.end() && sql_types) {
             if (const auto k = datalog_domain_kind(name)) return k;
         }
+        if (it == types_.end() && name == Program::PATH) {
+            return Kind::unsigned_;
+        }
         if (it == types_.end()) {
             add_error(at, std::format("type '{}' is not declared", name));
             return std::nullopt;

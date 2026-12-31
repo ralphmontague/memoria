@@ -1,0 +1,47 @@
+@1
+@2
+clash
+  clash("a", "b", "overlaps")
+lie.how
+  lie.how("a", "b", "overlaps")
+  lie.how("a", "c", "equals")
+  lie.how("b", "a", "overlapped")
+  lie.how("b", "c", "overlapped")
+  lie.how("c", "a", "equals")
+  lie.how("c", "b", "overlaps")
+lie.next
+  lie.next("b", "d")
+@3
+@4
+clash
+  clash("a", "b", "overlaps")
+  clash("a", "f", "during")
+  clash("a", "g", "overlaps")
+  clash("b", "f", "during")
+  clash("b", "g", "equals")
+  clash("d", "f", "during")
+  clash("f", "g", "contains")
+@5
+@6
+clash
+  clash("a", "g", "overlaps")
+lie.next
+  lie.next("g", "d")
+why
+  clash("a", "g", "overlaps")  by spans.dl:13:1
+    lie.how("a", "g", "overlaps")  by library/time.dl:72:5
+      s.meet("a", "g")  by library/time.dl:57:5
+        s.one("g", "a")  by library/time.dl:55:5
+          s.begins("g", 5, 29)  by library/time.dl:52:5
+            span("g", 930, 1100)  by spans.dl:9:1
+              booked("g", "red", 930, 1100)  given
+            s.used(5)  by library/time.dl:50:5
+              s.piece("a", 5, 29)  by library/time.dl:47:5
+                s.ends("a", 5, 29, 31)  by library/time.dl:45:5
+                  span("a", 900, 1000)  by spans.dl:9:1
+                    booked("a", "red", 900, 1000)  given
+          s.piece("a", 5, 29)  as above
+      span("a", 900, 1000)  as above
+      span("g", 930, 1100)  as above
+    booked("a", "red", 900, 1000)  given
+    booked("g", "red", 930, 1100)  given

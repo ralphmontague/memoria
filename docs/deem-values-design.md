@@ -1,6 +1,6 @@
 # Deem: lengths, chance, places (DL4)
 
-**Status:** draft 2026-12-31, DL4a built. The fourth step of [deem-language-design.md](deem-language-design.md), its section 7 made precise. The user left the decisions to the author (2026-12-30); they can be changed.
+**Status:** built 2026-12-31. The fourth step of [deem-language-design.md](deem-language-design.md), its section 7 made precise. The user left the decisions to the author (2026-12-30); they can be changed.
 
 Uncertainty here is information theory **(user)**, and it needs numbers: how long is the code of something seen `w` times of `s`, and which of several things comes up when each has a weight. Space and time need places that lie within one another. All three are functions of values. The circuit gets no new kind of node, and nobody who does not use them pays.
 
@@ -74,9 +74,19 @@ So up to some thousands the plain condition is cheaper, above all if the interva
 ```
 .comp Spans<T>(span(x: T, a: number, b: number))     // from a, and b not counted
     meet(x, y)              they have a moment in common
-    allen(x, y, how)        of those that meet: overlaps, starts, during, finishes, equals, and the reverse of each
+.comp Allen<T>(span(x: T, a: number, b: number), meet(x: T, y: T))
+    how(x, y, relation)     of those that meet: overlaps, starts, during, finishes, equals, and from the other side
+                            overlapped, started, contains, finished
     next(x, y)              x ends where y begins
 ```
+
+Two components, since how they lie costs more than that they meet, and a clash of two bookings does not ask for it. Instructions for one more interval, about 24 of those that are there meeting it:
+
+| Intervals there | `Spans` | with `Allen` |
+|---|---|---|
+| 100 | 944,594 | 3,066,048 |
+| 1,000 | 903,867 | 2,646,629 |
+| 5,000 | 964,011 | 2,753,599 |
 
 `before` holds of nearly all pairs, and is a condition for the rule that needs it.
 
@@ -87,7 +97,7 @@ So up to some thousands the plain condition is cheaper, above all if the interva
 - **V3. The winner is stable** under rows that come, go and change their weight, as section 2 says.
 - **V4. The same everywhere**: the circuit and the engine over batches have the same values; a machine opened again and one with another table of symbols draw the same. Some values are written into the test, so that a change of the function shows.
 - **V5. `path`** and its functions against strings of 0 and 1.
-- **V6. `Spans`** against the conditions written out.
+- **V6. `Spans` and `Allen`** against the conditions written out.
 - **Who does not use them does not pay**: the costs of `exceptions_bench` stay.
 
 **Costs**, `deem` of `build/release`, instructions for a row that a rule makes: 3,662 with `(w * s) bxor y`, 4,307 with `bits`, 5,192 with `lot(w, s, y)`. An order of `exceptions_bench` takes 174,023, 394,839 and 581,319 (`hand`, `key`, `open`), and took 173,497, 394,409 and 580,545 before DL3d.
@@ -95,10 +105,8 @@ So up to some thousands the plain condition is cheaper, above all if the interva
 ## 6. Steps
 
 1. **DL4a.** Built. `bits`, `lot`. V1 to V4; 25 mutants, all caught.
-2. **DL4b.** `path`. V5.
-3. **DL4c.** `time.Spans`. V6.
-
-Then LB4 has what it needs but for structures.
+2. **DL4b.** Built. `path`. V5; 20 mutants, which showed three conditions that did nothing.
+3. **DL4c.** Built. `time.Spans`, `time.Allen`. V6; 25 mutants of the texts, which showed four conditions that did nothing.
 
 ## 7. Left for later
 

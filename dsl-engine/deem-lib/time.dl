@@ -1,4 +1,4 @@
-// How long something has been so without a break.
+// How long something has been so without a break; which intervals have a moment in common, and how they lie.
 
 // Held<T>(on): `on` is any relation of one column. A break is a step in which the row is not there.
 //
@@ -25,4 +25,58 @@
     +held(x, s) :- came(x, s).
     -held(x, s) :- held(x, s), !on(x).
     -held(x, s) :- held(x, s), !span(s).
+}
+
+// Which of many intervals have a moment in common, without a look at every pair. For some thousands, or where the two have something else that is equal,
+// the condition a < d, c < b written out is cheaper.
+
+// Spans<T>(span): x is from a to b, b not counted; with b <= a it is no time at all.
+// The times and their differences have to be less than 2^62: seconds, or nanoseconds of 146 years.
+//
+//   .init s = time.Spans<symbol>(booked)
+//   clash(x, y) :- s.meet(x, y), room(x, r), room(y, r), x < y.
+.comp Spans<T>(span(x: T, a: number, b: number)) {
+    // They have a moment in common. Both ways round.
+    .decl meet(x: T, y: T)
+
+    // x is put together from pieces [i * 2^n, (i + 1) * 2^n), at most two of each size. One of two that meet begins in the other: the piece of each size
+    // in which it begins is a piece of the other.
+    .decl ends(x: T, n: number, l: number, r: number)
+    ends(x, n, (a + (1 bshl n) - 1) bshr n, b bshr n) :- span(x, a, b), n = range(0, bits(1, b - a) / 65536 + 1).
+    .decl piece(x: T, n: number, i: number)
+    piece(x, n, l) :- ends(x, n, l, r), l < r, l band 1 = 1.
+    piece(x, n, r - 1) :- ends(x, n, l, r), l < r, r band 1 = 1.
+    .decl used(n: number)
+    used(n) :- piece(_, n, _).
+    .decl begins(x: T, n: number, i: number)
+    begins(x, n, a bshr n) :- span(x, a, b), a < b, used(n).
+
+    .decl one(x: T, y: T)
+    one(x, y) :- begins(x, n, i), piece(y, n, i), x != y.
+    meet(x, y) :- one(x, y).
+    meet(x, y) :- one(y, x).
+}
+
+// Allen<T>(span, meet): how the intervals lie that have a moment in common; `span` as for Spans, and one interval for each x.
+//
+//   .init how = time.Allen<symbol>(booked, s.meet)
+//   inside(x, y) :- how.how(x, y, "during").
+.comp Allen<T>(span(x: T, a: number, b: number), meet(x: T, y: T)) {
+    // "equals"; x "overlaps" y (begins before it and ends in it), "starts", "during", "finishes"; from the other side "overlapped", "started", "contains",
+    // "finished".
+    .decl how(x: T, y: T, relation: symbol)
+    // x ends where y begins. They have no moment in common.
+    .decl next(x: T, y: T)
+
+    how(x, y, "equals") :- meet(x, y), span(x, a, b), span(y, a, b).
+    how(x, y, "overlaps") :- meet(x, y), span(x, a, b), span(y, c, d), a < c, c < b, b < d.
+    how(x, y, "starts") :- meet(x, y), span(x, a, b), span(y, a, d), b < d.
+    how(x, y, "during") :- meet(x, y), span(x, a, b), span(y, c, d), c < a, b < d.
+    how(x, y, "finishes") :- meet(x, y), span(x, a, b), span(y, c, b), c < a.
+    how(x, y, "overlapped") :- how(y, x, "overlaps").
+    how(x, y, "started") :- how(y, x, "starts").
+    how(x, y, "contains") :- how(y, x, "during").
+    how(x, y, "finished") :- how(y, x, "finishes").
+
+    next(x, y) :- span(x, a, b), span(y, b, c), a < b, b < c.
 }

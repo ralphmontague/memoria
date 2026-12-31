@@ -1,0 +1,19 @@
+// Places in a tree of two branches a node (docs/deem-values-design.md, 3): what lies within what, and counts for each place above.
+.decl zone(z: symbol, p: path) state
+.decl seen(x: number, v: number) event
+.decl put(z: symbol, s: symbol) event
++zone(z, path(s)) :- put(z, s).
+// A number of 63 bits; its first four steps are its place.
+.decl thing(x: number, p: path) state
++thing(x, path(v, 4)) :- seen(x, v).
+.decl above(p: path, q: path)
+above(p, up(p, n)) :- thing(_, p), n = range(0, len(p) + 1).
+.decl in(x: number, z: symbol)
+in(x, z) :- thing(x, p), above(p, q), zone(z, q).
+.decl under(q: symbol, n: number)
+under(steps(q), n) :- above(_, q), n = count : { thing(_, p), above(p, q) }.
+.decl nearest(x: number, y: number, s: symbol)
+nearest(x, y, steps(common(p, q))) :- thing(x, p), thing(y, q), x < y.
+.output in
+.output under
+.output nearest

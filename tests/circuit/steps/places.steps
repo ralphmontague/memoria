@@ -1,0 +1,15 @@
+put("all", ""). put("right", "1"). put("deep", "0110"). put("none", "012").
+seen(1, 0x3000000000000000). seen(2, 0x3700000000000000). seen(3, 0x7000000000000000). seen(4, -1).
+@1
+? zone
+? thing
+@2
+? in
+? under
+? nearest
+- thing(2, 7493989779944505344).
+put("left", "0").
+@3
+@4
+? in
+? under

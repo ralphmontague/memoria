@@ -21,6 +21,7 @@
 #include "exec.hpp"
 
 #include <memoria/ee/chance.hpp>
+#include <memoria/ee/path.hpp>
 
 #include <bit>
 #include <charconv>
@@ -391,6 +392,19 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
                 v = lot.of(a[0].i);
             }
             return v ? Value::of_int(TypeId::int8, *v) : fail();
+        }
+
+        case DlFn::path:
+        case DlFn::up:
+        case DlFn::common: {
+            const auto p = e.dl == DlFn::up ? ee::path_up(uint64_t(a[0].i), a[1].i) : e.dl == DlFn::common ? ee::path_common(uint64_t(a[0].i), uint64_t(a[1].i))
+                         : n == 1 ? ee::path_of(a[0].s) : ee::path_of(a[0].i, a[1].i);
+            return p ? Value::of_int(TypeId::ubigint, int64_t(*p)) : fail();
+        }
+        case DlFn::len: return a[0].i ? Value::of_int(TypeId::int8, ee::path_len(uint64_t(a[0].i))) : fail();
+        case DlFn::steps: {
+            auto s = ee::path_steps(uint64_t(a[0].i));
+            return s ? text_value(std::move(*s), ctx.pool) : fail();
         }
 
         case DlFn::neg:

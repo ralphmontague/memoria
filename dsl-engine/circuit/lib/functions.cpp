@@ -15,6 +15,7 @@
 #include "functions.hpp"
 
 #include <memoria/ee/chance.hpp>
+#include <memoria/ee/path.hpp>
 
 #include <atomic>
 #include <cmath>
@@ -46,6 +47,7 @@ const std::map<std::string_view, Fn>& functions()
         {"to_number", Fn::to_number}, {"to_string", Fn::to_string}, {"to_unsigned", Fn::to_unsigned},
         {"to_float", Fn::to_float}, {"match", Fn::match}, {"contains", Fn::contains},
         {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_}, {"bits", Fn::bits}, {"lot", Fn::lot},
+        {"path", Fn::path}, {"steps", Fn::steps}, {"len", Fn::len}, {"up", Fn::up}, {"common", Fn::common},
         {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range}, {"@outside", Fn::outside}, {"@text", Fn::shown},
     };
     return all;
@@ -323,6 +325,23 @@ bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
                 return false;
             }
             out = word_of_int(*v);
+            return true;
+        }
+        case Fn::path:
+        case Fn::up:
+        case Fn::common: {
+            const auto p = c.fn == Fn::up ? ee::path_up(a[0], int_of_word(a[1])) : c.fn == Fn::common ? ee::path_common(a[0], a[1])
+                         : a.size() == 1 ? ee::path_of(text(0)) : ee::path_of(int_of_word(a[0]), int_of_word(a[1]));
+            out = p.value_or(0);
+            return p.has_value();
+        }
+        case Fn::len: out = a[0] ? word_of_int(ee::path_len(a[0])) : 0; return a[0] != 0;
+        case Fn::steps: {
+            const auto s = ee::path_steps(a[0]);
+            if (!s) {
+                return false;
+            }
+            out = world.symbols.intern(*s);
             return true;
         }
         case Fn::neg: out = k == Kind::float_ ? word_of_real(-real_of_word(a[0]))

@@ -41,7 +41,7 @@
     "deem.library": "69633b07d6bc77f9",
     "docs.deem.library": "ca582d9ceb22326c"
   },
-  stamped_at: "76962441b",
+  stamped_at: "a838b210c",
   docs: ["docs/deem-language-design.md", "docs/deem-components-design.md", "docs/deem-decisions-design.md", "docs/datalog-events-design.md", "docs/datalog-why-design.md", "docs/datalog-state-design.md"],
   examples: ["kb/examples/event-rules/house.cpp"],
   related: ["embedded-sql"]
@@ -81,6 +81,7 @@ makes an instance over a relation of one's own. `deem --library` lists them.
 | Component | Says | Not for |
 |---|---|---|
 | `time.Held(on)` | since when a row has been there without a break; when so many seconds are over | something that may flicker: a step without the row begins it anew |
+| `time.Spans(span)`, `time.Allen(span, meet)` | which of many intervals have a moment in common; how they lie, by Allen's relations | up to some thousands of intervals, or such as share a room or a person: the condition `a < d, c < b` is cheaper |
 | `tree.Tree(up)`, `tree.Default(within, depth, given)` | what lies within what, the nearest common node; a value given high up holds below, unless a nearer one is given | deep chains: `within` has a row for each node and each of its ancestors |
 | `precedent.Precedent(level, favours, decided, asked)` | a case is decided as an earlier one was, if it is at least as strong in all that spoke for that outcome; if none fits, or two disagree, all outcomes are possible and none is certain | weighing one factor against another: that is `need`, or somebody's decision |
 | `cases.Cases(way, outcome)` | whether something comes out whichever way the unknown facts turn out, and which of them it turns on | many unknowns at once: each doubles the cases that are still open |
@@ -89,6 +90,11 @@ makes an instance over a relation of one's own. `deem --library` lists them.
 | `commit.Commit(like, reason)` | a decision binds it and like cases, until there is a reason that was not known then | what is to be weighed anew each time |
 | `forecast.Forecast(model, under, outcome)` | what the program would decide with less work; how often that was so, and whether a miss was the machine's own | what others will do: it is the program itself that is run, under a supposition |
 | `observer.Observer(own, mark, blind)` | where the trace of a decision ended, whether what is not traced is the machine's own, and whether it can stand by the decision | decisions of which no trace was asked for as they were made |
+
+**Lengths, draws, places.** `bits(w, s)` is the length of a code for what was seen `w` times of
+`s`, in 1/65536 bit. `n = lot(w, seed, y)` with `min n` draws a `y` by its weight, the same for the
+same seed. A `path` is a place in a tree in one cell: `path("0110")`, `up(p, n)`, `common(p, q)`
+([deem-values-design.md](../docs/deem-values-design.md)).
 
 **What is not known.** A relation with `key` has one value a key. Where rules disagree and
 no label is over the other, no value is certain, and the candidates are in the relation's
@@ -111,6 +117,7 @@ without them.
 |---|---|---|
 | three rules of one's own | 171,715 | 177,888 |
 | `time.Held`: something begins to be so | 244,752 | 263,458 |
+| `time.Spans`: an interval comes, 24 meet it | 944,594 | 964,011 (with 5,000) |
 | `tree`: a leaf comes, with its inherited value | 625,597 | 795,747 |
 | `precedent`: a case is asked about | 2,970,600 | 167,252,281 |
 | `need`: a matter with three acts comes | 2,269,065 | 2,444,830 |
