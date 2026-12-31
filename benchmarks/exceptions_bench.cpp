@@ -15,9 +15,9 @@
 // What a relation with a key costs a step (docs/deem-exceptions-design.md, 7): an order comes, and three rules say when it goes, two of them exceptions
 // to the first.
 //
-//   exceptions_bench hand|key|open [KEPT=1000] [STEPS=1000]
+//   exceptions_bench hand|key|circle|open [KEPT=1000] [STEPS=1000]
 //
-// hand: each rule excludes by its own conditions what the others are for. key: the relation has a key, and labels say who wins. open: that, and one
+// hand: each rule excludes by its own conditions what the others are for. key: the relation has a key, and labels say who wins. circle: and is circular. open: that, and one
 // condition is an open state, which is told of every order. KEPT: orders there from before.
 
 #include <memoria/circuit/machine.hpp>
@@ -86,9 +86,9 @@ int main(int argc, char** argv)
 {
     const std::string_view way = argc > 1 ? argv[1] : "";
     const int kept = argc > 2 ? std::atoi(argv[2]) : 1000, steps = argc > 3 ? std::atoi(argv[3]) : 1000;
-    const bool hand = way == "hand", open = way == "open";
-    if ((!hand && !open && way != "key") || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: exceptions_bench hand|key|open [KEPT=1000] [STEPS=1000]\n");
+    const bool hand = way == "hand", open = way == "open", circle = way == "circle";
+    if ((!hand && !open && !circle && way != "key") || kept < 0 || steps < 1) {
+        fmt::print(stderr, "usage: exceptions_bench hand|key|circle|open [KEPT=1000] [STEPS=1000]\n");
         return 1;
     }
     std::string text = ".decl paid(o: number) state\n.decl abroad(o: number) state\n.decl order(o: number) event\n.decl act(o: number, d: symbol) action\n";
@@ -96,7 +96,7 @@ int main(int argc, char** argv)
     text += hand ? ".decl ship(o: number, d: symbol)\n"
                    "ship(o, \"today\") :- paid(o), !heavy(o), !abroad(o).\nship(o, \"tomorrow\") :- paid(o), heavy(o), !abroad(o).\n"
                    "ship(o, \"week\") :- paid(o), abroad(o), !heavy(o).\n"
-                 : ".decl ship(o: number, d: symbol) key o\n.over heavy std\n.over abroad std\n"
+                 : std::string(".decl ship(o: number, d: symbol) key o") + (circle ? " circular" : "") + "\n.over heavy std\n.over abroad std\n"
                    "std: ship(o, \"today\") :- paid(o).\nheavy: ship(o, \"tomorrow\") :- paid(o), heavy(o).\nabroad: ship(o, \"week\") :- paid(o), abroad(o).\n";
     text += "act(o, d) :- order(o), ship(o, d).\n";
     const auto program = must(sql::parse_datalog(text, "ship.dl"));

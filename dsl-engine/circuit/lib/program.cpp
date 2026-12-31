@@ -183,27 +183,33 @@ std::string Program::circle(const Known& rule) const
         return is.empty() ? program_.rels[relation].name : is;
     };
     std::string edges;
-    bool negated = false;
+    std::vector<size_t> on;
+    bool negated = false, aggregated = false;
     if (from.contains(end)) {
         for (auto at = end; at != start; at = from.at(at).before) {
             const From& f = from.at(at);
+            on.push_back(at.first);
             negated = negated || f.how == How::negated;
+            aggregated = aggregated || f.how == How::aggregated;
             if (f.by->loc.line == 0 && name(at.first) == name(f.before.first)) {
                 // Rules of the machine's own, between relations of ours that stand for one of the user's: a negation there is of the rivals.
                 if (f.how != How::negated) {
                     continue;
                 }
                 const std::string key = std::format("\n  '{}' has a key: whether a row of it stays rests on every other one with that key", name(at.first));
-                edges = edges.starts_with(key) ? edges : key + edges;
+                edges = edges.contains(key) ? edges : key + edges;
                 continue;
             }
-            edges = std::format("\n  {} reads {}{}{}", name(f.before.first), name(at.first),
-                                f.how == How::negated ? ", negated" : f.how == How::aggregated ? " in an aggregate" : "",
-                                f.by->loc.line ? std::format(" ({})", place(f.by->file, f.by->loc)) : "") + edges;
+            std::string edge = std::format("\n  {} reads {}{}{}", name(f.before.first), name(at.first),
+                                           f.how == How::negated ? ", negated" : f.how == How::aggregated ? " in an aggregate" : "",
+                                           f.by->loc.line ? std::format(" ({})", place(f.by->file, f.by->loc)) : "");
+            if (!edges.contains(edge)) {                // of several rounds once
+                edges = std::move(edge) + edges;
+            }
         }
     }
-    return std::format("{}: the rule closes a circle through {}:{}", place(rule.file, rule.loc), negated ? "a negation" : "an aggregate",
-                       edges);
+    return std::format("{}: the rule closes a circle through {}:{}{}", place(rule.file, rule.loc), negated ? "a negation" : "an aggregate", edges,
+                       negated && !aggregated && advice_ ? advice_(on) : "");
 }
 
 void Program::suspect(size_t relation)

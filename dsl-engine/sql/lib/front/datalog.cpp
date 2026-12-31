@@ -236,6 +236,9 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "dated") {
             d.dated = true;
         }
+        else if (q == "circular") {
+            d.circular = true;
+        }
         else if (q == "eqrel") {
             eqrels_.emplace_back(d.name, q_loc);
         }

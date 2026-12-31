@@ -42,7 +42,7 @@ it was written for.
 What goes back is the state, not the numbers: rules keep theirs (a rule that comes back has its old one), symbols and records that were
 made stay in their tables, and so do declarations, budgets among them, and the forms of questions. A form of a question that nobody asks any more
 costs its share of a recursion's levels: where a relation on demand is in one that has a budget, a machine that has gone back may cut it earlier than one
-that never made the steps.
+that never made the steps, and a step made again (`forward`) may be cut where it was not.
 
 What had to be seen to:
 

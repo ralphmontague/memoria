@@ -668,7 +668,7 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
 {
     size_t asked = 0, answers = 0, longer = 0, refused = 0, refused_itself = 0, alone = 0;
     std::map<std::string, size_t> ways;
-    for (const uint64_t seed: seeds(300)) {
+    for (const uint64_t seed: seeds(300, {273325})) {
         INFO("seed " << seed);
         Story story(seed, false);
         // The same rules twice: one asks, of the other it is asked from outside, by names of its own.
@@ -731,7 +731,7 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
             }
             log += std::format("@{}\n", time);
             INFO(log);
-            REQUIRE(m.step(time));
+            if (const auto st = m.step(time); !st) FAIL(st.error().message());
             REQUIRE(!m.diagnosis());                    // that something supposed took too much is an answer, and no trouble of the step's
             REQUIRE(n.step(time));
             REQUIRE(never.step(time));
@@ -890,6 +890,28 @@ TEST_CASE("the work of what is supposed is the rows that came or went, whatever 
     change("i", 10, 1);
     REQUIRE(m.step(7));
     CHECK(m.moves() == 10);
+}
+
+// An input counts what comes and goes: a row that was taken away before it was there is there after it came twice.
+TEST_CASE("a fact that is asked for with two amounts of work is supposed once", "[machine][supposed]")
+{
+    const std::string decls = ".decl i(x: number) input\n.decl id(x: number) input\n.decl is(f: fact, w: fact) action\n" + std::string(Story::ASKS);
+    Machine m;
+    REQUIRE(m.declare(read(decls)));
+    lent() = read(decls);
+    for (const char* const text: {"+sys_suppose(fact id(1), fact i(2), w) :- now(1), w = 30.", "+sys_suppose(fact id(1), fact i(2), w) :- now(1), w = 5000.",
+                                  "+sys_suppose(fact id(1), fact i(3), w) :- now(1), w = 5000.", "+sys_would(k, fact i(x)) :- sys_supposing(k), i(x).", "is(f, w) :- sys_would(f, w)."}) {
+        INFO(text);
+        if (const auto is = m.add(read(text).rules[0], "t.dl"); !is) FAIL(is.error().message());
+    }
+    lent().reset();
+    const Word two[] = {flow::word_of_int(2)};
+    REQUIRE(m.change(size_t(m.declared().find_rel("i")), two, -1));
+    REQUIRE(m.step(1));
+    REQUIRE(m.step(2));
+    std::set<std::string> would;
+    m.actions([&](size_t rel, auto row) { would.insert(text_of(m, rel, row, 1)); });
+    CHECK(would == std::set<std::string>{"fact i(3)"});
 }
 
 TEST_CASE("an error in what a rule asks to suppose takes back the step with it", "[machine][supposed]")

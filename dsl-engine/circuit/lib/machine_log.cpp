@@ -73,7 +73,7 @@ void pack(PackWriter& w, const ee::RelDecl& d)
 {
     w.text(d.name);
     pack(w, d.attrs);
-    w.number(uint64_t(d.input) | uint64_t(d.output) << 1 | uint64_t(d.printsize) << 2 | uint64_t(d.demand) << 3 | uint64_t(d.single) << 4 | uint64_t(d.open) << 5 | uint64_t(!d.key.empty()) << 6 | uint64_t(d.said) << 7 | uint64_t(d.dated) << 8);
+    w.number(uint64_t(d.input) | uint64_t(d.output) << 1 | uint64_t(d.printsize) << 2 | uint64_t(d.demand) << 3 | uint64_t(d.single) << 4 | uint64_t(d.open) << 5 | uint64_t(!d.key.empty()) << 6 | uint64_t(d.said) << 7 | uint64_t(d.dated) << 8 | uint64_t(d.circular) << 9);
     if (!d.key.empty()) {
         w.number(d.key.size());
         for (const int c: d.key) {
@@ -98,6 +98,7 @@ ee::RelDecl unpack_relation(PackReader& r)
     d.open = flags & 32;
     d.said = flags & 128;
     d.dated = flags & 256;
+    d.circular = flags & 512;
     if (flags & 64) {
         for (uint64_t n = r.number(); n > 0 && r.ok; n--) {
             const uint64_t c = r.number();

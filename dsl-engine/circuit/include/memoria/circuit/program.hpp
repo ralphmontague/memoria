@@ -73,6 +73,8 @@ public:
 
     // How a relation is called in what is said of a circle; its own name if there is none, or this gives nothing.
     void set_names(std::function<std::string(size_t relation)> names) { names_ = std::move(names); }
+    // What is said below a circle through negations alone, of the relations on it.
+    void set_advice(std::function<std::string(const std::vector<size_t>& circle)> advice) { advice_ = std::move(advice); }
 
     // Whether `add` looks for notes, that a rule is there already apart. A machine has its own.
     void set_told(bool told) noexcept { told_ = told; }
@@ -117,6 +119,7 @@ private:
     ee::Program program_;
     Circuit circuit_;
     std::function<std::string(size_t)> names_;
+    std::function<std::string(const std::vector<size_t>&)> advice_;
     ee::OverVector<Relation_> relations_;
     ee::OverFlat<Known> rules_;                         // by the circuit's numbers
     ee::OverMap<uint64_t, std::vector<Note>> products_;

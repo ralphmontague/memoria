@@ -153,7 +153,7 @@ TEST_CASE("a program is its texts (S1, S2)", "[machine][program]")
 {
     size_t in = 0, out = 0, replaced = 0, refused = 0, kept = 0, backs = 0, supposed = 0, rows = 0;
     const Reader reader = deem::reader();
-    for (const uint64_t seed: seeds(300)) {
+    for (const uint64_t seed: seeds(300, {46035, 58317})) {
         INFO("seed " << seed);
         Story story(seed, false);                       // a trace names the texts, and of the other machine there are none
         story.programmed = true;
@@ -246,7 +246,14 @@ TEST_CASE("a program is its texts (S1, S2)", "[machine][program]")
                 }
                 backs += n;
                 log += std::format("back {}\n", n);
-                REQUIRE(without_texts(told(*a, false)) == without_texts(told(*b, false)));
+                {
+                    // What was given for the step after waits. A rule from outside is in already, and by it a relation may have another side or one less; the
+                    // text's is not.
+                    auto x = without_texts(told(*a, false)), y = without_texts(told(*b, false));
+                    for (auto* const of: {&x, &y}) std::erase_if(*of, [](const auto& is) { return is.first.starts_with("gap "); });
+                    INFO(apart(x, y, "by texts ", "by hand "));
+                    REQUIRE(x == y);
+                }
                 for (size_t i = 0; i < n; i++) {
                     if (auto st = a->forward(); !st) FAIL(st.error().message());
                     if (auto st = b->forward(); !st) FAIL(st.error().message());
@@ -378,7 +385,7 @@ TEST_CASE("why a text closes a circle is told alike, whatever was asked before",
         k.step(2, "sys_program(\"p\", \"h(x) :- i(x), !f(x).\").");
         for (const auto& w: k.rows("why")) told.insert(w);
     }
-    CHECK(told == std::set<std::string>{"p {p}:1:1: the rule closes a circle through a negation:\n  h reads f, negated ({p}:1:1)\n  f reads g (t.dl:14:1)\n  g reads h (t.dl:15:1)"});
+    CHECK(told == std::set<std::string>{"p {p}:1:1: the rule closes a circle through a negation:\n  h reads f, negated ({p}:1:1)\n  f reads g (t.dl:14:1)\n  g reads h (t.dl:15:1)"});         // no word of `circular`: they are on demand
 }
 
 TEST_CASE("which of two circles is told rests on the rules' places", "[machine][program]")
@@ -396,7 +403,7 @@ TEST_CASE("which of two circles is told rests on the rules' places", "[machine][
         k.give(lines + rule);
     }
     CHECK(told == std::set<std::string>{"p {p}:1:1: the rule closes a circle through a negation:\n  may d reads f, negated ({p}:1:1)\n  f reads d (t.dl:15:1)\n"
-                                        "  d reads may f, negated ({p}:1:1)\n  may f reads may d (t.dl:15:1)"});
+                                        "  d reads may f, negated ({p}:1:1)\n  may f reads may d (t.dl:15:1)" + IF_MEANT});
 }
 
 TEST_CASE("a circle through what stands beside a relation", "[machine][program]")
@@ -406,7 +413,7 @@ TEST_CASE("a circle through what stands beside a relation", "[machine][program]"
     k.m.set_reader(deem::reader());
     k.step(1, "sys_program(\"p\", \"d(x) :- i(x), !f(x).\").");
     CHECK(k.rows("why") == std::set<std::string>{"p {p}:1:1: the rule closes a circle through a negation:\n  d reads may f, negated ({p}:1:1)\n  may f reads may b (t.dl:15:1)\n"
-                                                  "  'may b' has a key: whether a row of it stays rests on every other one with that key\n  may b reads b\n  b reads d (t.dl:14:6)"});
+                                                  "  'may b' has a key: whether a row of it stays rests on every other one with that key\n  may b reads b\n  b reads d (t.dl:14:6)" + IF_MEANT});
 }
 
 TEST_CASE("a circle through a state that several phases write names no key", "[machine][program]")
@@ -430,7 +437,7 @@ TEST_CASE("which of two circles is told does not rest on the order in which rela
         REQUIRE_FALSE(st);
         said.emplace(st.error().message());
     }
-    CHECK(said == std::set<std::string>{"o:1:1: the rule closes a circle through a negation:\n  h reads a, negated (o:1:1)\n  a reads h (t.dl:5:1)"});
+    CHECK(said == std::set<std::string>{"o:1:1: the rule closes a circle through a negation:\n  h reads a, negated (o:1:1)\n  a reads h (t.dl:5:1)" + IF_MEANT});
 }
 
 TEST_CASE("a circle through a rule that two texts have names the place that is told of it", "[machine][program]")
@@ -440,11 +447,11 @@ TEST_CASE("a circle through a rule that two texts have names the place that is t
     k.step(1, "sys_program(\"b\", \"// later in its line\nf(x) :- d(x).\").");
     k.step(2, "sys_program(\"a\", \"f(x) :- d(x).\").");
     k.step(3, "sys_program(\"z\", \"d(x) :- i(x), !f(x).\").");
-    CHECK(k.rows("why") == std::set<std::string>{"z {z}:1:1: the rule closes a circle through a negation:\n  d reads f, negated ({z}:1:1)\n  f reads d ({a}:1:1)"});
+    CHECK(k.rows("why") == std::set<std::string>{"z {z}:1:1: the rule closes a circle through a negation:\n  d reads f, negated ({z}:1:1)\n  f reads d ({a}:1:1)" + IF_MEANT});
     // The same is told outside.
     const auto st = k.m.add(deem::reader()("d(x) :- i(x), !f(x).", "o", k.m.declared())->rules[0], "o");
     REQUIRE_FALSE(st);
-    CHECK(st.error().message() == "o:1:1: the rule closes a circle through a negation:\n  d reads f, negated (o:1:1)\n  f reads d ({a}:1:1)");
+    CHECK(st.error().message() == "o:1:1: the rule closes a circle through a negation:\n  d reads f, negated (o:1:1)\n  f reads d ({a}:1:1)" + IF_MEANT);
 }
 
 TEST_CASE("what a text of a refused rule declares, and what is declared otherwise", "[machine][program]")
@@ -457,7 +464,7 @@ TEST_CASE("what a text of a refused rule declares, and what is declared otherwis
     CHECK(k.rows("why") == std::set<std::string>{"p {p}:1:42: variable x in the head is not grounded"});
     CHECK(k.m.declared().find_rel("mine") < 0);
     int64_t at = 2;
-    for (const std::string decl: {"plain(y: number)", "plain(x: symbol)", "plain(x: number, y: number)", "plain(x: number) event", "plain(x: number) state", "plain(x: number) demand",
+    for (const std::string decl: {"plain(y: number)", "plain(x: symbol)", "plain(x: number, y: number)", "plain(x: number) event", "plain(x: number) state", "plain(x: number) demand", "plain(x: number) circular",
                                   "plain(x: number) .input plain", "in(x: number)", "st(x: number) event", "st(x: number) state open", "st(x: number) state dated",
                                   "ev(x: number) event said", "ev(x: number)", "two(x: number, y: number) key x"}) {
         INFO(decl);
@@ -474,6 +481,16 @@ TEST_CASE("what a text of a refused rule declares, and what is declared otherwis
         CHECK(k.rows("sys_program").size() == 1);
         k.step(at++, "", "sys_program(\"p\", \".decl " + decl + " d(x) :- i(x).\").");
     }
+    // What is wrong with a rule by itself is said first also when all that the text declares is there from another time.
+    const std::string bad = "sys_program(\"p\", \".decl own(x: number) d(x) :- i(x), !d(x). own(x) :- i(y).\").", good = "sys_program(\"p\", \".decl own(x: number) own(x) :- i(x).\").";
+    k.step(at++, bad);
+    const auto why = k.rows("why");
+    REQUIRE(why.size() == 1);
+    CHECK(why.begin()->contains("not grounded"));
+    k.step(at++, good);
+    CHECK(k.rows("sys_program").size() == 1);
+    k.step(at++, bad, good);
+    CHECK(k.rows("why") == why);
 }
 
 TEST_CASE("what a text has of the library is that text's, and comes and goes with it", "[machine][program]")
@@ -804,10 +821,11 @@ TEST_CASE("a rule that comes and goes before a step is no change of it, with a h
 TEST_CASE("a budget of a row is as `.budget` from outside (S4)", "[machine][program][budget]")
 {
     size_t rows = 0, no = 0, cut = 0, changed = 0, backs = 0, supposed = 0;
-    for (const uint64_t seed: seeds(200, {150716})) {
+    for (const uint64_t seed: seeds(200, {44975, 150716})) {
         INFO("seed " << seed);
         Story story(2 * seed + 1, false);
         story.programmed = story.budgeted = false;
+        for (size_t at; (at = story.decls.find(" circular")) != std::string::npos;) story.decls.erase(at, 9);      // rounds are always limited, and no number stands for none
         Dice& dice = story.dice;
         const auto a = story.made(), b = story.made();
         const auto p = sql::parse_datalog("a(x, y) :- sys_budget(_, x), sys_refused(_, _), y = 1.", "t.dl", &a->declared());

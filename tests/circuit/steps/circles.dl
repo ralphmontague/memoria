@@ -1,0 +1,37 @@
+// A circle through a negation (docs/deem-circles-design.md): who can win a game where moves may go in a circle.
+.phase play
+.phase say
+.decl move(p: symbol, q: symbol) state
+.decl win(p: symbol) circular
+.phase play
+win(p) :- move(p, q), !win(q).
+.output win
+
+// What it is good for is what is certain; and who has too few rounds asks for more.
+.decl ask(p: symbol) event
+.decl say(what: symbol, p: symbol) action
+.phase say
+say("wins", p) :- ask(p), win(p).
+say("does not win", p) :- ask(p), !win(p).
+say("open", p) :- ask(p), gap win(p).
+.decl rounds(n: number) event
++sys_budget("win", n) :- rounds(n).
+-sys_budget("win", m) :- rounds(_), sys_budget("win", m).
+.decl unfinished(r: symbol, how: symbol) action
+unfinished(r, how) :- ask(_), sys_unfinished(_, r, how).
+.decl tell(f: fact, w: symbol) action
+tell(f, w) :- sys_refused(f, w).
+.decl step(of: fact, at: fact, on: fact) action
+step(f, g, h) :- sys_step(f, g, _, h).
+.decl end(at: fact, kind: symbol, place: symbol) action
+end(g, k, p) :- sys_end(_, g, k, p).
+
+// Exceptions that rest on each other: who is trusted, unless somebody trusted speaks against them.
+.phase play
+.decl trust(x: symbol, is: symbol) key x circular
+.decl known(x: symbol) state
+.decl against(x: symbol, y: symbol) state
+mostly: trust(x, "yes") :- known(x).
+warned: trust(y, "no") :- against(x, y), trust(x, "yes").
+.over warned mostly
+.output trust

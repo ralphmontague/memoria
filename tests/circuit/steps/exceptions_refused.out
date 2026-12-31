@@ -17,11 +17,13 @@ refused: exceptions_refused.steps:15:6: the label 'one' says which rule wins, an
 refused: exceptions_refused.steps:16:6: the rule closes a circle through a negation:
   d reads d (exceptions_refused.steps:16:6)
   'd' has a key: whether a row of it stays rests on every other one with that key
+  If it is meant so, each relation on it is declared `circular`, and what the rules do not decide is in the gap
 note: exceptions_refused.steps:17:1: no rule reads 'p', and it is no output
 refused: exceptions_refused.steps:18:6: the rule closes a circle through a negation:
   d reads p (exceptions_refused.steps:18:6)
   p reads d (exceptions_refused.steps:17:1)
   'd' has a key: whether a row of it stays rests on every other one with that key
+  If it is meant so, each relation on it is declared `circular`, and what the rules do not decide is in the gap
 refused: exceptions_refused.steps:19:1: 'd' has a key, and rules for it can conflict, so there may be more of it, and an aggregate of that is not known. Aggregate where something is done, or decide first: wish for a state by it, and aggregate that
 refused: exceptions_refused.steps:20:1: with this rule what is over what rests on an open state or on a relation with a key: precedence has to be certain
 refused: exceptions_refused.steps:21:1: with this rule what is over what rests on an open state or on a relation with a key: precedence has to be certain

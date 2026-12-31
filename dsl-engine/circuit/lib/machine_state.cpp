@@ -371,7 +371,10 @@ struct MachineState::Saving {
         }
         for (size_t i = known; i < user.rels.size(); i++) {
             m.demands_ = m.demands_ || user.rels[i].demand;
-            m.opens_ = m.opens_ || user.rels[i].open || !user.rels[i].key.empty();
+            m.opens_ = m.opens_ || user.rels[i].open || !user.rels[i].key.empty() || user.rels[i].circular;
+            if (user.rels[i].circular && user.rels[i].key.empty()) {
+                m.circular_.push_back(m.user_.rels.size());
+            }
             m.user_.add_rel(user.rels[i]);
         }
         m.phases_ = std::move(phases);
@@ -399,7 +402,7 @@ struct MachineState::Saving {
                 wish(w, x);
             }
             by_phase(w, k.versions);
-            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2 | k.outside << 3 | k.written << 4 | (m.row_budgets_ && k.budget ? 32 : 0)));
+            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2 | k.outside << 3 | k.written << 4 | (has_budget(m, i) ? 32 : 0) | (k.circle ? 64 : 0)));
             put_maybe(w, k.phase);
             w.byte(uint8_t(k.sys));
             w.number(k.of);
@@ -413,8 +416,17 @@ struct MachineState::Saving {
                 w.number(both.first);
                 w.number(both.second);
             }
-            if (m.row_budgets_ && k.budget) {
+            if (has_budget(m, i)) {
                 w.number(*k.budget);
+            }
+            if (k.circle) {
+                w.number(*k.circle);
+                w.number(*k.nothing);
+                w.number(k.rounds.size());
+                for (const auto& [must, may]: k.rounds) {
+                    w.number(must);
+                    w.number(may);
+                }
             }
         }
         auto busy = m.busy_;
@@ -647,6 +659,18 @@ struct MachineState::Saving {
             if (flags & 32) {
                 k.budget = r.number();
             }
+            k.circle.reset();
+            k.nothing.reset();
+            k.rounds.clear();
+            if (flags & 64) {
+                k.circle = r.number();
+                k.nothing = r.number();
+                times(r, [&] {
+                    const size_t must = r.number();
+                    k.rounds.emplace_back(must, r.number());
+                });
+                fits = fits && *k.circle < user && *k.nothing < inner && std::ranges::all_of(k.rounds, [&](const auto& x) { return x.first < inner && x.second < inner; });
+            }
             for (const auto* const numbers: {&k.versions, &k.sights, &k.answered}) {
                 for (const auto& [phase, relation]: *numbers) {
                     in(relation);
@@ -794,7 +818,7 @@ struct MachineState::Saving {
         }
         // Without rows for them the budgets that hold are the program's own, which the image has with the relations.
         for (size_t i = 0; !m.row_budgets_ && i < m.known_.size(); i++) {
-            if (const auto is = m.program_.circuit().budget(m.known_[i].base); m.known_[i].budget != is) {
+            if (const auto is = m.program_.circuit().budget(m.known_[i].base); !m.circular(i) && m.known_[i].budget != is) {
                 m.known_.change(i).budget = is;
             }
         }
@@ -818,6 +842,8 @@ struct MachineState::Saving {
         return true;
     }
 
+    // That it is not told by the circuit's own.
+    static bool has_budget(const Machine& m, size_t relation) { return (m.row_budgets_ || m.circular(relation)) && m.known_[relation].budget; }
     // Where a rule was read that is there more than once.
     static void put_places(PackWriter& w, const Machine& m, const Kept& k)
     {

@@ -153,7 +153,11 @@ public:
     // (docs/deem-sides-design.md, 3); and those rows, after the last step. `rows` tells the certain ones, and of a state those known to be so.
     bool has_sides(size_t relation) const noexcept { return two_sides(relation); }
     // The levels that a step may take of its recursion: the least that a row of `sys_budget` says, or `.budget` if there is none.
-    std::optional<size_t> budget(size_t relation) const noexcept { return program_.circuit().budget(known_[relation].base); }
+    // Of a circular one the rounds that its group has.
+    std::optional<size_t> budget(size_t relation) const noexcept
+    {
+        return circular(relation) ? known_[relation].rounds.size() + 1 : program_.circuit().budget(known_[relation].base);
+    }
     void gap(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
     // Whether a row of an open state is known to be so and known not to be so: a conflict, and so in the gap though `rows` has it.
     bool both_ways(size_t relation, std::span<const Word> row) const;
@@ -259,6 +263,10 @@ private:
         std::optional<size_t> may;
         std::map<size_t, std::pair<size_t, size_t>> sides;
         std::optional<size_t> budget;           // what `.budget` says; a row of sys_budget goes before it
+        // Of a circular one (docs/deem-circles-design.md, 1): the group that it is of, by the least of it, and its relations in program_ for each
+        // round but the last, `must` and `may`: those of the last one are `base` and `may`. And one that has no rows, `must` before the first.
+        std::optional<size_t> circle, nothing;
+        std::vector<std::pair<size_t, size_t>> rounds;
 
         static Known on(const Known& b)
         {
@@ -266,7 +274,7 @@ private:
                     .rested_on_by = Rules::on(b.rested_on_by), .read_later = Rules::on(b.read_later), .readers = b.readers, .lasting = b.lasting,
                     .given = b.given, .outside = b.outside, .written = b.written, .phase = b.phase, .sys = b.sys, .of = b.of, .sights = b.sights, .answered = b.answered,
                     .matched_by = Rules::on(b.matched_by), .read_by = Rules::on(b.read_by), .rests = b.rests, .denies = b.denies,
-                    .may = b.may, .sides = b.sides, .budget = b.budget};
+                    .may = b.may, .sides = b.sides, .budget = b.budget, .circle = b.circle, .nothing = b.nothing, .rounds = b.rounds};
         }
     };
     struct Holds {
@@ -367,6 +375,12 @@ private:
     std::optional<size_t> cuts_;
     static constexpr const char* CUT = "what is cut";
     bool opens_{};                                      // there is an open state, or a relation with a key
+    std::vector<size_t> circular_;                      // the relations that are, those with a key by the one after them
+    struct Round {
+        size_t group, at;                               // from 1 on
+        bool may;
+    };
+    std::optional<Round> round_;                        // that a rule is written for
     bool looks_{};                                      // some rule asks for what the phases did
     std::optional<size_t> suppose_;                     // sys_suppose, and after it sys_supposing, sys_would, sys_supposed
     bool supposing_{};                                  // the steps are of a supposition that a rule asked for
@@ -563,6 +577,17 @@ private:
     static constexpr const char* ABOVE = "above";
     Expected<void> may_have_key(const ee::RelDecl& r, const std::string& file) const;
     Expected<void> make_key(size_t relation);
+    // Circles through a negation.
+    // From two on, which circles there are in the circuit does not depend on the number: no budget makes a rule refused that is there.
+    static constexpr size_t ROUNDS = 4, LEAST_ROUNDS = 2, MOST_ROUNDS = 256;
+    bool circular(size_t relation) const noexcept { return user_.rels[relation].circular; }
+    static Expected<void> may_be_circular(const ee::RelDecl& r, const std::string& file);
+    Expected<void> make_circular(size_t relation);
+    size_t in_round(size_t relation, size_t at, bool may) const;
+    // Rounds as they have to be: by the rules, with one that comes, and by the budgets, `coming` as in set_levels().
+    Expected<void> regroup(const Kept* rule = nullptr, bool coming = false);
+    Expected<void> have_rounds(size_t relation, size_t n);
+    bool decided(size_t relation) const;
     Expected<void> key_rules(size_t relation, int weight);
     Expected<void> over_rules(int weight);
     void set_stage(size_t relation, size_t stage);
@@ -711,6 +736,8 @@ private:
     static std::string no_budget(const std::string& name, const ee::RelDecl* of);
     // The budget that holds: the least by rows, or the program's own. `coming`: by the rows that the step that begins will have.
     Expected<void> set_levels(size_t relation, bool coming);
+    std::optional<size_t> levels_of(size_t relation, bool coming);
+    static std::string no_levels(const ee::RelDecl& of, int64_t levels);
     // A row that was wished for and is not to be, and why, or what is odd about it: an event of the step.
     Expected<std::pair<size_t, Row>> say_of(size_t relation, const Row& row, size_t event, const std::string& what);
     Expected<std::vector<Note>> put_text(const std::string& name, std::string_view text);

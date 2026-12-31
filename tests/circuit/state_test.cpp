@@ -140,6 +140,56 @@ struct Kept {
 
 }
 
+TEST_CASE("a rule that makes a group of circular relations reads the texts of that group alone", "[state][machine][circular]")
+{
+    Kept k;
+    k.apart = true;
+    REQUIRE_FALSE(k.open());
+    const auto give = [&](const std::string& text) {
+        const auto p = sql::parse_datalog(text, "t.dl", &k.m->declared());
+        REQUIRE(p);
+        REQUIRE(k.m->declare(*p));
+        for (const auto& r: p->rules) REQUIRE(k.m->add(r, "t.dl"));
+    };
+    std::string text = ".decl m(x: number, y: number) state\n.decl w(x: number) circular\n.decl u(x: number) circular\n.decl v(x: number) circular\nu(x) :- v(x), m(x, _), !u(x).\n";
+    for (int i = 0; i < 50; i++) text += std::format("w(x) :- m(x, y), !w(y), x > {}.\n", i);
+    give(text);
+    REQUIRE(k.m->step(1));
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    const size_t before = k.last.reads;
+    give("v(x) :- u(x).");
+    REQUIRE(k.m->step(2));
+    CHECK(k.last.reads - before < 10);
+}
+
+TEST_CASE("the budget of a circular relation is there after a machine was closed", "[state][machine][circular]")
+{
+    Kept k;
+    REQUIRE_FALSE(k.open());
+    const auto give = [&](const std::string& text) {
+        const auto p = sql::parse_datalog(text, "t.dl", &k.m->declared());
+        REQUIRE(p);
+        REQUIRE(k.m->declare(*p));
+        for (const auto& r: p->rules) REQUIRE(k.m->add(r, "t.dl"));
+    };
+    const auto budget = [&](const char* of) { return k.m->budget(size_t(k.m->declared().find_rel(of))); };
+    give(".decl m(x: number, y: number) state\n.decl w(x: number) circular\n.decl u(x: number) circular\n.budget w 6\nw(x) :- m(x, y), !w(y).\nw(x) :- m(x, x), u(x).\n");
+    REQUIRE(k.m->step(1));
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    CHECK(budget("w") == 6);
+    CHECK(budget("u") == 4);
+    // The rounds are made again by what each relation was given.
+    give("u(x) :- m(x, y), w(y).");
+    REQUIRE(k.m->step(2));
+    CHECK(budget("w") == 6);
+    CHECK(budget("u") == 6);
+    give(".budget u 3");
+    REQUIRE(k.m->step(3));
+    CHECK(budget("w") == 3);
+}
+
 TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", "[machine][state]")
 {
     size_t opens = 0, crashes = 0, images = 0, derived = 0, full = 0, steps = 0, backs = 0, supposed = 0, again = 0, whys = 0, later = 0, unsettled = 0, typed = 0, reads = 0;
@@ -260,7 +310,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                     both([at = g.time](Machine& to) {
                         if (auto st = to.step(at); !st) FAIL(st.error().message());
                     }, 1);
-                    if (!story.programmed) REQUIRE(k.last.reads == before);      // C3; a step that changes the program looks at rules
+                    if (!story.programmed && !(story.budgeted && story.circled)) REQUIRE(k.last.reads == before);      // C3; a step that changes the program, or how many rounds there are, looks at rules
                     steps++;
                 }
             }
@@ -1117,7 +1167,7 @@ TEST_CASE("why a text closes a circle: only the rules on it are read", "[machine
     REQUIRE(k.m->step(2));
     std::string why;
     k.m->rows(rel("why"), [&](auto row) { why += k.m->symbols().text(row[0]); });
-    CHECK(why == "{p}:1:1: the rule closes a circle through a negation:\n  h reads g, negated ({p}:1:1)\n  g reads h (t.dl:12:1)");
+    CHECK(why == "{p}:1:1: the rule closes a circle through a negation:\n  h reads g, negated ({p}:1:1)\n  g reads h (t.dl:12:1)" + IF_MEANT);
 }
 
 TEST_CASE("what a text declared in a step that was taken back is declared in the machine that is opened again", "[machine][state][program]")

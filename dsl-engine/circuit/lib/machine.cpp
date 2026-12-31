@@ -40,6 +40,7 @@ using ee::RelKind;
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
 constexpr std::string_view CIRCLE = ": the rule closes a circle through";
+constexpr std::string_view HINT = "\n  If it is meant so, each relation on it is declared `circular`, and what the rules do not decide is in the gap";
 constexpr const char* SEATS[] = {"self", "world", "unseen"};     // where a row is from: what a trace and a date say
 constexpr size_t MOST_SIDES = 4;    // `may` and `gap` in a rule: each makes up to three of one
 
@@ -93,6 +94,14 @@ const char* word_for(RelKind k) noexcept
 
 }
 
+// What stands beside a relation with a key is that relation's: which one, and whether it is those that are beaten.
+static std::pair<std::string, bool> key_of(const std::string& inner)
+{
+    const bool beaten = inner.starts_with("beaten ");
+    const size_t from = beaten ? 7 : inner.starts_with("held ") ? 5 : std::string::npos;
+    return {from == std::string::npos ? "" : inner.substr(from, inner.find(", round ") - from), beaten};
+}
+
 void Machine::answer()
 {
     program_.circuit().set_holder([this](const auto& mark) { words(mark); });
@@ -104,8 +113,23 @@ void Machine::answer()
         if (n) {
             return std::string(ee::sign_text(n->change)) + told(n->relation);
         }
-        const std::string& is = inner_name(inner);      // what stands beside a relation with a key is that relation's
-        return is.starts_with("held ") ? is.substr(5) : is.starts_with("beaten ") ? "may " + is.substr(7) : "";
+        const auto [of, beaten] = key_of(inner_name(inner));
+        return of.empty() ? "" : beaten ? "may " + of : of;
+    });
+    // Of no use if one of them cannot be, or if each of them is.
+    program_.set_advice([this](const std::vector<size_t>& circle) -> std::string {
+        bool more = false;
+        for (const size_t inner: circle) {
+            const Named* const n = named_.get(inner);
+            const std::string is = inner_name(inner), of = key_of(is).first;
+            const int r = n ? int(n->relation) : user_.find_rel(of.empty() ? is : of);
+            // A state is on a circle by `sys_over` alone, and what that leads to is no relation of the user's.
+            if (r < 0 || on_demand(size_t(r))) {
+                return "";
+            }
+            more = more || !circular(size_t(r));
+        }
+        return more ? std::string(HINT) : "";
     });
 }
 
@@ -179,6 +203,7 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     suppose_ = b.suppose_;
     program_texts_ = b.program_texts_;
     row_budgets_ = b.row_budgets_;
+    circular_ = b.circular_;
     reader_ = b.reader_;
     demands_ = b.demands_;
     last_ = b.last_;
@@ -295,6 +320,9 @@ Expected<void> Machine::declare(const ee::Program& more)
                                               : std::format("'{}': names that begin with 'sys_' are the machine's own", r.name));
         }
         rels.push_back(r);
+        if (r.circular) {
+            LOGOS_TRY_VOID(may_be_circular(r, more.file_of(r.loc)));
+        }
         if (!r.key.empty()) {
             LOGOS_TRY_VOID(may_have_key(r, more.file_of(r.loc)));
             ee::RelDecl by = r;
@@ -396,7 +424,7 @@ Expected<void> Machine::declare(const ee::Program& more)
         const auto fresh = std::ranges::find(rels, b.rel, &ee::RelDecl::name);
         const int there = user_.find_rel(b.rel);
         const ee::RelDecl* const r = fresh != rels.end() ? &*fresh : there >= 0 ? &user_.rels[size_t(there)] : nullptr;
-        if (const std::string why = no_budget(b.rel, r); !why.empty()) {
+        if (const std::string no = no_budget(b.rel, r), why = no.empty() ? no_levels(*r, int64_t(b.levels)) : no; !why.empty()) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", more.file_of(b.loc), b.loc.line, b.loc.column, why);
         }
     }
@@ -463,6 +491,9 @@ Expected<void> Machine::declare(const ee::Program& more)
         LOGOS_TRY_VOID(over_rules(1));
     }
     for (const auto& r: more.rels) {
+        if (r.circular) {
+            LOGOS_TRY_VOID(make_circular(size_t(user_.find_rel(r.name))));
+        }
         if (!r.key.empty()) {
             LOGOS_TRY_VOID(make_key(size_t(user_.find_rel(r.name))));
         }
@@ -869,7 +900,11 @@ Expected<OnDemand> Machine::in_form(const ee::Rule& rule, size_t phase, const st
     const auto of = [&](const ee::Atom& a) { return user_.find_rel(a.rel); };
     Demand d;
     d.relation = [&](const ee::Atom& a) { return of(a) >= 0 && on_demand(size_t(of(a))) ? std::optional(size_t(of(a))) : std::nullopt; };
-    d.binds = [&](const ee::Atom& a) { return of(a) < 0 || !known_[size_t(of(a))].denies; };
+    d.binds = [&](const ee::Atom& a) {
+        const int r = of(a);
+        // Of an open state what it may be has rules of its own.
+        return r < 0 || (!known_[size_t(r)].denies && !(open(size_t(r)) && (!a.change || a.change == '^' || is_side(a)) && known_[size_t(r) + 2].denies));
+    };
     d.form = [&](const Form& f) -> Expected<FormNames> {
         LOGOS_TRY(const FormAt at, form(f));
         return FormNames{inner_name(at.rows), inner_name(at.asked)};
@@ -949,16 +984,38 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
         return {};
     }
     const bool acting = acts(rule);
-    if (!rewritten(rule)) {
-        LOGOS_TRY(auto is, translated(rule, phase, acting));
-        LOGOS_TRY_VOID(one(std::move(is), false));
-        if (!acting && known_[size_t(user_.find_rel(rule.head.rel))].may) {
-            LOGOS_TRY(auto may, translated(rule, phase, false, true));
-            return one(std::move(may), true);
+    const size_t head = size_t(user_.find_rel(rule.head.rel));
+    // Once, or for each side, and of a circular relation for each round.
+    const auto each_side = [&](const ee::Rule& of) -> Expected<void> {
+        LOGOS_TRY(auto main, translated(of, phase, acting));
+        LOGOS_TRY_VOID(one(std::move(main), false));
+        if (acting || !known_[head].may) {
+            return {};
+        }
+        LOGOS_TRY(auto may, translated(of, phase, false, true));
+        return one(std::move(may), true);
+    };
+    const auto each = [&](const ee::Rule& of) -> Expected<void> {
+        if (!circular(head)) {
+            return each_side(of);
+        }
+        const size_t last = known_[head].rounds.size() + 1;
+        for (size_t at = 1; at <= last; at++) {
+            for (const bool may: {true, false}) {
+                round_ = Round{*known_[head].circle, at, may};
+                auto is = translated(of, phase, false, may);
+                round_.reset();
+                if (!is) {
+                    return std::unexpected(std::move(is.error()));
+                }
+                LOGOS_TRY_VOID(one(std::move(*is), may || at < last));
+            }
         }
         return {};
+    };
+    if (!rewritten(rule)) {
+        return each(rule);
     }
-    const size_t head = size_t(user_.find_rel(rule.head.rel));
     std::vector<std::optional<Form>> forms;
     if (only || !on_demand(head)) {
         forms.push_back(only);
@@ -978,13 +1035,8 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
         if (!is) {
             return std::unexpected(std::move(is.error()));
         }
-        LOGOS_TRY(auto main, translated(is->rule, phase, acting));
-        LOGOS_TRY_VOID(one(std::move(main), false));
         // It reads nothing that has two sides, and what it gives is on both.
-        if (!acting && known_[head].may) {
-            LOGOS_TRY(auto may, translated(is->rule, phase, false, true));
-            LOGOS_TRY_VOID(one(std::move(may), true));
-        }
+        LOGOS_TRY_VOID(each(is->rule));
         for (const auto& a: is->asks) {
             LOGOS_TRY(auto asks, translated(a, phase, false));
             LOGOS_TRY_VOID(one(std::move(asks), true));
@@ -1381,6 +1433,17 @@ Expected<void> Machine::reflect(size_t phase)
             unfinished.push_back({of, symbols().intern(is), symbols().intern(old ? "old" : "part")});
         }
     });
+    std::set<size_t> gaps;                              // the groups that have something in the gap: without it one round more would change nothing
+    for (const size_t r: circular_) {
+        if (c.size(known_[r].base) != c.size(*known_[r].may)) {         // of one with a key its candidates: where none is open, a tie is for good
+            gaps.insert(*known_[r].circle);
+        }
+    }
+    for (const size_t r: circular_) {
+        if (known_[r].phase == phase && gaps.contains(*known_[r].circle) && !(decided(r) && (!keyed_by(r) || decided(*keyed_by(r))))) {
+            unfinished.push_back({of, symbols().intern(told(r)), symbols().intern("rounds")});
+        }
+    }
     std::map<std::string, Sums> by_name;                // a relation on demand has many
     c.changed([&](size_t inner) {
         const auto is = called(inner);
@@ -1464,7 +1527,9 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
             is = l.atom.side == 'm' ? both.second : both.first;
         }
         else if (known_[r].may && !changes) {
-            is = l.atom.side == 'm' ? *known_[r].may : is;
+            // `may r` and `gap r` ask for the end of the rounds.
+            const bool may = l.atom.side == 'm', in = round_ && known_[r].circle == round_->group && l.atom.change != '^';
+            is = in ? in_round(r, round_->may && !may ? round_->at - 1 : round_->at, may) : may ? *known_[r].may : is;
         }
         else if (kind(r) == RelKind::state || kind(r) == RelKind::event) {
             LOGOS_TRY(is, seen(r, phase));
@@ -1533,6 +1598,9 @@ Expected<ee::Rule> Machine::translated(const ee::Rule& rule, size_t phase, bool 
     else if (const auto h = size_t(user_.find_rel(r.head.rel)); kind(h) == RelKind::action) {
         LOGOS_TRY(const Wish w, wished(h, phase));
         r.head.rel = inner_name(w.in);
+    }
+    else if (round_) {
+        r.head.rel = inner_name(in_round(h, round_->at, may));
     }
     else if (may) {
         r.head.rel = inner_name(*known_[h].may);
@@ -1858,6 +1926,8 @@ ExprPtr variable(std::string name)
     return e;
 }
 
+std::string of_round(const std::string& relation, size_t at) { return std::format("{}, round {}", relation, at); }
+
 ee::Atom atom_of(std::string relation, const std::vector<std::string>& variables)
 {
     ee::Atom a;
@@ -1875,7 +1945,6 @@ Expected<void> Machine::key_rules(size_t relation, int weight)
 {
     const auto& d = user_.rels[relation];
     const Known& by = known_[relation + 1];
-    const std::string certain = inner_name(by.base), possible = inner_name(by.may.value_or(by.base));
     std::vector<std::string> row, one{"m"}, other{"n"};
     for (size_t c = 0; c < d.attrs.size(); c++) {
         const bool in_key = std::ranges::find(d.key, int(c)) != d.key.end();
@@ -1894,27 +1963,226 @@ Expected<void> Machine::key_rules(size_t relation, int weight)
         (void)notes;
         return {};
     };
-    const std::string held = "held " + d.name, beaten = "beaten " + d.name;
-    for (size_t c = 0; c < d.attrs.size(); c++) {
-        if (other[c + 1] == one[c + 1]) {
-            continue;
-        }
-        const auto differs = [&] {
+    const auto each_other = [&](const auto& fn) -> Expected<void> {
+        for (size_t c = 0; c < d.attrs.size(); c++) {
+            if (other[c + 1] == one[c + 1]) {
+                continue;
+            }
             Literal l;
             l.kind = LitKind::constraint;
             l.cond = std::make_shared<Expr>();
             l.cond->op = ExprOp::functor;
             l.cond->name = "!=";
             l.cond->args = {variable(one[c + 1]), variable(other[c + 1])};
-            return l;
-        };
-        LOGOS_TRY_VOID(change(atom_of(held, one), {{LitKind::atom, atom_of(certain, one), {}}, {LitKind::atom, atom_of(possible, other), {}}, differs(),
-                                                   {LitKind::negation, atom_of(ABOVE, {"m", "n"}), {}}}));
-        LOGOS_TRY_VOID(change(atom_of(beaten, one), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::atom, atom_of(certain, other), {}}, differs(),
-                                                     {LitKind::atom, atom_of(ABOVE, {"n", "m"}), {}}}));
+            LOGOS_TRY_VOID(fn(std::move(l)));
+        }
+        return {};
+    };
+    const std::string held = "held " + d.name, beaten = "beaten " + d.name;
+    // `out`: who is held back, by any rival that may be; `lost`: who is beaten, by a certain one.
+    const auto rules = [&](size_t must, size_t may, const std::string& certain, const std::string& possible, const std::string& out, const std::string& lost) -> Expected<void> {
+        LOGOS_TRY_VOID(change(atom_of(inner_name(must), row), {{LitKind::atom, atom_of(certain, one), {}}, {LitKind::negation, atom_of(out, one), {}}}));
+        return change(atom_of(inner_name(may), row), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::negation, atom_of(lost, one), {}}});
+    };
+    if (!circular(relation)) {
+        const std::string certain = inner_name(by.base), possible = inner_name(by.may.value_or(by.base));
+        LOGOS_TRY_VOID(each_other([&](Literal differs) -> Expected<void> {
+            const std::vector<Literal> both{std::move(differs)};
+            LOGOS_TRY_VOID(change(atom_of(held, one), {{LitKind::atom, atom_of(certain, one), {}}, {LitKind::atom, atom_of(possible, other), {}}, copy_of(both)[0],
+                                                       {LitKind::negation, atom_of(ABOVE, {"m", "n"}), {}}}));
+            return change(atom_of(beaten, one), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::atom, atom_of(certain, other), {}}, copy_of(both)[0],
+                                                 {LitKind::atom, atom_of(ABOVE, {"n", "m"}), {}}});
+        }));
+        return rules(known_[relation].base, *known_[relation].may, certain, possible, held, beaten);
     }
-    LOGOS_TRY_VOID(change(atom_of(inner_name(known_[relation].base), row), {{LitKind::atom, atom_of(certain, one), {}}, {LitKind::negation, atom_of(held, one), {}}}));
-    return change(atom_of(inner_name(*known_[relation].may), row), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::negation, atom_of(beaten, one), {}}});
+    // In rounds. What holds a row back does not ask whether the row is certain, and what beats it is of the round before: within one round either would close
+    // the circle that the rounds are there to open.
+    const size_t last = known_[relation].rounds.size() + 1;
+    for (size_t at = 1; at <= last; at++) {
+        const std::string possible = inner_name(in_round(relation + 1, at, true));
+        const std::string out = at < last ? of_round(held, at) : held, lost = at < last ? of_round(beaten, at) : beaten;
+        LOGOS_TRY_VOID(each_other([&](Literal differs) -> Expected<void> {
+            const std::vector<Literal> both{std::move(differs)};
+            LOGOS_TRY_VOID(change(atom_of(out, one), {{LitKind::atom, atom_of(possible, one), {}}, {LitKind::atom, atom_of(possible, other), {}}, copy_of(both)[0],
+                                                      {LitKind::negation, atom_of(ABOVE, {"m", "n"}), {}}}));
+            return change(atom_of(lost, one), {{LitKind::atom, atom_of(inner_name(in_round(relation + 1, at - 1, true)), one), {}},
+                                               {LitKind::atom, atom_of(inner_name(in_round(relation + 1, at - 1, false)), other), {}}, copy_of(both)[0],
+                                               {LitKind::atom, atom_of(ABOVE, {"n", "m"}), {}}});
+        }));
+        LOGOS_TRY_VOID(rules(in_round(relation, at, false), in_round(relation, at, true), inner_name(in_round(relation + 1, at, false)), possible, out, lost));
+    }
+    return {};
+}
+
+// ---- Circles through a negation (docs/deem-circles-design.md)
+
+Expected<void> Machine::may_be_circular(const ee::RelDecl& r, const std::string& file)
+{
+    const char* const why = r.is != RelKind::plain ? word_for(r.is) : r.input ? "an input" : nullptr;
+    if (why) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is circular and {}: only what rules derive can be on a circle through a negation", file, r.loc.line,
+                          r.loc.column, r.name, why);
+    }
+    return !r.demand ? Expected<void>{} : make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is circular and on demand: what is on demand cannot be on a circle yet",
+                                                     file, r.loc.line, r.loc.column, r.name);
+}
+
+// Of one with a key also the relation of its candidates. Each is a group by itself till a rule says otherwise.
+Expected<void> Machine::make_circular(size_t relation)
+{
+    opens_ = true;
+    const size_t of = keyed(relation) ? relation + 1 : relation;
+    for (size_t r = relation; r <= of; r++) {
+        if (!known_[r].may && !keyed(r)) {
+            LOGOS_TRY(const size_t may, hidden("may " + name(r), user_.rels[r].attrs));
+            known_.change(r).may = may;
+            named_.emplace(may, Named{r, 'm'});
+        }
+        LOGOS_TRY(known_.change(r).nothing, hidden("nothing of " + name(r), user_.rels[r].attrs));
+        known_.change(r).circle = of;
+        LOGOS_TRY_VOID(have_rounds(r, ROUNDS));
+    }
+    circular_.push_back(of);
+    return {};
+}
+
+// What a relation is in a round. Before the first one nothing is certain.
+size_t Machine::in_round(size_t relation, size_t at, bool may) const
+{
+    const Known& k = known_[relation];
+    return at == 0 ? *k.nothing : at > k.rounds.size() ? (may ? *k.may : k.base) : may ? k.rounds[at - 1].second : k.rounds[at - 1].first;
+}
+
+// So many rounds, the last included. No rule is in the circuit then that names one that goes.
+Expected<void> Machine::have_rounds(size_t relation, size_t n)
+{
+    Known& k = known_.change(relation);
+    const auto& attrs = user_.rels[relation].attrs;
+    const auto beside = [&](size_t at, const auto& fn) -> Expected<void> {
+        for (const char* const word: {"held ", "beaten "}) {
+            if (keyed(relation)) {
+                LOGOS_TRY_VOID(fn(of_round(word + name(relation), at)));
+            }
+        }
+        return {};
+    };
+    while (k.rounds.size() + 1 < n) {
+        const size_t at = k.rounds.size() + 1, stage = k.phase.value_or(0);
+        LOGOS_TRY(const size_t must, hidden(of_round(name(relation), at), attrs, stage));
+        LOGOS_TRY(const size_t may, hidden(of_round("may " + name(relation), at), attrs, stage));
+        named_.emplace(must, Named{relation, 0});
+        named_.emplace(may, Named{relation, 'm'});
+        LOGOS_TRY_VOID(beside(at, [&](const std::string& is) -> Expected<void> {
+            LOGOS_TRY(const size_t made, hidden(is, user_.rels[relation + 1].attrs, stage));
+            (void)made;
+            return {};
+        }));
+        k.rounds.emplace_back(must, may);
+    }
+    while (k.rounds.size() + 1 > n) {
+        const auto unused = [&](size_t inner) { unused_.emplace(inner_name(inner), inner); };
+        unused(k.rounds.back().first);
+        unused(k.rounds.back().second);
+        LOGOS_TRY_VOID(beside(k.rounds.size(), [&](const std::string& is) -> Expected<void> {
+            unused(inner(is));
+            return {};
+        }));
+        k.rounds.pop_back();
+    }
+    return {};
+}
+
+// Whether one round more would change nothing of it, if this holds of all its group: the rounds lie within each other, so as many rows are the same rows.
+bool Machine::decided(size_t relation) const
+{
+    const Circuit& c = program_.circuit();
+    const Known& k = known_[relation];
+    return c.size(k.base) == c.size(in_round(relation, k.rounds.size(), false));
+}
+
+Expected<void> Machine::regroup(const Kept* rule, bool coming)
+{
+    // Which of them read which, and what each reaches by that.
+    std::map<size_t, std::set<size_t>> reads, reached;
+    const auto read_by = [&](size_t head, const Kept& k) {
+        for (const auto& r: k.reads) {
+            if (!r.apart && circular(r.relation) && !keyed(r.relation)) {
+                reads[head].insert(r.relation);
+            }
+        }
+    };
+    for (const size_t r: circular_) {
+        for (const uint64_t id: known_[r].filled_by) {
+            read_by(r, kept_.at(id));
+        }
+    }
+    if (rule) {
+        read_by(rule->head, *rule);
+    }
+    for (const size_t r: circular_) {
+        std::vector<size_t> todo{r};
+        while (!todo.empty()) {
+            const size_t at = todo.back();
+            todo.pop_back();
+            for (const size_t x: reads[at]) {
+                if (reached[r].insert(x).second) {
+                    todo.push_back(x);
+                }
+            }
+        }
+    }
+    struct Is {
+        size_t circle, rounds;
+    };
+    std::map<size_t, Is> is;
+    std::map<size_t, std::optional<size_t>> least;
+    for (const size_t r: circular_) {
+        size_t circle = r;
+        for (const size_t x: reached[r]) {
+            circle = reached[x].contains(r) ? std::min(circle, x) : circle;
+        }
+        is[r].circle = circle;
+        if (const auto levels = levels_of(keyed_by(r).value_or(r), coming)) {
+            least[circle] = std::min(least[circle].value_or(*levels), *levels);
+        }
+    }
+    std::set<uint64_t> ids;
+    std::vector<size_t> changed;
+    for (auto& [r, x]: is) {
+        x.rounds = least[x.circle].value_or(ROUNDS);
+        const Known& k = known_[r];
+        if (k.circle == x.circle && k.rounds.size() + 1 == x.rounds) {
+            continue;
+        }
+        changed.push_back(r);
+        ids.insert(k.filled_by.begin(), k.filled_by.end());
+        std::ranges::copy_if(k.read_by, std::inserter(ids, ids.end()), [&](uint64_t id) { return circular(kept_.at(id).head); });
+    }
+    if (changed.empty()) {
+        return {};
+    }
+    const std::vector<uint64_t> again(ids.begin(), ids.end());
+    LOGOS_TRY_VOID(ready(again));
+    for (const uint64_t id: again) {
+        LOGOS_TRY_VOID(put(id, -1));
+    }
+    for (const size_t r: changed) {
+        const auto of = keyed_by(r);
+        if (of) {
+            LOGOS_TRY_VOID(key_rules(*of, -1));
+        }
+        for (size_t x = of.value_or(r); x <= r; x++) {
+            known_.change(x).circle = is.at(r).circle;
+            LOGOS_TRY_VOID(have_rounds(x, is.at(r).rounds));
+        }
+        if (of) {
+            LOGOS_TRY_VOID(key_rules(*of, 1));
+        }
+    }
+    for (const uint64_t id: again) {
+        LOGOS_TRY_VOID(put(id, 1));
+    }
+    return {};
 }
 
 // What is over what, by any way; and what is above what: labels in a circle are not above each other.
@@ -1951,10 +2219,24 @@ void Machine::set_phase(size_t relation, std::optional<size_t> phase)
 void Machine::set_stage(size_t relation, size_t stage)
 {
     Circuit& c = program_.circuit();
-    c.set_stage(known_[relation].base, stage);
     if (const auto of = keyed_by(relation)) {
-        for (const size_t r: {known_[*of].base, *known_[*of].may, inner("held " + name(*of)), inner("beaten " + name(*of))}) {
-            c.set_stage(r, stage);
+        for (const char* const word: {"held ", "beaten "}) {
+            c.set_stage(inner(word + name(*of)), stage);
+        }
+    }
+    for (const size_t r: {relation, keyed_by(relation).value_or(relation)}) {
+        c.set_stage(known_[r].base, stage);
+        if (known_[r].may) {
+            c.set_stage(*known_[r].may, stage);
+        }
+        for (size_t at = 0; at < known_[r].rounds.size(); at++) {
+            const auto [must, may] = known_[r].rounds[at];
+            c.set_stage(must, stage);
+            c.set_stage(may, stage);
+            if (keyed(r)) {
+                c.set_stage(inner(of_round("held " + name(r), at + 1)), stage);
+                c.set_stage(inner(of_round("beaten " + name(r), at + 1)), stage);
+            }
         }
     }
     if (name(relation) == OVER) {
@@ -2025,14 +2307,14 @@ std::vector<size_t> Machine::widened_by(const Kept& rule) const
 // And those that have none any more, a rule of `head` being gone. That they rest on each other does not count.
 std::vector<size_t> Machine::narrowed_at(size_t head) const
 {
-    if (!known_[head].may) {
+    if (!known_[head].may || circular(head)) {
         return {};
     }
     std::vector<size_t> region{head}, out;
     for (size_t i = 0; i < region.size(); i++) {
         for (const uint64_t id: known_[region[i]].read_by) {
             const Kept& k = kept_.at(id);
-            if (known_[k.head].may && std::ranges::find(region, size_t(k.head)) == region.end()
+            if (known_[k.head].may && !circular(k.head) && std::ranges::find(region, size_t(k.head)) == region.end()
                 && std::ranges::any_of(k.reads, [&](const Kept::Read& r) { return !r.apart && r.relation == region[i]; })) {
                 region.push_back(k.head);
             }
@@ -2124,7 +2406,9 @@ Expected<void> Machine::may_have_sides(const ee::Rule& rule, const std::string& 
                 if (!wrong.empty() || r < 0 || !two(size_t(r)) || is_side(l.atom) || (open(size_t(r)) && l.atom.change)) {
                     continue;
                 }
-                const std::string is = std::format("'{}' {}", l.atom.rel, open(size_t(r)) ? "is an open state" : keyed(size_t(r)) ? "has a key, and rules for it can conflict"
+                const std::string is = std::format("'{}' {}", l.atom.rel, open(size_t(r)) ? "is an open state" : circular(size_t(r)) ? "is circular, and rules can leave it undecided"
+                                                   : keyed(size_t(r)) ? "has a key, and rules for it can conflict"
+                                                   : !circular_.empty() ? "rests on what is not certain, an open state, a relation with a key or a circular one"
                                                    : user_.find_rel(OVER) < 0 ? "rests on an open state" : "rests on an open state or on a relation with a key");
                 if (demands) {
                     wrong = std::format("{}, and a rule with a relation on demand cannot read it yet", is);
@@ -2749,11 +3033,14 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     }
     std::vector<Entered> in;
     Marks marks;
-    bool turned = false;
+    bool turned = false, grouped = false;
     std::vector<size_t> widened;                // relations that have a second side by this rule
     wished_.clear();
     const auto refused = [&](auto e) -> Expected<std::vector<Note>> {
         LOGOS_TRY_VOID(take_out(in));
+        if (grouped) {
+            LOGOS_TRY_VOID(regroup());
+        }
         if (!widened.empty()) {
             LOGOS_TRY_VOID(have_sides(widened, false));
         }
@@ -2782,6 +3069,10 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
                 LOGOS_TRY_VOID(have_sides(more, true));
                 widened = more;
             }
+        }
+        if (circular(k.head) && std::ranges::any_of(k.reads, [&](const Kept::Read& r) { return circular(r.relation) && known_[r.relation].circle != known_[k.head].circle; })) {
+            grouped = true;
+            LOGOS_TRY_VOID(regroup(&k));
         }
         if (demands_) {
             marks = marks_with(k);
@@ -2961,6 +3252,9 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file, bool
     if (phase == phases_.size() || head == NOW || (wish && !known_[head].wishes.contains(phase))) {
         return make_error(ErrorCode::NOT_FOUND, "{}:{}:{}: there is no such rule", file, rule.loc.line, rule.loc.column);
     }
+    if (!wish) {
+        phase = known_[head].phase.value_or(phase);     // its text may name another: all rules of a relation have the same
+    }
     if (!cuts_ && sided(rule)) {
         return make_error(ErrorCode::NOT_FOUND, "{}:{}:{}: there is no such rule", file, rule.loc.line, rule.loc.column);
     }
@@ -3071,6 +3365,9 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file, bool
     }
     if (const auto one = narrowed_at(k.head); !one.empty()) {
         LOGOS_TRY_VOID(have_sides(one, false));
+    }
+    if (circular(k.head) && std::ranges::any_of(k.reads, [&](const Kept::Read& r) { return r.relation != k.head && known_[r.relation].circle == known_[k.head].circle; })) {
+        LOGOS_TRY_VOID(regroup());
     }
     return {};
 }
@@ -3207,10 +3504,22 @@ std::string Machine::no_budget(const std::string& name, const ee::RelDecl* r)
     return !none && !own && r->is == RelKind::plain ? "" : std::format("a budget is for a relation that rules derive, and '{}' is {}", name, none ? "not declared" : own ? "the machine's own" : word_for(r->is));
 }
 
-Expected<void> Machine::set_levels(size_t relation, bool coming)
+// Or why it cannot be so many.
+std::string Machine::no_levels(const ee::RelDecl& of, int64_t levels)
+{
+    if (levels < 1) {
+        return std::format("a budget is a number of levels, 1 or more, not {}", levels);
+    }
+    if (of.circular && levels < int64_t(LEAST_ROUNDS)) {
+        return std::format("'{}' is circular, and that is told by two rounds: a budget of {} at least, not {}", of.name, LEAST_ROUNDS, levels);
+    }
+    return !of.circular || levels <= int64_t(MOST_ROUNDS) ? ""
+           : std::format("'{}' is circular, and each round of it is a copy of its rows: a budget of {} at most, not {}", of.name, MOST_ROUNDS, levels);
+}
+
+std::optional<size_t> Machine::levels_of(size_t relation, bool coming)
 {
     Circuit& c = program_.circuit();
-    const Known& k = known_[relation];
     std::optional<size_t> levels;
     if (row_budgets_) {
         const auto& pending = has_[*row_budgets_].pending;
@@ -3225,12 +3534,22 @@ Expected<void> Machine::set_levels(size_t relation, bool coming)
             }
         });
         for (const auto& [row, on]: pending) {
-            if (coming && on && row[0] == of && flow::int_of_word(row[1]) > 0) {     // another is refused, and waits till all is done
+            if (coming && on && row[0] == of && no_levels(user_.rels[relation], flow::int_of_word(row[1])).empty()) {     // another is refused, and waits till all is done
                 take(row);
             }
         }
     }
-    levels = levels ? levels : k.budget;
+    return levels ? levels : known_[relation].budget;
+}
+
+Expected<void> Machine::set_levels(size_t relation, bool coming)
+{
+    if (circular(relation)) {
+        return regroup(nullptr, coming);
+    }
+    Circuit& c = program_.circuit();
+    const Known& k = known_[relation];
+    const std::optional<size_t> levels = levels_of(relation, coming);
     LOGOS_TRY_VOID(c.set_budget(k.base, levels));
     return k.may ? c.set_budget(*k.may, levels) : Expected<void>{};
 }
@@ -3246,8 +3565,8 @@ Expected<void> Machine::change_budgets()
         const std::string name(symbols().text(row[0]));
         const int r = user_.find_rel(name);
         std::string why = no_budget(name, r < 0 ? nullptr : &user_.rels[size_t(r)]);
-        if (const int64_t levels = flow::int_of_word(row[1]); why.empty() && levels < 1) {
-            why = std::format("a budget is a number of levels, 1 or more, not {}", levels);
+        if (why.empty()) {
+            why = no_levels(user_.rels[size_t(r)], flow::int_of_word(row[1]));
         }
         if (why.empty()) {
             changed.insert(size_t(r));
@@ -3429,8 +3748,9 @@ Expected<std::vector<Note>> Machine::put_text(const std::string& name, std::stri
             return refused(r.loc, std::format("relation '{}' is declared already, and otherwise", r.name));
         }
     }
-    if (!p.rels.empty()) {
-        // What is declared stays, so what can be wrong with the rules by themselves is looked for before.
+    if (!rels.empty()) {
+        // What is declared stays, so what can be wrong with the rules by themselves is looked for before. Also if all is declared from the last time: a
+        // text is refused for the same reason then.
         LOGOS_TRY(const auto tried, blank());
         LOGOS_TRY_VOID(tried->declare(p));
         for (const ee::Rule& r: p.rules) {
@@ -5599,6 +5919,7 @@ Expected<void> Machine::suppose_asked()
     const auto less = [&](Word a, Word b) { return compare(std::string(ee::Program::FACT), ee::Kind::number, a, b) < 0; };
     for (auto& [id, a]: asked) {
         std::ranges::sort(a.facts, less);
+        a.facts.erase(std::ranges::unique(a.facts).begin(), a.facts.end());         // asked with two amounts of work it is two rows, and one fact
     }
     const Limits limits = limits_;
     supposing_ = true;

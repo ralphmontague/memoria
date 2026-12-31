@@ -184,6 +184,11 @@ add_executable(exceptions_bench)
 target_link_libraries(exceptions_bench PRIVATE MemoriaSql MemoriaCircuit)
 target_sources(exceptions_bench PRIVATE exceptions_bench.cpp)
 
+# What a circle through a negation costs a step.
+add_executable(circles_bench)
+target_link_libraries(circles_bench PRIVATE MemoriaSql MemoriaCircuit)
+target_sources(circles_bench PRIVATE circles_bench.cpp)
+
 add_executable(reasons_bench)
 target_link_libraries(reasons_bench PRIVATE MemoriaSql MemoriaCircuit)
 target_sources(reasons_bench PRIVATE reasons_bench.cpp)

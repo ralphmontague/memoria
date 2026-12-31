@@ -1309,7 +1309,7 @@ bool same_declaration(const RelDecl& a, const RelDecl& b)
 {
     const auto same = [](const Attr& x, const Attr& y) { return x.name == y.name && x.kind == y.kind && x.record == y.record && x.domain == y.domain; };
     return a.name == b.name && std::ranges::equal(a.attrs, b.attrs, same) && a.is == b.is && a.input == b.input && a.demand == b.demand && a.open == b.open && a.said == b.said &&
-           a.dated == b.dated && a.key == b.key;
+           a.dated == b.dated && a.key == b.key && a.circular == b.circular;
 }
 
 std::vector<RelDecl> relations_with(std::string_view name)
@@ -1432,6 +1432,9 @@ std::optional<std::string> needs_steps(const Program& program)
         }
         if (!r.key.empty()) {
             return at(r.loc, std::format("'{}' has a key", r.name));
+        }
+        if (r.circular) {
+            return at(r.loc, std::format("'{}' is circular", r.name));
         }
     }
     for (const auto& r: program.rules) {

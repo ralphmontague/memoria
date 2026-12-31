@@ -43,6 +43,9 @@ using circuit::Machine;
 using circuit::Word;
 using Lines = std::vector<std::string>;
 
+// The end of what is said of a circle through negations that `circular` would allow.
+inline const std::string IF_MEANT = "\n  If it is meant so, each relation on it is declared `circular`, and what the rules do not decide is in the gap";
+
 // What the texts of a story with facts as values are read with.
 inline std::optional<ee::Program>& lent()
 {
@@ -336,7 +339,7 @@ inline size_t explained(Machine& m, size_t relation, std::span<const Word> row)
             for (const auto& s: a) out.insert(s.starts_with('+') ? s.substr(1) : s);
             return out;
         };
-        if (std::ranges::any_of(m.declared().rels, [](const auto& r) { return r.open || !r.key.empty(); })) {
+        if (std::ranges::any_of(m.declared().rels, [](const auto& r) { return r.open || r.circular || !r.key.empty(); })) {
             // Relations with two sides: what is not so, or may be, is a row of a relation of its own, and `gap` is two conditions.
             const auto names = [](std::initializer_list<const Asked*> of) {
                 std::set<std::string> out;
@@ -495,6 +498,7 @@ struct Story {
     size_t phases;
     bool traced;                        // rules ask why
     bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
+    bool circled;                       // d3 and d4 may be on a circle through a negation
     bool dated;                         // s and o are, and rules read their dates
     bool programmed;                    // some rules come by texts, as rows of sys_program
     bool budgeted;                      // budgets come and go, as rows of sys_budget
@@ -503,7 +507,7 @@ struct Story {
     std::vector<std::string> texts{};
 
     explicit Story(uint64_t seed): Story(seed, seed % 5 == 4) {}
-    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), dated(seed % 7 < 3), programmed(seed % 6 == 1), budgeted(seed % 4 == 1)
+    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), circled(demand && std::set<uint64_t>{1, 3}.contains(seed % 11)), dated(seed % 7 < 3), programmed(seed % 6 == 1), budgeted(seed % 4 == 1)
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
@@ -515,7 +519,10 @@ struct Story {
         declare({"i"}, "input");
         declare({"a"}, "action");
         if (demand) {
-            for (int d = 0; d < 5; d++) declare({"d" + std::to_string(d)}, keyed && d > 2 ? "key x" : dice(open ? 6 : 3) == 0 ? "demand" : "");
+            for (int d = 0; d < 5; d++) {
+                const std::string is = keyed && d > 2 ? "key x" : dice(open ? 6 : 3) == 0 ? "demand" : "";
+                declare({"d" + std::to_string(d)}, circled && d > 2 && is != "demand" ? is + " circular" : is);
+            }
         }
         else {
             declare(TIMERS, "timer");
@@ -523,7 +530,7 @@ struct Story {
         }
         for (size_t p = 0; p < phases; p++) decls += ".phase " + PHASES[p] + "\n";
         for (int d = 0; demand && d < 5; d++) {
-            if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, 1 + dice(3));
+            if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, std::max<size_t>(circled && d > 2 ? 2 : 1, 1 + dice(3)));
         }
         if (budgeted) decls += "// Rows are as .budget is.\n";
         lent().reset();

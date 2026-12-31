@@ -1,0 +1,125 @@
+@1
+  say("does not win", "a")
+  say("open", "d")
+  say("wins", "b")
+win
+  win("b")
+  ? win("d")
+  ? win("e")
+why
+  win("b")  by circles.dl:7:1
+    move("b", "c")  given
+    no may win("c")
+why not
+  no win("a")
+    by circles.dl:7:1  lacks one condition:
+      move("a", "b")
+      IN THE WAY  may win("b")
+why
+  may win("d")  by circles.dl:7:1
+    move("d", "e")  given
+    no win("e")
+@2
+  say("does not win", "d")
+  say("wins", "e")
+win
+  win("b")
+  win("e")
+@3
+  say("open", "n1")
+  say("wins", "n11")
+  unfinished("win", "rounds")
+win
+  win("b")
+  win("e")
+  win("n11")
+  win("n5")
+  win("n7")
+  win("n9")
+  ? win("n1")
+  ? win("n2")
+  ? win("n3")
+  ? win("n4")
+@4
+@5
+  say("does not win", "n2")
+  say("wins", "n1")
+win
+  win("b")
+  win("e")
+  win("n1")
+  win("n11")
+  win("n3")
+  win("n5")
+  win("n7")
+  win("n9")
+sys_unfinished
+@6
+@6 +1
+  tell(fact sys_budget("win", 300), "'win' is circular, and each round of it is a copy of its rows: a budget of 256 at most, not 300")
+@7
+  say("open", "n1")
+  unfinished("win", "rounds")
+@8
+@9
+  say("open", "n1")
+  unfinished("win", "rounds")
+win
+  win("b")
+  win("e")
+  win("n11")
+  win("n9")
+  ? win("n1")
+  ? win("n2")
+  ? win("n3")
+  ? win("n4")
+  ? win("n5")
+  ? win("n6")
+  ? win("n7")
+  ? win("n8")
+@10
+@11
+@11 +1
+  end(fact move("b", "c"), "given", "world")
+  end(fact win("c"), "absent", "world")
+  step(fact win("b"), fact win("b"), fact move("b", "c"))
+  step(fact win("b"), fact win("b"), fact win("c"))
+@12
+@13
+win
+  win("b")
+  win("e")
+  win("n10")
+  win("n2")
+  win("n4")
+  win("n6")
+  win("n8")
+back at @12
+win
+  win("b")
+  win("e")
+  win("n1")
+  win("n11")
+  win("n3")
+  win("n5")
+  win("n7")
+  win("n9")
+@14
+trust
+  trust("a", "yes")
+  trust("b", "no")
+  trust("c", "yes")
+why
+  trust("b", "no")  by 'warned', circles.dl:35:9
+    trust("a", "yes")  by 'mostly', circles.dl:34:9
+      known("a")  given
+    against("a", "b")  given
+    wins over trust("b", "yes")  by circles.dl:34:9: 'warned' is over 'mostly'
+@15
+trust
+  ? trust("a", "no")
+  ? trust("a", "yes")
+  ? trust("b", "no")
+  ? trust("b", "yes")
+  ? trust("c", "no")
+  ? trust("c", "yes")

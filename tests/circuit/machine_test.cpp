@@ -1604,7 +1604,9 @@ TEST_CASE("what is asked is what there is when the relation is kept (W4)", "[mac
             if (!rules.empty()) REQUIRE(some.remove(read(rules[dice(rules.size())]).rules[0], "t.dl"));
             if (dice(2)) {
                 some.set_limits({.levels = {}, .work = dice(30)});
-                if (some.step(0)) FAIL("a step of nearly nothing");
+                some.set_history(1);
+                if (some.step(0)) REQUIRE(some.back());         // there was nearly nothing to do
+                some.set_history(0);
                 some.set_limits({.levels = {}, .work = 1'000'000'000});
             }
             REQUIRE(some.take_back());
@@ -1703,8 +1705,8 @@ TEST_CASE("what is asked is what there is when the relation is kept (W4)", "[mac
 
 TEST_CASE("a machine goes back over its steps, and on from there as if they never were (O2)", "[machine][history]")
 {
-    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0, compared = 0;
-    for (const uint64_t seed: seeds(200)) {
+    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0, compared = 0, cut = 0;
+    for (const uint64_t seed: seeds(200, {298553})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
@@ -1745,6 +1747,16 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
             acted += !is.back().at("a").empty();
             steps++;
         };
+        // The form of a question that a step brought stays when the step is taken back. In a recursion it may take a level more, and a budget then cuts what is
+        // asked now where it did not before. What is kept is as it was.
+        const auto as_then = [&] {
+            const auto now = told(m, true);
+            auto then = is.back();
+            if (story.demand && text().contains("budget") && !m.circuit().finished()) {
+                cut += std::erase_if(then, [&](const auto& l) { return l.first.starts_with("? ") && now.at(l.first) != l.second; });
+            }
+            same(now, then);
+        };
         for (int move = 0; move < 12; move++) {
             if (path.size() < 2 || dice(3)) {
                 step();
@@ -1759,7 +1771,7 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
                 if (dice(3) == 0) {
                     // What was given waits: the same step once more, or two of them.
                     if (auto st = m.step(path.back().time); !st) FAIL(st.error().message());
-                    same(told(m, true), is.back());
+                    as_then();
                     again++;
                     REQUIRE(m.back());
                 }
@@ -1767,11 +1779,11 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
                 is.pop_back();
                 if (dice(2)) {
                     REQUIRE(m.take_back());
-                    same(told(m, true), is.back());
+                    as_then();
                 }
             }
             REQUIRE(m.take_back());
-            same(told(m, true), is.back());
+            as_then();
             // What is there is there by the rules of then.
             for (const std::string rel: {"d0", "d", "g", "h", "s", "a"}) {
                 const int id = m.declared().find_rel(rel);
@@ -1801,7 +1813,8 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
             compared++;
         }
     }
-    INFO(steps << " steps, " << backs << " back, " << again << " again, " << refused << " refused, " << acted << " with actions, " << whys << " whys, " << compared << " compared");
+    INFO(steps << " steps, " << backs << " back, " << again << " again, " << refused << " refused, " << acted << " with actions, " << whys << " whys, " << compared << " compared, " << cut << " cut elsewhere");
+    CHECK(cut < 1 + backs / 100);
     CHECK(compared > 450);
     CHECK(steps > 1000);
     CHECK(backs > 500);
@@ -1963,7 +1976,7 @@ TEST_CASE("symbols that only a history holds are not swept", "[machine][history]
 TEST_CASE("what is supposed and dropped never was, and what differs is told (O1, O2, O3)", "[machine][history][suppose]")
 {
     size_t supposed = 0, dropped = 0, kept = 0, differed = 0, nested = 0, went_back = 0, steps = 0;
-    for (const uint64_t seed: seeds(200)) {
+    for (const uint64_t seed: seeds(200, {76335})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
@@ -2070,6 +2083,8 @@ TEST_CASE("what is supposed and dropped never was, and what differs is told (O1,
             INFO(log);
             step(m, time);
             step(twin, time);
+            // The form of a question stays when what asked it is dropped. In a recursion it may take a level more, and a budget then cuts one of the two.
+            if (story.decls.contains(" demand") && story.decls.contains(".budget") && m.circuit().finished() != twin.circuit().finished()) break;
             same(told(m, true), told(twin, true));
             REQUIRE(m.suppositions() == 0);
             REQUIRE(m.history().size() <= history);
@@ -2149,8 +2164,8 @@ TEST_CASE("a machine: what if, one in another, and what is said when nothing is 
 
 TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][history][forward]")
 {
-    size_t backs = 0, forwards = 0, supposed = 0, others = 0, refused = 0, waited = 0;
-    for (const uint64_t seed: seeds(200)) {
+    size_t backs = 0, forwards = 0, supposed = 0, others = 0, refused = 0, waited = 0, cut = 0;
+    for (const uint64_t seed: seeds(200, {301271})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
@@ -2173,6 +2188,13 @@ TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][hi
             give(to, g);
             return g.time;
         };
+        // A step made again meets the forms of the questions that later steps brought. In a recursion with a budget they have their share of its levels, and
+        // it may be cut where it was not.
+        const auto elsewhere = [&](const std::map<std::string, Lines>& then) {
+            const bool is = story.demand && log.contains("budget") && (then.at("the rest")[1] == "1") != m.waiting();
+            cut += is;
+            return is;
+        };
         // On from where it is.
         const auto more = [&](size_t steps) {
             for (size_t i = 0; i < steps; i++) {
@@ -2191,9 +2213,9 @@ TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][hi
             waits.emplace_back(0, told(m, false));
         };
         more(3 + dice(4));
-        for (int round = 0; round < 3; round++) {
+        for (int round = 0, over = 0; round < 3 && !over; round++) {
             size_t at = made.size();                    // steps made: waits[at] is what there is
-            for (size_t move = 0; move < 10; move++) {
+            for (size_t move = 0; move < 10 && !over; move++) {
                 INFO(log << "at " << at << " of " << made.size());
                 REQUIRE(m.ahead() == made.size() - at);
                 if (at > 1 && (at == made.size() || dice(2))) {
@@ -2217,6 +2239,10 @@ TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][hi
                         at++;
                     }
                     forwards++;
+                    if (elsewhere(waits[at].second)) {
+                        over = 1;
+                        break;
+                    }
                 }
                 same(told(m, false), waits[at].second);
                 if (dice(6) == 0) {
@@ -2242,6 +2268,7 @@ TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][hi
                     supposed++;
                 }
             }
+            if (over) break;
             // Another future, or the steps there were to the last, each handing out what it did.
             INFO(log << "at " << at << " of " << made.size());
             if (dice(2) && at < made.size()) {
@@ -2257,13 +2284,18 @@ TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][hi
             while (at < made.size()) {
                 log += "forward\n";
                 if (auto st = m.forward(); !st) FAIL(st.error().message());
-                same(told(m, false), waits[++at].second);
                 forwards++;
+                if (elsewhere(waits[++at].second)) {
+                    over = 1;
+                    break;
+                }
+                same(told(m, false), waits[at].second);
             }
-            REQUIRE_FALSE(m.forward());
+            if (!over) REQUIRE_FALSE(m.forward());
         }
     }
-    INFO(backs << " back, " << forwards << " forward, " << refused << " refused, " << supposed << " supposed, " << others << " other futures, " << waited << " waited");
+    INFO(backs << " back, " << forwards << " forward, " << refused << " refused, " << supposed << " supposed, " << others << " other futures, " << waited << " waited, " << cut << " cut elsewhere");
+    CHECK(cut <= 1 + forwards / 1000);
     CHECK(backs > 1000);
     CHECK(forwards > 1000);
     CHECK(refused > 50);

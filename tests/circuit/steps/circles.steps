@@ -1,0 +1,43 @@
+// a to b to c, which has no move: c is lost, b wins, a does not. d and e go to and fro.
+move("a", "b"). move("b", "c"). move("d", "e"). move("e", "d").
+@1 ask("a"). ask("b"). ask("d").
+? win
+? why win("b")
+? why not win("a")
+? why win("d")
+// A way out of the circle decides it.
+@2 move("e", "c"). ask("d"). ask("e").
+? win
+// A longer way than there are rounds: some of it stays open, though the rules decide it.
+move("n1", "n2"). move("n2", "n3"). move("n3", "n4"). move("n4", "n5"). move("n5", "n6"). move("n6", "n7"). move("n7", "n8"). move("n8", "n9"). move("n9", "n10"). move("n10", "n11"). move("n11", "n12").
+@3 ask("n1"). ask("n11").
+? win
+rounds(8).
+@4
+@5 ask("n1"). ask("n2").
+? win
+? sys_unfinished
+rounds(300).
+@6
+@7 ask("n1").
+rounds(2).
+@8
+@9 ask("n1").
+? win
+rounds(20).
+@10
+@11 sys_trace(fact win("b"), 50).
+@12
+! history 3
+- move("n11", "n12").
+@13
+? win
+! back 1
+? win
+// Trust: a speaks against b, b against c. Then c against a, and nobody is certain.
+known("a"). known("b"). known("c"). against("a", "b"). against("b", "c").
+@14
+? trust
+? why trust("b", "no")
+@15 against("c", "a").
+? trust
