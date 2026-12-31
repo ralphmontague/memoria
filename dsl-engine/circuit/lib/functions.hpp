@@ -41,6 +41,7 @@ enum class Fn: uint8_t {
     land, lor, lxor, lnot,
     cat, strlen, substr, ord, to_number, to_string, to_unsigned, to_float,
     match, contains, yes, no, not_,
+    bits, lot,
     pack, field,
     shown,          // set_value_text's
     range,          // several values; the last of its code

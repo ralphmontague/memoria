@@ -1,0 +1,40 @@
+put("lunch", "soup", 1). put("lunch", "fish", 2). put("lunch", "rice", 5).
+seed("lunch", "monday").
+@1
+@2
+? won
+? second
+? cost
+// Another seed, another draw, if it comes so; and the same one again.
+- seed("lunch", "monday").
+seed("lunch", "tuesday").
+@3
+? won
+- seed("lunch", "tuesday").
+seed("lunch", "thursday").
+@4
+? won
+- seed("lunch", "thursday").
+seed("lunch", "monday").
+@5
+? won
+asked("lunch").
+@6
+? why won("lunch", "rice")
+? sys_step
+// Who did not win goes, and nothing changes. The winner goes, and the second is there.
+take("lunch", "soup").
+@7
+@8
+? won
+take("lunch", "rice").
+@9
+@10
+? won
+// What has no weight is not drawn, and has no length.
+put("lunch", "stone", 0).
+@11
+@12
+? won
+? second
+? cost

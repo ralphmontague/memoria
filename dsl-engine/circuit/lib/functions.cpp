@@ -14,6 +14,8 @@
 
 #include "functions.hpp"
 
+#include <memoria/ee/chance.hpp>
+
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -43,7 +45,7 @@ const std::map<std::string_view, Fn>& functions()
         {"cat", Fn::cat}, {"strlen", Fn::strlen}, {"substr", Fn::substr}, {"ord", Fn::ord},
         {"to_number", Fn::to_number}, {"to_string", Fn::to_string}, {"to_unsigned", Fn::to_unsigned},
         {"to_float", Fn::to_float}, {"match", Fn::match}, {"contains", Fn::contains},
-        {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_},
+        {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_}, {"bits", Fn::bits}, {"lot", Fn::lot},
         {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range}, {"@outside", Fn::outside}, {"@text", Fn::shown},
     };
     return all;
@@ -297,6 +299,30 @@ bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
                 return false;
             }
             out = f->word;
+            return true;
+        }
+        case Fn::bits:
+        case Fn::lot: {
+            std::optional<int64_t> v;
+            if (c.fn == Fn::bits) {
+                v = ee::code_length(int_of_word(a[0]), int_of_word(a[1]));
+            }
+            else {
+                ee::Lot lot;
+                for (size_t i = 1; i < a.size(); i++) {
+                    switch (c.kinds[i]) {
+                        case Kind::symbol: lot.text(text(i)); break;
+                        case Kind::float_: lot.real(real_of_word(a[i])); break;
+                        case Kind::unsigned_: lot.unsigned_(a[i]); break;
+                        default: lot.number(int_of_word(a[i])); break;
+                    }
+                }
+                v = lot.of(int_of_word(a[0]));
+            }
+            if (!v) {
+                return false;
+            }
+            out = word_of_int(*v);
             return true;
         }
         case Fn::neg: out = k == Kind::float_ ? word_of_real(-real_of_word(a[0]))

@@ -30,7 +30,7 @@ namespace memoria::ee {
 namespace {
 
 enum class FClass { arith, bits, logic, cmp_eq, cmp_ord, cat, strlen, substr, ord, to_number, to_string,
-                    to_unsigned, to_float, match, boolean, negate, autoinc, pack, rec_field };
+                    to_unsigned, to_float, match, boolean, negate, autoinc, pack, rec_field, bits_of, lot };
 
 struct FunctorInfo {
     FClass cls;
@@ -59,6 +59,8 @@ const std::map<std::string, FunctorInfo, std::less<>>& functors()
         {"match", {FClass::match, 2, 2}}, {"contains", {FClass::match, 2, 2}},
         {"true", {FClass::boolean, 0, 0}}, {"false", {FClass::boolean, 0, 0}},
         {"not", {FClass::negate, 1, 1}},
+        // bits(w, s): the length of a code; lot(w, seed, ..): a number for a draw (docs/deem-values-design.md).
+        {"bits", {FClass::bits_of, 2, 2}}, {"lot", {FClass::lot, 2, -1}},
         // range(from, to[, step]): the values, one tuple each; only as `X = range(...)`.
         {"range", {FClass::arith, 2, 3}},
         {"autoinc", {FClass::autoinc, 0, 0}},
@@ -447,6 +449,14 @@ private:
             case FClass::ord:
                 all(Kind::symbol);
                 return result(Kind::number);
+            case FClass::bits_of:
+                all(Kind::number);
+                return result(Kind::number);
+            case FClass::lot:
+                for (size_t i = 0; i < e->args.size(); i++) {
+                    type(e->args[i], i == 0 ? std::optional(Kind::number) : std::nullopt);
+                }
+                return result(Kind::number);
             case FClass::substr:
                 type(e->args[0], Kind::symbol);
                 type(e->args[1], Kind::number);
@@ -617,6 +627,12 @@ private:
                 for_each_expr(a, look);
             }
             for_each_expr(r_.body, look);
+            // And facts: their type is told by no program.
+            const auto of = [&](Atom& a, LitKind) {
+                some = some || std::ranges::any_of(p_.rels[size_t(a.rel_id)].attrs, [](const Attr& x) { return !x.record.empty(); });
+            };
+            of(r_.head, LitKind::atom);
+            for_each_atom(r_.body, of);
             if (!some) {
                 return std::nullopt;
             }

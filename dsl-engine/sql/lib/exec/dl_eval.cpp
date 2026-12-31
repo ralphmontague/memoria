@@ -20,6 +20,8 @@
 #include "../front/dl_state.hpp"
 #include "exec.hpp"
 
+#include <memoria/ee/chance.hpp>
+
 #include <bit>
 #include <charconv>
 #include <cstring>
@@ -369,6 +371,26 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
                 return Value::of_int(to, int64_t(uint64_t(d)));
             }
             return Value::of_int(to, a[0].i);
+        }
+
+        case DlFn::bits:
+        case DlFn::lot: {
+            std::optional<int64_t> v;
+            if (e.dl == DlFn::bits) {
+                v = ee::code_length(a[0].i, a[1].i);
+            }
+            else {
+                ee::Lot lot;
+                for (size_t i = 1; i < n; i++) {
+                    const Value& x = arg(i);
+                    if (x.type == TypeId::text) lot.text(x.s);
+                    else if (x.type == TypeId::float8) lot.real(x.f);
+                    else if (x.type == TypeId::ubigint) lot.unsigned_(uint64_t(x.i));
+                    else lot.number(x.i);
+                }
+                v = lot.of(a[0].i);
+            }
+            return v ? Value::of_int(TypeId::int8, *v) : fail();
         }
 
         case DlFn::neg:

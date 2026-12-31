@@ -106,7 +106,7 @@ std::vector<Clause> clauses_of(const std::string& t)
 const char* const WORDS[] = {
     "(", ")", "[", "]", "{", "}", ",", ";", ".", ":", ":-", "!", "=", "!=", "<", "<=", ">", ">=", "<:", "|", "$", "+", "-", "*", "/", "%", "^", "_", "\"", "\\", "/*", "//", "#",
     "band", "bor", "bxor", "bnot", "bshl", "bshr", "bshru", "land", "lor", "lxor", "lnot", "nil", "true", "false", "count", "sum", "min", "max", "mean", "range", "cat", "strlen",
-    "substr", "ord", "to_number", "to_string", "to_float", "to_unsigned", "autoinc", "match", "contains", "number", "symbol", "unsigned", "float", "inline", "magic", "brie", "btree",
+    "substr", "ord", "to_number", "to_string", "to_float", "to_unsigned", "autoinc", "match", "contains", "bits", "lot", "number", "symbol", "unsigned", "float", "inline", "magic", "brie", "btree",
     "eqrel", "choice-domain", ".decl", ".input", ".output", ".type", ".comp", ".init", ".override", ".pragma", ".phase", ".budget", ".printsize", ".table", ".functor", ".plan",
     "event", "state", "action", "timer", "demand", "input", "output", "now", "as", "or", "not", "null",
 };

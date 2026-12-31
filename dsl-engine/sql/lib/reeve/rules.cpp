@@ -73,7 +73,7 @@ struct Infer {
             case ee::ExprOp::functor: {
                 static const std::map<std::string, K, std::less<>> fixed{
                     {"cat", K::symbol}, {"substr", K::symbol}, {"to_string", K::symbol}, {"strlen", K::number}, {"ord", K::number}, {"to_number", K::number},
-                    {"to_float", K::float_}, {"to_unsigned", K::unsigned_}, {"autoinc", K::number}};
+                    {"to_float", K::float_}, {"to_unsigned", K::unsigned_}, {"autoinc", K::number}, {"bits", K::number}, {"lot", K::number}};
                 if (auto it = fixed.find(e.name); it != fixed.end()) return is(it->second);
                 std::optional<Type_> first;
                 for (const auto& a: e.args) {

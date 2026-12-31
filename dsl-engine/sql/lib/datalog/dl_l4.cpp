@@ -91,7 +91,7 @@ const std::map<std::string, DlFn, std::less<>>& dl_functors()
         {"to_number", DlFn::to_number}, {"to_string", DlFn::to_string}, {"to_unsigned", DlFn::to_unsigned},
         {"to_float", DlFn::to_float}, {"match", DlFn::match}, {"contains", DlFn::contains},
         {"true", DlFn::true_}, {"false", DlFn::false_}, {"not", DlFn::not_}, {"autoinc", DlFn::autoinc},
-        {"@pack", DlFn::pack}, {"@rf", DlFn::rec_field},
+        {"@pack", DlFn::pack}, {"@rf", DlFn::rec_field}, {"bits", DlFn::bits}, {"lot", DlFn::lot},
     };
     return m;
 }

@@ -243,6 +243,7 @@ enum class DlFn: uint8_t {
     cat, strlen, substr, ord, to_number, to_string, to_unsigned, to_float,
     match, contains, true_, false_, not_, autoinc,
     pack, rec_field,   // V7.2: a record's reference; a record's field (args: the reference, its index)
+    bits, lot,         // Deem's: memoria/ee/chance.hpp
 };
 
 // A SQL/JSON query function's clauses (BK::json_expr, J4.2), PostgreSQL's JsonExpr.

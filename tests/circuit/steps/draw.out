@@ -1,0 +1,45 @@
+@1
+@2
+won
+  won("lunch", "rice")
+second
+  second("lunch", "fish")
+cost
+  cost("lunch", "fish", 131072)
+  cost("lunch", "rice", 44439)
+  cost("lunch", "soup", 196608)
+@3
+won
+  won("lunch", "rice")
+@4
+won
+  won("lunch", "rice")
+@5
+won
+  won("lunch", "rice")
+@6
+why
+  won("lunch", "rice")  by draw.dl:9:1
+    seed("lunch", "monday")  by draw.steps:18:1
+    min = 13471439373386643, "rice" for "lunch", "monday"
+      of 13471439373386643, "rice"
+        offer("lunch", "rice", 5)  given
+sys_step
+  sys_step(fact won("lunch", "rice"), fact seed("lunch", "monday"), 11, nil)
+  sys_step(fact won("lunch", "rice"), fact won("lunch", "rice"), 3, fact offer("lunch", "rice", 5))
+  sys_step(fact won("lunch", "rice"), fact won("lunch", "rice"), 3, fact seed("lunch", "monday"))
+@7
+@8
+won
+  won("lunch", "rice")
+@9
+@10
+won
+  won("lunch", "fish")
+@11
+@12
+won
+  won("lunch", "fish")
+second
+cost
+  cost("lunch", "fish", 0)

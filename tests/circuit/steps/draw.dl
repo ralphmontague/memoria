@@ -1,0 +1,21 @@
+// Draws by weights, and lengths of codes (docs/deem-values-design.md, 1 and 2).
+.decl offer(q: symbol, y: symbol, w: number) state
+.decl put(q: symbol, y: symbol, w: number) event
+.decl take(q: symbol, y: symbol) event
++offer(q, y, w) :- put(q, y, w).
+-offer(q, y, w) :- take(q, y), offer(q, y, w).
+.decl seed(q: symbol, s: symbol) input
+.decl won(q: symbol, y: symbol)
+won(q, y) :- seed(q, s), _ = min n : { offer(q, y, w), n = lot(w, s, q, y) }.
+// The second is the one that would win without the first.
+.decl second(q: symbol, y: symbol)
+second(q, y) :- won(q, x), seed(q, s), _ = min n : { offer(q, y, w), y != x, n = lot(w, s, q, y) }.
+.decl total(q: symbol, s: number)
+total(q, s) :- offer(q, _, _), s = sum w : offer(q, _, w).
+.decl cost(q: symbol, y: symbol, bits: number)
+cost(q, y, bits(w, s)) :- offer(q, y, w), total(q, s).
+.decl asked(q: symbol) event
++sys_trace(fact won(q, y), 50) :- asked(q), won(q, y).
+.output won
+.output second
+.output cost
