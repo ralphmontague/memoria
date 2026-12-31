@@ -263,12 +263,7 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
     }
     std::optional<RelDecl> dates;
     if (d.dated) {
-        dates.emplace();
-        dates->name = std::string(ee::DATED) + d.name;
-        dates->attrs = d.attrs;
-        dates->attrs.push_back({"since", Kind::number, "number", ""});
-        dates->attrs.push_back({"by", Kind::symbol, "symbol", ""});
-        dates->loc = d.loc;
+        dates = ee::dates_of(d);
     }
     program.add_rel(std::move(d));
     if (dates) {

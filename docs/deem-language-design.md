@@ -268,7 +268,7 @@ In both a row comes with the probability w / S, and the result is a function of 
 
 ## 8. The program as data
 
-- **Rules in and out by rules.** `+sys_rule(name, text)` and `-sys_rule(name)`, from the next step on: a step's program does not change under it. The checks are those for any rule. A refusal comes as the event `sys_refused(name, why)`.
+- **Rules in and out by rules** (built with DL5a, [deem-program-design.md](deem-program-design.md)). The texts are a state: `+sys_program(name, text)` and `-sys_program(name, text)`, from the next step on. A step's program does not change under it. The checks are those for any rule. A refusal comes as the event `sys_refused(fact sys_program(name, text), why)`.
 - **Mostly a fact is enough.** A general rule that reads a relation of cases learns by a row: cheaper, and easier to examine than a rule. A new rule is for a new form.
 - **What a rule comes from**: `sys_rule(rule, phase, place, text, label)` gets the columns `author` and `step`. A trace names them.
 - **Components with relations as parameters** (built). A component filled from outside, `g.e(a, b) :- road(a, b)`, has a copy of the relation. `.init g = Closure<symbol>(road)` reads it in place.
@@ -364,7 +364,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 2. **DL2.** Built. Labels, `key`, `over` ([deem-exceptions-design.md](deem-exceptions-design.md)). B6. With DL1 this carries the first agent of the library.
 3. **DL3.** `fact`, `sys_trace`, kinds and places, `sys_suppose`, `dated` ([deem-traces-design.md](deem-traces-design.md)). B7.
 4. **DL4.** Built. `bits`, `lot` for `draw`, `path` ([deem-values-design.md](deem-values-design.md)). B9. `pick` came with a table that has sums ([deem-pick-design.md](deem-pick-design.md)).
-5. **DL5.** Rules in and out by rules, budgets by rules and in time.
+5. **DL5.** Rules in and out by rules (built, DL5a), budgets by rules and in time ([deem-program-design.md](deem-program-design.md)).
 6. **DL6.** `circular`; `min` and `max` in a recursion. B3.
 
 ## 14. Questions

@@ -1,0 +1,216 @@
+note: program.dl:22:1: nothing fills 'late': no rule, no fact, and it is no input
+@10
+@20
+late
+@30
+@30 +1
+  call(1, "late")
+late
+  late(1)
+since
+  since("late", 30, "self")
+sys_program
+  sys_program("late", "late(i) :- order(i, t), now(n), n - t > 15.")
+@40
+  call(1, "late")
+  call(2, "late")
+why
+  late(1)  by <late>:1:1
+    order(1, 10)  given
+    now(40)  given
+@41
+  call(1, "late")
+  call(2, "late")
+@41 +1
+  call(1, "late")
+@42
+  call(1, "late")
+late
+  late(1)
+since
+  since("late", 41, "self")
+@43
+  call(1, "late")
+@43 +1
+  call(1, "late")
+  tell("late", "<late>:1:12: relation 'ordr' is not declared; did you mean 'order'?")
+@44
+  call(1, "late")
+late
+  late(1)
+since
+  since("late", 41, "self")
+@45
+  call(1, "late")
+@45 +1
+  call(1, "late")
+  tell("odd", "<odd>:1:1: the rule closes a circle through a negation:
+  late reads late, negated (<odd>:1:1)")
+@46
+  call(1, "late")
+  call(2, "late")
+@46 +1
+  call(1, "late")
+  call(2, "late")
+  tell("odd", "<odd>:1:6: syntax error near 'i'")
+@47
+  call(1, "late")
+  call(2, "late")
+@47 +1
+  call(1, "late")
+  call(2, "late")
+  tell("odd", "<odd>: there is no rule in it")
+@48
+  call(1, "late")
+  call(2, "late")
+@48 +1
+  call(1, "late")
+  call(2, "late")
+  tell("odd", "<odd>:1:1: a text has rules, and 'ordered' is an event: a row of it is wished for, `+ordered(..)`")
+@49
+  call(1, "late")
+  call(2, "late")
+@49 +1
+  call(1, "late")
+  call(2, "late")
+  tell("odd", "<odd>:1:1: a budget stays when a text goes: it is set from outside")
+since
+  since("late", 41, "self")
+@50
+  call(1, "late")
+  call(2, "late")
+@50 +1
+  call(1, "late")
+  call(2, "late")
+  tell("two", "<two>:1:63: \"a\" is a symbol, not a number")
+since
+  since("late", 41, "self")
+@51
+  call(1, "late")
+  call(2, "late")
+@51 +1
+  call(1, "late")
+  call(2, "late")
+  tell("held", "<held>:1:71: nothing fills 'seen': no rule, no fact, and it is no input")
+@52
+  call(1, "late")
+  call(1, "waits")
+  call(2, "late")
+@52 +1
+  call(1, "late")
+  call(2, "late")
+@53
+  call(1, "late")
+  call(2, "late")
+@53 +1
+  call(1, "late")
+  call(2, "late")
+@54
+  call(1, "late")
+  call(2, "late")
+@55
+  call(1, "late")
+  call(2, "late")
+@55 +1
+  call(1, "late")
+  call(2, "late")
+@56
+  call(1, "late")
+  call(2, "late")
+  call(2, "waits")
+@56 +1
+  call(1, "late")
+  call(2, "late")
+@57
+  call(1, "late")
+  call(2, "late")
+@57 +1
+  call(1, "late")
+  call(2, "late")
+  tell("held", "<held>:1:7: relation 'waits' is declared already, and otherwise")
+since
+  since("held", 55, "self")
+  since("late", 41, "self")
+@58
+  call(1, "late")
+  call(2, "late")
+late
+  late(1)
+  late(2)
+since
+  since("held", 55, "self")
+  since("late", 41, "self")
+  since("mine", 58, "world")
+@59
+  call(1, "late")
+  call(2, "late")
+  tell("mine", "'mine' would have 2 texts: take the one that is there away in the same step")
+@60
+  call(1, "late")
+  call(2, "late")
+  tell("new", "'new' would have 2 texts: take the one that is there away in the same step")
+since
+  since("held", 55, "self")
+  since("late", 41, "self")
+  since("mine", 58, "world")
+what if
+@61
+  call(1, "late")
+  call(2, "late")
+@61 +1
+  call(1, "late")
+  call(2, "late")
+differs
+  - since("mine", 58, "world")
+  - sys_program("mine", "late(i) :- order(i, _), i = 2.")
+what if
+@61
+  call(1, "late")
+  call(2, "late")
+differs
+  + since("more", 61, "world")
+  + sys_program("more", "late(i) :- order(i, _).")
+since
+  since("held", 55, "self")
+  since("late", 41, "self")
+  since("mine", 58, "world")
+@62
+  call(1, "late")
+  call(2, "late")
+@62 +1
+  call(1, "late")
+  call(2, "late")
+@63
+  call(1, "late")
+  call(2, "late")
+late
+  late(1)
+  late(2)
+back at @62
+late
+  late(1)
+  late(2)
+since
+  since("held", 55, "self")
+  since("late", 41, "self")
+  since("mine", 58, "world")
+@62 again
+  call(1, "late")
+  call(2, "late")
+@63 again
+  call(1, "late")
+  call(2, "late")
+late
+  late(1)
+  late(2)
+since
+  since("held", 55, "self")
+  since("late", 41, "self")
+back at @62
+@64
+  call(1, "late")
+  call(2, "late")
+@65
+late
+since
+  since("held", 55, "self")

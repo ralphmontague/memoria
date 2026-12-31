@@ -30,6 +30,7 @@ public:
     struct Settings {
         uint64_t cache_mb{64};
         circuit::MachineState::Settings state{};
+        circuit::Machine::Reader reader{};      // of texts that rules put into the program: what the file tells of may need it already
     };
 
     // The machine of this file; a new one, and the file, if it is not there. A store with something else in it is refused, and so is a file that

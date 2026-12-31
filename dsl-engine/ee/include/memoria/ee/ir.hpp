@@ -137,6 +137,9 @@ struct Atom {
 // The relation that a dated state has beside it: its columns, the time of the step in which the row came, and who wrote it.
 inline constexpr std::string_view DATED = "dated ";
 inline bool is_dates(std::string_view relation) noexcept { return relation.starts_with(DATED); }
+RelDecl dates_of(const RelDecl& state);
+// Whether the second says what the first did: names, types, and what the relation is to steps.
+bool same_declaration(const RelDecl& a, const RelDecl& b);
 
 // As it is written before the relation's name.
 constexpr std::string_view sign_text(char change) noexcept

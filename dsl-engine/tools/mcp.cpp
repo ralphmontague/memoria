@@ -73,6 +73,9 @@ constexpr std::string_view instructions =
     "    supposes the fact, makes the steps that follow and goes back; the next step has sys_would(name, g): the action g would be handed out,\n"
     "    and sys_supposed(name, how): done, cost, refused. To hear of other rows: +sys_would(i, fact ship(o, d)) :- sys_supposing(i), ship(o, d).\n"
     ".decl belief(x: symbol) state dated            dated belief(x, t, by) in a body: there since the step at t, by \"self\", a rule, or \"world\"\n"
+    "+sys_program(\"late\", \"late(i) :- order(i, _), !paid(i).\") :- asked(\"late\").  a rule puts rules in: a state, a text of rules by a name, in\n"
+    "    force from the next step on; -sys_program(n, t) takes them out. A new text for a name needs the old one taken away in the same step. What\n"
+    "    cannot go in changes nothing, and that step has sys_refused(fact sys_program(n, t), why), or sys_noted(f, what) for what is odd in it\n"
     ".use time  .init h = time.Held<symbol>(hot)    a component of the library, given your relation hot: its own are h.came, h.held; library tells\n"
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"
@@ -294,6 +297,7 @@ public:
     MachineService(std::unique_ptr<machine::StoredMachine> stored, sql::DatalogLibrary library):
         stored_(std::move(stored)), m_(stored_ ? stored_->machine() : own_), library_(std::move(library))
     {
+        m_.set_reader(deem::reader(library_));
         m_.set_limits(limits_);
         m_.set_history(history_, HISTORY_BYTES);
         if (stored_) {
@@ -1004,7 +1008,7 @@ int run_mcp(const std::string& program, const std::string& file, const std::stri
 {
     std::unique_ptr<machine::StoredMachine> stored;
     if (!store.empty()) {
-        auto s = machine::StoredMachine::open(store);
+        auto s = machine::StoredMachine::open(store, {.reader = deem::reader(library)});
         if (!s) {
             std::cerr << "deem: " << s.error().message() << "\n";
             return 1;

@@ -93,6 +93,10 @@ public:
     void set_limits(const Limits& limits);
     // Asked as a step goes on (Circuit::set_poll): an error ends it, and is its error.
     void set_poll(std::function<Expected<void>(size_t rows)> poll) { program_.circuit().set_poll(std::move(poll)); }
+    // What reads the texts that rules put into the program, `+sys_program(name, text)` (docs/deem-program-design.md): the text, what its places are
+    // told by, what is declared already. Without one each is refused. It is no part of the machine's state: one that is opened again needs it before.
+    using Reader = std::function<Expected<ee::Program>(std::string_view text, const std::string& file, const ee::Program& declared)>;
+    void set_reader(Reader reader) { reader_ = std::move(reader); }
     // Of the last step, if it was refused for a limit; in the user's terms, as `why`.
     const std::optional<Diagnosis>& diagnosis() const noexcept { return diagnosis_; }
     // With limits: whatever was given and changed since the last step that was made, facts, rules in and out, all as if never.
@@ -356,6 +360,11 @@ private:
     std::optional<size_t> suppose_;                     // sys_suppose, and after it sys_supposing, sys_would, sys_supposed
     bool supposing_{};                                  // the steps are of a supposition that a rule asked for
     uint64_t spent_{};                                  // the circuit's rows for the last step, those for what it asked to suppose included
+    std::optional<size_t> program_texts_;               // sys_program, and after it its dates, sys_refused, sys_noted
+    Reader reader_;
+    size_t rewritten_{};                                // of given_ before the step's own changes of the program
+    bool quiet_{};                                      // what is done is a part of a step, and not said by somebody
+    bool blank_{};                                      // it only looks at rules for another machine
     std::optional<size_t> trace_;                       // sys_trace, and after it sys_step and sys_end: if some text has named one of them
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
@@ -412,6 +421,7 @@ private:
         std::vector<size_t> written;                    // relations that became this
     };
     std::optional<Before> before_;
+    using Waited = std::vector<std::pair<size_t, std::map<Row, bool>>>;         // relations, and what waits for their next step
     // A step of the history: what it began with, what was given for it.
     struct Past {
         Before before;
@@ -422,6 +432,7 @@ private:
         std::set<uint64_t> moved;
         bool touched, in_part;
         std::optional<int64_t> time;                    // of the step before it
+        size_t rewritten;                               // so many of `given` were given, the others are what the step made of sys_program
         size_t bytes;
     };
     std::deque<Past> past_;
@@ -631,7 +642,7 @@ private:
     Expected<void> feed(int64_t time);
     Expected<bool> see(size_t inner, const Watch& w);
     Expected<void> make(int64_t time);
-    void remember();
+    void remember(const Waited& waited);
     void recall();
     void say(Said s);
     Expected<void> change_row(size_t relation, std::span<const Word> row, int weight);
@@ -645,6 +656,8 @@ private:
     void enlist(uint64_t id, const Kept& rule, std::string product);
     void delist(uint64_t id, const Kept& rule);
     Expected<void> may_change() const;
+    Expected<std::unique_ptr<Machine>> blank() const;
+    Expected<std::string> circle(ee::Rule rule, const std::string& file) const;
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
     Expected<void> remove_rule(ee::Rule rule, const std::string& file);
     void keep_journal();
@@ -659,7 +672,8 @@ private:
     // What sys_trace asks for of the step (docs/deem-traces-design.md, 2).
     static constexpr const char* TRACE = "sys_trace";
     static constexpr const char* SUPPOSE = "sys_suppose";
-    static constexpr std::string_view TOLD[] = {"sys_step", "sys_end", "sys_supposing", "sys_supposed"};      // sys_would has rows by rules too
+    static constexpr const char* TEXTS = "sys_program";
+    static constexpr std::string_view TOLD[] = {"sys_step", "sys_end", "sys_supposing", "sys_supposed", "sys_refused", "sys_noted"};      // sys_would has rows by rules too
     struct Parts {
         size_t relation;
         Row row;
@@ -669,6 +683,15 @@ private:
     bool is_would(size_t relation) const noexcept;
     Expected<void> one_step(int64_t time);
     Expected<void> suppose_asked();
+    // The program as sys_program will have it in the step that begins.
+    Waited texts_waiting() const;
+    Expected<void> rewrite();
+    Expected<void> change_texts();
+    Expected<std::vector<Note>> put_text(const std::string& name, std::string_view text);
+    Expected<void> take_text(const std::string& name, std::string_view text);
+    Expected<ee::Program> read_text(const std::string& name, std::string_view text) const;
+    // What was given last is taken back, till so much of it is left.
+    Expected<void> undo(size_t left);
 public:
     // How many rows of the program's relations came or went in the last step. It is told by the state and by what was given, however the circuit
     // came by them, and is what `sys_suppose` counts. Relations on demand are not in it: which of their rows are made depends on how they are asked.

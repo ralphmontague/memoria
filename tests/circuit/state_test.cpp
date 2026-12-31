@@ -115,6 +115,7 @@ struct Kept {
     {
         shelf.now = shelf.kept;
         m = type ? std::make_unique<Machine>(type) : std::make_unique<Machine>();
+        m->set_reader(deem::reader());
         state = std::make_unique<MachineState>(settings);
         const auto there = state->open(shelf, *m, apart ? [this] { return Expected<Shelf*>(&last); } : MachineState::Between());
         if (!there) FAIL(there.error().message());
@@ -250,6 +251,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                 const Given g = story.some(m.time().value_or(0), std::exchange(begins, false));
                 for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
                 for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
+                for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
                 both([g, &refused](Machine& to) { refused += give(to, g); });
                 if (dice(6)) {
                     log += std::format("step {}\n", g.time);
@@ -257,7 +259,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                     both([at = g.time](Machine& to) {
                         if (auto st = to.step(at); !st) FAIL(st.error().message());
                     }, 1);
-                    REQUIRE(k.last.reads == before);                    // C3
+                    if (!story.programmed) REQUIRE(k.last.reads == before);      // C3; a step that changes the program looks at rules
                     steps++;
                 }
             }
@@ -734,6 +736,7 @@ TEST_CASE("a machine's state with bytes that are not its own is refused, or is a
             }
             const auto one = k.type ? std::make_unique<Machine>(k.type) : std::make_unique<Machine>();
             Machine& m = *one;
+            m.set_reader(deem::reader());
             MachineState state(k.settings);
             const auto st = state.open(shelf, m);
             if (!st) {
@@ -792,7 +795,7 @@ TEST_CASE("a machine that began with another's states is kept as one that did no
                 const auto& of = was.declared().rels[r];
                 if (of.is != ee::RelKind::state && of.is != ee::RelKind::timer) continue;
                 was.rows(r, [&](auto row) {
-                    REQUIRE(m->change(size_t(m->declared().find_rel(of.name)), row, 1));
+                    REQUIRE(m->change(size_t(m->declared().find_rel(of.name)), in_words_of(*m, was, of, row), 1));
                     had++;
                 });
             }
@@ -1030,10 +1033,14 @@ TEST_CASE("a text that cannot be read: the machine is as it was, or says that it
                         return {};
                     }) && w > 0;
                 }
-                both(std::format("facts, step {}", g.time), [facts = Given{0, {}, g.facts}, at = g.time](Machine& to) {
+                for (const auto& [n, text, w]: g.programs) log += std::format("  {}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+                for (Machine* const to: {&m, k.m.get()}) give(*to, Given{0, {}, g.facts, g.programs});
+                since.push_back([facts = Given{0, {}, g.facts, g.programs}](Machine& to) -> Expected<void> {
                     give(to, facts);
-                    return to.step(at);
+                    return {};
                 });
+                // One that changes the program looks at rules.
+                both(std::format("step {}", g.time), [at = g.time](Machine& to) { return to.step(at); });
                 steps++;
             }
             else if (what < 7) both("take_back", [](Machine& to) { return to.take_back(); });
@@ -1072,6 +1079,91 @@ TEST_CASE("a text that cannot be read: the machine is as it was, or says that it
     }
     INFO(failed << " times a text could not be read, " << as_was << " machines were as before, " << of_no_use << " of no use");
     CHECK((seeds(300).size() < 300 || (as_was > 100 && of_no_use > 0)));
+}
+
+TEST_CASE("why a text closes a circle: only the rules on it are read", "[machine][state]")
+{
+    const auto read = [](const std::string& text) {
+        auto p = sql::parse_datalog(text, "t.dl");
+        if (!p) FAIL(p.error().message());
+        return std::move(*p);
+    };
+    Kept k;
+    k.apart = true;
+    k.settings = {.part = 0, .least = 0};
+    k.open();
+    const auto p = read(".decl i(x: number)\n.input i\n.decl j(x: number)\n.decl h(x: number)\n.decl g(x: number)\n.decl f(x: number) demand\n.decl over(x: number)\n"
+                        ".decl why(w: symbol) state\n+why(w) :- sys_refused(_, w).\n"
+                        "j(x) :- i(x).\nh(x) :- j(x).\ng(x) :- h(x).\nf(x) :- g(x).\nover(x) :- h(x).\nover(x) :- i(x).\n");
+    REQUIRE(k.m->declare(p));
+    for (const auto& r: p.rules) REQUIRE(k.m->add(r, "t.dl"));
+    REQUIRE(k.m->step(0));
+    REQUIRE(k.commit());
+    REQUIRE(k.open());
+    const auto rel = [&](const char* name) { return size_t(k.m->declared().find_rel(name)); };
+    const Word cells[] = {k.m->symbols().intern("p"), k.m->symbols().intern("h(x) :- i(x), !g(x).")};
+    REQUIRE(k.m->change(rel("sys_program"), cells, 1));
+    // Those of h and of g; j is below them, and over above.
+    k.last.left = 2;
+    k.last.failed = false;
+    const auto st = k.m->step(1);
+    CHECK_FALSE(k.last.failed);
+    k.last.left = ~size_t{0};
+    if (!st) FAIL(st.error().message());
+    REQUIRE(k.m->step(2));
+    std::string why;
+    k.m->rows(rel("why"), [&](auto row) { why += k.m->symbols().text(row[0]); });
+    CHECK(why == "<p>:1:1: the rule closes a circle through a negation:\n  h reads g, negated (<p>:1:1)\n  g reads h (t.dl:12:1)");
+}
+
+TEST_CASE("what a text declared in a step that was taken back is declared in the machine that is opened again", "[machine][state][program]")
+{
+    const auto read = [](const std::string& text) {
+        auto p = sql::parse_datalog(text, "t.dl");
+        if (!p) FAIL(p.error().message());
+        return std::move(*p);
+    };
+    for (const std::string how: {"back", "supposed", "refused"}) {
+        INFO(how);
+        Kept k;
+        k.settings = {.part = 1e9, .least = 1 << 20};   // no image: the record says it all
+        k.open();
+        const auto p = read(".decl i(x: number)\n.input i\n.decl n(x: number)\n.decl t(x: number) state\n+t(x) :- sys_program(_, _), i(x).\nn(x) :- i(x).\nn(x + 1) :- n(x), x < 100.\n");
+        REQUIRE(k.m->declare(p));
+        for (const auto& r: p.rules) REQUIRE(k.m->add(r, "t.dl"));
+        REQUIRE(k.m->step(0));
+        REQUIRE(k.commit());
+        const auto rel = [&](const std::string& name) { return size_t(k.m->declared().find_rel(name)); };
+        const Word cells[] = {k.m->symbols().intern("p"), k.m->symbols().intern(".decl mine(x: number) state n(x) :- mine(x).")};
+        const Word one[] = {1};
+        if (how == "supposed") REQUIRE(k.m->suppose());
+        REQUIRE(k.m->change(rel("sys_program"), cells, 1));
+        if (how == "refused") {
+            REQUIRE(k.m->change(rel("i"), one, 1));
+            k.m->set_limits({.levels = {}, .work = 20});
+            REQUIRE_FALSE(k.m->step(1));
+            k.m->set_limits({});
+            REQUIRE(k.m->take_back());
+        }
+        else REQUIRE(k.m->step(1));
+        if (how == "back") {
+            REQUIRE(k.m->back());
+            REQUIRE(k.m->take_back());
+        }
+        if (how == "supposed") REQUIRE(k.m->drop());
+        const size_t mine = rel("mine");
+        REQUIRE(mine < k.m->declared().rels.size());
+        const Word two[] = {2};
+        REQUIRE(k.m->change(mine, two, 1));
+        REQUIRE(k.m->step(2));
+        REQUIRE(k.commit());
+        REQUIRE(k.open());
+        CHECK(rel("mine") == mine);
+        size_t rows = 0;
+        k.m->rows(mine, [&](auto row) { rows += row[0] == 2; });
+        CHECK(rows == 1);
+        CHECK(k.m->rules() == 3);
+    }
 }
 
 TEST_CASE("machines that have made no step are kept as they are", "[machine][state][typed]")

@@ -18,6 +18,7 @@
 
 #include <memoria/sql/datalog.hpp>
 
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -26,6 +27,9 @@ namespace memoria::deem {
 // kb-anchor: deem.library
 // The texts that are built in; with a directory, its `NAME.dl` before them.
 sql::DatalogLibrary library(const std::string& directory = {});
+
+// What reads the texts that a machine's rules give it (circuit::Machine::set_reader): the language, with these texts to `.use`.
+std::function<Expected<ee::Program>(std::string_view, const std::string&, const ee::Program&)> reader(sql::DatalogLibrary library = deem::library());
 
 // The first line of a text's first comment: what it is for.
 std::string about(std::string_view text);

@@ -1,0 +1,26 @@
+// A program that its rules change: a model proposes texts of rules, and rules decide what becomes of them (docs/deem-program-design.md).
+.decl order(i: number, at: number) state
+.decl ordered(i: number) event
+.decl sent(i: number) event
++order(i, t) :- ordered(i), now(t).
+-order(i, t) :- sent(i), order(i, t).
+
+.decl propose(name: symbol, text: symbol) event
+.decl drop(name: symbol) event
+// A name has one text: the old one goes in the step that the new one comes in.
++sys_program(n, t) :- propose(n, t).
+-sys_program(n, t) :- propose(n, u), sys_program(n, t), t != u.
+-sys_program(n, t) :- drop(n), sys_program(n, t).
+
+// Who proposed it is told what is wrong with it, and what is odd.
+.decl tell(name: symbol, what: symbol) action
+tell(n, why) :- sys_refused(fact sys_program(n, _), why).
+tell(n, what) :- sys_noted(fact sys_program(n, _), what).
+
+.decl call(i: number, why: symbol) action
+.decl late(i: number)
+call(i, "late") :- late(i), now(_).
+.decl since(name: symbol, at: number, by: symbol)
+since(n, t, by) :- dated sys_program(n, _, t, by).
+.output late
+.output since

@@ -460,7 +460,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         of.type ? own.emplace(of.type) : own.emplace();
     }
     else {
-        auto s = machine::StoredMachine::open(store, {}, of.type);
+        auto s = machine::StoredMachine::open(store, {.reader = deem::reader(components)}, of.type);
         if (!s) {
             std::cerr << "deem: " << s.error().message() << "\n";
             return 1;
@@ -469,6 +469,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         deem::tell_dropped_point(store, stored->dropped_point());
     }
     circuit::Machine& m = stored ? stored->machine() : *own;
+    m.set_reader(deem::reader(components));
     const auto kept = [&] {
         const auto st = stored ? stored->commit() : Expected<void>{};
         if (!st) std::cerr << "deem: what was done is not in " << store << ": " << st.error().message() << "\n";

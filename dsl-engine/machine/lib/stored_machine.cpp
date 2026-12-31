@@ -126,6 +126,7 @@ Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& 
 
     auto impl = std::make_unique<Impl>();
     impl->machine = type ? std::make_unique<circuit::Machine>(std::move(type)) : std::make_unique<circuit::Machine>();
+    impl->machine->set_reader(settings.reader);
     impl->state = circuit::MachineState(settings.state);
     std::error_code ec;
     const bool there = std::filesystem::exists(path, ec);

@@ -1,0 +1,89 @@
+ordered(1).
+@10
+ordered(2).
+@20
+// Nothing says yet what is late.
+? late
+propose("late", "late(i) :- order(i, t), now(n), n - t > 15.").
+@30
+? late
+? since
+? sys_program
+@40
+? why late(1)
+// Another text for the name: the first one goes.
+propose("late", "late(i) :- order(i, t), now(n), n - t > 25.").
+@41
+@42
+? late
+? since
+// What cannot be read, what does not fit, what is no rule: the texts that are there stay.
+propose("late", "late(i) :- ordr(i, t), now(n), n - t > 25.").
+@43
+@44
+? late
+? since
+propose("odd", "late(i) :- order(i, _), !late(i).").
+@45
+propose("odd", "late(i :- order(i, _).").
+@46
+propose("odd", "// nothing yet").
+@47
+propose("odd", "ordered(7).").
+@48
+propose("odd", ".budget late 5  late(i) :- order(i, _), i > 100.").
+@49
+? since
+// It goes in whole or not at all.
+propose("two", "late(i) :- order(i, _), i > 1000. late(i) :- order(i, x), x = \"a\".").
+@50
+? since
+// A text brings relations of its own, and parts of the library. A relation that nothing fills is noted.
+propose("held", ".decl waits(i: number) .decl seen(i: number) waits(i) :- order(i, _). call(i, \"waits\") :- ordered(i), waits(i), !seen(i).").
+@51
+ordered(1).
+@52
+drop("held").
+@53
+@54
+// What it declared stays, and may be declared again.
+propose("held", ".decl waits(i: number) .decl seen(i: number) seen(i) :- order(i, _), i > 5. waits(i) :- order(i, _), !seen(i). call(i, \"waits\") :- ordered(i), waits(i).").
+@55
+ordered(2).
+@56
+propose("held", ".decl waits(s: symbol) waits(\"a\") :- order(_, _).").
+@57
+? since
+// From outside it is a row as any other. Two texts for one name are refused, whichever came first.
+sys_program("mine", "late(i) :- order(i, _), i = 2.").
+@58
+? late
+? since
+sys_program("mine", "late(i) :- order(i, _), i = 1.").
+@59
+sys_program("new", "late(i) :- order(i, _), i = 1.").
+sys_program("new", "late(i) :- order(i, _), i = 3.").
+@60
+? since
+// What if it were not there, or another were there: all stays as it is.
+? what if @61 - sys_program("mine", "late(i) :- order(i, _), i = 2.").
+? what if @61 sys_program("more", "late(i) :- order(i, _).").
+? since
+// Back over the step that took a text away.
+! history 5
+drop("mine").
+@62
+@63
+? late
+! back 2
+? late
+? since
+! forward 2
+? late
+? since
+! back 2
+drop("late").
+@64
+@65
+? late
+? since

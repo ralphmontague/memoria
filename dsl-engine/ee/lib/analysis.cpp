@@ -1294,9 +1294,27 @@ struct Edge {
 
 }
 
+RelDecl dates_of(const RelDecl& state)
+{
+    RelDecl d;
+    d.name = std::string(DATED) + state.name;
+    d.attrs = state.attrs;
+    d.attrs.push_back({"since", Kind::number, "number", ""});
+    d.attrs.push_back({"by", Kind::symbol, "symbol", ""});
+    d.loc = state.loc;
+    return d;
+}
+
+bool same_declaration(const RelDecl& a, const RelDecl& b)
+{
+    const auto same = [](const Attr& x, const Attr& y) { return x.name == y.name && x.kind == y.kind && x.record == y.record && x.domain == y.domain; };
+    return a.name == b.name && std::ranges::equal(a.attrs, b.attrs, same) && a.is == b.is && a.input == b.input && a.demand == b.demand && a.open == b.open && a.said == b.said &&
+           a.dated == b.dated && a.key == b.key;
+}
+
 std::vector<RelDecl> relations_with(std::string_view name)
 {
-    static const std::array<std::vector<RelDecl>, 2> GROUPS = [] {
+    static const std::array<std::vector<RelDecl>, 3> GROUPS = [] {
         const Attr of{"of", Kind::number, "fact", std::string(Program::FACT)}, fact{"fact", Kind::number, "fact", std::string(Program::FACT)},
             on{"rests_on", Kind::number, "fact", std::string(Program::FACT)};
         const auto event = [](const char* is, std::vector<Attr> attrs) {
@@ -1307,11 +1325,18 @@ std::vector<RelDecl> relations_with(std::string_view name)
             return d;
         };
         const Attr id{"id", Kind::number, "fact", std::string(Program::FACT)}, what{"what", Kind::number, "fact", std::string(Program::FACT)};
+        // The texts that the program has beside its own: a state, and dated (docs/deem-program-design.md).
+        RelDecl texts = event("sys_program", {{"name", Kind::symbol, "symbol", ""}, {"text", Kind::symbol, "symbol", ""}});
+        texts.is = RelKind::state;
+        texts.dated = true;
+        const RelDecl dates = dates_of(texts);
         return std::array{std::vector<RelDecl>{event("sys_trace", {of, {"work", Kind::number, "number", ""}}),
                                     event("sys_step", {of, fact, {"rule", Kind::number, "number", ""}, on}),
                                     event("sys_end", {of, fact, {"kind", Kind::symbol, "symbol", ""}, {"place", Kind::symbol, "symbol", ""}})},
                           std::vector<RelDecl>{event("sys_suppose", {id, what, {"work", Kind::number, "number", ""}}), event("sys_supposing", {id}),
-                                               event("sys_would", {id, what}), event("sys_supposed", {id, {"how", Kind::symbol, "symbol", ""}})}};
+                                               event("sys_would", {id, what}), event("sys_supposed", {id, {"how", Kind::symbol, "symbol", ""}})},
+                          std::vector<RelDecl>{texts, dates, event("sys_refused", {what, {"why", Kind::symbol, "symbol", ""}}),
+                                               event("sys_noted", {what, {"note", Kind::symbol, "symbol", ""}})}};
     }();
     for (const auto& group: GROUPS) {
         if (std::ranges::contains(group, name, &RelDecl::name)) {

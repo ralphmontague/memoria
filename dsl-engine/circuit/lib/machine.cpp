@@ -39,6 +39,7 @@ using ee::RelKind;
 
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
+constexpr std::string_view CIRCLE = ": the rule closes a circle through";
 constexpr const char* SEATS[] = {"self", "world", "unseen"};     // where a row is from: what a trace and a date say
 constexpr size_t MOST_SIDES = 4;    // `may` and `gap` in a rule: each makes up to three of one
 
@@ -176,6 +177,8 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     looks_ = b.looks_;
     trace_ = b.trace_;
     suppose_ = b.suppose_;
+    program_texts_ = b.program_texts_;
+    reader_ = b.reader_;
     demands_ = b.demands_;
     last_ = b.last_;
     touched_ = b.touched_;
@@ -440,8 +443,8 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.open && !opens_) {
             opens_ = true;
         }
-        if (r.name == TRACE || r.name == SUPPOSE) {
-            (r.name == TRACE ? trace_ : suppose_) = known_.size();
+        if (r.name == TRACE || r.name == SUPPOSE || r.name == TEXTS) {
+            (r.name == TRACE ? trace_ : r.name == SUPPOSE ? suppose_ : program_texts_) = known_.size();
         }
         else if (std::ranges::contains(TOLD, r.name)) {
             k.sys = Sys::told;
@@ -499,8 +502,8 @@ Expected<void> Machine::declare(const ee::Program& more)
             phases_.push_back(p);
         }
     }
-    if (tells()) {
-        log_->declared(more);
+    if (log_ && !taking_back_) {
+        log_->declared(more);                       // whoever did it: it stays, though the step, or what was supposed, is taken back
     }
     return {};
 }
@@ -2620,7 +2623,13 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         return std::vector<Note>{};
     }
     std::string bytes = journal_ ? ee::pack(rule) : std::string();
+    const bool tell = !blank_ && (quiet_ || demands_);               // elsewhere the program says the same of it
+    std::optional<ee::Rule> again = tell && !taking_back_ ? std::optional(copy_of(rule)) : std::nullopt;
     auto notes = add_rule(std::move(rule), file);
+    if (!notes && again && notes.error().message().contains(CIRCLE)) {
+        LOGOS_TRY(const auto why, circle(std::move(*again), file));
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}", why);
+    }
     if (notes) {
         if (tells()) {
             log_->rule(bytes, file, 1);
@@ -2628,6 +2637,92 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         say({.rule = std::move(bytes), .file = file, .relation = {}, .row = {}, .weight = 1, .rows = {}});
     }
     return notes;
+}
+
+// Another machine with what is declared here, and no rule.
+Expected<std::unique_ptr<Machine>> Machine::blank() const
+{
+    auto m = std::make_unique<Machine>();
+    m->blank_ = true;
+    ee::Program is;
+    is.phases = phases_;
+    is.records = user_.records;
+    is.adts = user_.adts;
+    is.types = user_.types;
+    for (size_t r = OWN; r < user_.rels.size(); r++) {
+        const ee::RelDecl& d = user_.rels[r];
+        // The reader declares a state's dates, and all others that stand beside a relation come with it.
+        const bool beside = d.name.contains(' ') ? !ee::is_dates(d.name) : d.name.starts_with("sys_");
+        if (!beside || !ee::relations_with(d.name).empty()) {
+            is.add_rel(d);
+        }
+    }
+    LOGOS_TRY_VOID(m->declare(is));
+    return m;
+}
+
+// What a rule is refused for is a row, if a text had it, and rests on the rules alone. What was asked of a relation on demand leaves rules in the circuit,
+// and by them the circle is found at the place of another rule. So it is told by a machine that has the rules that may lie on it, in their order, and this one.
+Expected<std::string> Machine::circle(ee::Rule rule, const std::string& file) const
+{
+    std::vector<std::vector<size_t>> reads(user_.rels.size()), read_by(user_.rels.size());
+    const auto edge = [&](size_t head, size_t read) {
+        reads[head].push_back(read);
+        read_by[read].push_back(head);
+    };
+    for (const auto& [number, k]: kept_) {
+        for (const auto& read: k.reads) {
+            edge(k.head, read.relation);
+        }
+    }
+    const int over = user_.find_rel(OVER);
+    for (size_t r = 0; r < known_.size(); r++) {
+        if (keyed(r) && over >= 0) {
+            edge(r, size_t(over));
+        }
+    }
+    LOGOS_TRY(const Looked looked, look_at(rule, file));
+    const auto reached = [&](std::vector<size_t> todo, const std::vector<std::vector<size_t>>& to) {
+        std::vector<uint8_t> is(user_.rels.size());
+        while (!todo.empty()) {
+            const size_t r = todo.back();
+            todo.pop_back();
+            if (!std::exchange(is[r], 1)) {
+                todo.append_range(to[r]);
+            }
+        }
+        return is;
+    };
+    std::vector<size_t> begin;
+    for (const auto& read: looked.kept.reads) {
+        begin.push_back(read.relation);
+    }
+    const auto down = reached(std::move(begin), reads), up = reached({looked.kept.head}, read_by);
+
+    LOGOS_TRY(const auto m, blank());
+    std::vector<std::tuple<std::string_view, uint32_t, uint32_t, std::string>> rules;
+    for (const auto& [number, k]: kept_) {
+        if (down[k.head] && up[k.head]) {
+            LOGOS_TRY(auto text, bytes(number, k));
+            rules.emplace_back(files_[k.file], ee::Loc(k.loc).line, ee::Loc(k.loc).column, std::move(text));
+        }
+    }
+    std::ranges::sort(rules);
+    for (const auto& [at, line, column, text]: rules) {
+        LOGOS_TRY(auto notes, m->add(ee::unpack(text), std::string(at)));
+        (void)notes;
+    }
+    const auto st = m->add(std::move(rule), file);
+    const std::string_view why = st ? std::string_view() : st.error().message();
+    const size_t at = why.find(CIRCLE);
+    if (at == why.npos) {
+        return std::format("{}{} a negation or an aggregate", looked.place, CIRCLE);
+    }
+    // A line for each reading on the circle, that of this rule the first.
+    const size_t lines = std::min(why.find('\n', at), why.size());
+    const size_t own = why.find(std::format("({})", looked.place), lines);
+    const size_t first = own == why.npos ? lines : why.rfind('\n', own);
+    return std::format("{}{}{}{}", looked.place, why.substr(at, lines - at), why.substr(first), why.substr(lines, first - lines));
 }
 
 Expected<void> Machine::may_change() const
@@ -2638,6 +2733,9 @@ Expected<void> Machine::may_change() const
 // Something was given: what was to come is not to come any more.
 void Machine::say(Said s)
 {
+    if (quiet_) {
+        return;
+    }
     ahead_.clear();
     if (journal_) {
         s.rows = given_rows_.size();
@@ -3037,6 +3135,209 @@ Expected<std::pair<size_t, Machine::Row>> Machine::row_of(const ee::Rule& fact, 
     return std::pair{size_t(r.head.rel_id), std::move(row)};
 }
 
+// ---- A program that its rules change (docs/deem-program-design.md)
+
+Machine::Waited Machine::texts_waiting() const
+{
+    Waited out;
+    if (program_texts_ && !has_[*program_texts_].pending.empty()) {
+        for (size_t r = *program_texts_; r < *program_texts_ + 4; r++) {
+            out.emplace_back(r, has_[r].pending);
+        }
+    }
+    return out;
+}
+
+// As calls from outside would do it, and a part of the step: neither the record nor what forward() makes again has it, for the step does it once more.
+Expected<void> Machine::rewrite()
+{
+    if (!program_texts_ || has_[*program_texts_].pending.empty()) {
+        return {};
+    }
+    const bool part = std::exchange(part_, true), quiet = std::exchange(quiet_, true), journal = std::exchange(journal_, true);
+    auto st = change_texts();
+    journal_ = journal;
+    quiet_ = quiet;
+    part_ = part;
+    return st;
+}
+
+// Those that go, then those that come. A name changes whole or not at all: is its new text refused, the old one stays, and all is done again with it there,
+// for another text may have come by its absence.
+Expected<void> Machine::change_texts()
+{
+    // An error of the text. All others are the step's: where the rules are kept could not be read, or a limit was met.
+    const auto says_no = [&](const Error& e) {
+        const ErrorCode is = error_code(e);
+        return ok_ && (is == ErrorCode::INVALID_ARGUMENT || is == ErrorCode::PARSE_ERROR || is == ErrorCode::UNSUPPORTED);
+    };
+    struct Text {
+        std::string name, text;
+        Row row;
+        auto operator<=>(const Text&) const = default;
+    };
+    const size_t texts = *program_texts_, before = given_.size();
+    std::vector<Text> go, come;
+    std::map<Word, size_t> of;                          // how many texts a name is to have
+    for (const auto& [row, on]: has_[texts].pending) {
+        (on ? come : go).push_back({std::string(symbols().text(row[0])), std::string(symbols().text(row[1])), row});
+        of[row[0]] += on;
+    }
+    for (auto& [name, n]: of) {
+        program_.circuit().rows(known_[texts].base, std::vector<std::optional<Word>>{name, std::nullopt},
+                                [&](auto row) { n += !has_[texts].pending.contains(Row(row.begin(), row.end())); });
+    }
+    std::ranges::sort(come);                            // the rules get their numbers in this order
+    std::map<Text, std::string> stay, refused;          // of names that stay as they are, and in this round
+    std::set<Word> names;                               // that stay
+    std::vector<std::pair<const Text*, std::string>> notes;
+    for (const Text& t: come) {
+        if (const size_t n = of.at(t.row[0]); n > 1) {
+            stay.emplace(t, std::format("'{}' would have {} texts: take the one that is there away in the same step", t.name, n));
+            names.insert(t.row[0]);
+        }
+    }
+    for (bool again = true; std::exchange(again, false);) {
+        LOGOS_TRY_VOID(undo(before));
+        refused.clear();
+        notes.clear();
+        const auto refuse = [&](const Text& t, size_t left, const Error& why) -> Expected<void> {
+            const bool one = std::ranges::none_of(go, [&](const Text& g) { return g.row[0] == t.row[0]; });
+            (one ? refused : stay).emplace(t, why.message());
+            if (one) {
+                return undo(left);
+            }
+            names.insert(t.row[0]);
+            again = true;
+            return {};
+        };
+        for (const Text& t: go) {
+            if (again || names.contains(t.row[0])) {
+                continue;
+            }
+            if (auto gone = take_text(t.name, t.text); !gone) {
+                if (!says_no(gone.error())) {
+                    return gone;
+                }
+                LOGOS_TRY_VOID(refuse(t, 0, gone.error()));
+            }
+        }
+        for (const Text& t: come) {
+            if (again || names.contains(t.row[0])) {
+                continue;
+            }
+            const size_t left = given_.size();
+            if (auto more = put_text(t.name, t.text); more) {
+                for (Note& n: *more) {
+                    notes.emplace_back(&t, std::move(n.text));
+                }
+            }
+            else if (!says_no(more.error())) {
+                return std::unexpected(std::move(more.error()));
+            }
+            else {
+                LOGOS_TRY_VOID(refuse(t, left, more.error()));
+            }
+        }
+    }
+    std::vector<std::pair<size_t, Row>> told;
+    const auto tell = [&](size_t relation, const Text& t, const std::string& what) -> Expected<void> {
+        const std::vector<std::optional<Word>> cells(t.row.begin(), t.row.end());
+        LOGOS_TRY(const Word fact, fact_of(texts, cells));
+        told.emplace_back(relation, Row{fact, symbols().intern(what)});
+        return {};
+    };
+    refused.merge(stay);
+    for (const auto& [t, why]: refused) {
+        LOGOS_TRY_VOID(tell(texts + 2, t, why));
+    }
+    for (const auto& [t, note]: notes) {
+        LOGOS_TRY_VOID(tell(texts + 3, *t, note));
+    }
+    // Nothing fails from here on: till now all that was given waits as it did.
+    for (const auto& [t, why]: refused) {
+        held(texts).pending.erase(t.row);
+    }
+    std::erase_if(held(texts).pending, [&](const auto& p) { return names.contains(p.first[0]); });
+    for (auto& [relation, row]: told) {
+        held(relation).pending.emplace(std::move(row), true);
+    }
+    return {};
+}
+
+Expected<void> Machine::take_text(const std::string& name, std::string_view text)
+{
+    LOGOS_TRY(auto p, read_text(name, text));
+    for (auto& r: p.rules) {
+        const std::string file = p.file_of(r.loc);
+        if (auto gone = remove(std::move(r), file); !gone && error_code(gone.error()) != ErrorCode::NOT_FOUND) {
+            return std::unexpected(std::move(gone.error()));                    // of one that is not there somebody has taken it out by its number
+        }
+    }
+    return {};
+}
+
+Expected<ee::Program> Machine::read_text(const std::string& name, std::string_view text) const
+{
+    if (!reader_) {
+        return make_error(ErrorCode::UNSUPPORTED, "nobody here reads the texts of rules: 'sys_program' stays as it is");
+    }
+    return reader_(text, "<" + name + ">", user_);
+}
+
+Expected<std::vector<Note>> Machine::put_text(const std::string& name, std::string_view text)
+{
+    LOGOS_TRY(auto p, read_text(name, text));
+    const auto refused = [&](ee::Loc at, const std::string& why) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", p.file_of(at), at.line, at.column, why);
+    };
+    if (p.rules.empty()) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "<{}>: there is no rule in it", name);
+    }
+    if (!p.budgets.empty()) {
+        return refused(p.budgets[0].loc, "a budget stays when a text goes: it is set from outside");
+    }
+    // What was declared stays when a text goes, so one that comes again declares it again.
+    const auto rels = std::exchange(p.rels, {});
+    p.by_name.clear();
+    for (const ee::RelDecl& r: rels) {
+        const int was = user_.find_rel(r.name);
+        if (was < 0) {
+            p.add_rel(r);
+        }
+        else if (ee::same_declaration(user_.rels[size_t(was)], r)) {
+            continue;
+        }
+        else {
+            return refused(r.loc, std::format("relation '{}' is declared already, and otherwise", r.name));
+        }
+    }
+    if (!p.rels.empty()) {
+        // What is declared stays, so what can be wrong with the rules by themselves is looked for before.
+        LOGOS_TRY(const auto tried, blank());
+        LOGOS_TRY_VOID(tried->declare(p));
+        for (const ee::Rule& r: p.rules) {
+            const std::string& file = p.file_of(r.loc);
+            LOGOS_TRY_VOID(tried->know_facts(r));
+            LOGOS_TRY(const ee::Rule plain, tried->plainly(copy_of(r), file));
+            LOGOS_TRY_VOID(tried->look_at(plain, file));
+        }
+    }
+    LOGOS_TRY_VOID(declare(p));
+    std::vector<Note> notes;
+    for (ee::Rule& r: p.rules) {
+        if (is_fact(r)) {
+            return refused(r.loc, std::format("a text has rules, and '{0}' is {1}: a row of it is wished for, `+{0}(..)`", r.head.rel, word_for(kind(size_t(user_.find_rel(r.head.rel))))));
+        }
+        const std::string file = p.file_of(r.loc);
+        LOGOS_TRY(auto more, add(std::move(r), file));
+        std::ranges::move(more, std::back_inserter(notes));
+    }
+    // Of what the text itself fills and reads.
+    std::erase_if(notes, [&](const Note& n) { return !holds(n); });
+    return notes;
+}
+
 // ---- Steps
 
 Expected<void> Machine::change(size_t relation, std::span<const Word> given, int weight)
@@ -3413,9 +3714,17 @@ Expected<void> Machine::one_step(int64_t time)
     if (time_ && time < *time_) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "a step at {} after one at {}: time does not go back", time, *time_);
     }
+    const Waited waited = texts_waiting();
+    rewritten_ = given_.size();
+    if (auto st = rewrite(); !st) {
+        if (ok_) {
+            LOGOS_TRY_VOID(undo(rewritten_));
+        }
+        return st;
+    }
     ok_ = false;
     if (journal_) {
-        remember();
+        remember(waited);
     }
     if (auto st = make(time); !st) {
         Circuit& c = program_.circuit();
@@ -3425,6 +3734,7 @@ Expected<void> Machine::one_step(int64_t time)
             }
             recall();
             ok_ = true;
+            LOGOS_TRY_VOID(undo(rewritten_));
         }
         return st;
     }
@@ -3466,6 +3776,10 @@ Expected<void> Machine::begin(int64_t time)
 {
     if (time_ || history_ || limits_ || !marks_.empty() || !ok_) {
         return make_error(ErrorCode::CONFLICT, "a machine begins with another's rows before any step, and with no history, limits or supposition");
+    }
+    if (auto st = rewrite(); !st) {
+        ok_ = false;
+        return st;
     }
     ok_ = false;
     Circuit& c = program_.circuit();
@@ -3655,7 +3969,7 @@ size_t bytes_of(const Machine::Row& row) { return sizeof(row) + row.capacity() *
 void Machine::to_history(std::optional<int64_t> before)
 {
     Past p{.before = std::move(*before_), .given = std::move(given_), .given_rows = std::move(given_rows_), .said = std::move(said_), .gone = std::move(gone_),
-           .moved = std::move(moved_), .touched = touched_since_, .in_part = given_in_part_, .time = before, .bytes = 0};
+           .moved = std::move(moved_), .touched = touched_since_, .in_part = given_in_part_, .time = before, .rewritten = rewritten_, .bytes = 0};
     p.given.shrink_to_fit();
     p.given_rows.shrink_to_fit();
     p.said.shrink_to_fit();
@@ -3748,6 +4062,7 @@ Expected<void> Machine::go_back()
     given_rows_ = std::move(p.given_rows);
     said_ = std::move(p.said);
     ahead_ = std::move(ahead);
+    LOGOS_TRY_VOID(undo(p.rewritten));
     gone_.merge(p.gone);                            // rules may have come back with other numbers than their rows have
     moved_.merge(p.moved);
     touched_since_ = p.touched;
@@ -4013,7 +4328,8 @@ void Machine::words(const std::function<void(std::span<const Word>)>& mark) cons
     }
 }
 
-void Machine::remember()
+// `waited`: of some relations what waited for the step before it changed the program by them.
+void Machine::remember(const Waited& waited)
 {
     Before& b = before_.emplace();
     for (const size_t r: busy_) {
@@ -4028,6 +4344,15 @@ void Machine::remember()
     for (const auto& [inner, w]: watches_.own()) {
         if (w.begins_as || w.began || w.compare) {
             b.watches.emplace_back(inner, w);
+        }
+    }
+    for (const auto& [r, pending]: waited) {
+        const auto at = std::ranges::find(b.rows, r, [](const auto& x) { return std::get<0>(x); });
+        if (at != b.rows.end()) {
+            std::get<1>(*at) = pending;
+        }
+        else if (!pending.empty()) {
+            b.rows.emplace_back(r, pending, std::vector<Row>(), std::vector<Row>());
         }
     }
     b.fresh = fresh_;
@@ -4119,19 +4444,27 @@ Expected<void> Machine::take_all_back()
         i += 2 + n;
     }
     given_rows_.resize(rows_left);
+    auto st = undo(left);
+    said_.resize(std::min(said_.size(), m ? m->said : 0));
+    touched_since_ = m ? m->touched : given_in_part_;
+    ok_ = bool(st);
+    return st;
+}
+
+Expected<void> Machine::undo(size_t left)
+{
+    const Operation operation(*this);
     const bool journal = std::exchange(journal_, false);        // what takes back is not to be taken back
-    taking_back_ = true;
+    const bool taking = std::exchange(taking_back_, true), quiet = std::exchange(quiet_, true);
     Expected<void> st{};
     while (st && given_.size() > left) {
         const auto one = std::move(given_.back());
         given_.pop_back();
         st = one(*this);
     }
-    taking_back_ = false;
+    quiet_ = quiet;
+    taking_back_ = taking;
     journal_ = journal;
-    said_.resize(std::min(said_.size(), m ? m->said : 0));
-    touched_since_ = m ? m->touched : given_in_part_;
-    ok_ = bool(st);
     return st;
 }
 
@@ -5162,7 +5495,7 @@ Expected<const char*> Machine::supposed_steps(Word id, std::span<const Word> fac
 {
     for (const Word fact: facts) {
         const auto p = parts_of(fact);
-        if (!p || p->open || told(p->relation).starts_with("sys_") || !change_row(p->relation, p->row, 1)) {
+        if (!p || p->open || (told(p->relation).starts_with("sys_") && p->relation != program_texts_) || !change_row(p->relation, p->row, 1)) {
             return "refused";
         }
     }

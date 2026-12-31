@@ -112,6 +112,13 @@ sql::DatalogLibrary library(const std::string& directory)
     return l;
 }
 
+std::function<Expected<ee::Program>(std::string_view, const std::string&, const ee::Program&)> reader(sql::DatalogLibrary library)
+{
+    return [library = std::move(library)](std::string_view text, const std::string& file, const ee::Program& declared) {
+        return sql::parse_datalog(text, file, &declared, &library);
+    };
+}
+
 std::string about(std::string_view text)
 {
     const size_t at = text.find("//");

@@ -14,7 +14,7 @@
 
 // What the components of Deem's library cost a step (docs/deem-components-design.md, 5).
 //
-//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw [KEPT=1000] [STEPS=200]
+//   library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw|program [KEPT=1000] [STEPS=200]
 //
 // held: a thing begins to be so, and a minute later its time comes; KEPT things are so from before. tree: a leaf comes into a tree of KEPT nodes, each with
 // eight below it, and a value is given at a node with 64 leaves below it and taken back. precedent: a case of six factors is asked about, and there are KEPT
@@ -26,6 +26,7 @@
 // places. alike: what has facts in common with a thing of five facts, among KEPT others. worth: a case comes, and eight rules are measured by it and by
 // KEPT others. clash: the same case is compared with them. pick, draw: of a group of KEPT rows one is drawn by its weight for a new seed, by a search
 // and by a look at each; and a row comes into the group. No components, beside each other here.
+// program: a rule puts the text of a rule in, another text takes its place, and one is refused, with KEPT texts in force; then what the first costs from outside.
 
 #include <memoria/circuit/machine.hpp>
 #include <memoria/deem/library.hpp>
@@ -167,8 +168,12 @@ int main(int argc, char** argv)
         text = ".decl offer(y: number, w: number) input\n.decl ask(s: number) input\n.decl won(s: number, y: number)\n.output won\n";
         text += way == "pick" ? "won(s, y) :- ask(s), _ = pick w by s : { offer(y, w) }.\n" : "won(s, y) :- ask(s), _ = min n : { offer(y, w), n = lot(w, s, y) }.\n";
     }
+    else if (way == "program") {
+        text = ".decl hit(x: number) input\n.decl late(x: number)\n.output late\n.decl put(n: symbol, t: symbol) event\nhit(1).\n"
+               "+sys_program(n, t) :- put(n, t).\n-sys_program(n, t) :- put(n, u), sys_program(n, t), t != u.\n.decl told(f: fact, w: symbol) action\ntold(f, w) :- sys_refused(f, w).\n";
+    }
     if (text.empty() || kept < 0 || steps < 1) {
-        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw [KEPT=1000] [STEPS=200]\n");
+        fmt::print(stderr, "usage: library_bench held|tree|precedent|cases|need|question|commit|forecast|observer|measure|alike|worth|clash|pick|draw|program [KEPT=1000] [STEPS=200]\n");
         return 1;
     }
     const auto library = deem::library();
@@ -228,6 +233,30 @@ int main(int argc, char** argv)
             back.push_back(run(3 + 3 * i));
         }
         fmt::print("  a leaf at depth {}: median {} instr; a value at a node: {}, and back: {}\n", depth, median(first), median(second), median(back));
+    }
+    else if (way == "program") {
+        m.set_reader(deem::reader());
+        const auto rule = [](int i, int more) { return fmt::format("late(x + {}) :- hit(x), x < {}.", i, 5 + more); };
+        for (int i = 0; i < kept; i++) change("put", {s(fmt::format("k{}", i)), s(rule(i, 0))}, 1);
+        run(0);
+        std::vector<uint64_t> no, outside;
+        for (int i = 0; i < steps; i++) {
+            const Word name = s(fmt::format("p{}", i));
+            const auto put = [&](const std::string& what, int at) {
+                change("put", {name, s(what)}, 1);
+                return run(1 + 3 * i + at);
+            };
+            first.push_back(put(rule(kept + i, 0), 0));
+            second.push_back(put(rule(kept + i, 1), 1));
+            no.push_back(put(fmt::format("late(x) :- hit(x), !late(x + {}).", i), 2));
+            const uint64_t a = counter.now();
+            auto p = must(sql::parse_datalog(rule(kept + steps + i, 0), "<p>", &m.declared(), &library));
+            must(m.add(std::move(p.rules[0]), "<p>"));
+            must(m.step(3 * i + 3));
+            outside.push_back(counter.now() - a);
+        }
+        fmt::print("  a text comes: median {} instr; another in its place: {}; one is refused: {}; a rule from outside, read, added and a step: {}; {} acts\n", median(first),
+                   median(second), median(no), median(outside), acted);
     }
     else if (way == "need" || way == "question") {
         for (int c = 0; c < kept; c++) change("q", {n(c)}, 1);

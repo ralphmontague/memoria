@@ -17,6 +17,7 @@
 #pragma once
 
 #include <memoria/circuit/machine.hpp>
+#include <memoria/deem/library.hpp>
 #include <memoria/sql/datalog.hpp>
 
 #include "tell.hpp"
@@ -449,6 +450,7 @@ struct Given {
     int64_t time{};
     std::vector<std::pair<std::string, int>> rules{};               // a text, and 1 or -1
     std::vector<std::tuple<std::string, Row, int>> facts{};
+    std::vector<std::tuple<std::string, std::string, int>> programs{};      // rows of sys_program
 };
 
 // What is refused is no matter: it is the same each time. How many rules that came were.
@@ -464,7 +466,21 @@ inline size_t give(Machine& m, const Given& g)
         const Word words[] = {flow::word_of_int(row[0]), flow::word_of_int(row[1])};
         REQUIRE(m.change(size_t(m.declared().find_rel(rel)), words, w));
     }
+    for (const auto& [name, text, w]: g.programs) {
+        const Word words[] = {m.symbols().intern(name), m.symbols().intern(text)};
+        REQUIRE(m.change(size_t(m.declared().find_rel("sys_program")), words, w));
+    }
     return refused;
+}
+
+// The row, in the words of another machine with these relations.
+inline std::vector<Word> in_words_of(Machine& to, Machine& from, const ee::RelDecl& rel, std::span<const Word> row)
+{
+    std::vector<Word> out(row.begin(), row.end());
+    for (size_t i = 0; i < out.size(); i++) {
+        if (rel.attrs[i].kind == ee::Kind::symbol) out[i] = to.symbols().intern(from.symbols().text(row[i]));
+    }
+    return out;
 }
 
 // Programs, rules and facts by chance: of one seed the same.
@@ -474,11 +490,13 @@ struct Story {
     bool traced;                        // rules ask why
     bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
     bool dated;                         // s and o are, and rules read their dates
+    bool programmed;                    // some rules come by texts, as rows of sys_program
+    std::map<std::string, std::string> programs{};      // the last of each name
     std::string decls{};
     std::vector<std::string> texts{};
 
     explicit Story(uint64_t seed): Story(seed, seed % 5 == 4) {}
-    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), dated(seed % 7 < 3)
+    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), dated(seed % 7 < 3), programmed(seed % 6 == 1)
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
@@ -551,12 +569,24 @@ struct Story {
     {
         REQUIRE(m.declare(read(decls)));
         if (traced) REQUIRE(m.declare(read(ASKS)));
+        texts_of_rules(m);
         for (size_t p = 0; p < phases; p++) {
             std::vector<std::string> asks{"sys_fired(_, _, x, y)", "sys_changed(_, _, x, y)"};
             for (const auto& n: demand ? std::vector<std::string>{"e"} : EVENTS) asks.push_back("sys_unanswered_" + n + "(x, y)");
             if (!demand) asks.push_back("sys_unanswered_t(x, y)");
             // The first phase may not ask for the last of them.
             for (const auto& a: asks) (void)m.add(read(".phase " + PHASES[p] + "\na(x, y) :- now(_), " + a + ", x > 1000000.").rules[0], "t.dl");
+        }
+    }
+    // What takes them, and a rule that names the relations.
+    void texts_of_rules(Machine& m) const
+    {
+        if (programmed) {
+            m.set_reader(deem::reader());
+            const auto p = sql::parse_datalog(".phase one\na(x, y) :- now(x), y = 1, x > 1000000, sys_refused(_, _), sys_noted(_, _), dated sys_program(_, _, _, _).", "t.dl", &m.declared());
+            REQUIRE(p);
+            REQUIRE(m.declare(*p));
+            REQUIRE(m.add(p->rules[0], "t.dl"));
         }
     }
     // A type with the rules that ask, and with `more` of its own; one that is refused leaves what was made for it, and is to be given to another too.
@@ -627,7 +657,25 @@ struct Story {
             }
             g.facts.emplace_back(rel, Row{int64_t(rel == "t" ? size_t(after) : 0) + int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
         }
+        for (size_t i = programmed ? dice(3) : 0; i-- > 0;) program(g);
         return g;
+    }
+    // A name's text comes, goes, or gives place to another; now and then one is there beside it, or cannot be read.
+    void program(Given& g)
+    {
+        const std::string name(1, char('p' + dice(3)));
+        std::string& last = programs[name];
+        const size_t k = dice(8);
+        if (!last.empty() && k > 0) g.programs.emplace_back(name, last, -1);
+        if (k > 5) return;
+        last.clear();
+        for (size_t n = 1 + dice(3); n-- > 0;) {
+            texts.push_back(rule());
+            last += texts.back() + "\n";
+        }
+        if (k == 1) last += ".decl of_" + name + "(x: number)\n.output of_" + name + "\nof_" + name + "(x) :- s(x, _).\n";
+        if (k == 2) last += dice.of(std::vector<std::string>{"d(1", "s(1, 2).", ".budget d0 2", "nobody(x) :- s(x, _).", ".decl s(x: symbol)"});
+        g.programs.emplace_back(name, last, 1);
     }
 };
 
@@ -646,7 +694,8 @@ inline void same(const std::map<std::string, Lines>& now, const std::map<std::st
 // may not have.
 inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused, bool less = false)
 {
-    REQUIRE(twin.declared().rels.size() == m.declared().rels.size());
+    // What a text declared in a step that was taken back stays too.
+    REQUIRE((less ? twin.declared().rels.size() >= m.declared().rels.size() : twin.declared().rels.size() == m.declared().rels.size()));
     const auto is = told(twin, true), want = told(m, true);
     for (const auto& [n, l]: want) {
         INFO(n);

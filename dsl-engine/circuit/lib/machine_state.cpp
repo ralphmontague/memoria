@@ -767,6 +767,9 @@ struct MachineState::Saving {
         if (const int suppose = m.user_.find_rel(Machine::SUPPOSE); suppose >= 0) {
             m.suppose_ = size_t(suppose);
         }
+        if (const int texts = m.user_.find_rel(Machine::TEXTS); texts >= 0) {
+            m.program_texts_ = size_t(texts);
+        }
         if (!m.type_) {
             m.special_ = {};
             m.user_of_.clear();

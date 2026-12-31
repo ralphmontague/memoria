@@ -366,14 +366,21 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
             if (full) {
                 std::erase_if(g.rules, [](const auto& r) { return r.first.contains("sys_end(") || r.first.contains("sys_step("); });
                 for (auto& [text, w]: g.rules) text = std::regex_replace(text, std::regex("(sys_trace.*), \\d+\\) :-"), "$1, 1000) :-");
+                std::erase_if(g.programs, [](const auto& p) { return std::get<1>(p).contains("sys_end(") || std::get<1>(p).contains("sys_step("); });
+                for (auto& [n, text, w]: g.programs) text = std::regex_replace(text, std::regex("(sys_trace.*), \\d+\\) :-"), "$1, 1000) :-");
             }
             Given small = g;
             for (auto& [text, w]: small.rules) text = std::regex_replace(text, std::regex(", 1000\\)( :-|\\.)"), ", 6)$1");
+            for (auto& [n, text, w]: small.programs) text = std::regex_replace(text, std::regex(", 1000\\)( :-|\\.)"), ", 6)$1");
             give(m, g);
             give(less, small);
             for (const auto& [text, w]: g.rules) {
                 log += (w > 0 ? "+ " : "- ") + text + "\n";
                 if (const size_t at = text.find('\n') + 1; text[at] == '+') wrote.insert(text.substr(at + 1, text.find('(') - at - 1));
+            }
+            for (const auto& [n, text, w]: g.programs) {
+                log += std::format("{}program {}: {}\n", w > 0 ? "+" : "-", n, text);
+                for (size_t at = text.find("\n+"); at != text.npos; at = text.find("\n+", at + 1)) wrote.insert(text.substr(at + 2, text.find('(', at) - at - 2));
             }
             for (const auto& [rel, row, w]: g.facts) {
                 log += std::format("{}{}({}, {}). ", w > 0 ? "" : "-", rel, row[0], row[1]);
@@ -711,7 +718,8 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
                     (std::string(is.error().message()).contains("asked to suppose") ? refused : refused_itself)++;
                     for (const auto& [name, lines]: told(tight, true)) {
                         INFO(name);
-                        REQUIRE(before.at(name) == lines);
+                        // A relation that a text declared stays, though the step is taken back.
+                        REQUIRE((before.contains(name) ? before.at(name) : Lines{}) == lines);
                     }
                     REQUIRE(tight.step(time));
                 }
