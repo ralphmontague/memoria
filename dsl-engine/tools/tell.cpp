@@ -112,7 +112,7 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
             case Reason::nearly: s = "by " + label + place(r.rule) + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
             case Reason::holds: break;
             case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
-            case Reason::against: s = "IN THE WAY  " + s; break;
+            case Reason::against: s = "IN THE WAY  " + s + (r.what.empty() ? "" : ", which is " + r.what); break;
             case Reason::fails: {
                 const auto at = [&](size_t c) { return cells(r, c, c + 1); };
                 s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)

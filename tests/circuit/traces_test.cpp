@@ -668,7 +668,7 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
 {
     size_t asked = 0, answers = 0, longer = 0, refused = 0, refused_itself = 0, alone = 0;
     std::map<std::string, size_t> ways;
-    for (const uint64_t seed: seeds(300, {273325})) {
+    for (const uint64_t seed: seeds(300, {273325, 334681})) {
         INFO("seed " << seed);
         Story story(seed, false);
         // The same rules twice: one asks, of the other it is asked from outside, by names of its own.
@@ -833,6 +833,8 @@ TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6
                 would.insert(how);
                 expected[id] = std::move(would);
             }
+            // What is asked of `m` here is asked of `n` too: a form of a question stays, and where a recursion has a budget it has a part in where that is cut.
+            if (story.demand) (void)told(n, true);
             // And it was never so.
             const auto a = told(m, true), b = told(never, true);
             for (const auto& [name, lines]: b) {

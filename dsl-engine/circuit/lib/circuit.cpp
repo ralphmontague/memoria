@@ -317,8 +317,9 @@ struct Circuit::Impl {
         std::vector<size_t> members;
         OverMap<std::pair<size_t, size_t>, uint64_t> uses{};    // by its rules: head, read, times
         bool looser{};                  // one of the uses is gone
+        int8_t best{};                  // what some of them keep: Relation::best. Their levels are of its numbers then
 
-        static Group on(const Group& base) { return {base.node, base.members, decltype(uses)::on(base.uses), base.looser}; }
+        static Group on(const Group& base) { return {base.node, base.members, decltype(uses)::on(base.uses), base.looser, base.best}; }
     };
     struct GroupHas {
         uint64_t rounds{};              // since somebody asked, if they are watched
@@ -421,7 +422,7 @@ struct Circuit::Impl {
         std::optional<Function> named_function;
     };
     struct ReadNodes { NodePtr facts, tokens; };        // the joins of changed facts and of changed tokens
-    struct LevelNodes { NodePtr derivations, there, drop; };
+    struct LevelNodes { NodePtr derivations, there, drop, best; };
     struct AggNodes { NodePtr before, there, parts, extreme; };
     struct GrpNodes {
         NodePtr before, parts;
@@ -742,6 +743,7 @@ struct Circuit::Impl {
     bool budgets{};                                 // somebody has asked for one
     std::set<size_t> tails;                         // relations with levels whose recursion was cut
     std::vector<size_t> budgeted, limited;          // groups with levels counted
+    std::map<LeftOut, int64_t> left_out;            // by how many derivations more than before the step
     std::set<size_t> lost;                          // relations with levels that a derivation went from since they were last finished
     std::set<size_t> open, waits;                   // nodes: unfinished, and resting on what asks them
     mutable std::optional<std::set<size_t>> shaky_; // of `open`, once asked for
@@ -792,7 +794,8 @@ struct Circuit::Impl {
                               change, delta, new_edges, new_kids, agenda,           // no tables: what waits, in Kept
                               stock };                                              // rows of the base's, that a first step says came
         Kind kind;
-        uint32_t of{}, at{};
+        uint32_t of{};
+        uint64_t at{};                      // which of a relation's; of what waits in a recursion the level, which may be a number and its steps
     };
     Arrangement& arrangement(const At& t)
     {
@@ -858,7 +861,7 @@ struct Circuit::Impl {
             if (v.rows() == 0) {
                 continue;
             }
-            const Word head[] = {Word(t.kind) | Word(t.at) << 32, t.of, v.rows(), v.columns()};
+            const Word head[] = {Word(t.kind) | Word(t.of) << 32, t.at, v.rows(), v.columns()};
             to.insert(to.end(), std::begin(head), std::end(head));
             for (size_t c = 0; c < v.columns(); c++) {
                 to.insert(to.end(), v.column(c), v.column(c) + v.rows());
@@ -885,7 +888,7 @@ struct Circuit::Impl {
     static Expected<void> each_packed(const std::vector<Word>& log, Fn&& fn)
     {
         for (size_t at = 0; at < log.size();) {
-            const At t{typename At::Kind(uint32_t(log[at])), uint32_t(log[at + 1]), uint32_t(log[at] >> 32)};
+            const At t{typename At::Kind(uint32_t(log[at])), uint32_t(log[at] >> 32), log[at + 1]};
             const size_t n = log[at + 2], columns = log[at + 3];
             const Word* cells = log.data() + at + 4;
             LOGOS_TRY_VOID(fn(t, n, columns, cells, cells + n * columns));
@@ -955,7 +958,7 @@ struct Circuit::Impl {
         k.waits = waits;
         for (const size_t l: tails) {
             for (const auto& [level, rows]: has[l].agenda) {
-                pack(k.rows, At{At::agenda, uint32_t(l), uint32_t(flow::int_of_word(level))}, rows);
+                pack(k.rows, At{At::agenda, uint32_t(l), uint64_t(flow::int_of_word(level))}, rows);
             }
         }
         k.stats = stats;
@@ -1148,7 +1151,7 @@ struct Circuit::Impl {
                 case At::change: to = &has.change(t.of).change; break;
                 case At::new_edges: to = &pat_has.change(t.of).new_edges; break;
                 case At::new_kids: to = &pat_has.change(t.of).new_kids; break;
-                case At::agenda: to = &has.change(t.of).agenda.try_emplace(flow::word_of_int(t.at), columns).first->second; break;
+                case At::agenda: to = &has.change(t.of).agenda.try_emplace(flow::word_of_int(int64_t(t.at)), columns).first->second; break;
                 default:
                     to = &has.change(t.of).delta;
                     if (to->empty()) {
@@ -2257,7 +2260,26 @@ struct Circuit::Impl {
         if (id) {
             outside.push_back(r);
         }
+        if (rels[r].is.best) {
+            by_level(r);
+            rels.change(r).recursive = true;
+            enter(*rels[r].leveled, new_group());
+            ranks.use(rels[r].node, rels[*rels[r].leveled].node);
+        }
         return r;
+    }
+    // Its rows with levels.
+    size_t by_level(size_t r)
+    {
+        if (!rels[r].leveled) {
+            Relation with{rels[r].is.name + " by level", rels[r].is.kinds};
+            with.kinds.push_back(ee::Kind::number);
+            const size_t l = add_relation(std::move(with));
+            rels.change(r).leveled = l;
+            rels.change(l).stage = rels[r].stage;
+            rels.change(l).plain = r;
+        }
+        return *rels[r].leveled;
     }
 
     // The relation an absence asks, and the rule that keeps it, changed as often as those that ask.
@@ -2488,6 +2510,11 @@ struct Circuit::Impl {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}: the rule closes a circle through a negation or an aggregate, over {}",
                               rule.loc.line, rule.loc.column, text);
         }
+        const auto keeps = [&](int best) { return std::ranges::find_if(members, [&](size_t r) { return rels[r].is.best == best; }); };
+        if (const auto least = keeps(-1), greatest = keeps(1); least != members.end() && greatest != members.end()) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}: with this rule '{}', which keeps the least, and '{}', which keeps the greatest, rest on each other: "
+                              "on a circle all that keep one of them keep the same", rule.loc.line, rule.loc.column, name(*least), name(*greatest));
+        }
         LOGOS_TRY_VOID(regroup(members, {members}));
         return apply(rule, weight, fresh);
     }
@@ -2510,7 +2537,7 @@ struct Circuit::Impl {
         if (!rels[head].recursive) {
             return steps;
         }
-        return with_levels(std::move(steps), [&](size_t r) { return level_in(head, r); });
+        return with_levels(std::move(steps), [&](size_t r) { return level_in(head, r); }, groups[rels[*rels[head].leveled].group].best, rels[head].is.best);
     }
 
     // A rule's steps from the net, plain.
@@ -2548,7 +2575,8 @@ struct Circuit::Impl {
             }
         }
         std::ranges::reverse(steps);
-        return without_levels(std::move(steps), [&](size_t r) { return rels[r].plain; });
+        const size_t to = steps.back().pattern.relation;
+        return without_levels(std::move(steps), [&](size_t r) { return rels[r].plain; }, rels[rels[to].plain.value_or(to)].is.best);
     }
 
     // Taken away was what may have held a group together.
@@ -2585,6 +2613,9 @@ struct Circuit::Impl {
                     all.insert(*rels[y].plain);
                     left.erase(y);
                 }
+            }
+            if (one.empty() && rels[*rels[x].plain].is.best) {
+                one.insert(*rels[x].plain);         // it has levels by itself
             }
             if (!one.empty()) {
                 parts.push_back(std::move(one));
@@ -2636,15 +2667,7 @@ struct Circuit::Impl {
         for (const auto& members: parts) {
             const size_t g = new_group();
             for (const size_t r: members) {
-                if (!rels[r].leveled) {
-                    Relation with = rels[r].is;
-                    with.name += " by level";
-                    with.kinds.push_back(ee::Kind::number);
-                    const size_t l = add_relation(std::move(with));
-                    rels.change(r).leveled = l;
-                    rels.change(l).stage = rels[r].stage;
-                    rels.change(l).plain = r;
-                }
+                by_level(r);
                 rels.change(r).recursive = true;
                 enter(*rels[r].leveled, g);
             }
@@ -3268,7 +3291,9 @@ struct Circuit::Impl {
         Rel& l = rels.change(leveled);
         l.group = group;
         l.node = groups[group].node;
-        groups.change(group).members.push_back(leveled);
+        Group& g = groups.change(group);
+        g.members.push_back(leveled);
+        g.best = rels[*l.plain].is.best ? rels[*l.plain].is.best : g.best;
         if (has[leveled].queued) {
             queue_again(leveled);
         }
@@ -4739,7 +4764,9 @@ struct Circuit::Impl {
         if (rels[relation].recursive) {
             const size_t leveled = *rels[relation].leveled;
             std::vector<Word> with(row.begin(), row.end());
-            with.push_back(flow::word_of_int(0));
+            const int best = rels[relation].is.best;
+            const int64_t level = best ? level_of_best(best, 0, flow::int_of_word(row.back())) : 0;
+            with.push_back(flow::word_of_int(level));
             wake(leveled);
             return has.change(leveled).change.append(with, weight);
         }
@@ -4753,6 +4780,7 @@ struct Circuit::Impl {
     Expected<void> take_group(size_t group)
     {
         const std::vector<size_t> members = groups[group].members;
+        const int best = groups[group].best;
         stats.relations++;
         stats.rounds++;
         turn = members[0];
@@ -4780,7 +4808,13 @@ struct Circuit::Impl {
             RelHas& l = has.change(m);
             const size_t n = l.counts.columns() - 1;
             if (!l.change.empty()) {
-                LOGOS_TRY(const auto change, run.sort(std::exchange(l.change, Rows(n + 1))));
+                LOGOS_TRY(auto change, run.sort(std::exchange(l.change, Rows(n + 1))));
+                if (best) {
+                    LOGOS_TRY(change, without_worst(m, std::move(change)));
+                    if (budgets && lost.insert(m).second) {
+                        shaky_.reset();             // whatever is there can go for a better one
+                    }
+                }
                 LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(m)}, change));
                 std::vector<Word> row(n + 1);
                 // A row that has as many derivations as it had up to each of the levels stays, or comes earlier.
@@ -4844,7 +4878,7 @@ struct Circuit::Impl {
             auto& agenda = has.change(m).agenda;
             Rows rows = std::move(agenda.begin()->second);
             agenda.erase(agenda.begin());
-            LOGOS_TRY(auto delta, at_level(m, std::move(rows), *level));
+            LOGOS_TRY(auto delta, best ? at_number(m, std::move(rows), *level) : at_level(m, std::move(rows), *level));
             if (delta.empty()) {
                 continue;
             }
@@ -4887,6 +4921,31 @@ struct Circuit::Impl {
         return l.agenda.try_emplace(level, row.size()).first->second.append(row, 1);
     }
 
+    // One row after the other of sorted ones, with a level after the row's own columns.
+    struct Along {
+        std::span<const flow::Batch> frames;
+        size_t frame{}, row{};
+        bool end() const { return frame == frames.size(); }
+        void next()
+        {
+            if (++row == frames[frame].rows()) {
+                frame++;
+                row = 0;
+            }
+        }
+        bool is(std::span<const Word> r) const
+        {
+            for (size_t c = 0; c < r.size(); c++) {
+                if (frames[frame].view().column(c)[row] != r[c]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        Word level(size_t n) const { return frames[frame].view().column(n)[row]; }
+        int64_t weight() const { return frames[frame].view().weights()[row]; }
+    };
+
     // The rows of `rows` that come and go at a level (section 3 of the recursion's design).
     Expected<Rows> at_level(size_t leveled, Rows rows, Word level)
     {
@@ -4902,30 +4961,7 @@ struct Circuit::Impl {
         LOGOS_TRY(const auto derivations, run.sort(std::move(d)));
         LOGOS_TRY(auto t, run.join(nodes.there, asked, l.orders[0].rows, n, out));
         LOGOS_TRY(const auto there, run.sort(std::move(t)));
-        struct At {
-            std::span<const flow::Batch> frames;
-            size_t frame{}, row{};
-            bool end() const { return frame == frames.size(); }
-            void next()
-            {
-                if (++row == frames[frame].rows()) {
-                    frame++;
-                    row = 0;
-                }
-            }
-            bool is(std::span<const Word> r) const
-            {
-                for (size_t c = 0; c < r.size(); c++) {
-                    if (frames[frame].view().column(c)[row] != r[c]) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            Word level(size_t n) const { return frames[frame].view().column(n)[row]; }
-            int64_t weight() const { return frames[frame].view().weights()[row]; }
-        };
-        At of{derivations.frames()}, at{there.frames()};
+        Along of{derivations.frames()}, at{there.frames()};
         Rows delta(n + 1);
         std::vector<Word> row(n + 1);
         for (const auto& f: asked.frames()) {
@@ -4973,6 +5009,133 @@ struct Circuit::Impl {
             }
         }
         return delta;
+    }
+
+    // Of a group in which numbers are kept: the changes without those that would make something better than what it rests on, or that go too far.
+    Expected<Rows> without_worst(size_t leveled, Rows change)
+    {
+        const size_t n = change.columns() - 1, plain = *rels[leveled].plain;
+        if (std::ranges::none_of(change.frames(), [&](const auto& f) {
+                const BatchView v = f.view();
+                return std::ranges::any_of(std::span(v.column(n), v.rows()), [](Word w) { return flow::int_of_word(w) >= BETTER; });
+            })) {
+            return change;
+        }
+        Rows out(n + 1);
+        std::vector<Word> row(n + 1);
+        for (const auto& f: change.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows(); i++) {
+                for (size_t c = 0; c <= n; c++) {
+                    row[c] = v.column(c)[i];
+                }
+                if (const int64_t level = flow::int_of_word(row[n]); level < BETTER) {
+                    LOGOS_TRY_VOID(out.append(row, v.weights()[i]));
+                }
+                else {
+                    left_out[{*rels[plain].id, {row.begin(), row.end() - 1}, level == BETTER ? LeftOut::better : level == TOO_FAR ? LeftOut::too_far : LeftOut::too_many}] += v.weights()[i];
+                }
+            }
+        }
+        return out;
+    }
+
+    // As at_level(), in a group in which numbers are kept: at most one row of those that are equal but in the number is there, and none stays with a
+    // greater number part than it can have. Of a relation without a number of its own the row stays and the part goes down.
+    Expected<Rows> at_number(size_t leveled, Rows rows, Word level)
+    {
+        RelHas& l = has.change(leveled);
+        LevelNodes& nodes = level_nodes(leveled);
+        const int best = rels[*rels[leveled].plain].is.best;
+        const size_t n = l.counts.columns() - 1, key = best ? n - 1 : n;
+        LOGOS_TRY(auto asked, run.sort(std::move(rows)));
+        asked.once();
+        Places out = range(0, n);
+        out.push_back(uint32_t(2 * n));
+        LOGOS_TRY(auto d, run.join(nodes.derivations, asked, l.counts, n, out));
+        LOGOS_TRY(const auto derivations, run.sort(std::move(d)));
+        LOGOS_TRY(auto t, run.join(nodes.there, asked, l.orders[0].rows, key, out));
+        LOGOS_TRY(const auto there, run.sort(std::move(t)));
+        Along of{derivations.frames()}, at{there.frames()};
+        const auto part = [](Word w) { return number_part(flow::int_of_word(w)); };
+        Rows delta(n + 1), next(key);
+        std::vector<Word> row(n + 1);
+        const auto put = [&](Word at, int64_t weight) -> Expected<void> {
+            const Word own = row[n - 1];
+            if (best) {
+                row[n - 1] = flow::word_of_int(number_of(best, flow::int_of_word(at)));
+            }
+            row[n] = at;
+            LOGOS_TRY_VOID(delta.append(row, weight));
+            row[n - 1] = own;
+            return {};
+        };
+        for (const auto& f: asked.frames()) {
+            for (size_t i = 0; i < f.rows(); i++) {
+                for (size_t c = 0; c < n; c++) {
+                    row[c] = f.view().column(c)[i];
+                }
+                const std::span<const Word> is = std::span(row).first(n);
+                std::optional<Word> has;
+                for (; !at.end() && at.is(is); at.next()) {
+                    has = at.level(n);
+                }
+                const bool other = has && part(*has) != part(level);
+                // The support up to the level asked for, and the first level after it with any.
+                int64_t support = 0, all = 0;
+                std::optional<Word> later;
+                for (; !of.end() && of.is(is); of.next()) {
+                    all += of.weight();
+                    if (of.level(n) <= level) {
+                        support = all;
+                    }
+                    else if (all > 0 && !later) {
+                        later = of.level(n);
+                    }
+                }
+                if (other && *has < level) {
+                    continue;                       // there is a better one
+                }
+                const bool gone = has && !other && support <= 0;
+                if (gone && *has > level) {
+                    LOGOS_TRY_VOID(look_at(l, is, *has));       // it may have what it needs by then
+                    continue;
+                }
+                if (gone) {
+                    LOGOS_TRY_VOID(put(level, -1));
+                    has.reset();
+                }
+                else if (support > 0 && (!has || other)) {
+                    if (other) {
+                        LOGOS_TRY_VOID(put(*has, -1));
+                    }
+                    LOGOS_TRY_VOID(put(level, 1));
+                    continue;
+                }
+                if (has && !other) {
+                    continue;
+                }
+                if (later) {
+                    LOGOS_TRY_VOID(look_at(l, is, *later));
+                }
+                else if (!has && best) {
+                    LOGOS_TRY_VOID(next.append(is.first(key), 1));
+                }
+            }
+        }
+        if (!next.empty()) {
+            // The next best, which is the first or the last row of those with derivations.
+            LOGOS_TRY(const auto found, run.extreme(nodes.best, next, l.counts, key, best > 0));
+            for (const auto& f: found.frames()) {
+                for (size_t i = 0; i < f.rows(); i++) {
+                    for (size_t c = 0; c < n; c++) {
+                        row[c] = f.view().column(c)[i];
+                    }
+                    LOGOS_TRY_VOID(look_at(l, std::span(row).first(n), flow::word_of_int(first_level(best, flow::int_of_word(row[n - 1])))));
+                }
+            }
+        }
+        return run.sort(std::move(delta));
     }
 
     // What a relation's change, `delta`, leads to.
@@ -5202,6 +5365,7 @@ struct Circuit::Impl {
             has.change(r).delta.clear();
         }
         stats = {};
+        left_out.clear();
         run.begin();
         done_rank.reset();
         watching = watch_next;
@@ -5323,6 +5487,16 @@ const flow::Symbols& Circuit::symbols() const noexcept { return impl_->symbols; 
 Records& Circuit::records() noexcept { return impl_->world.records; }
 const Records& Circuit::records() const noexcept { return impl_->world.records; }
 const StepStats& Circuit::stats() const noexcept { return impl_->stats; }
+std::vector<LeftOut> Circuit::left_out() const
+{
+    std::vector<LeftOut> out;
+    for (const auto& [row, more]: impl_->left_out) {
+        if (more > 0) {
+            out.push_back(row);
+        }
+    }
+    return out;
+}
 Expected<void> Circuit::step()
 {
     LOGOS_TRY_VOID(begin());

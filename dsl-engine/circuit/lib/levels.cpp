@@ -68,7 +68,7 @@ private:
 
 }
 
-std::vector<PlanStep> with_levels(std::vector<PlanStep> steps, const std::function<std::optional<size_t>(size_t)>& level_of)
+std::vector<PlanStep> with_levels(std::vector<PlanStep> steps, const std::function<std::optional<size_t>(size_t)>& level_of, bool with_best, int best)
 {
     Moves moves;
     std::vector<uint32_t> levels;               // the values that are
@@ -87,15 +87,17 @@ std::vector<PlanStep> with_levels(std::vector<PlanStep> steps, const std::functi
             levels.push_back(at);
             continue;
         }
-        if (levels.empty()) {
+        if (levels.empty() && !best) {
             p.columns.push_back({Column::constant, uint32_t(p.consts)});
             s.consts.insert(s.consts.begin() + ptrdiff_t(p.consts), flow::word_of_int(1));
             p.consts++;
             continue;
         }
-        // The 1 is the last of the other constants: the calls' registers move by one.
-        const auto first_call = uint32_t(1 + p.values() + p.others);
-        const auto moved = [&](uint32_t r) { return r >= first_call ? r + 1 : r; };
+        // The 1 is the last of the other constants, but for the head's number, if that is one: the calls' registers move by as many.
+        const Column number = best ? p.columns.back() : Column{};
+        const bool constant = best && number.kind == Column::constant;
+        const auto was_first = uint32_t(1 + p.values() + p.others), first_call = was_first + constant;
+        const auto moved = [&](uint32_t r) { return r >= was_first ? r + 1 + constant : r; };
         for (auto& c: p.code) {
             std::ranges::transform(c.args, c.args.begin(), moved);
         }
@@ -103,23 +105,32 @@ std::vector<PlanStep> with_levels(std::vector<PlanStep> steps, const std::functi
         if (p.keep) {
             p.keep = moved(*p.keep);
         }
-        p.others++;
+        p.others += 1 + constant;
+        if (constant) {
+            s.consts.push_back(s.consts[number.at]);
+        }
         s.consts.push_back(flow::word_of_int(1));
         const auto call = [&](Fn fn, uint32_t a, uint32_t b) {
-            p.code.push_back(Call{fn, Kind::number, {a, b}, {Kind::number, Kind::number}});
+            p.code.push_back(fn == Fn::onward ? Call{fn, Kind::number, {a}, {Kind::number}} : Call{fn, Kind::number, {a, b}, {Kind::number, Kind::number}});
             return first_call + uint32_t(p.code.size());
         };
-        uint32_t high = 1 + levels[0];
+        uint32_t high = levels.empty() ? first_call : 1 + levels[0];
         for (size_t i = 1; i < levels.size(); i++) {
             high = call(Fn::max, high, 1 + levels[i]);
         }
         p.columns.push_back({Column::fresh, uint32_t(p.computed.size())});
-        p.computed.push_back(call(Fn::add, high, first_call));
+        if (best) {
+            const uint32_t is = constant ? first_call - 1 : number.kind == Column::fresh ? p.computed[number.at] : 1 + number.at;
+            p.computed.push_back(call(best < 0 ? Fn::least : Fn::greatest, high, is));
+        }
+        else {
+            p.computed.push_back(call(with_best ? Fn::onward : Fn::add, high, first_call));
+        }
     }
     return steps;
 }
 
-std::vector<PlanStep> without_levels(std::vector<PlanStep> steps, const std::function<std::optional<size_t>(size_t)>& without)
+std::vector<PlanStep> without_levels(std::vector<PlanStep> steps, const std::function<std::optional<size_t>(size_t)>& without, bool best)
 {
     Moves moves;
     size_t levels = 0;
@@ -131,15 +142,16 @@ std::vector<PlanStep> without_levels(std::vector<PlanStep> steps, const std::fun
             p.relation = *to;
             p.columns.pop_back();
         }
-        if (to && last && levels == 0) {
+        if (to && last && levels == 0 && !best) {
             p.consts--;
             s.consts.erase(s.consts.begin() + ptrdiff_t(p.consts));
         }
         else if (to && last) {
-            p.code.resize(p.code.size() - levels);      // the maxima, one less than the levels, and the sum
+            const uint32_t more = 1 + (best && p.columns.back().kind == Column::constant);
+            p.code.resize(p.code.size() - std::max<size_t>(levels, 1));      // the maxima, one less than the levels, and what makes the head's
             p.computed.pop_back();
             const auto first_call = uint32_t(1 + p.values() + p.others);
-            const auto moved = [&](uint32_t r) { return r >= first_call ? r - 1 : r; };
+            const auto moved = [&](uint32_t r) { return r >= first_call ? r - more : r; };
             for (auto& c: p.code) {
                 std::ranges::transform(c.args, c.args.begin(), moved);
             }
@@ -147,8 +159,8 @@ std::vector<PlanStep> without_levels(std::vector<PlanStep> steps, const std::fun
             if (p.keep) {
                 p.keep = moved(*p.keep);
             }
-            p.others--;
-            s.consts.pop_back();
+            p.others -= more;
+            s.consts.resize(s.consts.size() - more);
         }
         levels += to && !last;
         moves.step(p, false, to && !last);

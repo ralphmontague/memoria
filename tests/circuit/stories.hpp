@@ -499,6 +499,7 @@ struct Story {
     bool traced;                        // rules ask why
     bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
     bool circled;                       // d3 and d4 may be on a circle through a negation
+    bool measured;                      // d2 keeps the least or the greatest of its numbers
     bool dated;                         // s and o are, and rules read their dates
     bool programmed;                    // some rules come by texts, as rows of sys_program
     bool budgeted;                      // budgets come and go, as rows of sys_budget
@@ -507,7 +508,7 @@ struct Story {
     std::vector<std::string> texts{};
 
     explicit Story(uint64_t seed): Story(seed, seed % 5 == 4) {}
-    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), circled(demand && std::set<uint64_t>{1, 3}.contains(seed % 11)), dated(seed % 7 < 3), programmed(seed % 6 == 1), budgeted(seed % 4 == 1)
+    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), circled(demand && std::set<uint64_t>{1, 3}.contains(seed % 11)), measured(demand && std::set<uint64_t>{6, 8}.contains(seed % 11)), dated(seed % 7 < 3), programmed(seed % 6 == 1), budgeted(seed % 4 == 1)
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
@@ -521,7 +522,7 @@ struct Story {
         if (demand) {
             for (int d = 0; d < 5; d++) {
                 const std::string is = keyed && d > 2 ? "key x" : dice(open ? 6 : 3) == 0 ? "demand" : "";
-                declare({"d" + std::to_string(d)}, circled && d > 2 && is != "demand" ? is + " circular" : is);
+                declare({"d" + std::to_string(d)}, circled && d > 2 && is != "demand" ? is + " circular" : measured && d == 2 && is.empty() ? dice(2) ? "least y" : "greatest y" : is);
             }
         }
         else {

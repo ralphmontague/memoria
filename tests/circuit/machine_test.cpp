@@ -1976,7 +1976,7 @@ TEST_CASE("symbols that only a history holds are not swept", "[machine][history]
 TEST_CASE("what is supposed and dropped never was, and what differs is told (O1, O2, O3)", "[machine][history][suppose]")
 {
     size_t supposed = 0, dropped = 0, kept = 0, differed = 0, nested = 0, went_back = 0, steps = 0;
-    for (const uint64_t seed: seeds(200, {76335})) {
+    for (const uint64_t seed: seeds(200, {76335, 330655})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
@@ -2574,7 +2574,7 @@ TEST_CASE("a wish that somebody takes back before the step, and gives again", "[
 TEST_CASE("a machine that begins with another's states goes on as that one", "[machine][begins]")
 {
     size_t begun = 0, had = 0, steps = 0, orders = 0, more = 0;
-    for (const uint64_t seed: seeds(400)) {
+    for (const uint64_t seed: seeds(440)) {
         INFO("seed " << seed);
         Story story(seed);
         story.undate();

@@ -14,6 +14,8 @@
 
 #include "functions.hpp"
 
+#include "levels.hpp"
+
 #include <memoria/ee/chance.hpp>
 #include <memoria/ee/path.hpp>
 
@@ -49,6 +51,7 @@ const std::map<std::string_view, Fn>& functions()
         {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_}, {"bits", Fn::bits}, {"lot", Fn::lot},
         {"path", Fn::path}, {"steps", Fn::steps}, {"len", Fn::len}, {"up", Fn::up}, {"common", Fn::common},
         {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range}, {"@outside", Fn::outside}, {"@text", Fn::shown},
+        {"@least", Fn::least}, {"@greatest", Fn::greatest}, {"@onward", Fn::onward},
     };
     return all;
 }
@@ -335,6 +338,9 @@ bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
             out = p.value_or(0);
             return p.has_value();
         }
+        case Fn::least:
+        case Fn::greatest: out = word_of_int(level_of_best(c.fn == Fn::least ? -1 : 1, int_of_word(a[0]), int_of_word(a[1]))); return true;
+        case Fn::onward: out = word_of_int(level_onward(int_of_word(a[0]))); return true;
         case Fn::len: out = a[0] ? word_of_int(ee::path_len(a[0])) : 0; return a[0] != 0;
         case Fn::steps: {
             const auto s = ee::path_steps(a[0]);

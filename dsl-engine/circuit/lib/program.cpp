@@ -87,7 +87,7 @@ Expected<void> Program::declare(const ee::Program& more)
         program_.adts.emplace(name, branches);
     }
     for (const auto& r: more.rels) {
-        circuit::Relation is{r.name, {}};
+        circuit::Relation is{r.name, {}, r.best};
         for (const auto& a: r.attrs) {
             is.kinds.push_back(a.kind);
         }

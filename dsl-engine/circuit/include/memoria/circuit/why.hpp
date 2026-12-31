@@ -48,7 +48,7 @@ struct Reason {
         holds,          // a row that is there
         lacks,          // no row has these cells; its children, `near`s, are rows that have all but one of them. Without a relation
                         // the value of an aggregate, `what`
-        against,        // a row that is there and must not be
+        against,        // a row that is there and must not be; `what`: "less" or "greater", and so it is the one that is kept
         fails,          // a test, `what`, false for these cells; "=": what is computed and what it must be; "no ..": without a value
         near,
         // A machine's:

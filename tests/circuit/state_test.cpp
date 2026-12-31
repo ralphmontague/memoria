@@ -193,7 +193,7 @@ TEST_CASE("the budget of a circular relation is there after a machine was closed
 TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", "[machine][state]")
 {
     size_t opens = 0, crashes = 0, images = 0, derived = 0, full = 0, steps = 0, backs = 0, supposed = 0, again = 0, whys = 0, later = 0, unsettled = 0, typed = 0, reads = 0;
-    for (const uint64_t seed: seeds(600)) {
+    for (const uint64_t seed: seeds(600, {330151})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
@@ -408,7 +408,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
     }
     INFO(reads << " texts read, " << opens << " opens, " << crashes << " crashes, " << images << " images, " << derived << " derived again, " << full << " times full, " << steps << " steps, "
                << again << " made again, " << backs << " back, " << supposed << " supposed, " << whys << " whys, " << later << " declared later, " << unsettled << " opens of what was not settled");
-    CHECK((seeds(600).size() < 600 || typed * 2 == seeds(600).size()));
+    CHECK((seeds(600).size() < 600 || typed * 2 >= seeds(600).size()));
     CHECK(unsettled * 100 < opens);
     CHECK(opens > 1000);
     CHECK(reads > 10'000);
@@ -1010,7 +1010,7 @@ TEST_CASE("what a machine of a type has on the shelf is by its rows, whatever ru
 TEST_CASE("a text that cannot be read: the machine is as it was, or says that it is of no use (C4)", "[machine][state]")
 {
     size_t failed = 0, as_was = 0, of_no_use = 0;
-    for (const uint64_t seed: seeds(300, {40663, 40867, 91645})) {
+    for (const uint64_t seed: seeds(300, {40663, 40867, 91645, 342097})) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;

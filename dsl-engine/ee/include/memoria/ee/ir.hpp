@@ -83,6 +83,7 @@ struct RelDecl {
     bool said{};               // an event's rows come from somebody who cannot say why, a model or a service (docs/deem-traces-design.md, 2)
     bool dated{};              // a state whose rows are kept with when they came and who wrote them: "dated r" after it (docs/deem-traces-design.md, 4)
     bool circular{};           // it may be on a circle through a negation: what the rules leave undecided is in its gap (docs/deem-circles-design.md)
+    int8_t best{};             // of the rows that are equal but in the last column the one with the least of it is kept, -1, or the greatest, 1 (docs/deem-circles-design.md, 3)
     std::vector<int> key;      // two rows that are equal in these columns exclude each other (docs/deem-exceptions-design.md)
 };
 

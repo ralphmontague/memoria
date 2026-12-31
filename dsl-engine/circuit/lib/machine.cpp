@@ -323,6 +323,9 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.circular) {
             LOGOS_TRY_VOID(may_be_circular(r, more.file_of(r.loc)));
         }
+        if (r.best) {
+            LOGOS_TRY_VOID(may_keep_best(r, more.file_of(r.loc)));
+        }
         if (!r.key.empty()) {
             LOGOS_TRY_VOID(may_have_key(r, more.file_of(r.loc)));
             ee::RelDecl by = r;
@@ -2027,6 +2030,17 @@ Expected<void> Machine::may_be_circular(const ee::RelDecl& r, const std::string&
                                                      file, r.loc.line, r.loc.column, r.name);
 }
 
+Expected<void> Machine::may_keep_best(const ee::RelDecl& r, const std::string& file)
+{
+    const std::string is = std::format("{}:{}:{}: '{}' keeps the {}", file, r.loc.line, r.loc.column, r.name, r.best < 0 ? "least" : "greatest");
+    const char* const why = r.is != RelKind::plain ? word_for(r.is) : r.input ? "an input" : nullptr;
+    if (why) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} and is {}: only of what rules derive can it be kept. A relation derived from this one can", is, why);
+    }
+    const char* const with = r.demand ? "is on demand" : r.circular ? "is circular" : !r.key.empty() ? "has a key" : nullptr;
+    return !with ? Expected<void>{} : make_error(ErrorCode::INVALID_ARGUMENT, "{} and {}: a relation cannot be both", is, with);
+}
+
 // Of one with a key also the relation of its candidates. Each is a group by itself till a rule says otherwise.
 Expected<void> Machine::make_circular(size_t relation)
 {
@@ -2419,6 +2433,10 @@ Expected<void> Machine::may_have_sides(const ee::Rule& rule, const std::string& 
                 else if (depth && !acting) {
                     wrong = std::format("{}, so there may be more of it, and an aggregate of that is not known. Aggregate where something is done, or decide first: "
                                         "wish for a state by it, and aggregate that", is);
+                }
+                else if (const int h = user_.find_rel(rule.head.rel); h >= 0 && user_.rels[size_t(h)].best) {
+                    const char* const best = user_.rels[size_t(h)].best < 0 ? "least" : "greatest";
+                    wrong = std::format("{}, and the {} of what is certain is not certainly the {}. Decide first: wish for a state by it, and read that", is, best, best);
                 }
                 else if (depth > 1) {
                     wrong = std::format("{}: an aggregate within an aggregate cannot read it yet", is);
@@ -2927,7 +2945,9 @@ Expected<std::unique_ptr<Machine>> Machine::blank() const
         // The reader declares a state's dates, and all others that stand beside a relation come with it.
         const bool beside = d.name.contains(' ') ? !ee::is_dates(d.name) : d.name.starts_with("sys_");
         if (!beside || !ee::relations_with(d.name).empty()) {
-            is.add_rel(d);
+            ee::RelDecl declared = d;
+            declared.loc.text = 0;                  // the texts are not here
+            is.add_rel(std::move(declared));
         }
     }
     LOGOS_TRY_VOID(m->declare(is));
@@ -3552,6 +3572,26 @@ Expected<void> Machine::set_levels(size_t relation, bool coming)
     const std::optional<size_t> levels = levels_of(relation, coming);
     LOGOS_TRY_VOID(c.set_budget(k.base, levels));
     return k.may ? c.set_budget(*k.may, levels) : Expected<void>{};
+}
+
+Expected<void> Machine::tell_left_out()
+{
+    const int refused = user_.find_rel(TOLD[4]);
+    if (refused < 0) {
+        return {};
+    }
+    for (const LeftOut& x: program_.circuit().left_out()) {
+        const int r = user_.find_rel(inner_name(x.relation));
+        if (r < 0) {
+            continue;                           // what is on demand has forms, and no fact names a row of one
+        }
+        const std::string why = x.why == LeftOut::better ? "it is better than what it rests on: no step may make better what is kept as the least or the greatest"
+                                : x.why == LeftOut::too_far ? std::format("its number is out of bounds: what is kept as the least or the greatest is less than {} either way", int64_t{1} << 46)
+                                                            : "it is more than 65535 steps away from where its number was reached";
+        LOGOS_TRY(auto told, say_of(size_t(r), x.row, size_t(refused), why));
+        held(told.first).pending.emplace(std::move(told.second), true);
+    }
+    return {};
 }
 
 Expected<void> Machine::change_budgets()
@@ -4191,6 +4231,10 @@ Expected<void> Machine::one_step(int64_t time)
     }
     const auto was = std::exchange(time_, time);
     collect();
+    if (auto st = tell_left_out(); !st) {
+        ok_ = false;
+        return st;
+    }
     if (trace_ && !supposing_) {
         if (auto st = trace(); !st) {
             ok_ = false;
@@ -5517,6 +5561,20 @@ Expected<Explanation> Machine::why_not(size_t relation, std::span<const std::opt
             return why(r, *is, limits);
         }
     }
+    if (const auto best = user_.rels[relation].best; best && std::ranges::all_of(cells, [](const auto& c) { return c.has_value(); })) {
+        // A better one that is there says all.
+        std::vector<std::optional<Word>> same(cells.begin(), cells.end());
+        same.back().reset();
+        std::optional<Row> kept;
+        program_.circuit().rows(known_[relation].base, same, [&](std::span<const Word> row) { kept.emplace(row.begin(), row.end()); });
+        if (kept && (best < 0 ? kept->back() < *cells.back() : kept->back() > *cells.back())) {
+            Explanation out;
+            out.nodes.push_back({.kind = Reason::missing, .relation = relation, .cells = {cells.begin(), cells.end()}, .equal = {}, .what = {}, .kinds = {}});
+            out.nodes.push_back({.kind = Reason::against, .relation = relation, .cells = {kept->begin(), kept->end()}, .equal = {}, .what = best < 0 ? "less" : "greater", .kinds = {}});
+            out.looked = 1;
+            return out;
+        }
+    }
     const Known& k = known_[relation];
     std::vector<size_t> inner;
     if (kind(relation) == RelKind::plain && k.sys == Sys::none) {
@@ -5915,18 +5973,25 @@ Expected<void> Machine::suppose_asked()
     if (asked.empty()) {
         return {};
     }
-    // Of a fact and its denial in one supposition the later one holds, and that is the same in every machine.
+    // Of a fact and its denial in one supposition the later one holds, and that is the same in every machine. So is the order of the suppositions: one
+    // that asks something on demand leaves rules in the circuit, and with a budget they can have a part in where the next one is cut.
     const auto less = [&](Word a, Word b) { return compare(std::string(ee::Program::FACT), ee::Kind::number, a, b) < 0; };
     for (auto& [id, a]: asked) {
         std::ranges::sort(a.facts, less);
         a.facts.erase(std::ranges::unique(a.facts).begin(), a.facts.end());         // asked with two amounts of work it is two rows, and one fact
     }
+    std::vector<Word> ids;
+    for (const auto& [id, a]: asked) {
+        ids.push_back(id);
+    }
+    std::ranges::sort(ids, less);
     const Limits limits = limits_;
     supposing_ = true;
     std::vector<Row> would, how;
     Expected<void> st{};
     std::optional<Diagnosis> why;
-    for (const auto& [id, a]: asked) {
+    for (const Word id: ids) {
+        const Asked& a = asked.at(id);
         const size_t had = would.size();
         LOGOS_TRY_VOID(suppose());
         auto is = supposed_steps(id, a.facts, a.work, would);

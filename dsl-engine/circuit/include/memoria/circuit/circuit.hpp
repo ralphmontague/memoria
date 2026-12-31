@@ -44,6 +44,9 @@ using flow::Word;
 struct Relation {
     std::string name;
     std::vector<ee::Kind> kinds;
+    // Of the rows that are equal but in the last column, a number, the one with the least of it is kept, -1, or the greatest, 1. A rule for it gives
+    // nothing better than what it rests on: what would be is left out (docs/deem-circles-design.md, 3).
+    int8_t best{};
 };
 
 // What the last step did.
@@ -67,6 +70,14 @@ struct StageWatch {
 struct TableSizes {
     uint64_t patterns{}, edges{}, kids{}, tokens{}, waiting{}, facts{}, groups{};
     bool operator==(const TableSizes&) const = default;
+};
+
+// A row that rules gave in the last step and that is not to be, of a group in which the least or the greatest is kept.
+struct LeftOut {
+    size_t relation;
+    std::vector<Word> row;
+    enum Why: uint8_t { better, too_far, too_many } why;        // than what it rests on; a number out of bounds; steps that change none
+    auto operator<=>(const LeftOut&) const = default;
 };
 
 // What a rule's change came to.
@@ -294,6 +305,8 @@ public:
     Name facts_name(size_t relation) const;
 
     const StepStats& stats() const noexcept;
+    // What rules gave in the last step and did not before it, and is not to be.
+    std::vector<LeftOut> left_out() const;
     TableSizes sizes() const;
     // What the tables, the history, symbols and records take, about. By the tables, not by their rows.
     size_t bytes() const noexcept;

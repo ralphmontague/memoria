@@ -582,6 +582,7 @@ private:
     static constexpr size_t ROUNDS = 4, LEAST_ROUNDS = 2, MOST_ROUNDS = 256;
     bool circular(size_t relation) const noexcept { return user_.rels[relation].circular; }
     static Expected<void> may_be_circular(const ee::RelDecl& r, const std::string& file);
+    static Expected<void> may_keep_best(const ee::RelDecl& r, const std::string& file);
     Expected<void> make_circular(size_t relation);
     size_t in_round(size_t relation, size_t at, bool may) const;
     // Rounds as they have to be: by the rules, with one that comes, and by the budgets, `coming` as in set_levels().
@@ -738,6 +739,8 @@ private:
     Expected<void> set_levels(size_t relation, bool coming);
     std::optional<size_t> levels_of(size_t relation, bool coming);
     static std::string no_levels(const ee::RelDecl& of, int64_t levels);
+    // Rows that were to be better than what they rest on, and the like: events of the next step.
+    Expected<void> tell_left_out();
     // A row that was wished for and is not to be, and why, or what is odd about it: an event of the step.
     Expected<std::pair<size_t, Row>> say_of(size_t relation, const Row& row, size_t event, const std::string& what);
     Expected<std::vector<Note>> put_text(const std::string& name, std::string_view text);

@@ -1,6 +1,6 @@
 # Deem: circles through a negation, least and greatest in a recursion (DL6)
 
-**Status:** draft 2026-12-31; DL6a and DL6b (sections 1 and 2) built 2026-12-31. Step DL6 of [deem-language-design.md](deem-language-design.md) (sections 3 and 7), on the recursion of [datalog-recursion-design.md](datalog-recursion-design.md) and the two sides of [deem-sides-design.md](deem-sides-design.md). The user left the decisions to the author; they can be changed.
+**Status:** built 2026-12-31. Step DL6 of [deem-language-design.md](deem-language-design.md) (sections 3 and 7), on the recursion of [datalog-recursion-design.md](datalog-recursion-design.md) and the two sides of [deem-sides-design.md](deem-sides-design.md). The user left the decisions to the author; they can be changed.
 
 Two things that rules cannot say yet. One is refused as a circle, the other as an aggregate in a recursion:
 
@@ -58,7 +58,7 @@ An exception in a recursion is a circle through a negation: whether `ship(o, d)`
 
 Rules for it that are written out by hand say less, unless they are careful: `lost(l, x, y) :- by(l, x, y), by(m, x, z), ..` leaves open what is lost whether `by(l, x, y)` holds or not. The key's own rules do not ask that.
 
-`benchmarks/exceptions_bench` and `library_bench` tell what a program without any of this pays: nothing (section 5).
+`benchmarks/exceptions_bench` and `library_bench` tell what a program without any of this pays (section 5).
 
 ## 3. Least and greatest
 
@@ -80,7 +80,7 @@ A least relation is in a group with levels from its declaration on, alone if it 
 
 **A cut** falls between levels, and the least come first, so the nearest are found first: `.budget dist 100`. A row that is there may still have to go for a better one, so after a cut all of the group is in the gap.
 
-**Refused**, with the reason: a least or greatest column that is no number or not the last one; such a relation with a key, circular, on demand, or not derived by rules; a rule for it that reads what is not certain, since the least of what may be is not the least; `least` and `greatest` on one circle. **Left out and told**: a number of 2^46 or more either way, and more than 65,535 steps that do not change it. Two rows are never compared by anything else: who wants the road as well derives it from the distances.
+**Refused**, with the reason: a least or greatest column that is no number or not the last one; such a relation with a key, circular, on demand, or not derived by rules; a rule for it that reads what is not certain, since the least of what may be is not the least; `least` and `greatest` on one circle. **Left out and told**: a number of 2^46 or more either way, and more than 65,535 steps that do not change it. A row keeps the count of steps that it came with, so behind so many of them, and only there, what is left out can depend on the order in which things came. Two rows are never compared by anything else: who wants the road as well derives it from the distances.
 
 ## 4. Laws
 
@@ -88,9 +88,9 @@ A least relation is in a group with levels from its declaration on, alone if it 
 - **B3 for a key**: the same as the rules of [deem-exceptions-design.md](deem-exceptions-design.md), written out by hand with `circular`.
 - **L1. Least**: after each step the rows are those of an evaluation from nothing, over sets. Roads come and go, some of length 0, on circles, some that would make it better.
 - **L2.** A road that shortens nothing costs what a row costs, whatever the graph and however many roads lead there.
-- **L3.** What is left out is told in the step in which it comes, and nothing else is.
+- **L3.** What is left out is told in the step after the one in which it came, and nothing else is.
 - The laws of the machine for all of it: opened again, of a type, back over steps, rules in another order.
-- **Costs**: a program without any of these pays nothing.
+- **Costs**: a program without any of these pays next to nothing (section 5).
 
 ## 5. Costs
 
@@ -110,10 +110,22 @@ A round is about 110,000 here, and what is there from before counts as little as
 | `key`: a key without a circle | 390,000 |
 | `circle`: the same rules, `key o circular` | 1,402,000 |
 
-So `circular` on a key is worth its price only where the exceptions are on a circle. A program without any of it pays nothing: the steps of `library_bench` and `exceptions_bench` are within 0.05 % of what they were, and adding a rule within 0.4 %.
+So `circular` on a key is worth its price only where the exceptions are on a circle.
+
+| `benchmarks/circles_bench least`, distances over roads, three to a place | 1,000 places | 10,000 places |
+|---|---|---|
+| all of it at once, for a place | 20,600 | 21,200 |
+| a road that shortens nothing comes | 52,000 | 58,000 |
+| a place with none behind it comes nearer | 187,000 | 211,000 |
+| a road closes that 73 places are reached by | 6,238,000 | 6,023,000 |
+| `reach`, the same without distances, all of it, for a place | 12,400 | 13,700 |
+
+So a step costs what it changes, about 85,000 for each place that has to be reached another way, and the size of the graph counts for a tenth. The distances of a graph cost 1.6 times what it costs to know which places can be reached.
+
+A program without any of this pays next to nothing. Against the engine before DL6 the medians of the steps of `library_bench` and `exceptions_bench` are up to 0.5 % higher, most of them less than 0.2 %, and a step in which a time of `held` comes 1 %. Adding a rule costs up to 0.7 % more.
 
 ## 6. Steps
 
-1. **DL6a.** `circular`: the rounds, the budget, `sys_unfinished`, `why`. B3.
-2. **DL6b.** `circular` with `key`.
-3. **DL6c.** `least` and `greatest`. L1, L2.
+1. **DL6a.** Built. `circular`: the rounds, the budget, `sys_unfinished`, `why`. B3.
+2. **DL6b.** Built. `circular` with `key`.
+3. **DL6c.** Built. `least` and `greatest`. L1, L2.

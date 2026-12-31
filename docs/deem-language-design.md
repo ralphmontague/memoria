@@ -264,7 +264,7 @@ What a budget buys depends on the machine's needs, and dividing it is the librar
 
 In both a row comes with the probability w / S, and the result is a function of the group and the seed. The seed is data: from an event, or `seed()`, a number of the step that its record keeps. So a draw can be explained by its seed, the weight and the sum, and a replay repeats it.
 
-**Least and greatest in a recursion.** `min` and `max` inside a recursion whose steps can only improve them, for distances and the like. They are refused today. A cut then leaves a bound whose side is known. Logos's Deem has them.
+**Least and greatest in a recursion.** `min` and `max` inside a recursion whose steps can only improve them, for distances and the like. Logos's Deem has them. (Built with DL6, [deem-circles-design.md](deem-circles-design.md), 3: a relation is declared `least d` or `greatest d`, and `min` and `max` in a recursion are refused as before.)
 
 ## 8. The program as data
 
@@ -365,7 +365,7 @@ These are rules that are given twice. Keeping `must` and the gap, instead of `mu
 3. **DL3.** `fact`, `sys_trace`, kinds and places, `sys_suppose`, `dated` ([deem-traces-design.md](deem-traces-design.md)). B7.
 4. **DL4.** Built. `bits`, `lot` for `draw`, `path` ([deem-values-design.md](deem-values-design.md)). B9. `pick` came with a table that has sums ([deem-pick-design.md](deem-pick-design.md)).
 5. **DL5.** Rules in and out by rules, budgets by rules (built, DL5a and DL5b), budgets in time to come ([deem-program-design.md](deem-program-design.md)).
-6. **DL6.** `circular`; `min` and `max` in a recursion. B3.
+6. **DL6.** Built. `circular`; `least` and `greatest` in a recursion ([deem-circles-design.md](deem-circles-design.md)). B3.
 7. **Reeve.** What Deem has got since DL1, in the modules of Reeve (asked by the user, 2026-12-31), after DL6 and with a design of its own. Today `rules { .. }` and actors take the Datalog of before. An actor's rules run in a machine that can do all of it, so there it is a matter of words: a state that is `open`, `dated` or has a `key`, `may` and `gap`, labels and `.over`, `.budget`, traces and suppositions, and a reader for `sys_program`. `.use` needs the library's text kept with the module. `rules` outside an actor run in the batch engine, which has no steps, and what of this has a meaning there is the first question.
 
 ## 14. Questions

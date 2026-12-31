@@ -464,7 +464,7 @@ TEST_CASE("what a text of a refused rule declares, and what is declared otherwis
     CHECK(k.rows("why") == std::set<std::string>{"p {p}:1:42: variable x in the head is not grounded"});
     CHECK(k.m.declared().find_rel("mine") < 0);
     int64_t at = 2;
-    for (const std::string decl: {"plain(y: number)", "plain(x: symbol)", "plain(x: number, y: number)", "plain(x: number) event", "plain(x: number) state", "plain(x: number) demand", "plain(x: number) circular",
+    for (const std::string decl: {"plain(y: number)", "plain(x: symbol)", "plain(x: number, y: number)", "plain(x: number) event", "plain(x: number) state", "plain(x: number) demand", "plain(x: number) circular", "plain(x: number) least x",
                                   "plain(x: number) .input plain", "in(x: number)", "st(x: number) event", "st(x: number) state open", "st(x: number) state dated",
                                   "ev(x: number) event said", "ev(x: number)", "two(x: number, y: number) key x"}) {
         INFO(decl);

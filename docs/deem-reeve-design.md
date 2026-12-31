@@ -1,0 +1,118 @@
+# Deem in Reeve
+
+**Status:** 2026-12-31, design, nothing built. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
+
+## 1. What there is
+
+Reeve has rules in two places. An actor's `rules { .. }` are the rules of a `circuit::Machine`: they work in steps, and everything that Deem has got is a matter of words there. A module's `rules f(q: relation) { .. }` run once over the relations they are given, in the batch engine, which has no steps.
+
+Tried in modules on 2026-12-31:
+
+| In an actor's rules | |
+|---|---|
+| `.budget`, `may`, `gap`, `demand` | work |
+| a state that the rules declare for themselves, `.decl own(x: number) state`, also `open` | works; no handler sees it |
+| `key`, `.over`, labels | refused: `sys_over`, which comes with a key, is taken for a name of the program's |
+| components of one's own over the actor's relations | refused: "there is no such relation" |
+| `fact s(x)`, and with it traces and suppositions | refused: "relation 's' is not declared" |
+| the machine's relations, `sys_unfinished` and the others | refused: "there is no relation" |
+| `.use` | refused: there is no library |
+| `+sys_program(..)` | taken, and each text is refused by the machine, which has no reader |
+| an open or a dated state of the actor itself | no words for it |
+
+Three of these have one cause. The rules' text is read by itself, and the actor's relations are brought in later.
+
+## 2. Words for states and events
+
+```
+pub actor watcher {
+    pub event told(room: text, v: bool) said;
+    pub state hot(room: text) open dated;
+    ..
+}
+```
+
+- **`open`, `dated`** follow a state's columns, **`said`** an event's. They mean what they do in Deem ([deem-sides-design.md](deem-sides-design.md), 3; [deem-traces-design.md](deem-traces-design.md), 2 and 4).
+- **`key`, `circular`, `least`, `greatest`, `demand`** are for what rules derive, and derived relations are declared in the rules, by `.decl`. So Reeve's own grammar has no words for them.
+- A module's new version may add or drop `dated` and `said`, and a state may become `open`: its rows are then known to be so. From `open` to a plain state only what is known to be so comes over. If a former version has rows that are known not to be so, `on upgrade` has to name them.
+
+**An open state in SQL.** A handler sees tables, and a table has the rows that are there. Of an open state two things can be known, so it is two of them: `hot`, what is known to be so, and `not_hot`, what is known not to be so. A row in neither is not known.
+
+- An INSERT into the one takes the same row out of the other. So the three things that a rule can wish, `+hot`, `+!hot` and `-hot`, are an INSERT into `hot`, an INSERT into `not_hot` and a DELETE from the one that has it.
+- What may be so, the bound, is derived. As with everything else that rules derive, a handler does not see it: it reads what the rules have put into a state.
+- From outside, `pub state` gives `watcher_hot` and `watcher_not_hot` by the rules that there are for its name.
+- An actor that has another relation called `not_hot` is refused, at the state's place.
+
+**Dates** are for rules: `dated hot(r, t, by)`. The tables do not have them.
+
+## 3. The rules know the actor
+
+The rules' text is read with the actor's relations known, as a text of `sys_program` is read by a machine. Then components can be given them, facts can name them, and a key brings its `sys_over` as it does elsewhere.
+
+- **The machine's relations** can be read: `sys_unfinished`, `sys_rounds`, `sys_tail`, `sys_fired`, `sys_changed`, `sys_rule`, `sys_step`, `sys_end`, `sys_would`, `sys_supposed`, `sys_supposing`, `sys_refused`, `sys_unanswered_E`, and wished: `sys_trace`, `sys_suppose`, `sys_would`, `sys_budget`, `sys_program`, `sys_over`. An actor still declares none with such a name.
+- **What the actor has for itself**, `reeve_memo` and `reeve_ledger`, is not theirs: "there is no relation", as before. A trace or `sys_changed` that would name them leaves them out.
+- **The type `fact`.** A column of a relation that the rules declare can have it, and so can an action's: `do explain(what: fact, why: text) once { .. }`. The action gets the fact as it is written, `hot("kitchen")`, a text. An event and a state of the actor cannot have such a column, since then a handler or a caller would have to make a fact out of a text; a rule can, by `fact hot(r)`.
+- **SQL's types** in a fact, a component's parameters and a text are those of the relation's columns, as in a rule.
+
+A rule's error keeps its place in the module's text. One within a component of the library is told at the `.init`, with its place in the library after it.
+
+## 4. The library
+
+`.use time` in a module's rules takes the text from the server's library when the module is defined, and **the text is kept with the module**. A server that has another library later runs the module as it was. CREATE OR REPLACE takes the texts anew.
+
+- An actor's version is a hash of the module's text and of all that it uses. The library's texts belong to these, and to the file in `NAME.actors/modules`.
+- `reeve_modules` says which texts a module has.
+- pg_dump writes the module's text. A restore takes the library of the server where it is restored, as a definition does.
+
+## 5. Why
+
+The answers of a machine are in the rules by section 3. Whoever stands outside asks between two steps, as `ask` does, and changes nothing:
+
+| | |
+|---|---|
+| `reeve_actor_why(a, 'hot("kitchen")')` | the tree of reasons, as `reeve_why` writes it, or what is missing if the fact does not hold; `_` stands for any value |
+| `reeve_actor_would(a, '{told("kitchen", true)}')` | what if: the facts are supposed, and the answer is what would be handed out and what would differ |
+
+- The places are lines of the module, or of the library.
+- **Who may**: whoever may define the module. The reasons show all of the actor's state, which `pub` does not give to others.
+- In a test they work on the test's actors.
+- A trace is for the program itself, and is the same in every replay. `reeve_actor_why` is for a person or a model that looks at the actor.
+
+## 6. Rules as texts
+
+`+sys_program("house", t) :- learned("house", t).` needs a reader. The body gives the machine one: it reads with the actor's relations known, looks at SQL's types as the definition does, and refuses what the definition refuses. A text may use the library's components that the module has in its version, and no others: a replay has to find what there was.
+
+- **A refusal** is `sys_refused(fact sys_program(..), why)`, for the rules, and a row of `reeve_refused` for whoever looks after the actors.
+- **A new version** gets the texts with the other states, and reads them against its own relations. One that does not fit any more is refused as above, and the actor goes on without it.
+- **Work.** A text that a model writes is as good as the model. A step has its limits (reeve-actors-design, 3), and an entry that goes past them is refused whole, so a bad text does not stay.
+
+## 7. A module's rules
+
+`rules f(q: relation)` with a word that needs a sequence of steps is refused at its run today: "'v' has a key: it needs steps, and this is a run". For some of these words the steps do not matter: `key` with `.over`, `circular`, `least` and `greatest` have a meaning over relations that are simply given. Such rules run in a machine instead, made for the call and gone after it: the relations it is given are inputs, it makes a step, and goes on while something waits at that time.
+
+- **Which engine** is decided by the text, at the definition: the batch engine takes all that it can.
+- `v` gives the rows that are certain. What is in the gap is asked for by a rule: `perhaps(x) :- gap v(x).`
+- **Refused** as before: states, events, timers, actions, `now`, traces, suppositions, texts. There is nothing for them to last over.
+- `reeve_why` runs the rules in a circuit already, and does it in the same machine then.
+- **Cost.** A machine is made for each call. For large relations and rules that both could run the batch engine is some times faster, which is why it stays.
+
+Views, `CREATE VIEW .. AS DATALOG`, are not touched: whether a kept view may have a key or a least column is a question for the circuit under them.
+
+## 8. Laws
+
+- **R1. The same machine.** A program as `deem --steps` runs it and the same as an actor, with the same events at the same times: the same states, gaps and actions. By the random stories of `tests/circuit`, put into the words of Reeve.
+- **R2. The bench is the machine** (S4 of the actors) for open states: `hot`, `not_hot`, after each entry, whoever wrote them, a rule or a handler.
+- **R3. Replay** (S1, S5) with texts, budgets, traces and suppositions among the rules.
+- **R4. A module is its texts.** With another library in the server a module that was defined does what it did; a new definition takes the new texts, and is another version.
+- **R5. A module's rules** in a machine give what the batch engine does, for programs that both take.
+- **Costs**: an actor that uses nothing of this pays nothing, by `benchmarks/reeve_actor_bench`.
+
+## 9. Steps
+
+1. **RD1.** Sections 2 and 3. R1, R2, R3 without texts.
+2. **RD2.** Section 4. R4.
+3. **RD3.** Section 5.
+4. **RD4.** Section 6, and R3 with it.
+5. **RD5.** Section 7. R5.
+
+After them [reeve-brief.md](reeve-brief.md), what a model is given to write Reeve by, gets a page on this, and `examples/reeve` a program: an actor that watches a house, with an open state, exceptions between its rules, `time.Held`, and an answer to why.

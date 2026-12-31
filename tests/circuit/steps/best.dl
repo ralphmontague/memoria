@@ -1,0 +1,23 @@
+// The least and the greatest in a recursion (docs/deem-circles-design.md, 3): how far it is, over roads that open and close.
+.decl road(p: symbol, q: symbol, km: number) state
+.decl closed(p: symbol, q: symbol) state
+.decl home(p: symbol) state
+.decl far(p: symbol, km: number) least km
+far(p, 0) :- home(p).
+far(q, d + w) :- far(p, d), road(p, q, w), !closed(p, q).
+.output far
+
+// The road is had from the distances: whoever is as near over it as at all.
+.decl over(q: symbol, p: symbol)
+over(q, p) :- far(q, d + w), road(p, q, w), far(p, d), !closed(p, q).
+.output over
+
+// The widest way: the narrowest place on it decides, and of the ways the widest is kept.
+.decl lets(p: symbol, q: symbol, t: number) state
+.decl load(p: symbol, t: number) greatest t
+load(p, 100) :- home(p).
+load(q, min(t, m)) :- load(p, t), lets(p, q, m).
+.output load
+
+.decl tell(p: symbol, km: number, why: symbol) action
+tell(p, d, w) :- sys_refused(fact far(p, d), w).

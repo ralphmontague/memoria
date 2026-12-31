@@ -167,7 +167,20 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
                                                     "inline", "no_inline", "overridable"};
     // `key a, b`: the word, a column, and those after commas.
     enum { none, first, next } in_key{};
+    bool names_best{};              // `least d`: the word was the last thing
     for (const auto& [q, q_loc, keys, comma]: qualifiers) {
+        if (names_best) {
+            names_best = false;
+            const auto it = std::ranges::find(d.attrs, q, &Attr::name);
+            const char* const word = d.best < 0 ? "least" : "greatest";
+            if (it == d.attrs.end()) {
+                add_error(q_loc, std::format("{}: relation '{}' has no attribute {}", word, name, q));
+            }
+            else if (it + 1 != d.attrs.end()) {
+                add_error(q_loc, std::format("{}: attribute {} of relation '{}' has to be the last one", word, q, name));
+            }
+            continue;
+        }
         if (in_key == first ? !comma : comma) {
             const auto it = std::ranges::find(d.attrs, q, &Attr::name);
             if (in_key == none) {
@@ -239,12 +252,22 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "circular") {
             d.circular = true;
         }
+        else if (q == "least" || q == "greatest") {
+            if (d.best) {
+                add_error(q_loc, std::format("relation '{}' keeps the {} already", name, d.best < 0 ? "least" : "greatest"));
+            }
+            d.best = q == "least" ? -1 : 1;
+            names_best = true;
+        }
         else if (q == "eqrel") {
             eqrels_.emplace_back(d.name, q_loc);
         }
         else if (!ignored.contains(q)) {
             add_error(q_loc, std::format("relation qualifier '{}' is not supported", q));
         }
+    }
+    if (names_best) {
+        add_error(d.loc, std::format("relation '{0}': `{1}` names a column, `{1} d`", name, d.best < 0 ? "least" : "greatest"));
     }
     if (in_key == first) {
         add_error(d.loc, std::format("relation '{}': a key names columns, `key a, b`", name));
@@ -622,6 +645,9 @@ std::optional<DatalogError> DatalogState::finish()
             }
             a.record = record_of(a.type_name, 0);
             a.domain = domain_of(a.type_name, 0);
+        }
+        if (r.best && !r.attrs.empty() && r.attrs.back().kind != Kind::number) {
+            add_error(r.loc, std::format("{}: attribute {} of relation '{}' has to be a number", r.best < 0 ? "least" : "greatest", r.attrs.back().name, r.name));
         }
     }
     for (auto& io: ios_) {

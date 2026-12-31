@@ -1,0 +1,111 @@
+@1
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 7)
+  far("d", 7)
+  far("e", 9)
+over
+  over("b", "a")
+  over("c", "b")
+  over("d", "c")
+  over("e", "d")
+load
+  load("a", 100)
+  load("b", 40)
+  load("c", 7)
+why
+  far("c", 7)  by best.dl:7:1
+    far("b", 4)  by best.dl:7:1
+      far("a", 0)  by best.dl:6:1
+        home("a")  given
+      road("a", "b", 4)  given
+      no closed("a", "b")
+    road("b", "c", 3)  given
+    no closed("b", "c")
+why not
+  no far("c", 9)
+    IN THE WAY  far("c", 7), which is less
+why not
+  no far("c", 8)
+    IN THE WAY  far("c", 7), which is less
+why not
+  no far("e", 1)  rules with other heads: 1
+    by best.dl:7:1  lacks more than one condition, the first:
+      far("d", 7)
+      road("d", "e", 2)
+      no closed("d", "e")
+      FALSE  9 = 1
+why not
+  no far("e", 100)
+    IN THE WAY  far("e", 9), which is less
+@3
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 9)
+  far("d", 9)
+  far("e", 11)
+over
+  over("b", "a")
+  over("c", "a")
+  over("d", "c")
+  over("e", "d")
+@4
+far
+  far("a", 0)
+  far("b", 4)
+@5
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 7)
+  far("d", 7)
+  far("e", 9)
+@6
+@6 +1
+  tell("b", -11, "it is better than what it rests on: no step may make better what is kept as the least or the greatest")
+  tell("f", 4, "it is better than what it rests on: no step may make better what is kept as the least or the greatest")
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 7)
+  far("d", 7)
+  far("e", 9)
+@7
+what if
+@9
+@9 +1
+  tell("b", -17, "it is better than what it rests on: no step may make better what is kept as the least or the greatest")
+  tell("f", -2, "it is better than what it rests on: no step may make better what is kept as the least or the greatest")
+differs
+  - far("d", 7)
+  - far("e", 9)
+  - over("d", "c")
+  + far("d", 1)
+  + far("e", 3)
+  + over("d", "a")
+  + road("a", "d", 1)
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 7)
+  far("d", 7)
+  far("e", 9)
+@8
+@8 +1
+  tell("b", -19, "it is better than what it rests on: no step may make better what is kept as the least or the greatest")
+  tell("f", -4, "it is better than what it rests on: no step may make better what is kept as the least or the greatest")
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 7)
+  far("d", 7)
+  far("e", 1)
+back at @7
+far
+  far("a", 0)
+  far("b", 4)
+  far("c", 7)
+  far("d", 7)
+  far("e", 9)

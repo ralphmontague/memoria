@@ -47,6 +47,8 @@ enum class Fn: uint8_t {
     shown,          // set_value_text's
     range,          // several values; the last of its code
     both,           // of two conditions; no function of the language
+    least, greatest,        // a row's level by the highest that it rests on and its own number (levels.hpp)
+    onward,                 // and that of one without a number
     outside,        // one of who holds the circuit (Circuit::add_function)
 };
 
