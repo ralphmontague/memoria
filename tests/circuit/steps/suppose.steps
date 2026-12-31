@@ -1,0 +1,78 @@
+rain(1). inside("ann"). inside("bob").
+@1 wonder("w1", "front", 1000).
+// All is as it was.
+? inside
+? wet
+? door
+? learned
+// Two at once do not see each other; too little work, and one that goes on for ever.
+@2 wonder("a", "front", 1000). wonder("b", "back", 1000). wonder("c", "side", 3). wonder("d", "side", 0).
+.decl spin(x: number) event
++spin(x) :- spin(x), sys_supposing(_).
+@3 sys_suppose(fact spin(1), fact spin(1), 50).
+// Several facts of one supposition, and the least of the works; denied and said.
+.decl ask(x: number) event
++sys_suppose(fact ask(1), fact !door("front"), 100) :- ask(1).
++sys_suppose(fact ask(1), fact inside("cat"), 1000) :- ask(1).
++sys_suppose(fact ask(1), fact door("front"), 1000) :- ask(2).
++sys_suppose(fact ask(1), fact rain(2), 1000) :- ask(2).
+@4 ask(1).
+@5 ask(2).
+// The work of a step is its rows that came or went, one of step(5) and five of got, and ten.
+@6 sys_suppose(fact step(1), fact step(5), 21). sys_suppose(fact step(2), fact step(5), 15). sys_suppose(fact step(3), fact step(5), 16). sys_suppose(fact step(4), fact step(5), 17).
+// What cannot be supposed.
+@6 sys_suppose(fact ask(3), nil, 100). sys_suppose(fact ask(4), fact call("ann", "x"), 100). sys_suppose(fact ask(5), fact sys_supposing(nil), 100).
+@7 sys_suppose(fact ask(6), fact now(3), 100). sys_suppose(nil, fact rain(1), 100). sys_suppose(fact ask(7), fact dry("eve"), 100).
+@7 sys_suppose(fact ask(9), fact sys_suppose(nil, nil, 1), 100). sys_suppose(fact ask(10), fact sys_would(nil, nil), 100).
+// A fact with an open cell, as an end of a trace has it.
+.decl lone(x: number)
+lone(x) :- ask(x), !walk(_, _).
++sys_trace(fact lone(14), 10) :- ask(14).
++sys_suppose(fact ask(14), g, 100) :- sys_end(fact lone(14), g, "absent", _).
+@7 ask(14).
+// Nothing comes of it: it is there. That costs a step and no more.
+@7 sys_suppose(nil, fact rain(1), 10). sys_suppose(fact ask(1), fact rain(1), 9).
+// The least work there is, and more than can be done.
+@7 sys_suppose(fact ask(11), fact rain(3), -9223372036854775807). sys_suppose(fact ask(12), fact rain(3), 2305843009213693952).
+// What a rule says would be of another supposition than the one that it is in, is not told.
++sys_would(nil, fact ask(x)) :- ask(x), sys_supposing(_).
+@7 sys_suppose(fact ask(13), fact ask(13), 100).
+.decl part(f: fact) state
++part(g) :- sys_end(_, g, "absent", _).
++sys_trace(fact dry("bob"), 10) :- ask(8).
+dry(p) :- door(p), !wet(_), !inside(p).
+// By what a trace has found: a condition that failed, supposed to hold.
++sys_trace(fact dry("dan"), 10) :- ask(8).
++sys_suppose(fact ask(8), g, 100) :- ask(9), part(g).
+// A supposition starts no other, and asks no reasons.
++sys_suppose(fact ask(10), fact ask(10), 100) :- ask(10).
++sys_trace(fact inside("ann"), 100) :- ask(10).
++sys_trace(fact rain(1), 100) :- sys_supposing(fact ask(10)).
+.decl why(g: fact) action
+why(g) :- sys_end(_, g, _, _).
+@8 ask(8). door("dan"). inside("dan").
+@8 ask(9).
+@8 ask(10).
+// With an action of the step itself, a wish of it, and a limit of the machine's.
+! limits work 200
+@9 ask(2). door("front"). inside("eli"). inside("fay").
+? inside
+! limits work 60
+@10 ask(2).
+! limits
+// Refused whole, and taken back; so once more.
+@10 ask(2). door("front"). inside("eli"). inside("fay").
+// In what is supposed from outside.
+? what if @11 ask(2).
+// Behind it, and once more.
+! history 20
+@11 ask(2). wonder("z", "back", 1000).
+! back 2
+! forward 2
+? learned
+// What is wrong.
+told(id, "x") :- sys_suppose(id, _, _).
+sys_supposing(nil) :- ask(1).
++sys_supposed(nil, "done") :- ask(1).
++sys_suppose(nil, nil, 1) :- rain(_).
++sys_suppose(1, nil, 1) :- ask(1).

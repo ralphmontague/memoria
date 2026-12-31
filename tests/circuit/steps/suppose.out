@@ -1,0 +1,173 @@
+note: suppose.dl:12:1: nothing joins inside(p) with door(d): each match of the one meets each of the other
+note: suppose.dl:20:1: nothing joins sys_supposing(id) with dry(p): each match of the one meets each of the other
+@1
+@1 +1
+  told(fact wonder("w1", "front", 1000), "done")
+  would(fact wonder("w1", "front", 1000), fact call("ann", "umbrella"))
+  would(fact wonder("w1", "front", 1000), fact call("bob", "umbrella"))
+inside
+  inside("ann")
+  inside("bob")
+wet
+door
+learned
+  learned(fact wonder("w1", "front", 1000), fact call("ann", "umbrella"))
+  learned(fact wonder("w1", "front", 1000), fact call("bob", "umbrella"))
+@2
+@2 +1
+  told(fact wonder("a", "front", 1000), "done")
+  told(fact wonder("b", "back", 1000), "done")
+  told(fact wonder("c", "side", 3), "cost")
+  told(fact wonder("d", "side", 0), "cost")
+  would(fact wonder("a", "front", 1000), fact call("ann", "umbrella"))
+  would(fact wonder("a", "front", 1000), fact call("bob", "umbrella"))
+  would(fact wonder("b", "back", 1000), fact call("ann", "umbrella"))
+  would(fact wonder("b", "back", 1000), fact call("bob", "umbrella"))
+@3
+@3 +1
+  told(fact spin(1), "cost")
+@4
+@4 +1
+  told(fact ask(1), "done")
+  would(fact ask(1), fact dry("ann"))
+  would(fact ask(1), fact dry("bob"))
+  would(fact ask(1), fact dry("cat"))
+@5
+@5 +1
+  told(fact ask(1), "done")
+  would(fact ask(1), fact call("ann", "umbrella"))
+  would(fact ask(1), fact call("bob", "umbrella"))
+@6
+@6 +1
+  told(fact step(1), "done")
+  told(fact step(2), "cost")
+  told(fact step(3), "done")
+  told(fact step(4), "done")
+  would(fact step(1), fact dry("ann"))
+  would(fact step(1), fact dry("bob"))
+  would(fact step(3), fact dry("ann"))
+  would(fact step(3), fact dry("bob"))
+  would(fact step(4), fact dry("ann"))
+  would(fact step(4), fact dry("bob"))
+@6
+@6 +1
+  told(fact ask(3), "refused")
+  told(fact ask(4), "refused")
+  told(fact ask(5), "refused")
+@7
+@7 +1
+  told(fact ask(6), "refused")
+  told(fact ask(7), "done")
+  told(nil, "done")
+  would(fact ask(7), fact dry("ann"))
+  would(fact ask(7), fact dry("bob"))
+  would(fact ask(7), fact dry("eve"))
+  would(nil, fact dry("ann"))
+  would(nil, fact dry("bob"))
+@7
+@7 +1
+  told(fact ask(10), "refused")
+  told(fact ask(9), "refused")
+note: suppose.steps:29:1: no rule reads 'lone', and it is no output
+@7
+@7 +2
+  told(fact ask(14), "refused")
+@7
+@7 +1
+  told(fact ask(1), "cost")
+  told(nil, "done")
+  would(nil, fact dry("ann"))
+  would(nil, fact dry("bob"))
+@7
+@7 +1
+  told(fact ask(11), "cost")
+  told(fact ask(12), "done")
+  would(fact ask(12), fact dry("ann"))
+  would(fact ask(12), fact dry("bob"))
+@7
+@7 +1
+  told(fact ask(13), "done")
+  would(fact ask(13), fact dry("ann"))
+  would(fact ask(13), fact dry("bob"))
+@8
+@8 +1
+  why(fact inside("bob"))
+  why(fact inside("dan"))
+  why(fact wet("bob"))
+  why(fact wet("dan"))
+@8 +2
+  call("ann", "umbrella")
+  call("bob", "umbrella")
+  call("dan", "umbrella")
+@8
+@8 +1
+  told(fact ask(8), "done")
+@8
+@8 +1
+  told(fact ask(10), "done")
+  why(fact inside("ann"))
+  would(fact ask(10), fact why(fact inside("ann")))
+refused: a step's work went over 200 rows
+  ask had 0 rows, and 1 when it was stopped
+  by suppose.steps:29:1  lone(x) :- ask(x), !walk(_, _).
+  by suppose.steps:38:1  +sys_would(nil, fact ask(x)) :- ask(x), sys_supposing(_).
+inside
+refused: a step's work went over 60 rows, with what its rules asked to suppose
+  door had 1 row, and 2 when it was stopped
+@10
+@10 +1
+  told(fact ask(1), "done")
+  would(fact ask(1), fact call("eli", "umbrella"))
+  would(fact ask(1), fact call("fay", "umbrella"))
+@10 +2
+  call("eli", "umbrella")
+  call("fay", "umbrella")
+what if
+@11
+@11 +1
+  told(fact ask(1), "done")
+differs
+@11
+@11 +1
+  told(fact ask(1), "done")
+  told(fact wonder("z", "back", 1000), "done")
+back at @10
+@11 again
+@11 again
+  told(fact ask(1), "done")
+  told(fact wonder("z", "back", 1000), "done")
+learned
+  learned(fact ask(1), fact call("ann", "umbrella"))
+  learned(fact ask(1), fact call("bob", "umbrella"))
+  learned(fact ask(1), fact call("eli", "umbrella"))
+  learned(fact ask(1), fact call("fay", "umbrella"))
+  learned(fact ask(1), fact dry("ann"))
+  learned(fact ask(1), fact dry("bob"))
+  learned(fact ask(1), fact dry("cat"))
+  learned(fact ask(10), fact why(fact inside("ann")))
+  learned(fact ask(12), fact dry("ann"))
+  learned(fact ask(12), fact dry("bob"))
+  learned(fact ask(13), fact dry("ann"))
+  learned(fact ask(13), fact dry("bob"))
+  learned(fact ask(7), fact dry("ann"))
+  learned(fact ask(7), fact dry("bob"))
+  learned(fact ask(7), fact dry("eve"))
+  learned(fact step(1), fact dry("ann"))
+  learned(fact step(1), fact dry("bob"))
+  learned(fact step(3), fact dry("ann"))
+  learned(fact step(3), fact dry("bob"))
+  learned(fact step(4), fact dry("ann"))
+  learned(fact step(4), fact dry("bob"))
+  learned(fact wonder("a", "front", 1000), fact call("ann", "umbrella"))
+  learned(fact wonder("a", "front", 1000), fact call("bob", "umbrella"))
+  learned(fact wonder("b", "back", 1000), fact call("ann", "umbrella"))
+  learned(fact wonder("b", "back", 1000), fact call("bob", "umbrella"))
+  learned(fact wonder("w1", "front", 1000), fact call("ann", "umbrella"))
+  learned(fact wonder("w1", "front", 1000), fact call("bob", "umbrella"))
+  learned(nil, fact dry("ann"))
+  learned(nil, fact dry("bob"))
+refused: suppose.steps:74:18: 'sys_suppose' asks the machine, which answers by 'sys_would' and 'sys_supposed': no rule reads it
+refused: suppose.steps:75:1: 'sys_supposing' is what the machine says of itself: no rule makes it
+refused: suppose.steps:76:1: 'sys_supposed' is what the machine says of itself: no rule makes it
+refused: suppose.steps:77:1: 'sys_suppose' is an event, and nothing in the rule says when: it would come at every step. Match an event, now(t), or what came or went, `+r(...)` or `-r(...)`
+refused: suppose.steps:78:14: 1 is a number, where 'id' is of the type 'fact'

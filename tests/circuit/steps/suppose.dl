@@ -1,0 +1,33 @@
+// What if, asked by a rule (docs/deem-traces-design.md, 3).
+.decl wonder(q: symbol, door: symbol, work: number) event
+.decl rain(x: number) input
+.decl door(d: symbol) state open
+.decl wet(p: symbol) state
+.decl inside(p: symbol) state
+.decl walk(p: symbol, d: symbol) event
+.decl call(p: symbol, what: symbol) action
+.decl dry(p: symbol)
+.output dry
+
++walk(p, d) :- inside(p), door(d), +door(d).
+-inside(p) :- walk(p, _).
++wet(p) :- walk(p, _), rain(_).
+call(p, "umbrella") :- +wet(p).
+dry(p) :- inside(p), !wet(p).
+
++sys_suppose(fact wonder(q, d, n), fact door(d), n) :- wonder(q, d, n).
+// What a rule wants to know beside the actions.
++sys_would(id, fact dry(p)) :- sys_supposing(id), dry(p).
+
+.decl learned(id: fact, what: fact) state
++learned(id, g) :- sys_would(id, g).
+.decl told(id: fact, how: symbol) action
+told(id, how) :- sys_supposed(id, how).
+.decl would(id: fact, what: fact) action
+would(id, g) :- sys_would(id, g).
+
+// Rows to count the work by.
+.decl step(n: number) event
+.decl got(n: number)
+.output got
+got(n) :- step(k), n = range(1, k + 1).

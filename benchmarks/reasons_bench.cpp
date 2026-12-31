@@ -13,11 +13,12 @@
 // limitations under the License.
 
 // What a question that a rule asks costs a step (docs/deem-traces-design.md, 6): an order comes with its lines, rules say how it goes, and one asks
-// for the reasons.
+// for the reasons, or what would be if the order went abroad.
 //
-//   reasons_bench none|trace [KEPT=1000] [LINES=4] [STEPS=1000]
+//   reasons_bench none|trace|suppose|outside [KEPT=1000] [LINES=4] [STEPS=1000]
 //
-// none: nothing is asked. trace: the reasons of the decision, `sys_trace`. KEPT: orders there from before; LINES: of an order, each a fact among the
+// none: nothing is asked. trace: the reasons of the decision, `sys_trace`. suppose: a rule asks what if, `sys_suppose`. outside: the caller does, by
+// `suppose`, `step`, `drop`. KEPT: orders there from before; LINES: of an order, each a fact among the
 // reasons.
 
 #include <memoria/circuit/machine.hpp>
@@ -86,8 +87,8 @@ int main(int argc, char** argv)
 {
     const std::string_view way = argc > 1 ? argv[1] : "";
     const int kept = argc > 2 ? std::atoi(argv[2]) : 1000, lines = argc > 3 ? std::atoi(argv[3]) : 4, steps = argc > 4 ? std::atoi(argv[4]) : 1000;
-    if ((way != "none" && way != "trace") || kept < 0 || lines < 1 || steps < 1) {
-        fmt::print(stderr, "usage: reasons_bench none|trace [KEPT=1000] [LINES=4] [STEPS=1000]\n");
+    if ((way != "none" && way != "trace" && way != "suppose" && way != "outside") || kept < 0 || lines < 1 || steps < 1) {
+        fmt::print(stderr, "usage: reasons_bench none|trace|suppose|outside [KEPT=1000] [LINES=4] [STEPS=1000]\n");
         return 1;
     }
     std::string text = ".decl line(o: number, k: number, price: number) input\n.decl paid(o: number, s: number) state\n.decl abroad(o: number) state\n"
@@ -98,6 +99,11 @@ int main(int argc, char** argv)
                        "ship(o, \"today\") :- settled(o), !abroad(o).\nship(o, \"week\") :- settled(o), abroad(o).\n"
                        "act(o, d) :- order(o), ship(o, d).\n";
     if (way == "trace") text += "+sys_trace(fact ship(o, d), 100000) :- order(o), ship(o, d).\n";
+    if (way == "suppose") {
+        text += "+sys_suppose(fact order(o), fact abroad(o), 100000) :- order(o).\n"
+                "+sys_would(fact order(o), fact ship(o, d)) :- sys_supposing(fact order(o)), ship(o, d).\n";
+    }
+    if (way == "outside") text += ".decl supposing(o: number) event\n.decl would(o: number, d: symbol) action\nwould(o, d) :- supposing(o), ship(o, d).\n";
     const auto program = must(sql::parse_datalog(text, "ship.dl"));
     Counter counter;
     circuit::Machine m;
@@ -119,7 +125,7 @@ int main(int argc, char** argv)
     must(m.step(0));
     std::vector<uint64_t> of;
     uint64_t acted = 0, reasons = 0;
-    const int step = m.declared().find_rel("sys_step");
+    const int step = m.declared().find_rel(way == "suppose" ? "sys_would" : "sys_step");
     const auto t0 = std::chrono::steady_clock::now();
     for (int s = 1; s <= steps; s++) {
         const uint64_t a = counter.now();
@@ -127,11 +133,19 @@ int main(int argc, char** argv)
         change("order", {kept + s});
         must(m.step(s));
         m.actions([&](size_t, auto) { acted++; });
+        if (way == "outside") {
+            must(m.suppose());
+            change("abroad", {kept + s});
+            change("supposing", {kept + s});
+            must(m.step(s));
+            m.actions([&](size_t, auto) { reasons++; });
+            must(m.drop());
+        }
         must(m.step(s));                            // the event goes, and the reasons come
         of.push_back(counter.now() - a);
         if (step >= 0) m.rows(size_t(step), [&](auto) { reasons++; });
     }
     const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / steps;
-    fmt::print("{}: an order: median {} instr, {:.1f} us; {} acts, {} rows of sys_step\n", way, median(of), us, acted, reasons);
+    fmt::print("{}: an order: median {} instr, {:.1f} us; {} acts, {} rows of answers\n", way, median(of), us, acted, reasons);
     return 0;
 }

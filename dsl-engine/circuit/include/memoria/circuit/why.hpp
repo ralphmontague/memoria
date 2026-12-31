@@ -103,6 +103,7 @@ struct Diagnosis {
     };
     Limit limit{};
     uint64_t at{};                                  // its value
+    uint64_t rows{};                                // that were put out until then
     std::vector<Growth> relations;                  // whose turn it was; of a recursion all its relations
     std::optional<uint64_t> level;                  // of a recursion: the one it came to
     std::vector<uint64_t> rules;                    // of a recursion those on the way below, else those that were at work

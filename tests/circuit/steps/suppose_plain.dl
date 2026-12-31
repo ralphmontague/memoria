@@ -1,0 +1,12 @@
+// A supposition of which only the actions are told (docs/deem-traces-design.md, 3).
+.decl bid(n: number) event
+.decl limit(n: number) input
+.decl pay(n: number) action
+pay(n) :- bid(n), limit(m), n < m.
+.decl try(n: number) event
++sys_suppose(fact try(n), fact bid(n), 100) :- try(n).
+.decl fits(n: number)
+.output fits
+fits(n) :- sys_would(fact try(n), fact pay(n)).
+.decl from(f: fact, g: fact, kind: symbol, place: symbol) action
+from(f, g, k, p) :- sys_end(f, g, k, p).

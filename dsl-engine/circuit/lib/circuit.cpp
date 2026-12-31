@@ -1809,6 +1809,7 @@ struct Circuit::Impl {
     void diagnose()
     {
         Diagnosis d;
+        d.rows = run.rows;
         d.limit = run.rows > run.most ? Diagnosis::work : Diagnosis::levels;
         d.at = d.limit == Diagnosis::work ? *limits.work : limits.levels.value_or(options.rounds);
         run.most = std::numeric_limits<uint64_t>::max();

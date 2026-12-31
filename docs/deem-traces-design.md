@@ -1,6 +1,6 @@
 # Deem: facts as values, traces, suppositions, dated states (DL3)
 
-**Status:** DL3a (facts as values) and DL3b (`sys_trace`) built 2026-12-30, the rest a draft. Section 5 of [deem-language-design.md](deem-language-design.md) made precise. That a rule may ask for a supposition was decided by the user on 2026-12-30; the rest was left to the author and can be changed.
+**Status:** DL3a (facts as values), DL3b (`sys_trace`) and DL3c (`sys_suppose`) built 2026-12-30, the rest a draft. Section 5 of [deem-language-design.md](deem-language-design.md) made precise. That a rule may ask for a supposition was decided by the user on 2026-12-30; the rest was left to the author and can be changed.
 
 ## 1. A fact as a value
 
@@ -49,7 +49,7 @@ After the step in which this is wished, the machine looks for the reasons of the
 | `given` | `g` came from outside, or is a fact of the program's text | no: nothing is behind it |
 | `said` | `g` came from outside, by a relation declared `said`: a model or a service gave it and cannot say why | no |
 | `absent` | the rule needed that `g` is not there | no |
-| `cost` | the work asked for was done | yes |
+| `cost` | the work asked for was done; or the row is looked for in a recursion that `.budget` has cut, and may yet come | yes |
 | `lost` | an earlier step made it, and its reasons are gone | no |
 | `moved` | the rule that made `g` found some row absent, and at another moment of the same step a rule put it there | no |
 
@@ -66,12 +66,12 @@ After the step in which this is wished, the machine looks for the reasons of the
 | `unseen` | a row of a state that rules write, put there past them |
 
 - **Of a derived relation** (`cost`, `absent`) the place is that of what it rests on, by the rules. Where these differ, `unseen` goes before `world`, and `world` before `self`: what may have come from elsewhere is not called one's own.
-- **Of a state** it is known for each row if the state is `dated` (section 4). If it is not, one row put there from outside makes `unseen` of all that cannot be told apart.
+- **Of a state** it is known for each row if the state is `dated` (section 4): `self` or `world`. If it is not, one row put there from outside makes `unseen` of all that cannot be told apart.
 - A change of a rule past the rules is `unseen` too. It waits for DL5, where a rule has an author.
 
 **A rule that asks for no row**, or an aggregate of none, has one step with `h = nil`. If the rule reads nothing at all, it is a fact of the text and has an end `given` too.
 
-**An aggregate** has no node of its own: `g` rests on the rows that were aggregated. If they were not all looked at, `g` has an end `cost` beside its steps.
+**An aggregate** has no node of its own: `g` rests on the rows that were aggregated. If they were not all looked at, `g` has an end `cost` beside its steps. So it has if they are of a recursion that `.budget` has cut: the value is of the rows that were there when it last came to an end.
 
 **A key.** Where a label decided, `g` rests on the row of `sys_over` that said so. The candidates that lost are not in the trace. They are in `why`, for a person.
 
@@ -96,20 +96,23 @@ After the step the machine supposes the fact, makes the steps that follow from i
 
 | Relation | A row says |
 |---|---|
-| `sys_suppose(id, f, work)` | wished: suppose `f`, for so many rows of work; several rows with one `id` are one supposition of several facts, and the least of their numbers holds |
+| `sys_suppose(id, f, work)` | wished: suppose `f`, for so much work; several rows with one `id` are one supposition of several facts, and the least of their numbers holds |
 | `sys_supposing(id)` | an event, there in the supposed steps and nowhere else |
-| `sys_would(id, g)` | an event of the next step: `g` would be handed out, or a rule wished this row in a supposed step |
+| `sys_would(id, g)` | an event of the next step: `g` would be handed out in one of the supposed steps, or a rule wished this row in the last of them |
 | `sys_supposed(id, how)` | an event of the next step: `done`; `cost`, the work was used up; `refused`, `f` is no fact that can be given |
 
-- **What can be supposed** is what can be given: a row of an event, an input, a state, a timer. A derived row, an action, `nil`, and a fact with an open cell are `refused`, and nothing of that `id` is supposed. To suppose that an open fact is not so, there is `fact !r(x)`, a value of its own.
+- **What can be supposed** is what can be given: a row of an event, an input, a state, a timer, and of a derived relation too, if it has no key and is not on demand. An action, `nil`, a row of `now` or of the machine's own relations, and a fact with an open cell are `refused`, and nothing of that `id` is supposed. To suppose that an open fact is not so, there is `fact !r(x)`, a value of its own.
 - **Asking for more than actions.** A decision is often a derived relation, and nothing is handed out. Then a rule says what it wants to know, and that rule may stand in a component:
 
   ```
   +sys_would(id, fact outcome(c, o)) :- sys_supposing(id), outcome(c, o).
   ```
 
-  Outside of a supposition there is no `sys_supposing`, and the rule costs nothing.
-- **The steps** go on as `deem --steps` makes them: while something waits for this time. The work is counted as `set_limits` counts it, in rows, and a step costs one at least, so that a program that goes on by itself ends too. If the machine has limits of its own, they hold besides.
+  Outside of a supposition there is no `sys_supposing`, and the rule costs nothing. Such a row says what is so in the end: of the steps before the last one it would tell what the supposition has yet to change. What came and went on the way is kept in a state, and told of at the end.
+- **The steps** go on as `deem --steps` makes them: while something waits for this time. A step costs ten, and one for each row of the program's relations that came or went in it, and for each action. So a program that goes on by itself ends too, and soon.
+- **Why not the work of `set_limits`.** That one counts the rows that the circuit's nodes put out. It depends on what the machine was asked before: a question to a relation on demand leaves rules in the circuit, and a rule that a supposition took out and `drop` put back is joined in another order. Two machines with one state would then answer one with `done`, the other with `cost`. Rows that came or went are told by the state and by what was supposed. Relations on demand are not counted, since which of their rows are made depends on how they are asked.
+- **What bounds the time.** The circuit has a limit for a supposed step as well, far behind: 1000 of its rows for each unit of work left. It stops a recursion without an end, and a join whose rows lead to nothing.
+- **Limits of the machine** (`set_limits`) hold for a step together with all that its rules ask to suppose. Past one, the step is refused whole, with a diagnosis, and what was given waits as before. It does not become an answer `cost`: limits belong to who runs the machine and are not in the record, so a machine opened again would give another answer.
 - **After `cost`** there are no rows of `sys_would`: a step that was refused has said nothing.
 - **A supposition starts no other one.** A wish for `sys_suppose` or `sys_trace` in a supposed step is not carried out.
 - **Each begins from the same state**, the one after the step, with what waits for the next one. Two of them do not see each other, nor the answers to one another.
@@ -119,13 +122,21 @@ After the step the machine supposes the fact, makes the steps that follow from i
 
 ```
 .decl belief(x: symbol) state dated
-old(x) :- dated belief(x, t), now(n), n - t > 86400.
+old(x) :- dated belief(x, t, _), now(n), n - t > 86400.
+mine(x) :- dated belief(x, _, "self").
 ```
 
-- **`dated r(x, t)`** in a body: the row is there since the step at the time `t`. A row that is wished again while it is there keeps its time. A row that goes and comes back has a new one.
-- The machine keeps beside it who wrote the row: its rules, or somebody from outside. A trace reads its place from there.
-- A state that is not declared so costs what it did.
-- It answers the second of the library's two times, when the machine learned something ([deem-library-design.md](deem-library-design.md), 2).
+- **`dated r(x, t, by)`** in a body has two columns more than `r`: the time of the step in which the row came, and who wrote it, `"self"` for the machine's rules and `"world"` for somebody outside. These are the words of a trace's places. The first design had the time alone. Who wrote the row has to be kept for the trace anyway, and a rule that treats what it was told otherwise than what it concluded needs it.
+- **The time** of a row that a rule wished is that of the step of the wish. The row of a caller has the time of the step it was given for.
+- **A row that is there keeps its date** whoever wishes it again, and also when one side takes it away and the other gives it for the same step. A row that goes and comes back has a new one.
+- **When a rule reads it** it sees what was there as the step began, in every phase. What an earlier phase of the same step wished is not in it yet: there is nothing old about such a row. `r(x)` itself is read as ever.
+- **It is a condition and nothing else.** No rule makes `dated r(..)`, and nobody gives it. `+dated`, `-dated`, a fact `fact dated r(..)` are refused.
+- **An open state** can be dated: of its rows that are known to be so.
+- **A trace** takes the place of such a row from its date: `lost`, `self` or `given`, `world`. `unseen` is left for states that are not dated.
+- **Costs.** A state that is not declared so costs what it did. For a dated one a row that comes or goes is a row of a second relation too, and a lookup in it.
+- **A module's new version** begins with the rows of states and without their dates: they are of the step that it began with, and the world's.
+
+It answers the second of the library's two times, when the machine learned something ([deem-library-design.md](deem-library-design.md), 2).
 
 **Behind the step.** The first design let a trace go on into the step that wrote the row, by making it again from the record. The history that `back` uses is in memory only. A machine opened again has none, and would answer the same question otherwise than before, so its steps could not be repeated from the record. The first form ends such a trace with `lost` and says where. A program that needs the reasons of an old decision asks for the trace when it decides, and keeps what it needs of it in a state.
 
@@ -144,9 +155,10 @@ A trace and a supposition belong to the step. With limits a step refused takes t
 - **T3. An end is where it is said to be.** A program by chance whose test knows how every row came in; kinds and places against that. With enough work there is no `cost`.
 - **T4. Again the same**: the machine opened again after any step, one of a type, one that went back and forward, all have the same answers.
 - **T5. More work, more trace**: the steps found with less work are among those found with more.
-- **T6. A supposition is `what if`**: the answers equal what a caller gets by `suppose`, `step`, `drop`. The machine afterwards equals one that supposed nothing, rows and edges.
+- **T6. A supposition is `what if`**: the answers equal what a caller gets by `suppose`, `step`, `drop`. The machine afterwards equals one that supposed nothing, rows and edges. A machine with limits by chance refuses a step whole or says the same.
+- **T8. A date is when the row came**, by a program whose test keeps the dates itself; the same in a machine opened again, one of a type, one that went back.
 - **T7. Who does not ask does not pay**: a program without these relations has the same circuit and costs the same.
-- Scripts in `tests/circuit/steps`: `facts`, `trace`, `trace_first`, `trace_late`, `suppose`, `dated`, and what is refused.
+- Scripts in `tests/circuit/steps`: `facts`, `trace`, `trace_first`, `trace_late`, `trace_budget`, `suppose`, `suppose_plain`, `dated`, and what is refused.
 
 **Costs.** A program that asks nothing pays nothing: `exceptions_bench` has 173 497, 394 409 and 580 545 instructions for an order, and had 173 435, 394 300 and 580 449 before (`hand`, `key`, `open`).
 
@@ -159,7 +171,16 @@ A trace costs about 40 000 instructions for a fact that it explains, 3 us, whate
 | 20 000 | 4, 9 | 362 549 | 724 795 |
 | 20 000 | 40, 45 | 516 967 | 2 364 376 |
 
-To be stated: a supposition against `what if` from outside; `dated` for a row.
+A supposition by a rule costs what `what if` from outside costs, and 60 000 to 90 000 instructions more: the step is one that can be taken back, and the answers are rows of the next one. The same orders, where a rule asks how the order would go if it went abroad:
+
+| Orders kept | Lines | Not asked | By `sys_suppose` | By `suppose`, `step`, `drop` |
+|---|---|---|---|---|
+| 1 000 | 4 | 341 540 | 626 724 | 541 526 |
+| 1 000 | 40 | 493 799 | 775 199 | 689 134 |
+| 20 000 | 4 | 363 695 | 656 786 | 572 173 |
+| 20 000 | 40 | 525 254 | 812 834 | 740 769 |
+
+To be stated: `dated` for a row.
 
 ## 7. Steps
 

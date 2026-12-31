@@ -174,6 +174,7 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     on(form_of_, b.form_of_);
     looks_ = b.looks_;
     trace_ = b.trace_;
+    suppose_ = b.suppose_;
     demands_ = b.demands_;
     last_ = b.last_;
     touched_ = b.touched_;
@@ -275,11 +276,10 @@ Expected<void> Machine::declare(const ee::Program& more)
         over.input = false;
         rels.push_back(std::move(over));
     }
-    std::optional<size_t> traces;           // among these
+    const bool traced = trace_.has_value();
     for (const auto& r: more.rels) {
         if (auto all = own ? std::vector<ee::RelDecl>() : ee::relations_with(r.name); !all.empty()) {
-            if (!trace_ && !traces) {
-                traces = rels.size();
+            if (user_.find_rel(all[0].name) < 0 && !std::ranges::contains(rels, all[0].name, &ee::RelDecl::name)) {
                 std::ranges::move(all, std::back_inserter(rels));
             }
             continue;
@@ -438,10 +438,10 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.open && !opens_) {
             opens_ = true;
         }
-        if (traces && size_t(&r - rels.data()) == *traces) {
-            trace_ = known_.size();
+        if (r.name == TRACE || r.name == SUPPOSE) {
+            (r.name == TRACE ? trace_ : suppose_) = known_.size();
         }
-        else if (traces && size_t(&r - rels.data()) - *traces - 1 < 2) {
+        else if (std::ranges::contains(TOLD, r.name)) {
             k.sys = Sys::told;
         }
         user_.add_rel(r);
@@ -464,7 +464,7 @@ Expected<void> Machine::declare(const ee::Program& more)
             LOGOS_TRY_VOID(make_key(size_t(user_.find_rel(r.name))));
         }
     }
-    for (size_t r = 0; traces && r < known_.size(); r++) {
+    for (size_t r = 0; trace_ && !traced && r < known_.size(); r++) {
         // Whose the rows are that there are already nobody can say.
         if (kind(r) != RelKind::plain && kind(r) != RelKind::action && known_[r].sys == Sys::none &&
             (!has_[r].pending.empty() || program_.circuit().size(known_[r].base) > 0)) {
@@ -2310,6 +2310,9 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
         else if (trace_ && r == *trace_) {
             wrong.emplace(a.loc, "'sys_trace' asks the machine, which answers by 'sys_step' and 'sys_end': no rule reads it");
         }
+        else if (suppose_ && r == *suppose_) {
+            wrong.emplace(a.loc, "'sys_suppose' asks the machine, which answers by 'sys_would' and 'sys_supposed': no rule reads it");
+        }
         else if (kind(r) == RelKind::action) {
             wrong.emplace(a.loc, std::format("'{}' is an action: it is handed out, and no rule reads it", name(r)));
         }
@@ -3328,7 +3331,7 @@ void Machine::collect()
         }
         for (const auto& [phase, wish]: k.wishes) {
             if (kind(r) == RelKind::event) {
-                if (phase + 1 == phases_.size() && r != trace_) {
+                if (phase + 1 == phases_.size() && r != trace_ && r != suppose_ && !is_would(r)) {
                     c.rows(wish.in, [&](auto row) {
                         h.pending[Row(row.begin(), row.end())] = true;
                         wrote();
@@ -3358,7 +3361,29 @@ void Machine::collect()
     }
 }
 
+// What the rules of a step ask to suppose is its work too. An error in it takes the step back whole, as one in the step itself does. So do the
+// machine's limits: an answer that told of them would be another one in a machine that is opened again, since limits are not in the record.
 Expected<void> Machine::step(int64_t time)
+{
+    if (!suppose_ || supposing_ || !journal_ || !ok_) {
+        return one_step(time);
+    }
+    const bool part = std::exchange(part_, true);
+    LOGOS_TRY_VOID(suppose());
+    part_ = part;
+    auto st = one_step(time);
+    if (!ok_) {
+        return st;
+    }
+    part_ = true;
+    auto why = std::move(diagnosis_);
+    auto end = st ? keep() : drop();
+    diagnosis_ = std::move(why);
+    part_ = part;
+    LOGOS_TRY_VOID(std::move(end));
+    return st;
+}
+Expected<void> Machine::one_step(int64_t time)
 {
     if (!ok_) {
         return make_error(ErrorCode::CONFLICT, "the machine failed in an earlier step and cannot go on");
@@ -3384,7 +3409,7 @@ Expected<void> Machine::step(int64_t time)
     }
     const auto was = std::exchange(time_, time);
     collect();
-    if (trace_) {
+    if (trace_ && !supposing_) {
         if (auto st = trace(); !st) {
             ok_ = false;
             return st;
@@ -3402,8 +3427,16 @@ Expected<void> Machine::step(int64_t time)
     gone_.clear();
     moved_.clear();
     ok_ = true;
+    const uint64_t rows = program_.circuit().stats().rows;
+    spent_ = supposing_ ? spent_ + rows : rows;
+    if (suppose_ && !supposing_) {
+        if (auto st = suppose_asked(); !st) {
+            ok_ = ok_ && journal_;                  // step() goes back over it
+            return st;
+        }
+    }
     if (tells()) {
-        log_->step(time, program_.circuit().stats().rows);
+        log_->step(time, rows);                     // the supposed ones have told of theirs
     }
     return {};
 }
@@ -4970,7 +5003,174 @@ Explanation Machine::in_terms(const Explanation& of, std::vector<size_t>* from) 
     return out;
 }
 
-// ---- Traces
+// ---- Traces, suppositions
+
+// The relation of a fact, that of what is not so for `fact !r(..)`, its cells, and whether one is open. None for nil.
+std::optional<Machine::Parts> Machine::parts_of(Word fact) const
+{
+    const auto& records = program_.circuit().records();
+    const auto tag = records.field(fact, 0);
+    if (!tag) {
+        return {};
+    }
+    const std::string is(program_.circuit().symbols().text(tag->word));
+    const bool denied = is.starts_with('!');
+    Parts p{size_t(user_.find_rel(denied ? is.substr(1) : is)) + denied, {}, false};
+    for (size_t i = 0; i < user_.rels[p.relation].attrs.size(); i++) {
+        const auto f = records.field(fact, i + 1);
+        p.open |= f->kind == ee::Kind::boolean;
+        p.row.push_back(f->word);
+    }
+    return p;
+}
+
+bool Machine::is_would(size_t relation) const noexcept
+{
+    return suppose_ && relation == *suppose_ + 2;
+}
+
+// What the rules of the last step asked to suppose. Each is supposed after the step, and dropped; the answers come with the next one.
+Expected<void> Machine::suppose_asked()
+{
+    const Circuit& c = program_.circuit();
+    const size_t asks = *suppose_;
+    struct Asked {
+        std::vector<Word> facts;
+        int64_t work;
+    };
+    std::map<Word, Asked> asked;
+    const auto add = [&](std::span<const Word> row) {
+        const int64_t work = flow::int_of_word(row[2]);
+        Asked& a = asked.try_emplace(row[0], Asked{{}, work}).first->second;
+        a.facts.push_back(row[1]);
+        a.work = std::min(a.work, work);
+    };
+    c.rows(known_[asks].base, add);
+    for (const auto& [phase, wish]: known_[asks].wishes) {
+        c.rows(wish.in, add);
+    }
+    if (asked.empty()) {
+        return {};
+    }
+    // Of a fact and its denial in one supposition the later one holds, and that is the same in every machine.
+    const auto less = [&](Word a, Word b) { return compare(std::string(ee::Program::FACT), ee::Kind::number, a, b) < 0; };
+    for (auto& [id, a]: asked) {
+        std::ranges::sort(a.facts, less);
+    }
+    const Limits limits = limits_;
+    supposing_ = true;
+    std::vector<Row> would, how;
+    Expected<void> st{};
+    std::optional<Diagnosis> why;
+    for (const auto& [id, a]: asked) {
+        const size_t had = would.size();
+        LOGOS_TRY_VOID(suppose());
+        auto is = supposed_steps(id, a.facts, a.work, would);
+        why = std::move(diagnosis_);
+        st = drop();
+        set_limits(limits);
+        if (!is || !st) {
+            if (st) {
+                st = std::unexpected(std::move(is).error());
+            }
+            break;
+        }
+        if (std::string_view(*is) != "done") {
+            would.resize(had);
+        }
+        how.push_back({id, symbols().intern(*is)});
+    }
+    supposing_ = false;
+    diagnosis_ = std::move(why);
+    LOGOS_TRY_VOID(std::move(st));
+    diagnosis_.reset();
+    for (Row& row: would) {
+        held(asks + 2).pending.emplace(std::move(row), true);
+    }
+    for (Row& row: how) {
+        held(asks + 3).pending.emplace(std::move(row), true);
+    }
+    return {};
+}
+
+uint64_t Machine::moves() const
+{
+    const Circuit& c = program_.circuit();
+    uint64_t all = 0;
+    c.changed([&](size_t inner) {
+        const Named* const n = named_.get(inner);
+        if (!n || known_[n->relation].base != inner) {
+            return;                                 // a wish, or what a phase sees of it, or the rows of one on demand that were asked for
+        }
+        const size_t u = n->relation;
+        if (known_[u].sys == Sys::none && !beside(u) && !name(u).starts_with("sys_")) {
+            c.changes(inner, [&](auto, int64_t) { all++; });
+        }
+    });
+    return all;
+}
+
+// The facts, the steps that follow at the same time, and what they say of it.
+Expected<const char*> Machine::supposed_steps(Word id, std::span<const Word> facts, int64_t work, std::vector<Row>& would)
+{
+    for (const Word fact: facts) {
+        const auto p = parts_of(fact);
+        if (!p || p->open || told(p->relation).starts_with("sys_") || !change_row(p->relation, p->row, 1)) {
+            return "refused";
+        }
+    }
+    // What the circuit does for a step depends on what it was asked before, so the work is told by what came of the step. The circuit's own limits,
+    // far behind, stops what would never end: a recursion puts out a row at each level at least.
+    static constexpr uint64_t MAX = ~uint64_t{0};
+    const Limits limits = limits_;
+    work = std::min(work, MOST_WORK);
+    do {
+        if (work < STEP_WORK) {
+            return "cost";
+        }
+        const uint64_t rows = uint64_t(work) * 1000, left = limits.work ? *limits.work - std::min(spent_, *limits.work) : MAX;
+        work -= STEP_WORK;
+        set_limits({.levels = limits.levels, .work = std::min(rows, left)});
+        remember_pending(*suppose_ + 1, {id});      // a step that is refused leaves it there, for drop() to take away
+        held(*suppose_ + 1).pending.emplace(Row{id}, true);
+        if (auto st = step(*time_); !st) {
+            if (!ok_ || !diagnosis_) {
+                return std::unexpected(std::move(st).error());
+            }
+            const bool by_rows = diagnosis_->limit == Diagnosis::work;
+            if (by_rows && rows <= left) {
+                spent_ += diagnosis_->rows;
+                return "cost";
+            }
+            if (by_rows) {
+                diagnosis_->at = *limits.work;
+                return make_error(ErrorCode::REFUSED, "a step's work went over {} rows, with what its rules asked to suppose", *limits.work);
+            }
+            return std::unexpected(std::move(st).error());
+        }
+        std::vector<std::pair<size_t, Row>> acts;
+        actions([&](size_t relation, std::span<const Word> row) { acts.emplace_back(relation, Row(row.begin(), row.end())); });
+        work -= int64_t(moves() + acts.size());
+        if (work < 0) {
+            return "cost";
+        }
+        for (const auto& [relation, row]: acts) {
+            const std::vector<std::optional<Word>> cells(row.begin(), row.end());
+            LOGOS_TRY(const Word g, fact_of(relation, cells));
+            would.push_back({id, g});
+        }
+    } while (waiting());
+    // What is handed out is from any of the steps, and what rules say is so, is so when they have ended.
+    for (const auto& [phase, wish]: known_[*suppose_ + 2].wishes) {
+        program_.circuit().rows(wish.in, [&](auto row) {
+            if (row[0] == id) {
+                would.emplace_back(row.begin(), row.end());
+            }
+        });
+    }
+    return "done";
+}
+
 
 // Of two values of a type: by what they say, since numbers of symbols and records are not the same in every machine.
 std::strong_ordering Machine::compare(const std::string& type, ee::Kind kind, Word a, Word b) const
@@ -5064,7 +5264,7 @@ int Machine::seat(size_t relation, std::map<size_t, int>& known) const
         const size_t r = todo.back();
         todo.pop_back();
         const Known& k = known_[r];
-        if (k.sys != Sys::none) {
+        if (k.sys != Sys::none || is_would(r)) {
             at = std::max(at, int(k.sys == Sys::now));
             continue;
         }
@@ -5093,6 +5293,7 @@ struct Machine::Tracing {
     std::map<size_t, uint64_t> depths;              // Circuit::standing's
     std::map<size_t, bool> mixed;                   // whether what is so of a relation rests on what may be of it
     std::set<Row> steps, ends;
+    std::set<size_t> cut, cut_of;                   // relations of the circuit that a cut recursion left unfinished; the program's
 };
 
 // Where a row was first in the last step: there before it, then wished by a phase, then what may be. What a rule reads was there
@@ -5175,6 +5376,14 @@ Expected<void> Machine::trace()
     t.limits.ends = [this](uint64_t rule) { return rule_of(rule) != nullptr; };
     t.limits.tells = [this](size_t relation) { return named_.contains(relation); };
     t.limits.indexes = Circuit::shared_indexes();
+    c.unfinished([&](size_t inner, bool) {
+        t.cut.insert(inner);
+        const Named* const n = named_.get(inner);
+        const Form* const f = form_of_.get(inner);
+        if (n || f) {
+            t.cut_of.insert(f ? f->relation : n->relation);
+        }
+    });
     for (const auto& [fact, work]: asked) {
         LOGOS_TRY_VOID(trace(t, fact, work));
     }
@@ -5191,20 +5400,10 @@ Expected<void> Machine::trace()
 Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
 {
     Circuit& c = program_.circuit();
-    const auto tag = records().field(fact, 0);
-    if (!tag) {
+    if (!parts_of(fact)) {
         return {};                                  // nil
     }
-    std::string is(symbols().text(tag->word));
-    const bool denied = is.starts_with('!');
-    const size_t of = size_t(user_.find_rel(denied ? is.substr(1) : is)) + denied;
-    Row row;
-    bool open_cell = false;
-    for (size_t i = 0; i < user_.rels[of].attrs.size(); i++) {
-        const auto f = records().field(fact, i + 1);
-        open_cell |= f->kind == ee::Kind::boolean;
-        row.push_back(f->word);
-    }
+    const auto [of, row, open_cell] = *parts_of(fact);
     const auto end = [&](Word g, const char* kind, int seat) { t.ends.insert(Row{fact, g, symbols().intern(kind), symbols().intern(SEATS[seat])}); };
     Rooted root{.relation = of};
     if (!open_cell && on_demand(of)) {
@@ -5219,7 +5418,7 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
     }
     root.inner = first_of(root.relation, row, root.inner, t);
     if (!root.there) {
-        end(fact, "absent", seat(of, t.seats));
+        end(fact, t.cut_of.contains(of) ? "cost" : "absent", seat(of, t.seats));
         return {};
     }
     // The end of a row that no rule of this step made.
@@ -5232,7 +5431,7 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
             end(g, "lost", k.outside ? 2 : 0);
         }
         else {
-            end(g, "given", k.sys == Sys::none || k.sys == Sys::now ? 1 : 0);
+            end(g, "given", (k.sys == Sys::none || k.sys == Sys::now) && !is_would(relation) ? 1 : 0);
         }
     };
     struct Todo {
@@ -5291,17 +5490,20 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
             }
             return {};
         };
-        std::vector<const Reason*> without;
+        // A value of what a cut recursion had when it last came to an end; the rows below are those it has now.
+        const bool old = !t.cut_of.empty() && std::ranges::any_of(kept_.at(self.rule).reads, [&](const Kept::Read& x) { return x.aside && t.cut_of.contains(x.relation); });
+        std::vector<std::pair<const Reason*, bool>> without;        // and whether the relation is unfinished
         for (size_t i = 1; i < told.nodes.size(); i++) {
             const Reason& r = told.nodes[i];
             if (r.kind == Reason::member) {
                 work--;
             }
-            else if (r.kind == Reason::cut || (r.kind == Reason::aggregate && r.more)) {
+            else if (r.kind == Reason::cut || (r.kind == Reason::aggregate && (r.more || old))) {
                 end(at.fact, "cost", r.kind == Reason::cut ? 0 : seat(at.relation, t.seats));
             }
             else if (r.kind == Reason::absent || r.change == '-') {
-                without.push_back(&r);
+                const auto& in = found.nodes[from[i]].relation;
+                without.emplace_back(&r, in && t.cut.contains(*in));
             }
             else if (r.relation) {
                 const Reason& in = found.nodes[from[i]];
@@ -5310,8 +5512,14 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         }
         // What is there by one side of an open state is not said to be absent for want of the other. A row that came in the same step, at another time
         // than the rule found it absent, would be read as a reason: that there was such a row is said of what the rule made.
-        for (const Reason* const r: without) {
+        for (const auto& [r, cut]: without) {
             LOGOS_TRY(const Word h, fact_of(*r->relation, r->cells));
+            if (cut) {
+                // The rule was told what the relation had when its recursion last came to an end. There may be such a row by now.
+                rests_on(h);
+                end(h, "cost", seat(*r->relation, t.seats));
+                continue;
+            }
             if (moved(*r->relation, r->cells)) {
                 end(at.fact, "moved", 0);               // by a rule: what is given comes before the first phase
                 continue;

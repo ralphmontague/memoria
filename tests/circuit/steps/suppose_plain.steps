@@ -1,0 +1,8 @@
+limit(5).
+@1 try(3). try(7).
+? fits
+// What the machine tells of a supposition is its own, and so is what rests on that, there or not.
+@2 try(3).
++sys_trace(fact fits(3), 10) :- fits(3).
+@2 try(3).
+@3 sys_trace(fact fits(7), 10).

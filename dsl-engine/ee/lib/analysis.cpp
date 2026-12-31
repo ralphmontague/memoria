@@ -1168,7 +1168,7 @@ struct Edge {
 
 std::vector<RelDecl> relations_with(std::string_view name)
 {
-    static const std::vector<RelDecl> TRACES = [] {
+    static const std::array<std::vector<RelDecl>, 2> GROUPS = [] {
         const Attr of{"of", Kind::number, "fact", std::string(Program::FACT)}, fact{"fact", Kind::number, "fact", std::string(Program::FACT)},
             on{"rests_on", Kind::number, "fact", std::string(Program::FACT)};
         const auto event = [](const char* is, std::vector<Attr> attrs) {
@@ -1178,11 +1178,19 @@ std::vector<RelDecl> relations_with(std::string_view name)
             d.is = RelKind::event;
             return d;
         };
-        return std::vector<RelDecl>{event("sys_trace", {of, {"work", Kind::number, "number", ""}}),
+        const Attr id{"id", Kind::number, "fact", std::string(Program::FACT)}, what{"what", Kind::number, "fact", std::string(Program::FACT)};
+        return std::array{std::vector<RelDecl>{event("sys_trace", {of, {"work", Kind::number, "number", ""}}),
                                     event("sys_step", {of, fact, {"rule", Kind::number, "number", ""}, on}),
-                                    event("sys_end", {of, fact, {"kind", Kind::symbol, "symbol", ""}, {"place", Kind::symbol, "symbol", ""}})};
+                                    event("sys_end", {of, fact, {"kind", Kind::symbol, "symbol", ""}, {"place", Kind::symbol, "symbol", ""}})},
+                          std::vector<RelDecl>{event("sys_suppose", {id, what, {"work", Kind::number, "number", ""}}), event("sys_supposing", {id}),
+                                               event("sys_would", {id, what}), event("sys_supposed", {id, {"how", Kind::symbol, "symbol", ""}})}};
     }();
-    return std::ranges::contains(TRACES, name, &RelDecl::name) ? TRACES : std::vector<RelDecl>{};
+    for (const auto& group: GROUPS) {
+        if (std::ranges::contains(group, name, &RelDecl::name)) {
+            return group;
+        }
+    }
+    return {};
 }
 
 std::vector<std::string> near_names(const Program& program, std::string_view name)

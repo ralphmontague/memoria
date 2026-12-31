@@ -495,11 +495,17 @@ struct Story {
     }
     static const std::string& phase(size_t n) { return PHASES[n]; }
     // A text that names what asks why; its rule never fits.
-    static constexpr const char* ASKS = ".decl asks(x: number)\n.output asks\nasks(1) :- sys_end(_, _, _, _), 1 > 2.\n";
+    static constexpr const char* ASKS = ".decl asks(x: number)\n.output asks\nasks(1) :- sys_end(_, _, _, _), 1 > 2.\nasks(2) :- sys_would(_, _), 1 > 2.\n";
     // `+sys_trace(fact ..)`, and what reads the answers.
     std::string asking()
     {
         const std::string phase = ".phase " + PHASES[dice(phases)] + "\n", work = std::array{"1000", "1000", "7", "2"}[dice(4)];
+        if (dice(4) == 0) {
+            const std::vector<std::string> what{"e(x, y)", "i(x, y)", "s(x, y)", open ? "o(x, y)" : "s(y, x)", open ? "!o(x, y)" : "e(1, x)", demand ? "d1(x, y)" : "d(x, y)", "a(x, y)", demand ? "i(1, 1)" : "t(x, y)"};
+            const std::vector<std::string> supposes{"+sys_suppose(fact e(x, 0), fact " + dice.of(what) + ", " + dice.of(std::vector<std::string>{"60", "60", "9"}) + ") :- " + (dice(2) ? "e(x, y)" : "now(_), i(x, y)"),
+                                                    "+sys_would(id, fact s(x, y)) :- sys_supposing(id), s(x, y)", "a(x, y) :- sys_would(_, fact s(x, y))", "+s(x, 0) :- sys_supposed(fact e(x, _), \"done\")"};
+            return phase + dice.of(supposes) + ".";
+        }
         if (dice(6) == 0) {
             const std::vector<std::string> reads{"a(x, y) :- sys_end(_, fact s(x, y), _, _)", "a(n, 0) :- sys_step(_, _, _, _), n = count : { sys_step(_, _, _, _) }",
                                                  "+s(x, y) :- sys_step(_, fact " + std::string(demand ? "d1" : "d") + "(x, y), _, _)", "+sys_trace(g, 5) :- sys_end(_, g, \"cost\", _)"};

@@ -351,6 +351,9 @@ private:
     static constexpr const char* CUT = "what is cut";
     bool opens_{};                                      // there is an open state, or a relation with a key
     bool looks_{};                                      // some rule asks for what the phases did
+    std::optional<size_t> suppose_;                     // sys_suppose, and after it sys_supposing, sys_would, sys_supposed
+    bool supposing_{};                                  // the steps are of a supposition that a rule asked for
+    uint64_t spent_{};                                  // the circuit's rows for the last step, those for what it asked to suppose included
     std::optional<size_t> trace_;                       // sys_trace, and after it sys_step and sys_end: if some text has named one of them
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
@@ -642,6 +645,25 @@ private:
     void collect();
     // What sys_trace asks for of the step (docs/deem-traces-design.md, 2).
     static constexpr const char* TRACE = "sys_trace";
+    static constexpr const char* SUPPOSE = "sys_suppose";
+    static constexpr std::string_view TOLD[] = {"sys_step", "sys_end", "sys_supposing", "sys_supposed"};      // sys_would has rows by rules too
+    struct Parts {
+        size_t relation;
+        Row row;
+        bool open;
+    };
+    std::optional<Parts> parts_of(Word fact) const;
+    bool is_would(size_t relation) const noexcept;
+    Expected<void> one_step(int64_t time);
+    Expected<void> suppose_asked();
+public:
+    // How many rows of the program's relations came or went in the last step. It is told by the state and by what was given, however the circuit
+    // came by them, and is what `sys_suppose` counts. Relations on demand are not in it: which of their rows are made depends on how they are asked.
+    uint64_t moves() const;
+private:
+    static constexpr int64_t STEP_WORK = 10;            // of a supposed step, beside its rows
+    static constexpr int64_t MOST_WORK = int64_t{1} << 40;
+    Expected<const char*> supposed_steps(Word id, std::span<const Word> facts, int64_t work, std::vector<Row>& would);
     struct Tracing;
     Expected<void> trace();
     Expected<void> trace(Tracing& t, Word fact, int64_t work);

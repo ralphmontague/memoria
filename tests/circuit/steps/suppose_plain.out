@@ -1,0 +1,10 @@
+@1
+fits
+  fits(3)
+@2
+@2
+@2 +2
+  from(fact fits(3), fact sys_would(fact try(3), fact pay(3)), "given", "self")
+@3
+@3 +1
+  from(fact fits(7), fact fits(7), "absent", "self")

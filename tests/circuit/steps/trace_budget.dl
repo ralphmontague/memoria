@@ -1,0 +1,23 @@
+// Reasons while a recursion is not finished (docs/deem-traces-design.md, 2).
+.decl edge(x: number, y: number) state
+.decl node(x: number) state
+.decl path(x: number, y: number)
+.decl apart(x: number, y: number)
+.output apart
+.decl count_of(x: number, n: number)
+.output count_of
+.decl both(x: number, n: number)
+.output both
+
+.budget path 2
+path(x, y) :- edge(x, y).
+path(x, z) :- path(x, y), edge(y, z).
+apart(x, y) :- node(x), node(y), x != y, !path(x, y).
+count_of(x, n) :- node(x), n = count : path(x, _).
+// The aggregate is over what is finished, whatever the path is.
+both(x, n) :- path(x, 2), n = count : node(_).
+
+.decl end(of: fact, at: fact, kind: symbol, place: symbol) action
+end(f, g, k, p) :- sys_end(f, g, k, p).
+.decl step(of: fact, at: fact, on: fact) action
+step(f, g, h) :- sys_step(f, g, _, h).

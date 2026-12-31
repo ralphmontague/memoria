@@ -764,6 +764,9 @@ struct MachineState::Saving {
         if (const int trace = m.user_.find_rel(Machine::TRACE); trace >= 0) {
             m.trace_ = size_t(trace);
         }
+        if (const int suppose = m.user_.find_rel(Machine::SUPPOSE); suppose >= 0) {
+            m.suppose_ = size_t(suppose);
+        }
         if (!m.type_) {
             m.special_ = {};
             m.user_of_.clear();

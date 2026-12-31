@@ -183,8 +183,8 @@ std::map<std::string, Traced> traced(Machine& m)
     return out;
 }
 
-// All rows as facts, those that may be too.
-std::set<std::string> all_facts(Machine& m)
+// All rows as facts, those that may be too, or what is so alone.
+std::set<std::string> all_facts(Machine& m, bool sides = true)
 {
     std::set<std::string> out;
     for (size_t r = 0; r < m.declared().rels.size(); r++) {
@@ -197,18 +197,32 @@ std::set<std::string> all_facts(Machine& m)
             out.insert(s + ")");
         };
         m.rows(r, put);
-        if (m.has_sides(r)) m.gap(r, put);
+        if (sides && m.has_sides(r)) m.gap(r, put);
     }
     return out;
 }
 
 std::string relation_of(const std::string& fact) { return fact.substr(5, fact.find('(') - 5); }
 
+// Whether a fact is one of those that `like` says, with `_` for any cell.
+bool is_like(const std::string& fact, const std::string& like)
+{
+    std::string re = std::regex_replace(like, std::regex("([().])"), "\\$1");
+    re = std::regex_replace(re, std::regex("\\b_\\b"), "[^,)]*");
+    return std::regex_match(fact, std::regex(re));
+}
+
 // Whether the rule gives `g` of the rows `on` and of no others; nothing, if it is of a kind that is not asked here.
 std::optional<bool> gives(const Story& story, const std::string& text, size_t phase, const std::string& g, const std::set<std::string>& on, const std::set<std::string>& absent, int64_t time)
 {
     const auto one_of = [&](std::initializer_list<const char*> words) { return std::ranges::any_of(words, [&](const char* w) { return text.contains(w); }); };
     if (one_of({"sys_", "may ", "gap "})) return {};
+    // By one side: what is not known to be so, and what may be. An open state has sides, and all that a cut recursion leaves unfinished.
+    if (story.open || story.decls.contains(".budget")) {
+        for (const auto& no: on) {
+            if (absent.contains(no) && std::ranges::any_of(on, [&](const auto& h) { return !absent.contains(h) && is_like(h, no); })) return {};
+        }
+    }
     const std::string head = relation_of(g);
     std::string decls = std::regex_replace(story.decls, std::regex("\\.budget[^\n]*\n"), "");
     const bool keyed = decls.contains("." "decl " + head + "(x: number, y: number) key");
@@ -224,12 +238,17 @@ std::optional<bool> gives(const Story& story, const std::string& text, size_t ph
     REQUIRE(m.declare(read(decls)));
     const std::string in = ".phase " + story.phase(phase) + "\n";
     REQUIRE(m.add(read(decls + in + text).rules.back(), "t.dl"));
+    bool lasting = false;
     const auto give = [&](const std::string& fact, bool there) {
         if (fact == "nil" || fact.starts_with("fact now(") || fact.contains("_") || fact.starts_with("fact sys_over")) return;
         const auto rule = read(decls + in + fact.substr(5) + ".").rules.back();     // a fact in it may be of any relation
         INFO(fact);
         if (!there) REQUIRE(m.remove(rule, "t.dl"));
-        else if (const auto is = m.add(rule, "t.dl"); !is) FAIL(is.error().message());
+        else if (const auto is = m.add(rule, "t.dl"); !is) {
+            // An event that rests on a derived row alone: the row came of an event, and here it would stay.
+            if (!std::string(is.error().message()).contains("has rows that stay from step to step")) FAIL(is.error().message());
+            lasting = true;
+        }
     };
     if (one_of({" -"})) {
         for (const auto& h: absent) give(h, true);
@@ -242,6 +261,7 @@ std::optional<bool> gives(const Story& story, const std::string& text, size_t ph
     for (const auto& h: on) {
         if (!absent.contains(h)) give(h, true);
     }
+    if (lasting) return {};
     REQUIRE(m.step(time));
     if (all_facts(m).contains(g)) return true;
     // An event for the next step.
@@ -266,7 +286,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
         std::set<std::string> given, wrote, before;
         std::map<uint64_t, std::pair<std::string, size_t>> rules;
         std::map<std::string, Traced> of_less;
-        std::set<std::string> now;
+        std::set<std::string> now, sure;
         int64_t time = 0, then = 0;
         for (int i = 0; i < 9; i++) {
             Given g = story.some(time, i == 0);
@@ -342,7 +362,12 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                     REQUIRE(rule != rules.end());
                     INFO(what << " by " << rule->second.first);
                     const bool part = t.ends.contains(what);         // not all of an aggregate
-                    if (part) continue;
+                    // A rule that read of a cut recursion what it was before: no moment has all of that.
+                    const bool old = story.decls.contains(".budget") && std::ranges::any_of(by.second, [&](const auto& h) {
+                        const auto at = t.ends.find(h);
+                        return at != t.ends.end() && std::ranges::any_of(at->second, [](const auto& e) { return e.first == "cost"; });
+                    });
+                    if (part || old) continue;
                     const auto is = gives(story, rule->second.first, rule->second.second, what, by.second, absent, then);
                     truths += is.value_or(false);
                     others += !is;
@@ -373,9 +398,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                         else {
                             REQUIRE(kind == "absent");
                             if (rel[0] == 'd' || rel == "g" || rel == "h") {
-                                std::string like = std::regex_replace(what, std::regex("([().])"), "\\$1");
-                                like = std::regex_replace(like, std::regex("\\b_\\b"), "[^,)]*");
-                                if (!story.open) REQUIRE(std::ranges::none_of(now, [&](const auto& x) { return std::regex_match(x, std::regex(like)); }));
+                                REQUIRE(std::ranges::none_of(sure, [&](const auto& x) { return is_like(x, what); }));
                             }
                         }
                     }
@@ -391,6 +414,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                 }
             }
             now = all_facts(m);
+            sure = all_facts(m, false);
             then = time;
             rules.clear();
             for (const uint64_t n: m.numbers(0)) {
@@ -446,4 +470,365 @@ TEST_CASE("a trace looks at so many rows for a fact, and no further", "[machine]
     is = traced(m);
     CHECK(is["fact many(2)"].steps.at("fact many(2)").second == std::set<std::string>{"fact e(2)", "fact r(99999)"});
     lent().reset();
+}
+
+TEST_CASE("what a rule asks to suppose is as if it was supposed from outside (T6)", "[machine][supposed]")
+{
+    size_t asked = 0, answers = 0, longer = 0, refused = 0, refused_itself = 0;
+    std::map<std::string, size_t> ways;
+    for (const uint64_t seed: seeds(300)) {
+        INFO("seed " << seed);
+        Story story(seed, false);
+        // The same rules twice: one asks, of the other it is asked from outside, by names of its own.
+        const std::vector<std::string> shown = story.demand ? std::vector<std::string>{"d0", "d1", "d2", "s"} : std::vector<std::string>{"d", "g", "s", "r"};
+        const std::string OWN = ".decl supposing(id: fact) event\n.decl would(id: fact, what: fact) action\n", ids = ".decl id(n: number) input\n";
+        lent() = read(story.decls + ids + ".decl asks(x: number)\n.output asks\nasks(2) :- sys_would(_, _), 1 > 2.\n" + OWN);
+        Machine m, n, never, tight;                  // never: nothing is asked of it; tight: with limits, which refuse a step or change nothing
+        size_t tights = 0;
+        REQUIRE(n.declare(read(OWN)));
+        for (Machine* const k: {&m, &n, &never, &tight}) {
+            story.begin(*k);
+            REQUIRE(k->declare(read(".decl asks(x: number)\n.output asks\nasks(2) :- sys_would(_, _), 1 > 2.\n")));
+            REQUIRE(k->declare(read(ids)));
+            if (seed % 3 == 0) k->set_history(4);
+        }
+        std::string log = story.decls;
+        for (const auto& r: shown) {
+            const std::string phase = ".phase " + Story::phase(story.dice(story.phases)) + "\n", what = "fact " + r + "(x, y)", body = "(i), " + r + "(x, y).";
+            const auto by = m.add(read(phase + "+sys_would(i, " + what + ") :- sys_supposing" + body).rules[0], "t.dl");
+            REQUIRE(by.has_value() == tight.add(read(phase + "+sys_would(i, " + what + ") :- sys_supposing" + body).rules[0], "t.dl").has_value());
+            const auto as = n.add(read(phase + "would(i, " + what + ") :- supposing" + body).rules[0], "t.dl");
+            REQUIRE(by.has_value() == never.add(read(phase + "+sys_would(i, " + what + ") :- sys_supposing" + body).rules[0], "t.dl").has_value());
+            if (by.has_value() != as.has_value()) FAIL((by ? as : by).error().message());
+            log += phase + r + "\n";
+        }
+        int64_t time = 0;
+        std::map<int, std::set<std::string>> expected;       // by id
+        for (int step = 0; step < 6; step++) {
+            Given g = story.some(time, step == 0);
+            for (int more = step ? 0 : 2; more-- > 0;) std::ranges::move(story.some(time, true).rules, std::back_inserter(g.rules));
+            REQUIRE(give(m, g) == give(n, g));
+            give(never, g);
+            give(tight, g);
+            for (const auto& [text, w]: g.rules) log += (w > 0 ? "+ " : "- ") + text + "\n";
+            for (const auto& [rel, row, w]: g.facts) log += std::format("{}{}({}, {}). ", w > 0 ? "" : "-", rel, row[0], row[1]);
+            time = g.time;
+            struct What {
+                std::vector<std::string> facts;
+                int64_t work;
+            };
+            std::map<int, What> asks;
+            for (size_t i = story.dice(5); i-- > 0;) {
+                const int id = int(story.dice(3));
+                const std::vector<std::string> of{"e", "e", "i", "s", story.open ? "o" : "i", story.open ? "!o" : "s", story.demand ? "d1" : "t", "a", story.demand ? "s" : "d"};
+                std::vector<std::string> facts{std::format("fact {}({}, {})", story.dice.of(of), story.dice(4), story.dice(4))};
+                if (const size_t at = facts[0].find("o("); story.open && at != std::string::npos && story.dice(3)) {
+                    // Both that it is so and that it is not: the later one holds, by their texts, whichever was asked first.
+                    facts.push_back((facts[0][at - 1] == '!' ? "fact " : "fact !") + facts[0].substr(at));
+                }
+                const int64_t work = std::array{5000, 5000, 5000, 400, 30, 0}[story.dice(6)];
+                const auto [at, fresh] = asks.try_emplace(id, What{{}, work});
+                at->second.work = std::min(at->second.work, work);
+                for (const auto& fact: facts) {
+                    at->second.facts.push_back(fact);
+                    const std::string text = std::format("sys_suppose(fact id({}), {}, {}).", id, fact, work);
+                    log += text + " ";
+                    REQUIRE(m.add(read(text).rules[0], "t.dl"));
+                    REQUIRE(tight.add(read(text).rules[0], "t.dl"));
+                }
+            }
+            log += std::format("@{}\n", time);
+            INFO(log);
+            REQUIRE(m.step(time));
+            REQUIRE(!m.diagnosis());                    // that something supposed took too much is an answer, and no trouble of the step's
+            REQUIRE(n.step(time));
+            REQUIRE(never.step(time));
+            if (tights++ % 2 == 0) {
+                const auto before = told(tight, true);
+                const size_t alone = story.dice(4) ? never.circuit().stats().rows : 1;       // what the step takes without what is asked
+                const uint64_t limit = alone + story.dice(2 * alone + 20);
+                tight.set_limits(story.dice(3) ? circuit::Limits{.levels = {}, .work = limit} : circuit::Limits{.levels = story.dice(8), .work = {}});
+                const auto is = tight.step(time);
+                const auto why = tight.diagnosis();
+                tight.set_limits({});                       // a question has them too
+                if (!is) {
+                    INFO(is.error().message());
+                    REQUIRE(error_code(is.error()) == ErrorCode::REFUSED);
+                    REQUIRE(why);
+                    if (why->limit == circuit::Diagnosis::work) REQUIRE(why->at == limit);
+                    (std::string(is.error().message()).contains("asked to suppose") ? refused : refused_itself)++;
+                    for (const auto& [name, lines]: told(tight, true)) {
+                        INFO(name);
+                        REQUIRE(before.at(name) == lines);
+                    }
+                    REQUIRE(tight.step(time));
+                }
+            }
+            else {
+                REQUIRE(tight.step(time));
+            }
+            const auto of_tight = told(tight, true);
+            for (const auto& [name, lines]: told(m, true)) {
+                INFO(name);
+                REQUIRE(of_tight.at(name) == lines);
+            }
+            // What the step before asked is answered.
+            std::map<int, std::set<std::string>> is;
+            for (const auto* const r: {"sys_would", "sys_supposed"}) {
+                const size_t rel = size_t(m.declared().find_rel(r));
+                m.rows(rel, [&](auto row) { is[text_of(m, rel, row, 0)[8] - '0'].insert(text_of(m, rel, row, 1)); });
+            }
+            REQUIRE(is.size() == expected.size());
+            for (const auto& [id, by]: expected) {
+                INFO("of " << id);
+                const std::set<std::string>& rows = by;
+                answers += rows.size();
+                REQUIRE(is[id] == rows);
+            }
+            expected.clear();
+            for (auto& [id, what]: asks) {
+                asked++;
+                std::ranges::sort(what.facts);
+                std::set<std::string> would, so;
+                std::string how = "done";
+                REQUIRE(n.suppose());
+                for (const auto& fact: what.facts) {
+                    const bool is_not = fact.contains("!"), acts = fact.contains(" a(");
+                    const std::string rel = fact.substr(is_not ? 6 : 5, fact.find('(') - (is_not ? 6 : 5));
+                    const int64_t x = fact[fact.find('(') + 1] - '0', y = fact[fact.find('(') + 4] - '0';
+                    const Word row[] = {flow::word_of_int(x), flow::word_of_int(y)};
+                    if (acts || !n.change(size_t(n.declared().find_rel((is_not ? "not " : "") + rel)), row, 1)) how = "refused";
+                }
+                int64_t work = what.work;
+                size_t steps = 0;
+                while (how == "done" && (steps == 0 || n.waiting())) {
+                    if (work < 10) {
+                        how = "cost";
+                        break;
+                    }
+                    n.set_limits({.levels = {}, .work = uint64_t(work) * 1000});
+                    work -= 10;
+                    const auto p = read(std::format("supposing(fact id({})).", id));
+                    REQUIRE(n.add(p.rules[0], "t.dl"));
+                    if (const auto st = n.step(time); !st) {
+                        REQUIRE(error_code(st.error()) == ErrorCode::REFUSED);
+                        how = "cost";
+                        break;
+                    }
+                    work -= int64_t(n.moves()) - (steps == 0);          // without the row of `supposing`
+                    so.clear();
+                    n.actions([&](size_t rel, auto row) {
+                        const auto& d = n.declared().rels[rel];
+                        if (d.name == "would") {
+                            so.insert(text_of(n, rel, row, 1));      // of the last step
+                        }
+                        else {
+                            work--;
+                            would.insert(std::format("fact {}({}, {})", d.name, flow::int_of_word(row[0]), flow::int_of_word(row[1])));
+                        }
+                    });
+                    steps++;
+                    if (work < 0) how = "cost";
+                }
+                n.set_limits({});
+                REQUIRE(n.drop());
+                longer += steps > 1;
+                ways[how]++;
+                would.merge(so);
+                if (how != "done") would.clear();
+                would.insert(how);
+                expected[id] = std::move(would);
+            }
+            // And it was never so.
+            const auto a = told(m, true), b = told(never, true);
+            for (const auto& [name, lines]: b) {
+                INFO(name);
+                if (name.contains("suppos") || name.contains("would") || name == "the rest") continue;
+                REQUIRE(a.at(name) == lines);
+            }
+            REQUIRE(m.circuit().sizes().tokens == never.circuit().sizes().tokens);
+        }
+    }
+    lent().reset();
+    CAPTURE(asked, answers, longer, refused, refused_itself, ways["done"], ways["cost"], ways["refused"]);
+    CHECK(asked > 1000);
+    CHECK(answers > 3000);
+    CHECK(longer > 100);
+    CHECK(refused > 50);
+    CHECK(refused_itself > 50);
+    CHECK(ways["done"] > 300);
+    CHECK(ways["cost"] > 100);
+    CHECK(ways["refused"] > 100);
+}
+
+TEST_CASE("the work of what is supposed is the rows that came or went, whatever the machine was asked before", "[machine][supposed]")
+{
+    // `far` is on demand: a question leaves in the machine the rules for its form.
+    const std::string decls = ".decl e(x: number) event\n.decl s(x: number) state\n.decl i(x: number) input\n"
+                              ".decl o(x: number) state open\n.decl two(x: number)\n.decl far(x: number, y: number) demand\n.decl seen(x: number)\n"
+                              ".output two\n.output seen\n.decl one(x: number, y: number) key x\n.output one\n";
+    Machine m;
+    REQUIRE(m.declare(read(decls)));
+    for (const char* const text: {"two(x) :- i(x).", "two(x + 100) :- i(x).", "+s(x) :- e(x).", "far(x, y) :- i(x), i(y).", "seen(x) :- e(x), far(x, _), now(_).", "may o(x) :- i(x).", "a: one(x, 1) :- i(x).", "b: one(x, 2) :- i(x), x < 0."}) {
+        INFO(text);
+        lent() = read(decls);
+        if (const auto is = m.add(read(text).rules[0], "t.dl"); !is) FAIL(is.error().message());
+    }
+    lent().reset();
+    const auto change = [&](const char* rel, int64_t x, int w) {
+        const Word row[] = {flow::word_of_int(x)};
+        REQUIRE(m.change(size_t(m.declared().find_rel(rel)), row, w));
+    };
+    for (int64_t x = 0; x < 10; x++) change("i", x, 1);
+    REQUIRE(m.step(0));
+    CHECK(m.moves() == 50);                             // i, two, one, and what the rule says may be so of o
+    REQUIRE(m.step(5));
+    CHECK(m.moves() == 0);                              // the time is no row of the program's
+    change("e", 3, 1);
+    REQUIRE(m.step(6));
+    CHECK(m.moves() == 2);                              // e, seen; far has ten rows for it
+    REQUIRE(m.step(6));
+    CHECK(m.moves() == 3);                              // these two go, and s comes
+    change("i", 9, -1);
+    change("i", 10, 1);
+    REQUIRE(m.step(7));
+    CHECK(m.moves() == 10);
+}
+
+TEST_CASE("an error in what a rule asks to suppose takes back the step with it", "[machine][supposed]")
+{
+    const std::string decls = ".decl e(x: number) event\n.decl s(x: number) state\n.decl i(x: number) input\n.decl two(x: number, y: number)\n.output two\n"
+                              ".decl told(f: fact, how: symbol) action\n" + std::string(Story::ASKS);
+    const auto tell = [](Machine& m) {
+        std::set<std::string> out = all_facts(m);
+        m.actions([&](size_t, auto row) { out.insert("told " + std::string(m.symbols().text(row[1]))); });
+        return out;
+    };
+    for (const int way: {0, 1, 2}) {                    // with a history, with limits, with neither
+        INFO("way " << way);
+        Machine m;
+        REQUIRE(m.declare(read(decls)));
+        lent() = read(decls);
+        for (const char* const text: {"two(x, y) :- i(x), i(y), s(_).", "+s(x) :- e(x), x < 5.", "+sys_suppose(fact e(x), fact s(100), 100000) :- e(x).", "told(f, how) :- sys_supposed(f, how)."}) {
+            INFO(text);
+            if (const auto is = m.add(read(text).rules[0], "t.dl"); !is) FAIL(is.error().message());
+        }
+        lent().reset();
+        const auto change = [&](const char* rel, int64_t x) {
+            const Word row[] = {flow::word_of_int(x)};
+            REQUIRE(m.change(size_t(m.declared().find_rel(rel)), row, 1));
+        };
+        for (int64_t x = 0; x < 300; x++) change("i", x);
+        REQUIRE(m.step(0));
+        if (way == 0) m.set_history(1);
+        if (way == 1) m.set_limits({.levels = {}, .work = 100'000'000});
+        const auto before = tell(m);
+        const size_t supposed = m.suppositions();
+        // The step itself has next to no rows; what it asks to suppose has 90 000.
+        m.set_poll([](size_t n) -> Expected<void> { return n > 10'000 ? make_error(ErrorCode::CONFLICT, "enough") : Expected<void>{}; });
+        change("e", 7);
+        const auto st = m.step(1);
+        REQUIRE(!st);
+        CHECK(std::string(st.error().message()).contains("enough"));
+        m.set_poll({});
+        if (way == 2) {
+            REQUIRE(!m.step(1));                        // as after any error of a machine that cannot go back
+            continue;
+        }
+        CHECK(m.suppositions() == supposed);
+        CHECK(m.time() == 0);
+        CHECK(tell(m) == before);
+        REQUIRE(m.step(1));                             // the event still waits
+        REQUIRE(m.step(1));
+        CHECK(tell(m).contains("told done"));
+    }
+}
+
+TEST_CASE("the work of a step has in it all that its rules ask to suppose", "[machine][supposed]")
+{
+    // The square of `many` rows for each; and a recursion.
+    const std::string decls = ".decl e(x: number, work: number) event\n.decl s(x: number) event\n.decl i(x: number) input\n.decl square(x: number, y: number)\n"
+                              ".output square\n.decl told(f: fact, how: symbol) action\n"
+                              ".decl c(x: number) event\n.decl climb(x: number)\n.output climb\n" + std::string(Story::ASKS);
+    const auto made = [&](Machine& m, int64_t many) {
+        REQUIRE(m.declare(read(decls)));
+        lent() = read(decls);
+        for (const char* const text: {"square(x, y) :- i(x), i(y), s(_).", "told(f, how) :- sys_supposed(f, how).",
+                                      "+sys_suppose(fact e(x, w), fact s(1), w) :- e(x, w), 0 < x.",
+                                      "climb(x) :- c(x).", "climb(x + 1) :- climb(x), x < 50.", "+sys_suppose(fact e(x, w), fact c(1), w) :- e(x, w), x = 0."}) {
+            INFO(text);
+            if (const auto is = m.add(read(text).rules[0], "t.dl"); !is) FAIL(is.error().message());
+        }
+        lent().reset();
+        for (int64_t x = 0; x < many; x++) {
+            const Word row[] = {flow::word_of_int(x)};
+            REQUIRE(m.change(size_t(m.declared().find_rel("i")), row, 1));
+        }
+        REQUIRE(m.step(0));
+    };
+    const auto ask = [](Machine& m, int64_t x, int64_t work) {
+        const Word row[] = {flow::word_of_int(x), flow::word_of_int(work)};
+        REQUIRE(m.change(size_t(m.declared().find_rel("e")), row, 1));
+    };
+    const auto told = [](Machine& m) {
+        std::multiset<std::string> out;
+        m.actions([&](size_t, auto row) { out.insert(std::string(m.symbols().text(row[1]))); });
+        return out;
+    };
+    for (const int64_t work: {100'000, 100, 15}) {          // answered `done`; `cost` for the rows that came; `cost` before it ended
+        INFO("work " << work);
+        Machine m;
+        made(m, 200);
+        // How much one takes.
+        uint64_t one = 1;
+        for (;; one *= 2) {
+            REQUIRE(one < 10'000'000);
+            m.set_limits({.levels = {}, .work = one});
+            ask(m, 1, work);
+            if (m.step(1)) break;
+            REQUIRE(m.take_back());
+        }
+        CHECK(one > 1000);
+        REQUIRE(m.step(1));
+        CHECK(told(m) == std::multiset<std::string>{work > 1000 ? "done" : "cost"});
+        // Four are more than two would be, each with the one before it.
+        m.set_limits({.levels = {}, .work = 2 * one});
+        for (int x = 1; x <= 4; x++) ask(m, x, work);
+        const auto st = m.step(2);
+        REQUIRE(!st);
+        CHECK(std::string(st.error().message()).contains("with what its rules asked to suppose"));
+        CHECK(m.diagnosis()->at == 2 * one);
+        m.set_limits({.levels = {}, .work = 5 * one});
+        REQUIRE(m.step(2));
+        REQUIRE(m.step(2));
+        CHECK(told(m).size() == 4);
+    }
+    // A supposition of eleven may take 11 000 rows. Where that is all that is left to the step, it is its own bound that it meets.
+    for (const uint64_t more: {11'000, 10'999}) {
+        Machine m;
+        made(m, 200);
+        uint64_t alone = 1;                         // what the step takes that supposes nothing
+        for (;; alone++) {
+            REQUIRE(alone < 1000);
+            m.set_limits({.levels = {}, .work = alone});
+            ask(m, 1, 0);
+            if (m.step(1)) break;
+            REQUIRE(m.take_back());
+        }
+        Machine same;
+        made(same, 200);
+        same.set_limits({.levels = {}, .work = alone + more});
+        ask(same, 1, 11);
+        CHECK(same.step(1).has_value() == (more == 11'000));
+    }
+    Machine m;
+    made(m, 1);
+    // Fifty levels are few for the work, and more than the machine takes.
+    m.set_limits({.levels = 40, .work = {}});
+    ask(m, 0, 100'000);
+    CHECK_FALSE(m.step(2));
+    m.set_limits({.levels = 60, .work = {}});
+    REQUIRE(m.step(2));
+    REQUIRE(m.step(2));
+    CHECK(told(m) == std::multiset<std::string>{"done"});
 }

@@ -456,6 +456,72 @@ TEST_CASE("what a fact is of is told a machine's record once", "[machine][state]
     CHECK(rows == 4);
 }
 
+TEST_CASE("a machine's record counts what a step asked to suppose with its work, and says nothing of it", "[machine][state][supposed]")
+{
+    const std::string plain = ".decl e(x: number) event\n.decl s(x: number) event\n.decl i(x: number) input\n.decl square(x: number, y: number)\n.output square\n";
+    const auto begin = [&](Kept& k, bool asks) {
+        REQUIRE(k.m->declare(read(plain)));
+        give(*k.m, "square(x, y) :- i(x), i(y), s(_).");
+        if (asks) {
+            REQUIRE(k.m->declare(read(Story::ASKS)));
+            const auto ask = sql::parse_datalog("+sys_suppose(fact e(x), fact s(x), 100000) :- e(x).", "t.dl", &k.m->declared());
+            REQUIRE(ask);
+            REQUIRE(k.m->add(ask->rules[0], "t.dl"));
+        }
+        for (int x = 0; x < 100; x++) give(*k.m, std::format("i({}).", x));
+        REQUIRE(k.m->step(0));
+        k.commit();
+    };
+    // The least limit with which a step is made is its work.
+    Kept one;
+    one.settings.least = 1 << 30;
+    one.open();
+    begin(one, true);
+    uint64_t work = 0;
+    for (uint64_t by = uint64_t{1} << 20; by > 0; by /= 2) {
+        REQUIRE(one.m->suppose());
+        one.m->set_limits({.levels = {}, .work = work + by - 1});
+        give(*one.m, "e(1).");
+        if (!one.m->step(1)) work += by;
+        REQUIRE(one.m->drop());
+    }
+    one.m->set_limits({});
+    CHECK(work > 10'000);
+    // An image is made once it takes more to make the steps again than `least`, 16 for a row.
+    for (const auto& [least, image]: {std::pair{work * 16 - 1000, true}, std::pair{work * 16 + 1000, false}}) {
+        Kept k;
+        k.settings.least = 1 << 30;
+        k.open();
+        begin(k, true);
+        REQUIRE(k.m->step(0));
+        k.commit();
+        k.settings.least = least;
+        k.settings.part = 0;
+        k.open();
+        const auto images = k.state->stats().images;
+        give(*k.m, "e(1).");
+        REQUIRE(k.m->step(1));
+        k.commit();
+        CHECK(k.state->stats().images == images + image);
+    }
+    // The record has the step and what was given for it.
+    std::vector<uint64_t> written;
+    for (const bool asks: {false, true}) {
+        Kept k;
+        k.settings.least = 1 << 30;
+        k.open();
+        begin(k, asks);
+        for (int i = 1; i < 3; i++) {
+            give(*k.m, "e(1).");
+            REQUIRE(k.m->step(i));
+            k.commit();
+        }
+        written.push_back(k.shelf.written);
+    }
+    CHECK(written[0] == written[1]);
+    lent().reset();
+}
+
 TEST_CASE("a machine's state: what is refused, and what is not kept", "[machine][state]")
 {
     Kept k;
