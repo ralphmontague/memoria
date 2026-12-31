@@ -81,6 +81,7 @@ struct RelDecl {
     bool single{};             // one row at a time: to join it with nothing multiplies nothing
     bool open{};               // a state of which not all is known: a row is there, or known not to be, or neither (docs/deem-sides-design.md, 3)
     bool said{};               // an event's rows come from somebody who cannot say why, a model or a service (docs/deem-traces-design.md, 2)
+    bool dated{};              // a state whose rows are kept with when they came and who wrote them: "dated r" after it (docs/deem-traces-design.md, 4)
     std::vector<int> key;      // two rows that are equal in these columns exclude each other (docs/deem-exceptions-design.md)
 };
 
@@ -132,6 +133,10 @@ struct Atom {
     bool at_once{};            // of a negation: no such row is there now, whether the relation is finished or not
     char side{};               // which rows of a relation with two sides a machine reads: `u`, those of `must`, or `m`, those of `may`
 };
+
+// The relation that a dated state has beside it: its columns, the time of the step in which the row came, and who wrote it.
+inline constexpr std::string_view DATED = "dated ";
+inline bool is_dates(std::string_view relation) noexcept { return relation.starts_with(DATED); }
 
 // As it is written before the relation's name.
 constexpr std::string_view sign_text(char change) noexcept

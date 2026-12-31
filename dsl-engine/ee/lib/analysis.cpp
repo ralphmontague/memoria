@@ -186,6 +186,11 @@ private:
                 return;
             }
             a.rel_id = p_.find_rel(a.rel);
+            if (a.rel_id < 0 && is_dates(a.rel) && p_.find_rel(a.rel.substr(DATED.size())) >= 0) {
+                const std::string of = a.rel.substr(DATED.size());
+                error = err(a.loc, std::format("`{}(..)` asks since when a row of a state is there, and '{}' does not keep that: `.decl {}(..) state dated`", a.rel, of, of));
+                return;
+            }
             if (a.rel_id < 0) {
                 std::string near;
                 for (const auto& n: near_names(p_, a.rel)) {

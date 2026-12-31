@@ -15,10 +15,10 @@
 // What a question that a rule asks costs a step (docs/deem-traces-design.md, 6): an order comes with its lines, rules say how it goes, and one asks
 // for the reasons, or what would be if the order went abroad.
 //
-//   reasons_bench none|trace|suppose|outside [KEPT=1000] [LINES=4] [STEPS=1000]
+//   reasons_bench none|trace|suppose|outside|dated|leaves|dated_leaves [KEPT=1000] [LINES=4] [STEPS=1000]
 //
 // none: nothing is asked. trace: the reasons of the decision, `sys_trace`. suppose: a rule asks what if, `sys_suppose`. outside: the caller does, by
-// `suppose`, `step`, `drop`. KEPT: orders there from before; LINES: of an order, each a fact among the
+// `suppose`, `step`, `drop`. dated: the state `paid`, of which a row comes with each order, is one. leaves, dated_leaves: a row of it goes as well. KEPT: orders there from before; LINES: of an order, each a fact among the
 // reasons.
 
 #include <memoria/circuit/machine.hpp>
@@ -87,8 +87,8 @@ int main(int argc, char** argv)
 {
     const std::string_view way = argc > 1 ? argv[1] : "";
     const int kept = argc > 2 ? std::atoi(argv[2]) : 1000, lines = argc > 3 ? std::atoi(argv[3]) : 4, steps = argc > 4 ? std::atoi(argv[4]) : 1000;
-    if ((way != "none" && way != "trace" && way != "suppose" && way != "outside") || kept < 0 || lines < 1 || steps < 1) {
-        fmt::print(stderr, "usage: reasons_bench none|trace|suppose|outside [KEPT=1000] [LINES=4] [STEPS=1000]\n");
+    if ((way != "none" && way != "trace" && way != "suppose" && way != "outside" && way != "dated" && way != "leaves" && way != "dated_leaves") || kept < 0 || lines < 1 || steps < 1) {
+        fmt::print(stderr, "usage: reasons_bench none|trace|suppose|outside|dated|leaves|dated_leaves [KEPT=1000] [LINES=4] [STEPS=1000]\n");
         return 1;
     }
     std::string text = ".decl line(o: number, k: number, price: number) input\n.decl paid(o: number, s: number) state\n.decl abroad(o: number) state\n"
@@ -104,15 +104,16 @@ int main(int argc, char** argv)
                 "+sys_would(fact order(o), fact ship(o, d)) :- sys_supposing(fact order(o)), ship(o, d).\n";
     }
     if (way == "outside") text += ".decl supposing(o: number) event\n.decl would(o: number, d: symbol) action\nwould(o, d) :- supposing(o), ship(o, d).\n";
+    if (way.starts_with("dated")) text.insert(text.find("paid(o: number, s: number) state") + 32, " dated");
     const auto program = must(sql::parse_datalog(text, "ship.dl"));
     Counter counter;
     circuit::Machine m;
     must(m.declare(program));
     for (const auto& r: program.rules) must(m.add(r, "ship.dl"));
-    const auto change = [&](const char* relation, std::initializer_list<int64_t> cells) {
+    const auto change = [&](const char* relation, std::initializer_list<int64_t> cells, int weight = 1) {
         std::vector<Word> row;
         for (const int64_t c: cells) row.push_back(flow::word_of_int(c));
-        must(m.change(size_t(m.declared().find_rel(relation)), row, 1));
+        must(m.change(size_t(m.declared().find_rel(relation)), row, weight));
     };
     // Every third order goes abroad.
     const auto order = [&](int64_t o) {
@@ -130,6 +131,7 @@ int main(int argc, char** argv)
     for (int s = 1; s <= steps; s++) {
         const uint64_t a = counter.now();
         order(kept + s);
+        if (way.ends_with("leaves")) change("paid", {s, 20 * lines + lines * lines}, -1);
         change("order", {kept + s});
         must(m.step(s));
         m.actions([&](size_t, auto) { acted++; });

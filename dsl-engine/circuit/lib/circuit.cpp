@@ -5594,29 +5594,25 @@ void Circuit::rows(size_t relation, std::span<const std::optional<Word>> cells, 
         return;                                     // the base's come with the first step
     }
     const auto& a = impl_->rows_of(impl_->outside[relation]);
-    std::map<std::vector<Word>, int64_t> sums;
-    std::vector<Word> row(a.columns());
-    std::vector<std::pair<size_t, Word>> known;
-    for (size_t c = 0; c < cells.size(); c++) {
-        if (cells[c]) {
-            known.emplace_back(c, *cells[c]);
-        }
+    // Those before the first that is open are looked for, the others compared.
+    std::vector<Word> first;
+    while (first.size() < cells.size() && cells[first.size()]) {
+        first.push_back(*cells[first.size()]);
     }
-    for (const auto& run: a.runs()) {
-        for (size_t i = 0; i < run.rows.rows(); i++) {
-            if (!std::ranges::all_of(known, [&](const auto& k) { return run.rows.column(k.first)[i] == k.second; })) {
-                continue;
+    std::vector<Word> found;                        // all of them before the first is told: `fn` may change the circuit
+    size_t many = 0;                                // a relation may have no columns
+    rows_with(a, first, [&](std::span<const Word> row, int64_t) {
+        for (size_t c = first.size(); c < cells.size(); c++) {
+            if (cells[c] && *cells[c] != row[c]) {
+                return true;
             }
-            for (size_t c = 0; c < row.size(); c++) {
-                row[c] = run.rows.column(c)[i];
-            }
-            sums[row] += run.rows.weights()[i];
         }
-    }
-    for (const auto& [r, w]: sums) {
-        if (w) {
-            fn(r);
-        }
+        found.insert(found.end(), row.begin(), row.end());
+        many++;
+        return true;
+    });
+    for (size_t i = 0; i < many; i++) {
+        fn(std::span<const Word>(found).subspan(i * a.columns(), a.columns()));
     }
 }
 

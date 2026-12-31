@@ -204,7 +204,9 @@ private:
     friend class MachineType;
 
     // The machine's own relations.
-    enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered, told };
+    enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered, told, dates };
+    // Those whose rows are in the relation itself, and not in what each phase has in its sight.
+    static bool in_place(Sys s) noexcept { return s <= Sys::now || s == Sys::rules || s == Sys::told || s == Sys::dates; }
 
     // What a phase's rules wish of a relation, in relations of `program_`; an event has no `out`. For an
     // action: what they hand out.
@@ -500,6 +502,17 @@ private:
     {
         return relation >= 1 && open(relation - 1) ? std::optional(relation - 1) : relation >= 2 && open(relation - 2) ? std::optional(relation - 2) : std::nullopt;
     }
+    // Beside a dated state, after those that an open one has: its rows with their dates, which the machine writes as a step begins.
+    std::optional<size_t> dates_of(size_t relation) const noexcept
+    {
+        const auto& r = user_.rels[relation];
+        return r.dated ? std::optional(relation + (r.open ? 3 : 1)) : std::nullopt;
+    }
+    // And the state that these are the dates of.
+    size_t dated_by(size_t dates) const noexcept { return user_.rels[dates - 1].dated ? dates - 1 : dates - 3; }
+    // Of what rules wished the dates wait with it, in `pending` of theirs.
+    Row dated(const Row& row, int64_t time, bool own);
+    Expected<void> date(size_t relation, const Row& with, bool on);
     // An open state and what is known not to be so, by either of them.
     std::optional<size_t> pair_of(size_t relation) const noexcept
     {

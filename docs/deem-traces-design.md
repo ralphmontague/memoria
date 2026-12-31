@@ -1,6 +1,6 @@
 # Deem: facts as values, traces, suppositions, dated states (DL3)
 
-**Status:** DL3a (facts as values), DL3b (`sys_trace`) and DL3c (`sys_suppose`) built 2026-12-30, the rest a draft. Section 5 of [deem-language-design.md](deem-language-design.md) made precise. That a rule may ask for a supposition was decided by the user on 2026-12-30; the rest was left to the author and can be changed.
+**Status:** built 2026-12-30: DL3a (facts as values), DL3b (`sys_trace`), DL3c (`sys_suppose`), DL3d (`dated`). Section 5 of [deem-language-design.md](deem-language-design.md) made precise. That a rule may ask for a supposition was decided by the user on 2026-12-30; the rest was left to the author and can be changed.
 
 ## 1. A fact as a value
 
@@ -127,12 +127,14 @@ mine(x) :- dated belief(x, _, "self").
 ```
 
 - **`dated r(x, t, by)`** in a body has two columns more than `r`: the time of the step in which the row came, and who wrote it, `"self"` for the machine's rules and `"world"` for somebody outside. These are the words of a trace's places. The first design had the time alone. Who wrote the row has to be kept for the trace anyway, and a rule that treats what it was told otherwise than what it concluded needs it.
+- **Who** is told as the step ends in which the rule wished the row, and it waits with the wish. Later it could not be found out: a rule that comes between two steps changes what the wishes look like.
 - **The time** of a row that a rule wished is that of the step of the wish. The row of a caller has the time of the step it was given for.
 - **A row that is there keeps its date** whoever wishes it again, and also when one side takes it away and the other gives it for the same step. A row that goes and comes back has a new one.
 - **When a rule reads it** it sees what was there as the step began, in every phase. What an earlier phase of the same step wished is not in it yet: there is nothing old about such a row. `r(x)` itself is read as ever.
+- **It is a condition of a row that is there.** `!dated r(..)` is not written: a rule for those that are dated so, and `!` before what it derives.
 - **It is a condition and nothing else.** No rule makes `dated r(..)`, and nobody gives it. `+dated`, `-dated`, a fact `fact dated r(..)` are refused.
 - **An open state** can be dated: of its rows that are known to be so.
-- **A trace** takes the place of such a row from its date: `lost`, `self` or `given`, `world`. `unseen` is left for states that are not dated.
+- **A trace** takes the place of such a row from its date: `lost`, `self` or `given`, `world`. `unseen` is left for states that are not dated, and for a row that is not there: who took it away is not kept.
 - **Costs.** A state that is not declared so costs what it did. For a dated one a row that comes or goes is a row of a second relation too, and a lookup in it.
 - **A module's new version** begins with the rows of states and without their dates: they are of the step that it began with, and the world's.
 
@@ -180,7 +182,7 @@ A supposition by a rule costs what `what if` from outside costs, and 60 000 to 9
 | 20 000 | 4 | 363 695 | 656 786 | 572 173 |
 | 20 000 | 40 | 525 254 | 812 834 | 740 769 |
 
-To be stated: `dated` for a row.
+A dated state costs 7 000 to 8 000 instructions for a row that comes and 10 000 for one that goes, some 1 µs. An order of `reasons_bench` with 1 000 and with 20 000 orders kept: 341 156 and 363 323 instructions, with the dates of its payment 348 433 and 371 590; when an old payment goes with each order, 405 335 and 428 253, with dates 423 575 and 446 385. A program without a dated state pays 0.1 to 0.3 % for the question whether a state is one.
 
 ## 7. Steps
 

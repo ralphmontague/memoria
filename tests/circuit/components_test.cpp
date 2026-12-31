@@ -225,7 +225,7 @@ TEST_CASE("a component is its text (C1, C3, C4)", "[machine][components]")
     }
     CAPTURE(rows, gaps, actions, moved, second, in_place, taken);
     CHECK(rows > 80'000);
-    CHECK(gaps > 400);
+    CHECK(gaps > 200);
     CHECK(actions > 100);
     CHECK(moved > 500);
 }

@@ -1,0 +1,43 @@
+// Since when, and by whom (docs/deem-traces-design.md, 4).
+.decl belief(x: symbol) state dated
+.decl hear(x: symbol) event
+.decl think(x: symbol, y: symbol) event
+.decl forget(x: symbol) event
++belief(x) :- hear(x).
++belief(y) :- think(x, y), belief(x).
+-belief(x) :- forget(x).
+
+.decl old(x: symbol)
+.output old
+old(x) :- dated belief(x, t, _), now(n), n - t > 10.
+.decl mine(x: symbol)
+.output mine
+mine(x) :- dated belief(x, _, "self").
+.decl first(t: number)
+.output first
+first(t) :- t = min u : { dated belief(_, u, _) }.
+
+// An open state: since when it is known to be so.
+.decl door(d: symbol) state open dated
+.decl shut(d: symbol, t: number, by: symbol)
+.output shut
+shut(d, t, by) :- dated door(d, t, by).
++!door(d) :- hear(d), may door(d).
+
+.comp Diary {
+    .decl page(x: number) state dated
+    .decl late(x: number)
+    .output late
+    late(x) :- dated page(x, t, _), now(n), n > t.
+}
+.init d = Diary
+
+// Of an event that says when to look, and of what is not there by its date.
+.decl look(x: symbol) event
+.decl told(x: symbol) state
++told(x) :- look(x), !told(x), dated belief(x, _, "world").
+.decl by_me(x: symbol)
+by_me(x) :- dated belief(x, _, "self").
+.decl by_others(x: symbol)
+.output by_others
+by_others(x) :- belief(x), !by_me(x).

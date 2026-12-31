@@ -233,6 +233,9 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "said") {
             d.said = true;
         }
+        else if (q == "dated") {
+            d.dated = true;
+        }
         else if (q == "eqrel") {
             eqrels_.emplace_back(d.name, q_loc);
         }
@@ -252,10 +255,25 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
     if (d.open && d.is != RelKind::state) {
         add_error(d.loc, std::format("relation '{}' is open: only a state can be, `state open`", name));
     }
+    if (d.dated && d.is != RelKind::state) {
+        add_error(d.loc, std::format("relation '{}' is dated: only a state can be, `state dated`", name));
+    }
     if (program.find_rel(d.name) >= 0) {
         add_error(d.loc, std::format("relation '{}' is declared twice", name));
     }
+    std::optional<RelDecl> dates;
+    if (d.dated) {
+        dates.emplace();
+        dates->name = std::string(ee::DATED) + d.name;
+        dates->attrs = d.attrs;
+        dates->attrs.push_back({"since", Kind::number, "number", ""});
+        dates->attrs.push_back({"by", Kind::symbol, "symbol", ""});
+        dates->loc = d.loc;
+    }
     program.add_rel(std::move(d));
+    if (dates) {
+        program.add_rel(std::move(*dates));
+    }
     return true;
 }
 
@@ -1908,8 +1926,12 @@ private:
         Atom a = atom(n.value());
         const auto side = n.op();
         a.change = side == "+!" ? '!' : side == "!" ? 'n' : side[0];
-        if (side != "+" && side != "-" && side != "+!" && side != "!" && side != "may" && side != "gap") {
-            st_.add_error(at(n), std::format("'{}' before '{}': only `may` or `gap` can be there; or a comma is missing", side, a.rel));
+        if (side == "dated") {
+            a.rel = std::string(ee::DATED) + a.rel;
+            a.change = 0;
+        }
+        else if (side != "+" && side != "-" && side != "+!" && side != "!" && side != "may" && side != "gap") {
+            st_.add_error(at(n), std::format("'{}' before '{}': only `may`, `gap` or `dated` can be there; or a comma is missing", side, a.rel));
         }
         a.loc = at(n);
         return a;

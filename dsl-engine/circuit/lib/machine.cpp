@@ -39,6 +39,7 @@ using ee::RelKind;
 
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
+constexpr const char* SEATS[] = {"self", "world", "unseen"};     // where a row is from: what a trace and a date say
 constexpr size_t MOST_SIDES = 4;    // `may` and `gap` in a rule: each makes up to three of one
 
 std::string place_at(const std::string& file, ee::Loc loc) { return std::format("{}:{}:{}", file, loc.line, loc.column); }
@@ -314,6 +315,7 @@ Expected<void> Machine::declare(const ee::Program& more)
                 rels.push_back(r);
                 rels.back().name = word + r.name;
                 rels.back().open = false;
+                rels.back().dated = false;
             }
             rels.back().is = RelKind::plain;
             rels.back().input = false;
@@ -443,6 +445,9 @@ Expected<void> Machine::declare(const ee::Program& more)
         }
         else if (std::ranges::contains(TOLD, r.name)) {
             k.sys = Sys::told;
+        }
+        else if (ee::is_dates(r.name)) {
+            k.sys = Sys::dates;
         }
         user_.add_rel(r);
         known_.push_back(std::move(k));
@@ -1458,7 +1463,7 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
         const size_t r = size_t(user_.find_rel(l.atom.rel));
         size_t is = known_[r].base;
         const bool changes = l.atom.change && l.atom.change != '^';
-        if (known_[r].sys > Sys::now && known_[r].sys != Sys::rules && known_[r].sys != Sys::told) {
+        if (!in_place(known_[r].sys)) {
             LOGOS_TRY(is, sight(r, phase));
         }
         else if (open(r) && !changes) {
@@ -3249,6 +3254,9 @@ Expected<void> Machine::feed(int64_t time)
     }
     for (const size_t r: busy_) {
         const Known& k = known_[r];
+        // The dates of what rules wished in the step before, those that this one is given for have its time.
+        const auto dates = dates_of(r);
+        const std::map<Row, bool> own = dates && !has_[*dates].pending.empty() ? std::exchange(has_.change(*dates).pending, {}) : std::map<Row, bool>();
         Holds& h = has_.change(r);
         if (kind(r) == RelKind::event || kind(r) == RelKind::timer) {
             for (const Row& row: std::exchange(h.alive, std::exchange(h.due, {}))) {
@@ -3261,6 +3269,11 @@ Expected<void> Machine::feed(int64_t time)
                     give(*k.waits, row, on ? 1 : -1);
                 }
                 continue;
+            }
+            if (dates && st) {
+                const auto by_rule = own.lower_bound(row);
+                st = by_rule != own.end() && std::ranges::equal(row, std::span(by_rule->first).first(row.size())) ? date(r, by_rule->first, on)
+                                                                                                                     : date(r, dated(row, time, false), on);
             }
             give(k.base, row, on ? 1 : -1);
             if (kind(r) == RelKind::event) {
@@ -3296,7 +3309,8 @@ void Machine::collect()
             held(n->relation);
         }
     });
-    for (const size_t r: busy_) {
+    for (size_t i = 0; i < busy_.size(); i++) {         // dates of a state may be new there
+        const size_t r = busy_[i];
         const Known& k = known_[r];
         if (k.wishes.empty() || kind(r) == RelKind::action) {
             continue;
@@ -3326,6 +3340,13 @@ void Machine::collect()
                         wrote();
                     }
                 }
+            }
+            if (const auto dates = dates_of(r)) {
+                std::map<Row, bool> own;
+                for (const Row& row: h.pending | std::views::keys) {
+                    own.emplace(dated(row, *time_, true), true);
+                }
+                held(*dates).pending = std::move(own);
             }
             continue;
         }
@@ -3452,6 +3473,9 @@ Expected<void> Machine::begin(int64_t time)
     for (const size_t r: busy_) {
         if (kind(r) == RelKind::state) {
             for (const auto& [row, on]: std::exchange(has_.change(r).pending, {})) {
+                if (dates_of(r)) {
+                    LOGOS_TRY_VOID(date(r, dated(row, time, false), on));
+                }
                 LOGOS_TRY_VOID(c.change(known_[r].base, row, on ? 1 : -1));
             }
         }
@@ -3506,6 +3530,29 @@ Expected<void> Machine::begin(int64_t time)
     LOGOS_TRY_VOID(step(time));
     if (log_) {
         log_->need_image();                         // the record knows of steps alone
+    }
+    return {};
+}
+
+Machine::Row Machine::dated(const Row& row, int64_t time, bool own)
+{
+    Row with = row;
+    with.push_back(flow::word_of_int(time));
+    with.push_back(symbols().intern(SEATS[own ? 0 : 1]));
+    return with;
+}
+// A row of a dated state comes with its date as a step begins, or goes with whatever date it has.
+Expected<void> Machine::date(size_t relation, const Row& with, bool on)
+{
+    Circuit& c = program_.circuit();
+    const size_t inner = known_[*dates_of(relation)].base;
+    if (on) {
+        return c.change(inner, with, 1);
+    }
+    std::vector<Row> went;
+    c.rows(inner, std::vector<std::optional<Word>>(with.begin(), with.end() - 2), [&](auto is) { went.emplace_back(is.begin(), is.end()); });
+    for (const Row& with: went) {
+        LOGOS_TRY_VOID(c.change(inner, with, -1));
     }
     return {};
 }
@@ -4154,7 +4201,7 @@ void Machine::rows(size_t relation, const std::function<void(std::span<const Wor
 {
     const Circuit& c = program_.circuit();
     const Known& k = known_[relation];
-    if (k.sys == Sys::unanswered || (k.sys > Sys::now && k.sys != Sys::rules && k.sys != Sys::told)) {
+    if (!in_place(k.sys)) {
         for (const auto& of: has_[relation].latest) {
             std::ranges::for_each(of, fn);
         }
@@ -5245,12 +5292,6 @@ Expected<Word> Machine::fact_of(size_t relation, std::span<const std::optional<W
     return records().intern(fields);
 }
 
-namespace {
-
-constexpr const char* SEATS[] = {"self", "world", "unseen"};
-
-}
-
 // Where the rows of a relation come from, the least certain of all: of a derived one by what its rules read.
 int Machine::seat(size_t relation, std::map<size_t, int>& known) const
 {
@@ -5264,6 +5305,12 @@ int Machine::seat(size_t relation, std::map<size_t, int>& known) const
         const size_t r = todo.back();
         todo.pop_back();
         const Known& k = known_[r];
+        if (k.sys == Sys::dates) {
+            if (seen.insert(dated_by(r)).second) {
+                todo.push_back(dated_by(r));
+            }
+            continue;
+        }
         if (k.sys != Sys::none || is_would(r)) {
             at = std::max(at, int(k.sys == Sys::now));
             continue;
@@ -5422,8 +5469,15 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         return {};
     }
     // The end of a row that no rule of this step made.
-    const auto given = [&](Word g, size_t relation) {
+    const auto given = [&](Word g, size_t relation, std::span<const Word> row) {
         const Known& k = known_[relation];
+        if (const auto dates = dates_of(relation)) {
+            c.rows(known_[*dates].base, std::vector<std::optional<Word>>(row.begin(), row.end()), [&](auto with) {
+                const bool own = symbols().text(with.back()) == SEATS[0];
+                end(g, own ? "lost" : "given", own ? 0 : 1);
+            });
+            return;
+        }
         if (user_.rels[relation].said) {
             end(g, "said", 1);
         }
@@ -5451,7 +5505,7 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         }
         work--;
         if (!at.inner) {
-            given(at.fact, at.relation);
+            given(at.fact, at.relation, at.row);
             continue;
         }
         t.limits.members = size_t(work);
@@ -5460,7 +5514,7 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
         const Explanation told = in_terms(found, &from);
         const Reason& self = told.nodes[0];
         if (self.kind == Reason::given) {
-            given(at.fact, at.relation);
+            given(at.fact, at.relation, at.row);
             continue;
         }
         if (self.kind != Reason::derived) {
@@ -5504,6 +5558,12 @@ Expected<void> Machine::trace(Tracing& t, Word fact, int64_t work)
             else if (r.kind == Reason::absent || r.change == '-') {
                 const auto& in = found.nodes[from[i]].relation;
                 without.emplace_back(&r, in && t.cut.contains(*in));
+            }
+            else if (r.relation && known_[*r.relation].sys == Sys::dates) {
+                // A row with its date is that row.
+                const size_t of = dated_by(*r.relation);
+                const auto cells = std::span(r.cells).first(user_.rels[of].attrs.size());
+                LOGOS_TRY_VOID(go(of, known_[of].base, cells, cells));
             }
             else if (r.relation) {
                 const Reason& in = found.nodes[from[i]];
@@ -5578,7 +5638,7 @@ std::optional<int64_t> Machine::wake() const noexcept
 bool Machine::waiting() const noexcept
 {
     for (const size_t r: busy_) {
-        if (kind(r) != RelKind::timer && !has_[r].pending.empty()) {
+        if (kind(r) != RelKind::timer && known_[r].sys != Sys::dates && !has_[r].pending.empty()) {
             return true;
         }
     }

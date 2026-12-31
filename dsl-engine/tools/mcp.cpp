@@ -69,6 +69,7 @@ constexpr std::string_view instructions =
     "+sys_suppose(fact ask(i), fact paid(i), 5000) :- ask(i).  asks what if, by a name of yours, for so many rows that come or go. The machine\n"
     "    supposes the fact, makes the steps that follow and goes back; the next step has sys_would(name, g): the action g would be handed out,\n"
     "    and sys_supposed(name, how): done, cost, refused. To hear of other rows: +sys_would(i, fact ship(o, d)) :- sys_supposing(i), ship(o, d).\n"
+    ".decl belief(x: symbol) state dated            dated belief(x, t, by) in a body: there since the step at t, by \"self\", a rule, or \"world\"\n"
     ".use time  .init h = time.Held<symbol>(hot)    a component of the library, given your relation hot: its own are h.came, h.held; library tells\n"
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"

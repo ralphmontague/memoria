@@ -1978,7 +1978,7 @@ TEST_CASE("what is supposed and dropped never was, and what differs is told (O1,
             const auto now = told(m, false);
             std::set<std::string> want, is;
             for (const auto& r: m.declared().rels) {
-                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || (r.name.starts_with("sys_") && r.name != "sys_over") || r.name.starts_with("by ") || r.name == "now") continue;
+                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || (r.name.starts_with("sys_") && r.name != "sys_over") || r.name.starts_with("by ") || ee::is_dates(r.name) || r.name == "now") continue;
                 for (const auto& row: now.at(r.name)) if (!std::ranges::contains(before.at(r.name), row)) want.insert("+" + r.name + " " + row);
                 for (const auto& row: before.at(r.name)) if (!std::ranges::contains(now.at(r.name), row)) want.insert("-" + r.name + " " + row);
             }
@@ -2487,12 +2487,52 @@ TEST_CASE("machines of a type are as those that stand alone (T1)", "[machine][ty
     CHECK(declared > 300);
 }
 
+TEST_CASE("a machine that begins with another's states dates them by its beginning", "[machine][begins][dated]")
+{
+    Body b(".decl s(x: number) state dated\n.decl e(x: number) event\n+s(x) :- e(x).\n");
+    const Word one[] = {flow::word_of_int(1)}, two[] = {flow::word_of_int(2)};
+    REQUIRE(b.m.change(size_t(b.m.declared().find_rel("s")), one, 1));
+    REQUIRE(b.m.begin(7));
+    CHECK(b.rows("dated s") == Lines{"1 7 world"});
+    REQUIRE(b.m.change(size_t(b.m.declared().find_rel("e")), two, 1));
+    b.step(8);
+    b.step(9);
+    CHECK(b.rows("dated s") == Lines{"1 7 world", "2 8 self"});
+}
+
+TEST_CASE("a wish that somebody takes back before the step, and gives again", "[machine][dated]")
+{
+    Body b(".decl s(x: number) state dated\n.decl e(x: number) event\n+s(x) :- e(x).\n");
+    const Word two[] = {flow::word_of_int(2)};
+    const auto s = size_t(b.m.declared().find_rel("s"));
+    b.step(1, "e(2).");
+    CHECK(b.m.waiting());
+    REQUIRE(b.m.change(s, two, -1));
+    CHECK_FALSE(b.m.waiting());
+    REQUIRE(b.m.change(s, two, 1));
+    CHECK(b.m.waiting());
+    b.step(3);
+    CHECK(b.rows("dated s") == Lines{"2 1 self"});
+    CHECK(std::string(b.m.change(size_t(b.m.declared().find_rel("dated s")), std::array{two[0], two[0], two[0]}, 1).error().message()) ==
+          "'dated s' has no rows from outside");
+    // Taken back for good; the next that comes is another one.
+    REQUIRE(b.m.change(s, two, -1));
+    b.step(4, "e(2).");
+    REQUIRE(b.m.change(s, two, -1));
+    b.step(5);
+    CHECK(b.rows("dated s").empty());
+    REQUIRE(b.m.change(s, two, 1));
+    b.step(6);
+    CHECK(b.rows("dated s") == Lines{"2 6 world"});
+}
+
 TEST_CASE("a machine that begins with another's states goes on as that one", "[machine][begins]")
 {
     size_t begun = 0, had = 0, steps = 0, orders = 0, more = 0;
     for (const uint64_t seed: seeds(400)) {
         INFO("seed " << seed);
         Story story(seed);
+        story.undate();
         Dice& dice = story.dice;
         Machine was;
         REQUIRE(was.declare(read(story.decls)));

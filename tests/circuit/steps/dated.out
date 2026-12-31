@@ -1,0 +1,114 @@
+@1
+dated belief
+  dated belief("rain", 1, "world")
+  dated belief("wind", 1, "self")
+mine
+  mine("wind")
+@5
+dated belief
+  dated belief("cold", 5, "self")
+  dated belief("rain", 1, "world")
+  dated belief("wind", 1, "self")
+@6
+dated belief
+  dated belief("cold", 5, "self")
+  dated belief("rain", 1, "world")
+  dated belief("wind", 1, "self")
+@7
+@8
+dated belief
+  dated belief("cold", 5, "self")
+  dated belief("rain", 1, "world")
+  dated belief("wind", 8, "world")
+@9
+@10
+@11
+dated belief
+  dated belief("cold", 10, "self")
+  dated belief("rain", 1, "world")
+  dated belief("wind", 8, "world")
+@16
+old
+  old("rain")
+first
+  first(1)
+by_others
+  by_others("rain")
+  by_others("wind")
+told
+  told("wind")
+dated door
+  dated door("front", 1, "world")
+shut
+  shut("front", 1, "world")
+@17
+@18
+dated door
+shut
+@20
+@20 +1
+  end(fact belief("cold"), fact belief("cold"), "lost", "self")
+  end(fact belief("rain"), fact belief("rain"), "given", "world")
+  end(fact mine("cold"), fact belief("cold"), "lost", "self")
+  end(fact mine("rain"), fact mine("rain"), "absent", "unseen")
+  end(fact old("rain"), fact belief("rain"), "given", "world")
+  end(fact old("rain"), fact now(20), "given", "world")
+what if
+@30
+differs
+  - belief("rain")
+  - by_others("rain")
+  - first(1)
+  - old("rain")
+  + belief("ice")
+  + belief("snow")
+  + by_me("ice")
+  + by_others("snow")
+  + first(8)
+  + mine("ice")
+  + old("cold")
+  + old("front")
+dated belief
+  dated belief("cold", 10, "self")
+  dated belief("front", 17, "self")
+  dated belief("rain", 1, "world")
+  dated belief("wind", 8, "world")
+@31
+@32
+dated belief
+  dated belief("cold", 10, "self")
+  dated belief("front", 17, "self")
+  dated belief("ice", 31, "self")
+  dated belief("wind", 8, "world")
+back at @31
+dated belief
+  dated belief("cold", 10, "self")
+  dated belief("front", 17, "self")
+  dated belief("rain", 1, "world")
+  dated belief("wind", 8, "world")
+@31 again
+@32 again
+dated belief
+  dated belief("cold", 10, "self")
+  dated belief("front", 17, "self")
+  dated belief("ice", 31, "self")
+  dated belief("wind", 8, "world")
+@40
+@41
+d.late
+  d.late(1)
+dated d.page
+  dated d.page(1, 40, "world")
+refused: dated.steps:56:9: `dated plain(..)` asks since when a row of a state is there, and 'plain' does not keep that: `.decl plain(..) state dated`
+refused: dated.steps:57:3: variable x is a symbol, not a number
+refused: dated.steps:58:9: relation 'dated belief' has 3 attributes, not 2
+refused: dated.steps:59:9: relation 'dated nothing' is not declared
+refused: dated.steps:60:30: syntax error near ')'
+refused: dated.steps:61:10: syntax error near 'dated'
+refused: dated.steps:62:13: syntax error near 'dated'
+refused: dated.steps:63:1: syntax error near 'dated'
+refused: dated.steps:64:1: syntax error near 'dated'
+refused: dated.steps:65:2: syntax error near 'dated'
+refused: dated.steps:66:17: syntax error near 'dated'
+refused: dated.steps:67:7: relation 'q' is dated: only a state can be, `state dated`
+refused: dated.steps:68:7: relation 'q' is dated: only a state can be, `state dated`

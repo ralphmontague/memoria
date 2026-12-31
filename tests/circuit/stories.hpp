@@ -32,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <regex>
 #include <set>
 #include <string>
 #include <vector>
@@ -465,18 +466,20 @@ struct Story {
     size_t phases;
     bool traced;                        // rules ask why
     bool demand, open, keyed;           // keyed: d3 and d4 have a key, their rules labels, and what is over what changes
+    bool dated;                         // s and o are, and rules read their dates
     std::string decls{};
     std::vector<std::string> texts{};
 
     explicit Story(uint64_t seed): Story(seed, seed % 5 == 4) {}
-    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24))
+    Story(uint64_t seed, bool asks): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), traced(asks), demand(seed % 2), open(demand && seed % 3 == 0), keyed(demand && std::set<uint64_t>{3, 5, 9, 11}.contains(seed % 24)), dated(seed % 7 < 3)
     {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
         };
-        declare(demand ? std::vector<std::string>{"s"} : STATES, "state");
+        declare({"s"}, dated ? "state dated" : "state");
+        if (!demand) declare({"r"}, "state");
         declare(demand ? std::vector<std::string>{"e"} : EVENTS, "event");
-        if (open) declare({"o"}, "state open");
+        if (open) declare({"o"}, dated ? "state open dated" : "state open");
         declare({"i"}, "input");
         declare({"a"}, "action");
         if (demand) {
@@ -491,6 +494,13 @@ struct Story {
             if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, 1 + dice(3));
         }
         lent().reset();
+        if (traced) lent() = read(decls + ASKS);
+    }
+    // For a test of two machines that did not get the rows at the same time.
+    void undate()
+    {
+        decls = std::regex_replace(decls, std::regex(" dated\n"), "\n");
+        dated = false;
         if (traced) lent() = read(decls + ASKS);
     }
     static const std::string& phase(size_t n) { return PHASES[n]; }
@@ -556,7 +566,24 @@ struct Story {
         if (!t) FAIL(t.error().message());
         return std::move(*t);
     }
+    // Some of what a rule reads of s and o it reads with the dates.
     std::string rule()
+    {
+        std::string is = undated();
+        if (!dated) return is;
+        size_t body = is.find(" :- "), n = 0;
+        for (size_t at = body; at != std::string::npos && (at = is.find_first_of("so", at + 1)) != std::string::npos;) {
+            if (is[at + 1] != '(' || is[at - 1] != ' ' || !(is.substr(at - 2, 2) == ", " || is.substr(at - 2, 2) == "- ") || is.find("count") < at || dice(3) == 0) continue;
+            const std::string t = std::format("t{}", n++);
+            const std::string more = std::array<std::string, 4>{", _, _)", ", _, \"self\")", ", " + t + ", \"world\"), now(n" + t + "), n" + t + " - " + t + " > 0", ", " + t + ", _), " + t + " % 2 = 0"}[dice(4)];
+            const size_t end = is.find(')', at);
+            is.replace(end, 1, more);
+            is.insert(at, "dated ");
+            at = end;
+        }
+        return is;
+    }
+    std::string undated()
     {
         if (traced && dice(3) == 0) return asking();
         if (keyed && dice(6) == 0) {

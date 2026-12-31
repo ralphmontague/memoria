@@ -1,0 +1,68 @@
+belief("rain"). door("front").
+@1 hear("wind").
+? dated belief
+? mine
+@5 think("rain", "cold").
+? dated belief
+// It is there: once more changes nothing, whoever says it.
+belief("cold"). belief("rain").
+@6 hear("rain"). hear("cold").
+? dated belief
+// One takes it away and gives it again before the step: it was never gone. A rule takes it away, and somebody gives it.
+- belief("rain").
+belief("rain").
+@7 forget("wind").
+belief("wind").
+@8 look("cold"). look("wind").
+? dated belief
+@9 forget("cold").
+@10 hear("cold").
+@11
+? dated belief
+@16
+? old
+? first
+? by_others
+? told
+? dated door
+? shut
+@17 hear("front").
+@18
+? dated door
+? shut
+// A trace knows it.
+.decl end(f: fact, g: fact, kind: symbol, place: symbol) action
+end(f, g, k, p) :- sys_end(f, g, k, p).
+@20 sys_trace(fact mine("rain"), 10). sys_trace(fact mine("cold"), 10). sys_trace(fact old("rain"), 10). sys_trace(fact belief("cold"), 10). sys_trace(fact belief("rain"), 10).
+// What is gone back over is dated as it was.
+? what if @30 belief("snow"). hear("ice"). forget("rain").
+? dated belief
+! history 3
+@31 hear("ice"). forget("rain").
+@32
+? dated belief
+! back 2
+? dated belief
+! forward 2
+? dated belief
+// In a component.
+@40 d.page(1).
+@41
+? d.late
+? dated d.page
+// What is wrong.
+.decl plain(x: number) state
+.decl p(x: number)
+p(x) :- dated plain(x, _, _).
+p(x) :- dated belief(x, _, _).
+p(1) :- dated belief(_, _).
+p(x) :- dated nothing(x, _, _).
+p(t) :- !dated belief(_, t, _), now(t).
+p(t) :- +dated belief(_, t, _).
+p(t) :- may dated belief(_, t, _).
+dated belief("x", 1, "self").
+dated belief(x, 1, "self") :- hear(x).
++dated belief(x, 1, "self") :- hear(x).
++sys_trace(fact dated belief(x, 1, "self"), 1) :- hear(x).
+.decl q(x: number) dated
+.decl q(x: number) event dated

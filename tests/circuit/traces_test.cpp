@@ -189,6 +189,7 @@ std::set<std::string> all_facts(Machine& m, bool sides = true)
     std::set<std::string> out;
     for (size_t r = 0; r < m.declared().rels.size(); r++) {
         std::string name = m.declared().rels[r].name;
+        if (ee::is_dates(name)) continue;
         if (name.starts_with("may ")) name = name.substr(4);
         if (name.starts_with("not ")) name = "!" + name.substr(4);
         const auto put = [&](auto row) {
@@ -201,6 +202,67 @@ std::set<std::string> all_facts(Machine& m, bool sides = true)
     }
     return out;
 }
+
+// The dates of a story's states, by what there was before a step and after it.
+struct Dates {
+    Machine& m;
+    std::vector<std::string> of;
+    std::map<std::string, std::map<Row, std::pair<int64_t, std::string>>> dates{}, before{};       // as the last step began; and what it left
+    std::map<std::string, Set> after{};
+    int64_t last = 0;
+    size_t rows = 0, own = 0, kept = 0, anew = 0;
+
+    Dates(Machine& m, const Story& s): m(m), of(!s.dated ? std::vector<std::string>{} : s.open ? std::vector<std::string>{"s", "o"} : std::vector<std::string>{"s"})
+    {
+        for (const auto& r: of) after[r] = rows_of(m, r);
+        for (const auto& r: of) REQUIRE(after[r].empty());
+    }
+    // Before a step at `time`, when all is given to it.
+    void begin(int64_t time)
+    {
+        for (const auto& r: of) {
+            auto& d = dates[r];
+            auto was = std::exchange(d, {});
+            for (const Row& row: rows_of(m, r)) {
+                const auto at = was.find(row);
+                kept += at != was.end();
+                const bool by_rule = after[r].contains(row);
+                d[row] = at != was.end() ? at->second : by_rule ? std::pair(last, std::string("self")) : std::pair(time, std::string("world"));
+                own += d[row].second == "self";
+                rows++;
+            }
+        }
+    }
+    void end(int64_t time)
+    {
+        for (const auto& r: of) {
+            INFO("dates of " << r);
+            std::map<Row, std::pair<int64_t, std::string>> is;
+            const auto rel = size_t(m.declared().find_rel("dated " + r));
+            m.rows(rel, [&](auto row) {
+                REQUIRE(is.try_emplace(Row{flow::int_of_word(row[0]), flow::int_of_word(row[1])}, flow::int_of_word(row[2]), std::string(m.symbols().text(row[3]))).second);
+            });
+            const auto text = [](const auto& all) {
+                std::string s;
+                for (const auto& [row, by]: all) s += std::format("{} {} {} {}; ", row[0], row[1], by.first, by.second);
+                return s;
+            };
+            REQUIRE(text(is) == text(dates[r]));
+            after[r] = rows_of(m, r);
+        }
+        last = time;
+    }
+    // Of a fact that the last step began with.
+    std::optional<std::string> who(const std::string& fact) const
+    {
+        for (const auto& [r, d]: dates) {
+            for (const auto& [row, by]: d) {
+                if (fact == std::format("fact {}({}, {})", r, row[0], row[1])) return by.second;
+            }
+        }
+        return {};
+    }
+};
 
 std::string relation_of(const std::string& fact) { return fact.substr(5, fact.find('(') - 5); }
 
@@ -216,7 +278,7 @@ bool is_like(const std::string& fact, const std::string& like)
 std::optional<bool> gives(const Story& story, const std::string& text, size_t phase, const std::string& g, const std::set<std::string>& on, const std::set<std::string>& absent, int64_t time)
 {
     const auto one_of = [&](std::initializer_list<const char*> words) { return std::ranges::any_of(words, [&](const char* w) { return text.contains(w); }); };
-    if (one_of({"sys_", "may ", "gap "})) return {};
+    if (one_of({"sys_", "may ", "gap ", "dated "})) return {};
     // By one side: what is not known to be so, and what may be. An open state has sides, and all that a cut recursion leaves unfinished.
     if (story.open || story.decls.contains(".budget")) {
         for (const auto& no: on) {
@@ -273,7 +335,7 @@ std::optional<bool> gives(const Story& story, const std::string& text, size_t ph
 
 TEST_CASE("a trace is true, has its ends where they are said to be, and more work finds more (T2, T3, T5)", "[machine][traces]")
 {
-    size_t asked = 0, truths = 0, others = 0, deep = 0;
+    size_t asked = 0, truths = 0, others = 0, deep = 0, told_by = 0;
     std::map<std::string, size_t> kinds;
     for (const uint64_t seed: seeds(300)) {
         INFO("seed " << seed);
@@ -287,6 +349,7 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
         std::map<uint64_t, std::pair<std::string, size_t>> rules;
         std::map<std::string, Traced> of_less;
         std::set<std::string> now, sure;
+        Dates dates(m, story);
         int64_t time = 0, then = 0;
         for (int i = 0; i < 9; i++) {
             Given g = story.some(time, i == 0);
@@ -315,8 +378,10 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
             time = g.time;
             log += std::format("@{}\n", time);
             INFO(log);
+            dates.begin(time);
             REQUIRE(m.step(time));
             REQUIRE(less.step(time));
+            dates.end(time);
             const auto answers = traced(m);
             const auto lesser = traced(less);
             for (const auto& [f, t]: answers) {
@@ -378,6 +443,12 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
                     for (const auto& [kind, place]: all) {
                         INFO(what << " " << kind << " " << place);
                         kinds[kind + " " + place]++;
+                        // Of a state that is dated it is known who wrote the row that the step began with.
+                        if (const auto by = dates.who(what); by && (kind == "given" || kind == "lost")) {
+                            REQUIRE(kind == (*by == "self" ? "lost" : "given"));
+                            REQUIRE(place == *by);
+                            told_by++;
+                        }
                         const bool sys = rel.starts_with("sys_") && rel != "sys_over", from_rules = wrote.contains(rel);
                         if (kind == "given") {
                             REQUIRE((sys || rel == "now" || rel == "sys_over" || given.contains(what)));
@@ -430,11 +501,64 @@ TEST_CASE("a trace is true, has its ends where they are said to be, and more wor
     CHECK(truths > 1000);
     CHECK(truths > others);
     CHECK(deep > 4);
+    CHECK(told_by > 100);
     for (const char* const k: {"given world", "given self", "lost self", "lost unseen", "absent world", "absent self", "absent unseen", "cost world", "cost self", "cost unseen", "moved self"}) {
         INFO(k);
         CHECK(kinds[k] > 0);
     }
     lent().reset();
+}
+
+TEST_CASE("a date is when the row came, and who wrote it (T8)", "[machine][dated]")
+{
+    size_t rows = 0, own = 0, kept = 0, went = 0, other = 0;
+    for (const uint64_t seed: seeds(400)) {
+        Story story(seed, false);
+        if (!story.dated) continue;
+        INFO("seed " << seed);
+        Machine m;
+        story.begin(m);
+        m.set_history(3);
+        Dates dates(m, story);
+        std::string log = story.decls;
+        int64_t time = 0;
+        for (int i = 0; i < 12; i++) {
+            const Given g = story.some(time, i == 0);
+            for (const auto& [text, w]: g.rules) log += (w > 0 ? "+ " : "- ") + text + "\n";
+            for (const auto& [rel, row, w]: g.facts) log += std::format("{}{}({}, {}). ", w > 0 ? "" : "-", rel, row[0], row[1]);
+            log += std::format("@{}\n", g.time);
+            INFO(log);
+            // First something else happens, which is taken back.
+            if (story.dice(3) == 0) {
+                const auto before = told(m, false);
+                const bool back = i && story.dice(2);
+                if (!back) REQUIRE(m.suppose());
+                give(m, story.some(time, false));
+                REQUIRE(m.step(time + 1));
+                REQUIRE((back ? m.back() : m.drop()));
+                if (!back) same(told(m, false), before);        // else what was given waits again
+                other++;
+            }
+            give(m, g);
+            time = g.time;
+            const auto was = dates.dates;
+            dates.begin(time);
+            for (const auto& [r, d]: was) {
+                for (const auto& [row, by]: d) went += !dates.dates.at(r).contains(row);
+            }
+            REQUIRE(m.step(time));
+            dates.end(time);
+        }
+        rows += dates.rows;
+        own += dates.own;
+        kept += dates.kept;
+    }
+    CAPTURE(rows, own, kept, went, other);
+    CHECK(rows > 5000);
+    CHECK(own > 500);
+    CHECK(kept > 2000);
+    CHECK(went > 200);
+    CHECK(other > 200);
 }
 
 TEST_CASE("a trace looks at so many rows for a fact, and no further", "[machine][traces]")

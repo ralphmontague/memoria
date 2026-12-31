@@ -218,7 +218,7 @@ The answer comes as events, in the next step, and is recorded with it. The engin
 
 The place follows from how a step works: it is a function of the state and of what came in, so what is not traced further is in one of the two. `unseen` is what keeps a machine from taking for its own what somebody put there; without it a rule could not know.
 
-**Behind the present step.** A state's row can be traced further if it is known which step wrote it. `.decl s(..) state dated` keeps that number with each row, a word more. The step is then made again from the record ([datalog-overlays-design.md](datalog-overlays-design.md)) and the search goes on in it. That is work, and is counted. A step that is no longer in the record gives `lost`.
+**Behind the present step.** A state's row can be traced further if it is known which step wrote it. `.decl s(..) state dated` keeps its time with each row, and who wrote it. The first design went on: the step is then made again from the record ([datalog-overlays-design.md](datalog-overlays-design.md)) and the search goes on in it. That is work, and is counted. A step that is no longer in the record gives `lost`.
 
 **Provenance is complete and the trace is still bounded.** Someone outside with a greater budget follows a decision through all its steps. The machine, asking with its own budget, ends sooner. Both accounts are true.
 
