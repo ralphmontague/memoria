@@ -44,8 +44,9 @@ struct DatalogLibrary {
 
 // `known`: what was declared before, for a text that goes on with a program: its types can be named, and a record is of the type that its place has. What is returned
 // has the text's own declarations only. Its rules may be of other texts, `Program::file_of(rule.loc)`. Without a library there is no `.use`.
+// `sql_types`: declarations may name SQL's types, and whoever has the program looks at them (set_table_types).
 Expected<ee::Program> parse_datalog(std::string_view source, std::string file = "<program>", const ee::Program* known = nullptr,
-                                    const DatalogLibrary* library = nullptr);
+                                    const DatalogLibrary* library = nullptr, bool sql_types = false);
 
 // What is wrong with a program, for a caller that has places and codes of its own.
 struct DatalogError {

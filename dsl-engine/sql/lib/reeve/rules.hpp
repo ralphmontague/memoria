@@ -65,7 +65,15 @@ struct RulesRead {
     int find(std::string_view name) const noexcept;
 };
 std::expected<RulesRead, RulesError> read_rules(const Rules& r);
-std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where);
+
+// A column of an actor's relation as rules have it: a value that they can only pass on and compare is of a domain "=type".
+ee::Attr rule_attr(const std::string& name, const Type& t);
+// What the actor has and what its actions come to, for a machine. Its open states are as they are here, without `not_x`.
+ee::Program actor_relations(const Module& m, const Actor& a);
+constexpr std::string_view Failed = ".failed", Unknown = ".unknown";     // after an action's name: the events of its end
+constexpr const char* Over = "sys_over";
+// `known`: an actor's, with the relations that a machine has for it.
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known = nullptr);
 
 // The relations that the rules derive and do not declare, with the types that follow from the
 // rules and from `known`, the relations there are.

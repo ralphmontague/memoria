@@ -141,6 +141,10 @@ Expected<std::vector<Val>> ActorBody::values_of(const std::vector<ActorKind::Col
     TextPool pool;
     std::vector<Val> r;
     for (size_t i = 0; i < cols.size(); i++) {
+        if (cols[i].fact) {
+            r.push_back(Val::of_text(fact_text(*kind_, machine_, row[i])));
+            continue;
+        }
         LOGOS_TRY(const auto v, value_of(cols[i], row[i], machine_.circuit().symbols(), pool));
         LOGOS_TRY(auto x, program_value(cols[i], as[i].type, v));
         r.push_back(std::move(x));
@@ -309,6 +313,17 @@ Expected<void> ActorBody::wrote()
         if (!e.is) continue;
         TextPool pool;
         LOGOS_TRY(const auto values, row_of(e.relation, e.is_words, pool));
+        if (const int other = kind_->relations[e.relation].other; other >= 0) {
+            // What was said of the row before is not so any more.
+            const auto o = size_t(other);
+            if (const auto it = sets_[o].find(*e.is); it != sets_[o].end()) {
+                ours_ = true;
+                auto gone = st_->remove(*tables_[o], it->second, values);
+                ours_ = false;
+                LOGOS_TRY_VOID(std::move(gone));
+                erase(o, *e.is, e.is_words, i);
+            }
+        }
         const bool there = sets_[e.relation].contains(*e.is);
         if (!there) add(e.relation, *e.is, e.to, std::move(e.is_words), i);
         if (!there && e.plain) continue;
@@ -335,12 +350,30 @@ Expected<void> ActorBody::give()
     std::map<std::pair<size_t, Key>, Net> net;
     for (size_t i = given_; i < did_.size(); i++) net.try_emplace({did_[i].relation, did_[i].key}, Net{i}).first->second.by += did_[i].put ? 1 : -1;
     std::vector<Net> all;
-    for (const auto& [k, n]: net) if (n.by) all.push_back(n);
+    std::map<std::pair<size_t, Key>, size_t> open;    // the rows of open states of which something else is known now
+    for (const auto& [k, n]: net) {
+        if (!n.by) continue;
+        const int other = kind_->relations[k.first].other;
+        if (other < 0) {
+            all.push_back(n);
+            continue;
+        }
+        const auto [at, fresh] = open.try_emplace({std::min(k.first, size_t(other)), k.second}, n.first);
+        at->second = std::min(at->second, n.first);
+    }
+    for (const auto& [k, first]: open) all.push_back({first, 0});
     std::ranges::sort(all, {}, &Net::first);
     given_ = did_.size();
     for (const auto& n: all) {
         const Did& d = did_[n.first];
         const auto& r = kind_->relations[d.relation];
+        if (r.other >= 0) {
+            // A word for the machine takes back what it knew of the row, so there is one, by what the bench has now. It has the row on one side at most: wrote().
+            const size_t is = std::min(d.relation, size_t(r.other)), is_not = is + 1;
+            const bool so = sets_[is].contains(d.key), not_so = sets_[is_not].contains(d.key);
+            LOGOS_TRY_VOID(machine_.change(kind_->relations[so || !not_so ? is : is_not].at, d.words, so || not_so ? 1 : -1));
+            continue;
+        }
         const bool due = r.is == Rel::timer && flow::int_of_word(d.words[0]) <= now_;
         if (due && n.by < 0 && std::erase_if(late_, [&](const Late& l) { return l.relation == d.relation && l.key == d.key; })) continue;
         if (due && n.by > 0) {
@@ -918,7 +951,14 @@ Expected<void> ActorBody::ordered()
                     if (c.at != relation) continue;
                     Wish w{i, &c, {}, {}, {}};
                     size_t n = 0;
-                    for (const bool g: c.given) w.like.push_back(g ? std::optional(row[n++]) : std::nullopt);
+                    for (size_t k = 0; k < c.given.size(); k++) {
+                        if (!c.given[k]) {
+                            w.like.emplace_back();
+                            continue;
+                        }
+                        const Word x = row[n++];
+                        w.like.push_back(a.columns[k].fact ? machine_.symbols().intern(fact_text(*kind_, machine_, x)) : x);
+                    }
                     all.push_back(std::move(w));
                 }
             }

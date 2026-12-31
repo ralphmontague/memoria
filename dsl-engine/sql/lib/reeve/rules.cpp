@@ -14,6 +14,7 @@
 
 #include "rules.hpp"
 
+#include <memoria/circuit/machine.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 
@@ -24,6 +25,8 @@
 #include <set>
 
 namespace memoria::sql::reeve {
+
+std::optional<SqlType> scalar_type(std::string_view name) noexcept;
 
 namespace {
 
@@ -37,7 +40,9 @@ struct Type_ {
     ee::Kind kind{};
     std::string domain;
     bool known{};
+    std::string record{};
 };
+Type_ type_of(const ee::Attr& a) { return {a.kind, a.domain, true, a.record}; }
 
 struct Infer {
     const std::vector<ee::Rule>& rules;
@@ -46,6 +51,15 @@ struct Infer {
 
     using Env = std::map<std::string, Type_, std::less<>>;
 
+    // A field of a fact or a record, whose kind is told by its name.
+    static Type_ read(const ee::Expr& e)
+    {
+        using K = ee::Kind;
+        for (const K k: {K::number, K::unsigned_, K::float_, K::symbol}) {
+            if (e.text == ee::to_string(k)) return {k, e.domain, true};
+        }
+        return {};
+    }
     void put(Env& env, const std::string& v, const Type_& t)
     {
         if (!t.known) return;
@@ -74,7 +88,9 @@ struct Infer {
                 static const std::map<std::string, K, std::less<>> fixed{
                     {"cat", K::symbol}, {"substr", K::symbol}, {"to_string", K::symbol}, {"strlen", K::number}, {"ord", K::number}, {"to_number", K::number},
                     {"to_float", K::float_}, {"to_unsigned", K::unsigned_}, {"autoinc", K::number}, {"bits", K::number}, {"lot", K::number},
-                    {"path", K::unsigned_}, {"steps", K::symbol}, {"len", K::number}, {"up", K::unsigned_}, {"common", K::unsigned_}};
+                    {"@pack", K::number}, {"path", K::unsigned_}, {"steps", K::symbol}, {"len", K::number}, {"up", K::unsigned_}, {"common", K::unsigned_}};
+                if (e.name == "@pack" && ee::Program::is_fact_type(e.text)) return {K::number, {}, true, std::string(ee::Program::FACT)};
+                if (e.name == "@rf" && !e.text.empty()) return read(e);
                 if (auto it = fixed.find(e.name); it != fixed.end()) return is(it->second);
                 std::optional<Type_> first;
                 for (const auto& a: e.args) {
@@ -129,6 +145,7 @@ struct Infer {
 
 std::string type_word(const Type_& t)
 {
+    if (!t.record.empty()) return t.record;
     if (!t.domain.empty()) return t.domain;
     switch (t.kind) {
         case ee::Kind::float_: return "float";
@@ -302,16 +319,17 @@ RulesText rules_text(const Rules& r, const std::vector<std::string>* literals)
 
 std::expected<RulesRead, RulesError> read_rules(const Rules& r) { return read_rules(rules_text(r), r.pos); }
 
-std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where)
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known)
 {
     RulesRead out;
     out.text = std::move(text);
-    auto p = parse_datalog(out.text.text, "rules");
+    auto p = parse_datalog(out.text.text, "rules", known, nullptr, true);
     auto place = [&](ee::Loc l) { return l.line ? out.text.place(datalog_offset(out.text.text, l)) : where; };
     if (!p) {
         const DatalogError e = datalog_error(p.error());
         std::string hint;
         if (e.what.contains("':'") || e.what.contains("'='")) hint = "Datalog compares by `=`, and a rule is `head(..) :- body(..), body(..).`";
+        if (e.what.ends_with("there is no such relation")) hint = "a component is given what the actor has or what the rules declare: `.decl name(..)`";
         return std::unexpected(RulesError{place(e.loc), "rules: " + e.what, hint});
     }
     out.program = std::move(*p);
@@ -339,9 +357,77 @@ std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where)
     return out;
 }
 
-void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors)
+ee::Attr rule_attr(const std::string& name, const Type& t)
 {
-    auto read = read_rules(r);
+    const bool null = t.opt || !t.given() || t.name == "any";
+    const auto type = t.elem ? std::nullopt : t.name == "actor" ? std::optional(SqlType{TypeId::uuid}) : scalar_type(t.name);
+    const auto kind = type && !null ? datalog_kind(type->id) : std::nullopt;
+    ee::Attr a;
+    a.name = name;
+    if (t.fact) {
+        a.kind = ee::Kind::number;
+        a.record = a.type_name = std::string(ee::Program::FACT);
+        return a;
+    }
+    a.kind = kind.value_or(ee::Kind::symbol);
+    a.domain = kind ? std::string(datalog_domain(type->id)) : "=" + (t.given() ? type_text(t) : std::string("any"));
+    a.type_name = a.domain.empty() ? std::string(ee::to_string(a.kind)) : a.domain.substr(!kind);
+    return a;
+}
+
+ee::Program actor_relations(const Module& m, const Actor& a)
+{
+    ee::Program p;
+    p.file = "rules";
+    // Reeve's names of types, where Datalog has others.
+    for (const char* const name: {"text", "int", "bigint", "bool"}) {
+        Type t;
+        t.name = name;
+        p.types.emplace(name, rule_attr(name, t));
+    }
+    const auto declare = [&](std::string name, ee::RelKind is, const std::vector<Param>& cols) {
+        ee::RelDecl d;
+        d.name = std::move(name);
+        d.is = is;
+        for (const auto& c: cols) d.attrs.push_back(rule_attr(c.name, c.type));
+        return d;
+    };
+    for (const auto& r: a.rels) {
+        if (r.denies) continue;
+        auto d = declare(r.name, r.kind == Rel::event ? ee::RelKind::event : r.kind == Rel::state ? ee::RelKind::state : ee::RelKind::timer, r.cols);
+        d.open = r.open;
+        d.dated = r.dated;
+        d.said = r.said;
+        std::optional<ee::RelDecl> dates;
+        if (d.dated) dates = ee::dates_of(d);
+        p.rels.push_back(std::move(d));
+        if (dates) p.rels.push_back(std::move(*dates));
+    }
+    for (const int i: a.fns) {
+        const Fn& f = *m.fns[size_t(i)];
+        if (f.kind != FnKind::action) continue;
+        p.rels.push_back(declare(f.name, ee::RelKind::action, f.params));
+        // Its end is told with what the action was given: of a fact the text.
+        auto end = declare(f.name + std::string(Unknown), ee::RelKind::event, f.params);
+        for (auto& c: end.attrs) {
+            if (c.record.empty()) continue;
+            c.record.clear();
+            c.kind = ee::Kind::symbol;
+            c.type_name = "symbol";
+        }
+        if (f.once) p.rels.push_back(end);
+        end.name = f.name + std::string(Failed);
+        end.attrs.push_back({"why", ee::Kind::symbol, "symbol", ""});
+        p.rels.push_back(std::move(end));
+    }
+    return p;
+}
+
+void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors)
+{
+    circuit::Machine machine;
+    if (a && !machine.declare(actor_relations(m, *a))) return;        // a name that cannot be: told when the actor is made
+    auto read = read_rules(rules_text(r), r.pos, a ? &machine.declared() : nullptr);
     if (!read) {
         errors.push_back({read.error().at, read.error().what, read.error().hint});
         return;
@@ -356,22 +442,37 @@ void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors)
     for (const auto& p: r.params) {
         if (p.type.name == "relation" || !p.type.given()) add(p.name, SIZE_MAX);
     }
-    std::set<std::string, std::less<>> actions;
     if (a) {
-        for (const auto& x: a->rels) add(x.name, x.cols.size());
-        add("now", 1);
+        for (const auto& d: machine.declared().rels) known.emplace(d.name, d.attrs.size());
+        known.emplace(Over, 2);       // it comes with a key
+        for (const auto& x: a->rels) if (!x.denies) names.push_back(x.name);
+        for (const int i: a->fns) if (m.fns[size_t(i)]->kind == FnKind::action) names.push_back(m.fns[size_t(i)]->name);
+        names.push_back("now");
     }
     for (const auto& d: read->derived) {
         if (std::ranges::find(r.params, d.name, &Param::name) != r.params.end() && !d.declared) {
             errors.push_back({d.at, std::format("`{}` is given to the rules and cannot be derived by them", d.name), "derive a relation of another name"});
         }
-        add(d.rel, d.columns.size());
+        const bool denies = a && std::ranges::any_of(a->rels, [&](const Rel& x) { return x.denies && x.name == d.name; });
+        if (!denies) add(d.rel, d.columns.size());
     }
     auto atom = [&](const ee::Atom& x, bool head) {
         std::string_view n = x.rel;
         const bool outcome = a && (n.ends_with(".failed") || n.ends_with(".unknown"));
         if (outcome || n == "reeve_args") return;
         auto it = known.find(n);
+        if (it == known.end() && a) {
+            const auto of = std::ranges::find_if(a->rels, [&](const Rel& y) { return (y.denies && y.name == n) || (n.starts_with(ee::DATED) && y.name == n.substr(ee::DATED.size())); });
+            if (of != a->rels.end() && of->denies) {
+                const auto is = n.substr(4);
+                errors.push_back({place(x.loc), std::format("rules: `{}` is a table of the handlers", n), std::format("a rule asks by `!{}(..)` and says it by `+!{}(..)`", is, is)});
+                return;
+            }
+            if (of != a->rels.end()) {
+                errors.push_back({place(x.loc), std::format("rules: it is not kept since when `{}` has its rows", of->name), of->kind == Rel::state ? std::format("write `state {}(..) dated;`", of->name) : "a state can be `dated`"});
+                return;
+            }
+        }
         if (it == known.end()) {
             const auto near = nearest(n, names);
             errors.push_back({place(x.loc), std::format("rules: there is no relation `{}`", n), near.empty() ? "a relation is a parameter of the rules, or stands at a rule's beginning" : std::format("is `{}` meant?", near)});
@@ -401,7 +502,7 @@ void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors)
             // The head: a wish for a state or a timer, an action, or a relation of the rules' own.
             const auto& h = rule.head;
             const auto rel = std::ranges::find(a->rels, h.rel, &Rel::name);
-            if (rel != a->rels.end() && !h.change) {
+            if (rel != a->rels.end() && !rel->denies && !h.change) {
                 errors.push_back({place(h.loc), rel->kind == Rel::event ? std::format("rules: `{}` is an event and is not derived", h.rel) : std::format("rules: `{}` is a {}: write `+{}(..)`", h.rel, rel->kind == Rel::state ? "state" : "timer", h.rel), {}});
             }
         }
@@ -415,7 +516,7 @@ std::expected<std::vector<ee::RelDecl>, RulesError> derived_relations(const Rule
     Infer in{r.program.rules, {}, false};
     const auto types_of = [&](const ee::RelDecl& d) {
         std::vector<Type_> ts;
-        for (const auto& a: d.attrs) ts.push_back({a.kind, a.domain, true});
+        for (const auto& a: d.attrs) ts.push_back(type_of(a));
         in.rels[d.name] = std::move(ts);
     };
     for (const auto& d: r.derived) in.rels.emplace(d.rel, std::vector<Type_>(d.columns.size()));
@@ -434,6 +535,7 @@ std::expected<std::vector<ee::RelDecl>, RulesError> derived_relations(const Rule
             a.name = std::format("c{}", i + 1);
             a.kind = ts[i].kind;
             a.domain = ts[i].domain;
+            a.record = ts[i].record;
             a.type_name = type_word(ts[i]);
             x.attrs.push_back(std::move(a));
         }
@@ -499,7 +601,7 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
     }
     for (const auto& d: r.program.rels) {
         std::vector<Type_> ts;
-        for (const auto& a: d.attrs) ts.push_back({a.kind, a.domain, true});
+        for (const auto& a: d.attrs) ts.push_back(type_of(a));
         in.rels[d.name] = std::move(ts);
     }
     in.run();

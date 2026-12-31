@@ -537,6 +537,9 @@ std::optional<DatalogError> DatalogState::finish()
     std::function<std::string(const std::string&, int)> domain_of = [&](const std::string& name, int depth) -> std::string {
         if (!sql_types || name == Program::FACT || records_.contains(name) || adts_.contains(name) || depth > MaxTypes) return {};
         auto it = types_.find(name);
+        if (it == types_.end() && known) {
+            if (const auto k = known->types.find(name); k != known->types.end()) return k->second.domain;
+        }
         if (it == types_.end()) return datalog_domain_kind(name) ? name : std::string();
         const auto [was, fresh] = domains.try_emplace(name);
         if (!fresh) return was->second;
@@ -974,6 +977,7 @@ void DatalogState::lower_records()
             const auto& f = rec->args[i];
             auto read = make_fn("@rf", f->loc, {v, make_num(int64_t(i), f->loc)},
                                 fs ? std::string(ee::to_string((*fs)[i].kind)) : std::string());
+            if (fs && Program::is_fact_type(rtype)) read->domain = (*fs)[i].domain;
             if (f->op == ExprOp::unnamed) continue;
             if (is_record(f)) {
                 if (f->name == "nil") {
@@ -2358,7 +2362,7 @@ std::expected<Tree, DatalogError> parsed(std::string_view t, const DatalogState&
 }
 
 std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables, const Program* known = nullptr,
-                                                  const DatalogLibrary* library = nullptr)
+                                                  const DatalogLibrary* library = nullptr, bool sql_types = false)
 {
     auto text = expanded(source);
     if (!text) return std::unexpected(std::move(text.error()));
@@ -2367,7 +2371,7 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
     if (!tree) return std::unexpected(std::move(tree.error()));
     const auto root = ir::datalog::Program::view(tree->root_object());
     if (!root) return std::unexpected(DatalogError{{}, "the parse is not a program", "XX000", {}});
-    st.sql_types = tables != nullptr;
+    st.sql_types = tables != nullptr || sql_types;
     st.known = known;
     Reader(st, tables, library).program(*root);
     if (auto err = st.finish()) return std::unexpected(std::move(*err));
@@ -2376,9 +2380,9 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
 
 }
 
-Expected<Program> parse_datalog(std::string_view source, std::string file, const Program* known, const DatalogLibrary* library)
+Expected<Program> parse_datalog(std::string_view source, std::string file, const Program* known, const DatalogLibrary* library, bool sql_types)
 {
-    auto p = read_program(source, file, nullptr, known, library);
+    auto p = read_program(source, file, nullptr, known, library, sql_types);
     if (p) return std::move(*p);
     const DatalogError& e = p.error();
     if (!e.file.empty()) file = e.file;

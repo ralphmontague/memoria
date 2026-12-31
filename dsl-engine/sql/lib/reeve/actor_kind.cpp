@@ -34,22 +34,24 @@ Unexpected told(std::string_view text, const std::vector<Diag>& errors);
 
 namespace {
 
-constexpr std::string_view Failed = ".failed", Unknown = ".unknown", CancelName = "reeve_cancel_";
+constexpr std::string_view CancelName = "reeve_cancel_";
+
+std::string in_quotes(std::string_view s)
+{
+    std::string r = "\"";
+    for (char c: s) {
+        if (c == '"' || c == '\\') r += '\\';
+        if (c == '\n') r += "\\n";
+        else if (c == '\t') r += "\\t";
+        else if (c == '\r') r += "\\r";
+        else r += c;
+    }
+    return r + "\"";
+}
 
 // A constant of the module as Datalog writes one; none: it has no such value.
 std::optional<std::string> literal(const Val& v)
 {
-    auto quoted = [](std::string_view s) {
-        std::string r = "\"";
-        for (char c: s) {
-            if (c == '"' || c == '\\') r += '\\';
-            if (c == '\n') r += "\\n";
-            else if (c == '\t') r += "\\t";
-            else if (c == '\r') r += "\\r";
-            else r += c;
-        }
-        return r + "\"";
-    };
     auto number = [](std::string s) { return s.starts_with('-') ? "(" + s + ")" : s; };
     switch (v.type()) {
         case VT::boolean: return v.b() ? "\"true\"" : "\"false\"";
@@ -60,7 +62,7 @@ std::optional<std::string> literal(const Val& v)
             if (s.find("nan") != std::string::npos || s.find("inf") != std::string::npos) return std::nullopt;
             return number(std::move(s));
         }
-        case VT::text: return quoted(v.text());
+        case VT::text: return in_quotes(v.text());
         case VT::scalar: {
             const auto& s = v.as<ScalarO>();
             if (s.type.id == TypeId::interval) {
@@ -69,7 +71,7 @@ std::optional<std::string> literal(const Val& v)
             }
             if (!datalog_kind(s.type.id)) return std::nullopt;
             const auto t = format(s.v);
-            return t ? std::optional(quoted(*t)) : std::nullopt;
+            return t ? std::optional(in_quotes(*t)) : std::nullopt;
         }
         default: return std::nullopt;
     }
@@ -108,7 +110,7 @@ private:
     const Actor& a_;
     std::shared_ptr<ActorKind> k_;
     std::vector<Diag> errors_;
-    ee::Program decl_;                // the machine's relations
+    ee::Program own_;                 // relations of the machine that no rule can name
 
     void error(Pos at, std::string what, std::string hint = {}) { errors_.push_back({at, std::move(what), std::move(hint)}); }
 
@@ -119,33 +121,20 @@ private:
         c.null = t.opt || !t.given() || t.name == "any";
         if (t.name == "actor") c.type = SqlType{TypeId::uuid};
         else { LOGOS_TRY(c.type, run_.type_of_column(p_, t)); }
-        const auto k = datalog_kind(c.type.id);
-        if (k && !c.null) {
-            c.kind = *k;
-            c.domain = std::string(datalog_domain(c.type.id));
-        }
-        else {
-            c.kind = ee::Kind::symbol;
-            c.domain = "=" + (t.given() ? type_text(t) : std::string("any"));
-        }
+        const ee::Attr a = rule_attr(name, t);
+        c.fact = t.fact;
+        c.kind = c.fact ? ee::Kind::symbol : a.kind;
+        c.domain = a.domain;
         return c;
     }
-    static ee::Attr attr(const ActorKind::Column& c)
-    {
-        ee::Attr a;
-        a.name = c.name;
-        a.kind = c.kind;
-        a.domain = c.domain;
-        a.type_name = !c.domain.empty() ? c.domain.substr(c.opaque()) : c.kind == ee::Kind::symbol ? "symbol" : c.kind == ee::Kind::float_ ? "float" : "number";
-        return a;
-    }
-    void declare(const std::string& name, ee::RelKind is, const std::vector<ActorKind::Column>& cols)
+    void declare(const std::string& name, ee::RelKind is, std::vector<ee::Attr> cols)
     {
         ee::RelDecl d;
         d.name = name;
         d.is = is;
-        for (const auto& c: cols) d.attrs.push_back(attr(c));
-        decl_.rels.push_back(std::move(d));
+        d.hidden = true;
+        d.attrs = std::move(cols);
+        own_.rels.push_back(std::move(d));
     }
 
     Expected<void> columns()
@@ -164,7 +153,11 @@ private:
                 x.columns.push_back(std::move(col));
             }
             if (r.kind == Rel::timer && !x.columns.empty() && x.columns[0].null) error(r.pos, "a timer's time is not null");
-            declare(r.name, r.kind == Rel::event ? ee::RelKind::event : r.kind == Rel::state ? ee::RelKind::state : ee::RelKind::timer, x.columns);
+            if (r.denies) {
+                x.other = int(k_->relations.size()) - 1;
+                k_->relations.back().other = int(k_->relations.size());
+                x.by_rules = k_->relations.back().by_rules = true;       // two of them are one state of the machine, which has the last word
+            }
             k_->relations.push_back(std::move(x));
         }
         for (int i: a_.fns) {
@@ -177,11 +170,6 @@ private:
                 LOGOS_TRY(auto col, column(c.name, c.type));
                 x.columns.push_back(std::move(col));
             }
-            declare(f.name, ee::RelKind::action, x.columns);
-            auto more = x.columns;
-            if (f.once) declare(f.name + std::string(Unknown), ee::RelKind::event, more);
-            more.push_back({"why", SqlType{TypeId::text}, false, ee::Kind::symbol, {}});
-            declare(f.name + std::string(Failed), ee::RelKind::event, more);
             if (!f.within.empty()) {
                 TextPool pool;
                 auto v = parse_value(f.within, SqlType{TypeId::interval}, pool);
@@ -191,8 +179,8 @@ private:
             }
             k_->actions.push_back(std::move(x));
         }
-        declare("reeve_memo", ee::RelKind::state, {{"key", SqlType{TypeId::int8}, false, ee::Kind::number, {}}, {"value", SqlType{TypeId::int8}, false, ee::Kind::number, {}}});
-        declare("reeve_ledger", ee::RelKind::state, {{"id", SqlType{TypeId::int8}, false, ee::Kind::number, {}}, {"body", SqlType{TypeId::text}, false, ee::Kind::symbol, {}}});
+        declare("reeve_memo", ee::RelKind::state, {{"key", ee::Kind::number, "number", ""}, {"value", ee::Kind::number, "number", ""}});
+        declare("reeve_ledger", ee::RelKind::state, {{"id", ee::Kind::number, "number", ""}, {"body", ee::Kind::symbol, "symbol", ""}});
         return {};
     }
 
@@ -217,7 +205,7 @@ private:
     }
 
     // The sets of rules as one text, their constants in it.
-    Expected<std::optional<RulesRead>> read()
+    Expected<std::optional<RulesRead>> read(const ee::Program& known)
     {
         RulesText all;
         for (size_t i = 0; i < a_.rules.size(); i++) {
@@ -241,7 +229,7 @@ private:
             all.text += t.text + "\n";
         }
         if (all.runs.empty()) return std::optional<RulesRead>{};
-        auto read = read_rules(std::move(all), a_.rules[0].pos);
+        auto read = read_rules(std::move(all), a_.rules[0].pos, &known);
         if (!read) {
             error(read.error().at, read.error().what, read.error().hint);
             return std::optional<RulesRead>{};
@@ -251,55 +239,61 @@ private:
 
     Expected<void> rules()
     {
-        LOGOS_TRY(auto read, this->read());
-        if (!errors_.empty()) return {};
+        std::optional<RulesRead> read;
         auto place = [&](ee::Loc l) { return read && l.line ? read->text.place(datalog_offset(read->text.text, l)) : a_.pos; };
+        const auto wrong = [&](const Error& e) {
+            const DatalogError x = datalog_error(e);
+            error(place(x.loc), "rules: " + x.what, x.hint);
+        };
+        auto machine = std::make_unique<circuit::Machine>();
+        if (auto r = machine->declare(actor_relations(*p_.module, a_)); !r) {
+            wrong(r.error());
+            return {};
+        }
+        // The text is read with what the machine has: its relations and the actor's.
+        LOGOS_TRY(read, this->read(machine->declared()));
+        if (!errors_.empty()) return {};
         DatalogView types;            // the program as whoever knows SQL's types looks at it
+        ee::Program more;             // what the rules declare
+        more.file = "rules";
         if (read) {
-            auto rules = std::move(read->program.rules);
-            read->program.rules.clear();
-            for (auto& r: rules) heads(r, place);
+            for (auto& r: read->program.rules) heads(r, place);
             if (!errors_.empty()) return {};
-            read->program.rules = std::move(rules);
-            for (const auto& d: read->program.rels) {
-                if (decl_.find_rel(d.name) >= 0) error(place(d.loc), std::format("`{}` is declared by the actor", d.name));
+            std::vector<ee::RelDecl> known;
+            for (ee::RelDecl d: machine->declared().rels) {
+                // The step's time and a row's are times.
+                if (d.name == "now") timed(d.attrs[0]);
+                if (ee::is_dates(d.name)) timed(d.attrs[d.attrs.size() - 2]);
+                known.push_back(std::move(d));
             }
-            std::vector<ee::RelDecl> known(decl_.rels.begin(), decl_.rels.end());
-            ee::RelDecl now;
-            now.name = "now";
-            now.attrs.push_back({"time", ee::Kind::number, "timestamptz", {}, "timestamptz"});
-            known.push_back(now);
+            for (const auto& d: own_.rels) known.push_back(d);
+            ee::RelDecl over;             // the machine has it when a relation with a key is declared, and says what is wrong without one
+            over.name = Over;
+            over.attrs = {{"above", ee::Kind::symbol, "symbol", ""}, {"below", ee::Kind::symbol, "symbol", ""}};
+            known.push_back(std::move(over));
             auto derived = derived_relations(*read, known);
             if (!derived) {
                 error(derived.error().at, "rules: " + derived.error().what, derived.error().hint);
                 return {};
             }
             types.program = std::move(read->program);
-            for (const auto& d: known) types.program.rels.push_back(d);
+            for (size_t i = 0; i < types.program.rels.size(); i++) {
+                if (ee::is_dates(types.program.rels[i].name)) timed(types.program.rels.change(i).attrs.end()[-2]);
+            }
             for (const auto& d: *derived) types.program.rels.push_back(d);
+            more = types.program;
+            more.rules.clear();
+            for (const auto& d: known) types.program.rels.push_back(d);
             if (auto e = set_table_types(types, {}, true)) error(place(e->loc), "rules: " + e->what, e->hint);
             if (!errors_.empty()) return {};
         }
         circuit::set_value_text(datalog_text);
-        ee::Program whole = std::move(types.program);
-        const auto rules = std::exchange(whole.rules, {});
-        std::vector<ee::RelDecl> rels;
-        if (read) {
-            for (const auto& d: whole.rels) if (d.name != "now") rels.push_back(d);
-        }
-        else rels.assign(decl_.rels.begin(), decl_.rels.end());
-        whole.rels = {};
-        for (auto& d: rels) whole.rels.push_back(std::move(d));
-        whole.file = "rules";
-        auto machine = std::make_unique<circuit::Machine>();
-        auto wrong = [&](const Error& e) {
-            const DatalogError x = datalog_error(e);
-            error(place(x.loc), "rules: " + x.what, x.hint);
-        };
-        if (auto r = machine->declare(whole); !r) {
+        for (auto& d: own_.rels) more.rels.push_back(d);
+        if (auto r = machine->declare(more); !r) {
             wrong(r.error());
             return {};
         }
+        const auto rules = std::move(types.program.rules);
         for (const auto& r: rules) {
             auto added = machine->add(r, "rules");
             if (!added) wrong(added.error());
@@ -310,6 +304,12 @@ private:
         if (!type) return Unexpected(std::move(type.error()));
         k_->type = std::move(*type);
         return {};
+    }
+
+    static void timed(ee::Attr& a)
+    {
+        a.domain = std::string(datalog_domain(TypeId::timestamptz));
+        a.type_name = a.domain;
     }
 
     // What a rule's head does to what the actor has.
@@ -337,7 +337,7 @@ private:
         }
         ActorKind::Cancel c;
         std::vector<ee::ExprPtr> args;
-        std::vector<ActorKind::Column> cols;
+        std::vector<ee::Attr> cols;
         std::string mask;
         for (size_t k = 0; k < h.args.size(); k++) {
             const bool given = h.args[k]->op != ee::ExprOp::unnamed;
@@ -345,11 +345,11 @@ private:
             mask += given ? '1' : '0';
             if (!given) continue;
             args.push_back(h.args[k]);
-            cols.push_back(x.columns[k]);
+            cols.push_back(rule_attr(x.columns[k].name, x.def->params[k].type));
         }
         const std::string name = std::string(CancelName) + h.rel + "_" + mask;
-        if (decl_.find_rel(name) < 0) {
-            declare(name, ee::RelKind::action, cols);
+        if (own_.find_rel(name) < 0) {
+            declare(name, ee::RelKind::action, std::move(cols));
             x.cancels.push_back(std::move(c));
         }
         h.rel = name;
@@ -361,7 +361,8 @@ private:
     {
         const auto& d = m.declared();
         auto at = [&](const std::string& n) { return size_t(d.find_rel(n)); };
-        for (auto& r: k_->relations) r.at = at(r.name());
+        // What is known not to be so stands after the open state.
+        for (auto& r: k_->relations) r.at = r.rel->denies ? at(k_->relations[size_t(r.other)].name()) + 1 : at(r.name());
         for (auto& x: k_->actions) {
             x.at = at(x.def->name);
             x.failed = at(x.def->name + std::string(Failed));
@@ -471,6 +472,7 @@ std::optional<Fit> fit(const ActorKind& from, size_t relation, const ActorKind& 
     const int at = to.relation(a.name());
     if (at < 0 || to.relations[size_t(at)].is != a.is) return std::nullopt;
     const auto& b = to.relations[size_t(at)];
+    if (a.rel->denies != b.rel->denies) return std::nullopt;       // one is an open state's, the other a state of its own
     Fit r{size_t(at), {}};
     size_t found = 0;
     Fits fits(from, to);
@@ -521,6 +523,43 @@ int ActorKind::action_of(int fn) const noexcept
 }
 
 Expected<std::shared_ptr<const ActorKind>> make_kind(Run& run, std::shared_ptr<const Program> p, int actor) { return Maker(run, std::move(p), actor).make(); }
+
+std::string fact_text(const ActorKind& kind, const circuit::Machine& m, Word fact)
+{
+    const auto& records = m.circuit().records();
+    const auto& symbols = m.circuit().symbols();
+    const auto name = records.field(fact, 0);
+    if (!name) return "nil";
+    const std::string is(symbols.text(name->word)), of = is.starts_with('!') ? is.substr(1) : is;
+    const int at = m.declared().find_rel(of), own = kind.relation(of);
+    std::string r = is + "(";
+    for (size_t i = 0;; i++) {
+        const auto field = records.field(fact, i + 1);
+        if (!field) return r + ")";
+        ActorKind::Column c;
+        const ee::Attr* const attr = at >= 0 && i < m.declared().rels[size_t(at)].attrs.size() ? &m.declared().rels[size_t(at)].attrs[i] : nullptr;
+        if (own >= 0) c = kind.relations[size_t(own)].columns[i];
+        else {
+            c.kind = field->kind;
+            if (attr) c.domain = attr->domain;
+            c.type = SqlType{attr ? datalog_column(*attr) : field->kind == ee::Kind::symbol ? TypeId::text : field->kind == ee::Kind::float_ ? TypeId::float8 : TypeId::int8};
+        }
+        r += i ? ", " : "";
+        if (attr && attr->record == ee::Program::FACT) r += fact_text(kind, m, field->word);
+        else if ((attr && !attr->record.empty()) || (own < 0 && c.opaque())) r += "[..]";
+        else {
+            TextPool pool;
+            const auto v = value_of(c, field->word, symbols, pool);
+            const auto shown = v ? from_sql(*v, c.type) : Expected<Val>(Val());
+            std::optional<std::string> t;
+            if (v && !v->null && !c.opaque() && shown) t = literal(*shown);
+            if (!t && v && !v->null) {
+                if (const auto text = format(*v)) t = in_quotes(*text);
+            }
+            r += t.value_or("null");
+        }
+    }
+}
 
 Expected<Word> word_of(const ActorKind::Column& c, const Value& v, flow::Symbols& symbols)
 {

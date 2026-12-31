@@ -226,6 +226,7 @@ private:
             case ExprOp::functor: break;
             default: return std::nullopt;
         }
+        if (e.name == "@rf") return domain_of(e.domain);
         if (e.name == "min" || e.name == "max") return of_any(e);
         if ((e.name == "+" || e.name == "-") && e.args.size() == 2) {
             const auto a = of(*e.args[0]), b = of(*e.args[1]);
@@ -267,6 +268,14 @@ private:
             return;
         }
         if (e.op != ExprOp::functor || e.name == "@text") return;
+        if (e.name == "@pack" && Program::is_fact_type(e.text)) {
+            // A fact has the types of its relation's columns, after its name.
+            const std::string_view name = std::string_view(e.text).substr(Program::FACT.size() + 1);
+            const int id = p_.find_rel(name.starts_with('!') ? name.substr(1) : name);
+            if (id < 0 || p_.rels[size_t(id)].attrs.size() + 1 != e.args.size()) return;    // analyse() says it
+            for (size_t i = 1; i < e.args.size(); i++) is(*e.args[i], domain_of(p_.rels[size_t(id)].attrs[i - 1].domain));
+            return;
+        }
         if (texts_ && e.name == "to_string" && e.args.size() == 1) {
             const Domain* d = of(*e.args[0]).value_or(nullptr);
             if (d && d->kind == Kind::symbol && d->letter != '=') {

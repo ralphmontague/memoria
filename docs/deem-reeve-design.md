@@ -1,6 +1,6 @@
 # Deem in Reeve
 
-**Status:** 2026-12-31, design, nothing built. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
+**Status:** 2026-12-31, RD1 built (sections 2 and 3), the rest is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
 
 ## 1. What there is
 
@@ -42,8 +42,10 @@ pub actor watcher {
 - What may be so, the bound, is derived. As with everything else that rules derive, a handler does not see it: it reads what the rules have put into a state.
 - From outside, `pub state` gives `watcher_hot` and `watcher_not_hot` by the rules that there are for its name.
 - An actor that has another relation called `not_hot` is refused, at the state's place.
+- `not_hot` is a name for handlers. A rule says `!hot(r)` and `+!hot(r)`, and is told so if it uses the other.
+- If a handler writes a row into both, the later statement counts, since each INSERT takes the row out of the other table.
 
-**Dates** are for rules: `dated hot(r, t, by)`. The tables do not have them.
+**Dates** are for rules: `dated hot(r, t, by)`. The tables do not have them. What a handler wrote is from the "world", as for any machine that is written to from outside. In a new version of the module the dates begin anew, with the time at which the rows came over.
 
 ## 3. The rules know the actor
 
@@ -53,6 +55,10 @@ The rules' text is read with the actor's relations known, as a text of `sys_prog
 - **What the actor has for itself**, `reeve_memo` and `reeve_ledger`, is not theirs: "there is no relation", as before. A trace or `sys_changed` that would name them leaves them out.
 - **The type `fact`.** A column of a relation that the rules declare can have it, and so can an action's: `do explain(what: fact, why: text) once { .. }`. The action gets the fact as it is written, `hot("kitchen")`, a text. An event and a state of the actor cannot have such a column, since then a handler or a caller would have to make a fact out of a text; a rule can, by `fact hot(r)`.
 - **SQL's types** in a fact, a component's parameters and a text are those of the relation's columns, as in a rule.
+
+- **Reeve's names of types** can be used in `.decl` and for a component's parameters: `text`, `int`, `bigint` and `bool` besides Datalog's own and SQL's. A boolean is written as a text, `told(r, "true")`.
+- **The end of an action** that was given a fact, `explain.failed(what, ..)`, has the fact's text, as the action had it.
+- What was not declared has no place among a component's arguments: `.decl` it first.
 
 A rule's error keeps its place in the module's text. One within a component of the library is told at the `.init`, with its place in the library after it.
 
@@ -71,7 +77,7 @@ The answers of a machine are in the rules by section 3. Whoever stands outside a
 | | |
 |---|---|
 | `reeve_actor_why(a, 'hot("kitchen")')` | the tree of reasons, as `reeve_why` writes it, or what is missing if the fact does not hold; `_` stands for any value |
-| `reeve_actor_would(a, '{told("kitchen", true)}')` | what if: the facts are supposed, and the answer is what would be handed out and what would differ |
+| `reeve_actor_would(a, '{told("kitchen", "true")}')` | what if: the facts are supposed, and the answer is what would be handed out and what would differ |
 
 - The places are lines of the module, or of the library.
 - **Who may**: whoever may define the module. The reasons show all of the actor's state, which `pub` does not give to others.
@@ -107,9 +113,20 @@ Views, `CREATE VIEW .. AS DATALOG`, are not touched: whether a kept view may hav
 - **R5. A module's rules** in a machine give what the batch engine does, for programs that both take.
 - **Costs**: an actor that uses nothing of this pays nothing, by `benchmarks/reeve_actor_bench`.
 
+Measured for RD1, instructions for an entry before and after (`reeve_actor_bench N 1 EVENT`, the difference of two lengths):
+
+| Entry | Before | After |
+|---|---|---|
+| `nothing` | 116,273 | 115,178 |
+| `ruled`, one rule | 372,730 | 373,649 |
+| `handled`, one statement of SQL | 810,532 | 810,731 |
+| `both` | 2,078,356 | 2,078,478 |
+
+An awake actor with ten rows has 30.3 KB as before, and 355 bytes on the shelf.
+
 ## 9. Steps
 
-1. **RD1.** Sections 2 and 3. R1, R2, R3 without texts.
+1. **RD1.** Built. Sections 2 and 3. R1, R2, R3 without texts: `memoria_unit_tests "[deem]"`.
 2. **RD2.** Section 4. R4.
 3. **RD3.** Section 5.
 4. **RD4.** Section 6, and R3 with it.

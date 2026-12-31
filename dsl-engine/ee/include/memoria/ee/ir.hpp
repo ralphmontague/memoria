@@ -84,6 +84,7 @@ struct RelDecl {
     bool dated{};              // a state whose rows are kept with when they came and who wrote them: "dated r" after it (docs/deem-traces-design.md, 4)
     bool circular{};           // it may be on a circle through a negation: what the rules leave undecided is in its gap (docs/deem-circles-design.md)
     int8_t best{};             // of the rows that are equal but in the last column the one with the least of it is kept, -1, or the greatest, 1 (docs/deem-circles-design.md, 3)
+    bool hidden{};             // whoever runs the machine has it for itself: what is told of the steps leaves it out
     std::vector<int> key;      // two rows that are equal in these columns exclude each other (docs/deem-exceptions-design.md)
 };
 
@@ -106,6 +107,7 @@ struct Expr {
     Loc loc;
     std::string name;
     std::string text;
+    std::string domain{};           // of `@rf`, what is read of a fact: SQL's type of the column, as Attr::domain; whoever looks at SQL's types reads it
     std::vector<ExprPtr> args;
     std::vector<Literal> body;      // an aggregate's
     bool literal_float{};           // a constant written as a float

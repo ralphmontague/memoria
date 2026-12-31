@@ -40,6 +40,7 @@ struct ActorKind {
         bool null{};                  // it may be one: `T?`
         ee::Kind kind{};
         std::string domain;           // "=..": bytes that rules only compare
+        bool fact{};                  // of an action's: the machine has a fact there, and this is its text
         bool opaque() const noexcept { return domain.starts_with('='); }
     };
     struct Relation {
@@ -49,6 +50,7 @@ struct ActorKind {
         size_t at{};                  // in the machine
         int handler{-1};              // in Program::codes
         bool by_rules{};              // rules change it
+        int other{-1};                // of an open state the rows known not to be so, and the reverse: a row is in one of them at most
         const std::string& name() const noexcept { return rel->name; }
     };
     struct Cancel {                   // `-x(a, _)` in a rule: a relation of the arguments given
@@ -96,6 +98,9 @@ struct Fit {
 std::optional<Fit> fit(const ActorKind& from, size_t relation, const ActorKind& to);
 // The action of that name with the same arguments; none: a try of it is the last one.
 std::optional<size_t> fit_action(const ActorKind& from, size_t action, const ActorKind& to);
+
+// A fact of the rules' as they write one, `hot("kitchen")`.
+std::string fact_text(const ActorKind& kind, const circuit::Machine& m, flow::Word fact);
 
 // A value of the column as a word of the machine, and back; a numeric without its trailing
 // zeros. The strings are `pool`'s.

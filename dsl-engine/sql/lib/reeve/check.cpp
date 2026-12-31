@@ -282,7 +282,7 @@ private:
         static constexpr std::pair<std::string_view, std::string_view> other[] = {
             {"integer", "int"}, {"string", "text"}, {"str", "text"}, {"varchar", "text"}, {"boolean", "bool"}, {"number", "numeric"}, {"decimal", "numeric"},
             {"double", "float"}, {"real", "float"}, {"json", "any"}, {"jsonb", "any"}, {"object", "any"}, {"bytea", "bytes"}, {"int8", "bigint"},
-            {"int4", "int"}, {"datetime", "timestamptz"}, {"rows", "[any]"}, {"list", "[any]"}, {"array", "[any]"}, {"table", "relation"}};
+            {"int4", "int"}, {"fact", "text"}, {"datetime", "timestamptz"}, {"rows", "[any]"}, {"list", "[any]"}, {"array", "[any]"}, {"table", "relation"}};
         for (const auto& [n, is]: other) {
             if (t.name == n) {
                 error(t.pos, std::format("there is no type `{}`", t.name), std::format("write `{}`", is));
@@ -624,7 +624,7 @@ private:
         for (auto& c: r.text.captures) expr(c.expr);
         end();
         r.slots = frame.slots;
-        check_rules(r, a, errors_);
+        check_rules(r, m_, a, errors_);
     }
 
     // ---- Statements
@@ -755,7 +755,15 @@ private:
     {
         const Actor* was = actor_;
         if (f.actor >= 0) actor_ = &m_.actors[size_t(f.actor)];
-        for (const auto& p: f.params) type(p.type);
+        for (auto& p: f.params) {
+            // What rules hand out as a fact its body has as a text.
+            if (f.kind == FnKind::action && p.type.name == "fact" && schema_index(p.type.name) < 0) {
+                if (p.type.opt) error(p.type.pos, "a fact is never null");
+                p.type.name = "text";
+                p.type.fact = true;
+            }
+            type(p.type);
+        }
         type(f.ret);
         begin(f, up);
         block(f.body);
@@ -773,6 +781,7 @@ private:
             if (!n.empty() && !seen.insert(n).second) error(at, std::format("the actor has `{}` already", n));
         };
         for (const auto& r: a.rels) {
+            if (r.denies) continue;       // it is as the state before it
             once(r.name, r.pos);
             for (const auto& c: r.cols) type(c.type);
             if (r.name == "new" || r.name == "upgrade") error(r.pos, std::format("`{}` is a name of the language's own", r.name), std::format("`on {}(..) {{ .. }}` is there without an event", r.name));
@@ -785,6 +794,11 @@ private:
             const Fn& f = *m_.fns[size_t(i)];
             once(f.name, f.pos);
             if (f.pub && !a.pub) error(f.pos, std::format("`{}` is `pub` and the actor is not: this opens nothing", f.name), std::format("write `pub actor {}`", a.name));
+        }
+        for (const auto& r: a.rels) {
+            if (r.denies && !seen.insert(r.name).second) {
+                error(r.pos, std::format("`{}` is an open state, whose rows that are known not to be so are the table `{}`, and the actor has a `{}` of its own", r.name.substr(4), r.name, r.name), "call one of them otherwise");
+            }
         }
         std::set<std::string, std::less<>> on;
         for (auto& h: a.handlers) {

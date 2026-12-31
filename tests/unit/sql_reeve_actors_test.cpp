@@ -16,6 +16,7 @@
 // what it does as a program sees it in the test's host, and what is refused with which words.
 
 #include <memoria/sql/database.hpp>
+#include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/value.hpp>
 
@@ -31,6 +32,7 @@
 #include <deque>
 #include <map>
 #include <random>
+#include <sstream>
 #include <string>
 
 #include <sys/resource.h>
@@ -1087,4 +1089,521 @@ TEST_CASE("reeve actors: the views of a module's states go and come with it", "[
     CHECK(rows(db, "select column_name from information_schema.columns where table_schema = 'm' and table_name = 'a_s' order by ordinal_position") == "actor\nn\nmore");
     exec(db, "drop module m");
     CHECK(rows(db, "select count(*) from information_schema.views where table_schema = 'm'") == "0");
+}
+
+// ---- Deem in an actor's rules (docs/deem-reeve-design.md)
+
+// R2: two tables of the handlers are one open state of the machine, whoever writes it. Against a map, and with a body that is opened again after each entry.
+TEST_CASE("reeve actors: an open state is what is known to be so and what is known not to be so", "[reeve][deem]")
+{
+    Bodies on(R"reeve(
+module m;
+pub actor house {
+    event so(n: int); event not_so(n: int); event forget(n: int); event both(n: int, first: bool);
+    event put(n: int); event deny(n: int); event drop_it(n: int); event drop_no(n: int);
+    event move(n: int, to_n: int); event turn(); event back_and_forth(n: int); event refused(n: int);
+    state hot(n: int) open;
+    state sure(n: int, how: text);
+    rules {
+        +hot(n) :- so(n).
+        +!hot(n) :- not_so(n).
+        -hot(n) :- forget(n).
+        +sure(n, "so") :- +hot(n).
+        -sure(n, "not") :- +hot(n).
+        +sure(n, "not") :- +!hot(n).
+        -sure(n, "so") :- +!hot(n).
+        -sure(n, h) :- -hot(n), sure(n, h).
+    }
+    on both(n, first) {
+        if first { sql insert into hot values ($n); sql insert into not_hot values ($n); }
+        else { sql insert into not_hot values ($n); sql insert into hot values ($n); }
+    }
+    on put(n) { sql insert into hot values ($n); }
+    on deny(n) { sql insert into not_hot values ($n); }
+    on drop_it(n) { sql delete from hot where n = $n; }
+    on drop_no(n) { sql delete from not_hot where n = $n; }
+    on move(n, to_n) { sql update hot set n = $to_n where n = $n; }
+    on turn() { let was = rows(sql select n from hot); sql insert into hot select n from not_hot; for r in was { sql insert into not_hot values (${r.n}); } }
+    on back_and_forth(n) { sql insert into not_hot values ($n); sql delete from not_hot; }
+    on refused(n) { sql insert into not_hot values ($n); sql insert into hot values ($n + 1); reject("no"); }
+}
+)reeve");
+    MapShelf shelf;
+    const std::string id = "00000000-0000-0001-0000-000000000001";
+    auto a = std::make_unique<reeve::ActorBody>(on.bench, id), b = std::make_unique<reeve::ActorBody>(on.bench, id);
+    CHECK_FALSE(must(a->open(shelf)));
+    must(b->begin());
+    std::map<int, bool> known;
+    std::mt19937 gen(20261231);
+    const auto dice = [&](int n) { return int(gen() % unsigned(n)); };
+    size_t turned = 0, denied = 0, gone = 0;
+    for (int step = 0; step < 400; step++) {
+        const int n = dice(5), to = dice(5), what = dice(12);
+        std::string event;
+        std::vector<reeve::Val> args{whole(n)};
+        const auto was = known;
+        bool ok = true;
+        switch (what) {
+            case 0: event = "so"; known[n] = true; break;
+            case 1: event = "not_so"; known[n] = false; break;
+            case 2: event = "forget"; known.erase(n); break;
+            case 3: event = "both"; args.push_back(reeve::Val::of(to % 2 == 1)); known[n] = to % 2 == 0; break;
+            case 4: event = "put"; known[n] = true; break;
+            case 5: event = "deny"; known[n] = false; break;
+            case 6: event = "drop_it"; if (known.contains(n) && known[n]) known.erase(n); break;
+            case 7: event = "drop_no"; if (known.contains(n) && !known[n]) known.erase(n); break;
+            case 8: event = "move"; args.push_back(whole(to)); if (known.contains(n) && known[n]) { known.erase(n); known[to] = true; } break;
+            case 9: event = "turn"; args.clear(); for (auto& [k, v]: known) v = !v; break;
+            case 10: event = "back_and_forth"; known.erase(n); std::erase_if(known, [](const auto& k) { return !k.second; }); break;
+            default: event = "refused"; ok = false;
+        }
+        INFO("step " << step << ": " << event << " " << n << " " << to);
+        for (auto* x: {a.get(), b.get()}) {
+            auto r = on.take(*x, event, args);
+            if (!ok) CHECK_FALSE(r);
+            else if (!r) FAIL(sql_message(r.error()));
+        }
+        std::multiset<std::string> want;
+        for (const auto& [k, v]: known) {
+            want.insert(std::format("{}: {}", v ? "hot" : "not_hot", k));
+            turned += was.contains(k) && was.at(k) != v;
+            denied += !v;
+        }
+        for (const auto& [k, v]: was) gone += !known.contains(k);
+        std::multiset<std::string> is, sure;
+        std::istringstream lines(all(*b));
+        for (std::string l; std::getline(lines, l);) (l.starts_with("sure") ? sure : is).insert(l);
+        CHECK(is == want);
+        // What the machine knows, by its own word.
+        const auto& m = b->machine();
+        const auto hot = size_t(m.declared().find_rel("hot"));
+        for (const bool so: {true, false}) {
+            std::set<int> has, must_have;
+            m.rows(hot + (so ? 0 : 1), [&](std::span<const flow::Word> row) { has.insert(int(flow::int_of_word(row[0]))); });
+            for (const auto& [k, v]: known) if (v == so) must_have.insert(k);
+            CHECK(has == must_have);
+        }
+        must(a->write(shelf));
+        a->done(true);
+        a = std::make_unique<reeve::ActorBody>(on.bench, id);
+        CHECK(must(a->open(shelf)));
+        CHECK(must(a->differs()) == "");
+        CHECK(all(*a) == all(*b));
+    }
+    CHECK(turned > 40);
+    CHECK(denied > 200);
+    CHECK(gone > 40);
+}
+
+TEST_CASE("reeve actors: what Deem has got, in an actor's rules", "[reeve][deem]")
+{
+    auto db = memory();
+    module(db, R"reeve(
+module m;
+pub schema Meter { kwh: numeric }
+pub actor house {
+    pub event told(room: text, v: bool) said;
+    pub event left(room: text);
+    pub event works(who: text, at: date, cost: numeric);
+    pub event road(p: int, q: int, km: int);
+    pub event wonder(room: text);
+    pub event shade(room: text);
+    pub event meter(m: Meter, u: uuid);
+    pub state hot(room: text) open dated;
+    state jobs(who: text, at: date, cost: numeric);
+    state free(day: date) open;
+    state copied(who: text, at: date, cost: numeric);
+    state roads(p: int, q: int, km: int);
+    state log(what: text, why: text);
+    state later(room: text);
+    state far(p: int, km: bigint);
+    state metered(m: Meter, u: uuid);
+    timer again(at: timestamptz, room: text);
+    rules {
+        +hot(r) :- told(r, "true").
+        +!hot(r) :- told(r, "false").
+        -hot(r) :- left(r).
+        +again(t + 60000000, r) :- told(r, _), now(t).
+        +later(r) :- again(_, r), dated hot(r, since, _), now(t), t - since > 90000000.
+
+        // Rules that exclude each other.
+        .decl pays(who: text, pay: numeric) key who
+        usual: pays(w, c) :- jobs(w, _, c).
+        feast: pays(w, "0") :- jobs(w, "2026-12-31", _).
+        .over feast usual
+        +log(cat(w, " pays"), to_string(c)) :- +jobs(w, _, _), pays(w, c).
+
+        // The least in a recursion.
+        .decl dist(p: int, km: bigint) least km
+        dist(1, 0).
+        dist(q, d + k) :- dist(p, d), roads(p, q, k).
+        +far(p, d) :- +roads(_, p, _), dist(p, d).
+
+        // A component over what the actor has.
+        .comp Many<T>(on(x: T)) {
+            .decl many(n: number)
+            many(n) :- n = count : { on(_) }.
+        }
+        .decl worker(w: text)
+        worker(w) :- jobs(w, _, _).
+        .init workers = Many<text>(worker)
+        +log("workers", to_string(n)) :- works(_, _, _), workers.many(n).
+
+        // Facts as values, a trace, what the machine says of its steps.
+        explain(fact hot(r), "asked") :- wonder(r).
+        explain(fact jobs(w, d, c), "a job") :- +jobs(w, d, c).
+        explain(fact metered(m, u), "read") :- +metered(m, u).
+        +sys_trace(fact hot(r), 1000) :- wonder(r).
+        +sys_trace(fact told(r, "true"), 1000) :- told(r, "true").
+        +log("end told", kind) :- sys_end(fact told(_, _), _, kind, _).
+        +log(cat("end ", r), kind) :- sys_end(fact hot(r), _, kind, _).
+
+        +jobs(w, d, c) :- works(w, d, c).
+        +roads(p, q, k) :- road(p, q, k).
+        +metered(m, u) :- meter(m, u).
+
+        // A state of the rules' own, and since when it is there.
+        .decl met(room: text) state dated
+        +met(r) :- told(r, _).
+        +log("met", cat(r, by)) :- wonder(_), dated met(r, t, by), now(n), n - t > 60000000.
+
+        // What was ordered is taken back by the same fact, and an end is told with its text.
+        explain(fact hot(r), "later") :- shade(r).
+        -explain(fact hot(r), _) :- left(r).
+        +log(w, "a rule knows") :- explain.failed(w, "asked", _).
+        noted(fact jobs(w, d, c)) :- +jobs(w, d, c).
+        parts(w, d, c) :- noted(fact jobs(w, d, c)).
+        +copied(w, d, c) :- parts(w, d, c).
+        explain(fact !hot(r), "not so") :- +!hot(r).
+        +!free(d) :- works(_, d, _).
+        explain(fact !free(d), "not so") :- +!free(d).
+        .decl last(r: text, v: bool)
+        last(r, v) :- told(r, v).
+        +log(cat("cold ", r), "told") :- last(r, "false").
+    }
+    do explain(what: fact, why: text) once { log("${what}, ${why}"); fail("never", "never, ${why}"); }
+    on explain.failed(what, why, error) { sql insert into log values ($what, $error); }
+    pub fn known() { return rows(sql select 'so' as is, room from hot union all select 'not', room from not_hot order by 2, 1); }
+    pub fn logged() { return rows(sql select what, why from log order by 1, 2); }
+    pub fn ends() { return @[r.why for r in (sql select why from log where what like 'end %' order by why)]; }
+    pub fn copies() { return rows(sql select * from copied); }
+    pub fn dists() { return rows(sql select p, km from far order by p, km); }
+    pub fn lasting() { return rows(sql select room from later order by 1); }
+}
+test "two sides" {
+    let h = house.new();
+    call h.told("kitchen", true);
+    call h.told("hall", false);
+    assert(ask h.known() == @[@{is: "not", room: "hall"}, @{is: "so", room: "kitchen"}], ask h.known());
+    assert(value(sql select room from m.house_hot where actor = $h) == "kitchen");
+    assert(value(sql select room from m.house_not_hot where actor = $h) == "hall");
+    call h.told("kitchen", false);
+    call h.left("hall");
+    assert(ask h.known() == @[@{is: "not", room: "kitchen"}], ask h.known());
+}
+test "dates" {
+    let h = house.new();
+    call h.told("kitchen", true);
+    pass("1 minute");
+    assert(len(ask h.lasting()) == 0);
+    call h.told("kitchen", true);
+    pass("1 minute");
+    assert(ask h.lasting() == @[@{room: "kitchen"}], ask h.lasting());
+    call h.told("hall", true);
+    call h.wonder("kitchen");
+    assert(@[x.why for x in ask h.logged() if x.what == "met"] == @["kitchenself"], ask h.logged());
+}
+test "exceptions, the least, components" {
+    let h = house.new();
+    call h.works("ann", "2026-12-30" as date, 10.50);
+    call h.works("bob", "2026-12-31" as date, 7);
+    let l = ask h.logged();
+    assert(l == @[@{what: "ann pays", why: "10.5"}, @{what: "bob pays", why: "0"}, @{what: "workers", why: "0"}, @{what: "workers", why: "1"}], l);
+    call h.road(1, 2, 5);
+    call h.road(2, 3, 5);
+    call h.road(1, 3, 7);
+    assert(ask h.dists() == @[@{p: 2, km: 5}, @{p: 3, km: 7}, @{p: 3, km: 10}], ask h.dists());
+}
+test "facts" {
+    let h = house.new();
+    call h.told("kitchen", true);
+    call h.wonder("kitchen");
+    call h.wonder("the \"big\" one");
+    call h.works("ann", "2026-12-30" as date, 10.50);
+    call h.meter(@{kwh: 1.5}, "00000000-0000-0001-0000-000000000009" as uuid);
+    pass("0 seconds");
+    let l = ask h.logged();
+    let facts = @[x.what for x in l if x.why == "never, asked" or x.why == "never, a job" or x.why == "never, read"];
+    assert(facts == @[
+        "hot(\"kitchen\")", "hot(\"the \\\"big\\\" one\")", "jobs(\"ann\", \"2026-12-30\", \"10.5\")",
+        "metered(\"{\\\"kwh\\\": 1.5}\", \"00000000-0000-0001-0000-000000000009\")"], l);
+    assert(ask h.ends() == @["absent", "lost", "said"], ask h.ends());
+    assert(@[x.what for x in l if x.why == "a rule knows"] == @["hot(\"kitchen\")", "hot(\"the \\\"big\\\" one\")"], l);
+    assert(@[x.what for x in l if x.why == "never, not so"] == @["!free(\"2026-12-30\")"], l);
+    assert(ask h.copies() == @[@{who: "ann", at: ${"2026-12-30" as date}, cost: 10.5}], ask h.copies());
+}
+test "an action of a fact is cancelled" {
+    let h = house.new();
+    call h.shade("attic");
+    call h.shade("hall");
+    call h.left("attic");
+    pass("0 seconds");
+    let l = ask h.logged();
+    assert(@[x.what for x in l if x.why == "never, later"] == @["hot(\"hall\")"], l);
+    call h.told("hall", false);
+    pass("0 seconds");
+    let more = ask h.logged();
+    assert(more[0] == @{what: "!hot(\"hall\")", why: "never, not so"} and more[1] == @{what: "cold hall", why: "told"}, more);
+}
+)reeve");
+    CHECK(failed(db) == "");
+}
+
+// What comes over to a new version: both sides of an open state, or neither where only one would.
+TEST_CASE("reeve actors: an open state and a new version", "[reeve][deem][versions]")
+{
+    const std::string head = "module m; pub actor a { event go(n: int); ", old = head + R"reeve(
+    state hot(n: int) open;
+    state known(n: int);
+    state seen(n: int) dated;
+    on go(n) { sql insert into hot values ($n); sql insert into not_hot values ($n + 10); sql insert into known values ($n); sql insert into seen values ($n); }
+})reeve";
+    Bodies from(old);
+    reeve::ActorBody b(from.bench, std::string(Id));
+    must(b.begin());
+    must(from.take(b, "go", {whole(1)}));
+    must(from.take(b, "go", {whole(2)}));
+    const auto goes = [&](const std::string& items) {
+        INFO(items);
+        Bodies to(head + items + " }");
+        auto r = over(to, b, from.now);
+        return r.error == "none" ? all(*r.body) : r.error;
+    };
+    const std::string rest = "state known(n: int); state seen(n: int) dated; ";
+    CHECK(goes(rest + "state hot(n: int) open;") == all(b));
+    CHECK(all(b) == "hot: 1\nhot: 2\nknown: 1\nknown: 2\nnot_hot: 11\nnot_hot: 12\nseen: 1\nseen: 2\n");
+    // A plain state has no place for what is known not to be so.
+    CHECK(goes(rest + "state hot(n: int);").contains("the state `not_hot` of the actor's version has no place in the new one"));
+    CHECK(goes(rest + "state hot(n: int); state not_hot(n: int);").contains("the state `not_hot`"));
+    CHECK(goes(rest + "state hot(n: int); state cold(n: int); on upgrade(not_hot) { for r in not_hot { sql insert into cold values (${r.n}); } }") ==
+          "cold: 11\ncold: 12\nhot: 1\nhot: 2\nknown: 1\nknown: 2\nseen: 1\nseen: 2\n");
+    // What was plain is known to be so, and dates come and go.
+    CHECK(goes("state known(n: int) open; state seen(n: int); state hot(n: int) open dated;") == all(b));
+}
+
+TEST_CASE("reeve actors: words for states and events that are refused, and how", "[reeve][deem]")
+{
+    auto db = memory();
+    const auto actor = [&](std::string_view items) { return refused(db, "module r;\nactor a { event e(n: int); on e(n) { }\n" + std::string(items) + "\n}"); };
+    CHECK(actor("state s(n: int) open dated; event f(n: int) said; timer t(at: timestamptz);") == "none");
+    CHECK(actor("event f(n: int) open;") == "line 3:17: `f` is an event, and `open` is for a state");
+    CHECK(actor("state s(n: int) said;") == "line 3:17: `s` is a state, and `said` is for an event");
+    CHECK(actor("timer t(at: timestamptz) dated;") == "line 3:26: `t` is a timer, and `dated` is for a state");
+    CHECK(actor("state s(n: int) open open;") == "line 3:22: `open` is there already");
+    CHECK(actor("state s(n: int) key n;") == "line 3:17: `key` is for a relation that rules derive, and `s` is a state (in the rules: `.decl name(..) key ..`)");
+    CHECK(actor("state s(n: int) open; state not_s(n: int);").starts_with("line 3:7: `s` is an open state, whose rows that are known not to be so are the table `not_s`"));
+    CHECK(actor("do act(f: fact?) once { }").contains("a fact is never null"));
+    CHECK(actor("event f(x: fact);").contains("there is no type `fact` (write `text`)"));
+    const auto rules = [&](std::string_view r) { return actor("state s(n: int) open; state t(n: int); state d(n: int) dated;\nrules {\n" + std::string(r) + "\n}\ndo act(n: int) once { }"); };
+    CHECK(rules("+s(n) :- e(n). +!s(n) :- e(n), !s(n + 1). act(n) :- d(n), dated d(n, _, _).") == "none");
+    CHECK(rules("act(n) :- not_s(n).") == "line 5:11: rules: `not_s` is a table of the handlers (a rule asks by `!s(..)` and says it by `+!s(..)`)");
+    CHECK(rules("+not_s(n) :- e(n).").contains("`not_s` is a table of the handlers"));
+    CHECK(rules("act(n) :- dated t(n, _, _).").contains("it is not kept since when `t` has its rows (write `state t(..) dated;`)"));
+    CHECK(rules("act(n) :- reeve_memo(n, _).").contains("there is no relation `reeve_memo`"));
+    CHECK(rules("act(n) :- reeve_ledger(n, _).").contains("there is no relation `reeve_ledger`"));
+    CHECK(rules("+!t(n) :- e(n).").starts_with("line 5:"));
+    CHECK(rules(".comp C(on(x: int)) { .decl y(x: int) y(x) :- on(x). }\n.init c = C(some)\nsome(n) :- e(n).").ends_with("there is no such relation (a component is given what the actor has or what the rules declare: `.decl name(..)`)"));
+    CHECK(rules(".use time").starts_with("line 5:"));
+    CHECK(rules("act(n) :- e(n), sys_would(1, fact act(n), 5).").starts_with("line 5:"));
+    CHECK(rules("+sys_trace(fact nothing(n), 5) :- e(n).").starts_with("line 5:"));
+    CHECK(rules("+sys_trace(fact e(n, n), 5) :- e(n).").starts_with("line 5:"));
+    CHECK(rules("+sys_trace(fact e(\"x\"), 5) :- e(_).").starts_with("line 5:"));
+}
+
+// What the actor has for itself is not told of a step, and the rules' own names are.
+TEST_CASE("reeve actors: what the machine tells of its steps", "[reeve][deem]")
+{
+    auto db = memory();
+    module(db, R"reeve(
+module m;
+pub actor a {
+    pub event go(n: int);
+    pub event look();
+    state s(n: int);
+    state seen(what: text);
+    rules {
+        +s(n) :- go(n).
+        +s(n + 1) :- +s(n), n < 5.
+        .decl next(n: int, m: int)
+        next(n, m) :- s(n), s(m), m = n + 1.
+        next(n, m) :- next(n, k), next(k, m).
+        +seen(name) :- sys_changed(_, name, _, _).
+        +seen(cat("rounds of ", name)) :- sys_rounds(_, name, _).
+        -act(1) :- go(0).
+        act(n) :- +s(n), n < 2.
+        +sys_suppose(fact look(), fact go(0), 1000) :- look().
+        +seen(cat("would act ", to_string(n))) :- sys_would(_, fact act(n)).
+        +seen(cat("in all ", to_string(n))) :- sys_supposed(_, _), n = count : { sys_would(_, _) }.
+        +seen(how) :- sys_supposed(fact look(), how).
+    }
+    on go(n) { let i = next_id(); }
+    do act(n: int) once { }
+    pub fn all() { return rows(sql select what from seen order by what); }
+    pub fn has(what: text) { return exists(sql select from seen s where s.what = $what); }
+    pub fn own() { return count(sql select * from seen where what like '%reeve%'); }
+}
+test "steps" {
+    let x = a.new();
+    call x.go(1);
+    pass("0 seconds");
+    call x.look();
+    call x.go(0);                              // the rules take an order back
+    pass("0 seconds");
+    let all = ask x.all();
+    assert(ask x.own() == 0, all);
+    assert(ask x.has("in all 1") and ask x.has("would act 0") and ask x.has("rounds of next") and ask x.has("+s"), all);
+}
+)reeve");
+    CHECK(failed(db) == "");
+}
+
+// R1, R3: the same rules by chance in an actor and in a machine by itself, with the same events at the same times. The actor is closed and opened
+// again now and then.
+TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem][r1]")
+{
+    size_t taken = 0, steps = 0, acted = 0, gaps = 0, timers = 0, rows = 0, tired = 0, opened = 0;
+    for (uint64_t seed = 1; seed <= 150; seed++) {
+        std::mt19937_64 rnd(seed);
+        const auto dice = [&](int n) { return int(rnd() % uint64_t(n)); };
+        const bool open = dice(2), dated = dice(2), said = dice(2), budget = dice(3) == 0, circular = dice(3) == 0;
+        const auto words = [](bool a, bool b) { return std::string(a ? " open" : "") + (b ? " dated" : ""); };
+        std::string rules = ".phase one\n.phase two\n.phase one\n.decl d(x: number, y: number)" + std::string(circular ? " circular" : "") + "\n.decl g(x: number, y: number) least y\n.decl k(x: number, y: number) key x\n"
+                            "p0: k(x, y) :- r(x, y).\np1: k(x, y) :- s(x, y), x > 0.\n.over p1 p0\n+r(x, y) :- e(x, y).\n+s(x, y) :- f(x, y), x != 1.\ng(x, 3) :- r(x, _).\ng(x, (y + 1) % 4) :- g(z, y), r(z, x).\na(x, y) :- e(x, y), g(x, _).\n";
+        if (budget) rules += ".budget d 2\n";
+        const auto term = [&](std::set<std::string>* bound) {
+            if (dice(6) == 0) return std::to_string(dice(4));
+            const std::string v(1, "xyz"[dice(3)]);
+            if (bound) bound->insert(v);
+            return v;
+        };
+        std::vector<std::string> made;
+        for (int i = 0; i < 12; i++) {
+            std::set<std::string> bound;
+            std::string body;
+            const auto atom = [&](const std::string& of) { body += (body.empty() ? "" : ", ") + of + "(" + (of == "t" ? "_" : term(&bound)) + ", " + term(&bound) + ")"; };
+            const int kind = dice(10);
+            if (kind >= 4 || dice(2)) atom(std::array{"e", "f", "t"}[size_t(dice(8) == 0 ? 2 : dice(2))]);
+            for (int n = 1 + dice(2); n > 0; n--) atom(std::array{"s", "r", "d", "g", "k", "+s", "-r", "+r"}[size_t(dice(kind < 4 ? 5 : 8))]);
+            const auto value = [&] {
+                if (bound.empty() || dice(6) == 0) return std::to_string(dice(4));
+                const std::string v = *std::next(bound.begin(), dice(int(bound.size())));
+                return dice(4) ? v : "(" + v + " + 1) % 4";
+            };
+            if (dice(3) == 0) body += std::string(", ") + (dice(2) ? "!" : "") + std::array{"s", "r", "d"}[size_t(dice(3))] + "(" + value() + ", " + value() + ")";
+            if (dated && dice(5) == 0) body += ", dated r(" + value() + ", _, " + (dice(2) ? "\"self\"" : "\"world\"") + ")";
+            const std::string args = "(" + value() + ", " + value() + ")";
+            std::string head = kind < 2 ? "d" + args : kind < 4 ? "g" + args : kind == 4 ? "t(n + " + std::to_string(1 + dice(9)) + ", " + value() + ")" : kind < 6 ? "a" + args : (dice(3) == 0 ? "-" : "+") + std::string(dice(2) ? "s" : "r") + args;
+            if (kind == 4) head = "+" + head, body += ", now(n)";
+            if (kind >= 6 && open && dice(3) == 0) head = "+!s" + args;
+            made.push_back((dice(3) == 0 ? ".phase two\n" : ".phase one\n") + head + " :- " + body + ".\n");
+        }
+        // Which of them a machine takes.
+        const std::string decls = ".decl e(x: number, y: number) event" + std::string(said ? " said" : "") + "\n.decl f(x: number, y: number) event\n.decl s(x: number, y: number) state" + words(open, false) + "\n.decl r(x: number, y: number) state" +
+                                  words(false, dated) + "\n.decl t(at: number, y: number) timer\n.decl a(x: number, y: number) action\n";
+        const auto machine_of = [&](const std::string& text) -> std::unique_ptr<circuit::Machine> {
+            const auto p = parse_datalog(decls + text);
+            if (!p) return nullptr;
+            auto m = std::make_unique<circuit::Machine>();
+            if (!m->declare(*p)) return nullptr;
+            for (const auto& r: p->rules) if (!m->add(r, "t.dl")) return nullptr;
+            return m;
+        };
+        std::string text = rules;
+        REQUIRE(machine_of(text));
+        for (const auto& r: made) {
+            if (machine_of(text + r)) text += r, taken++;
+        }
+        INFO("seed " << seed << "\n" << decls << text);
+        const auto twin = machine_of(text);
+        Bodies on("module m; pub actor a { pub event e(x: bigint, y: bigint)" + std::string(said ? " said" : "") + "; pub event f(x: bigint, y: bigint); state s(x: bigint, y: bigint)" + words(open, false) + "; state r(x: bigint, y: bigint)" +
+                  words(false, dated) + "; timer t(at: timestamptz, y: bigint);\nrules {\n" + text + "}\ndo a(x: bigint, y: bigint) once { } }");
+        const std::string id = "00000000-0000-0001-0000-000000000001";
+        MapShelf shelf;
+        auto own = std::make_unique<reeve::ActorBody>(on.bench, id);
+        CHECK_FALSE(must(own->open(shelf)));
+        size_t orders = 0;
+        const auto same = [&] {
+            const auto& m = own->machine();
+            for (const std::string name: {"s", "r", "t", "d", "g", "k"}) {
+                INFO(name);
+                std::set<std::vector<int64_t>> all[4];
+                size_t i = 0;
+                for (const auto* x: {&m, static_cast<const circuit::Machine*>(twin.get())}) {
+                    const auto r = size_t(x->declared().find_rel(name));
+                    const auto to = [&](auto& into) { return [&into](std::span<const flow::Word> row) { std::vector<int64_t> v; for (const auto w: row) v.push_back(flow::int_of_word(w)); into.insert(v); }; };
+                    x->rows(r, to(all[i++]));
+                    if (name != "t") x->gap(r, to(all[i]));
+                    i++;
+                }
+                REQUIRE(all[0] == all[2]);
+                REQUIRE(all[1] == all[3]);
+                rows += all[0].size();
+                gaps += all[1].size();
+                timers += name == "t" ? all[0].size() : 0;
+            }
+            size_t n = 0;
+            own->machine().rows(own->kind().ledger, [&](auto) { n++; });
+            REQUIRE(n == orders);
+        };
+        const auto rest = [&](int64_t now) {
+            do {
+                must(twin->step(now));
+                twin->actions([&](size_t, auto) { orders++; });
+                steps++;
+            } while (twin->waiting());
+        };
+        rest(on.now);
+        bool restless = false;                          // rules that wake each other for ever
+        const auto went = [&](const auto& r) {
+            if (!r && !sql_message(r.error()).contains("has not come to rest")) FAIL(sql_message(r.error()));
+            restless = !r;
+            return bool(r);
+        };
+        for (int entry = 0; entry < 12 && !restless; entry++) {
+            const int64_t at = on.now + dice(6);
+            while (own->wake() && *own->wake() <= at) {
+                on.now = *own->wake();
+                if (!went(on.give(*own, {}, true))) break;
+                rest(on.now);
+                same();
+            }
+            if (restless) break;
+            on.now = at;
+            const std::string event = dice(2) ? "e" : "f";
+            const int64_t x = dice(4), y = dice(4);
+            if (!went(on.take(*own, event, {whole(x), whole(y)}))) break;
+            const flow::Word row[] = {flow::word_of_int(x), flow::word_of_int(y)};
+            must(twin->change(size_t(twin->declared().find_rel(event)), row, 1));
+            rest(at);
+            same();
+            if (dice(3) == 0) {
+                must(own->write(shelf));
+                own->done(true);
+                own = std::make_unique<reeve::ActorBody>(on.bench, id);
+                CHECK(must(own->open(shelf)));
+                CHECK(must(own->differs()) == "");
+                same();
+                opened++;
+            }
+        }
+        acted += orders;
+        tired += restless;
+    }
+    CAPTURE(taken, steps, acted, gaps, timers, rows, tired, opened);
+    CHECK(taken > 900);
+    CHECK(acted > 100);
+    CHECK(gaps > 300);
+    CHECK(timers > 30);
+    CHECK(tired < 50);
+    CHECK(rows > 10'000);
 }

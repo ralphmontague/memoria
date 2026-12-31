@@ -45,6 +45,7 @@ struct Type {
     std::unique_ptr<Type> elem;       // [T]: name empty
     bool opt{};
     Pos pos{};
+    bool fact{};                      // of an action's argument: a fact of the rules', here the text of one
     bool given() const noexcept { return elem || !name.empty(); }
 };
 std::string type_text(const Type& t);
@@ -221,6 +222,9 @@ struct Rel {
     bool pub{};
     Pos pos{};
     std::vector<Param> cols;
+    bool open{}, dated{}, said{};     // as Datalog has them: ee::RelDecl
+    // The rows that are known not to be so, of the open state before it: `not_hot` of `hot`. Handlers have it as a state of its own.
+    bool denies{};
     bool is_event(std::string_view n) const noexcept { return kind == event && name == n; }
 };
 struct Actor {
@@ -340,7 +344,7 @@ inline constexpr std::string_view RelationName = "reeve_relation";   // stands f
 SqlText sql_text_of(const SqlPiece& p);
 
 // The rules' text checked by Datalog's parser (rules.cpp).
-void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors);
+void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors);
 
 std::pair<uint32_t, uint32_t> line_column(std::string_view text, Pos at) noexcept;
 

@@ -1420,7 +1420,7 @@ Expected<void> Machine::reflect(size_t phase)
         if (const Form* const f = form_of_.get(inner)) {
             return f->stage == phase && forms_.contains(*f) && forms_.at(*f).rows == inner ? name(f->relation) : "";
         }
-        if (const auto* const wish = wish_of_.get(inner); wish && wish->first == phase) {
+        if (const auto* const wish = wish_of_.get(inner); wish && wish->first == phase && !user_.rels[wish->second].hidden) {
             const Wish& in = known_[wish->second].wishes.at(phase);
             return (kind(wish->second) == RelKind::action ? "" : in.in == inner ? "+" : "-") + name(wish->second);
         }
@@ -6084,6 +6084,9 @@ Expected<const char*> Machine::supposed_steps(Word id, std::span<const Word> fac
             return "cost";
         }
         for (const auto& [relation, row]: acts) {
+            if (user_.rels[relation].hidden) {
+                continue;
+            }
             const std::vector<std::optional<Word>> cells(row.begin(), row.end());
             LOGOS_TRY(const Word g, fact_of(relation, cells));
             would.push_back({id, g});

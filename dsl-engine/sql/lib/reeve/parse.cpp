@@ -1644,6 +1644,39 @@ private:
         r.text = rules_piece(la_.at);
     }
 
+    static Type copy(const Type& t)
+    {
+        Type r;
+        r.name = t.name;
+        r.opt = t.opt;
+        r.pos = t.pos;
+        if (t.elem) r.elem = std::make_unique<Type>(copy(*t.elem));
+        return r;
+    }
+    // What the rules are to know of it, after its columns.
+    void relation_words(Rel& r)
+    {
+        struct Word {
+            std::string_view is;
+            Rel::Kind of;
+            bool Rel::* to;
+        };
+        static constexpr Word words[] = {{"open", Rel::state, &Rel::open}, {"dated", Rel::state, &Rel::dated}, {"said", Rel::event, &Rel::said}};
+        static constexpr std::string_view derived[] = {"key", "circular", "least", "greatest", "demand"};
+        while (!failed_ && peek().k == T::ident) {
+            const Token t = peek();
+            const auto w = std::ranges::find(words, t.text, &Word::is);
+            const char* const what = r.kind == Rel::event ? "an event" : r.kind == Rel::state ? "a state" : "a timer";
+            if (w == std::end(words)) {
+                if (std::ranges::contains(derived, t.text)) error(t.at, std::format("`{}` is for a relation that rules derive, and `{}` is {}", t.text, r.name, what), std::format("in the rules: `.decl name(..) {} ..`", t.text));
+                return;                   // a `;` is missing
+            }
+            next();
+            if (w->of != r.kind) error(t.at, std::format("`{}` is {}, and `{}` is for {}", r.name, what, w->is, w->of == Rel::event ? "an event" : "a state"));
+            else if (std::exchange(r.*(w->to), true)) error(t.at, std::format("`{}` is there already", w->is));
+        }
+    }
+
     void actor(bool pub, Pos begin)
     {
         Actor a;
@@ -1668,9 +1701,22 @@ private:
                 r.pos = peek().at;
                 r.name = ident("a name");
                 r.cols = params(true, w == "event" ? "an event" : w == "state" ? "a state" : "a timer");
+                relation_words(r);
                 expect(";");
                 if (p && w == "timer" && !failed_) error(t.at, "a timer has no `pub`: nobody outside sets it");
-                if (!failed_) a.rels.push_back(std::move(r));
+                if (failed_) continue;
+                std::optional<Rel> denied;
+                if (r.open) {
+                    denied.emplace();
+                    denied->kind = Rel::state;
+                    denied->name = "not_" + r.name;
+                    denied->pub = r.pub;
+                    denied->pos = r.pos;
+                    for (const auto& c: r.cols) denied->cols.push_back({c.name, copy(c.type), c.pos});
+                    denied->denies = true;
+                }
+                a.rels.push_back(std::move(r));
+                if (denied) a.rels.push_back(std::move(*denied));
             }
             else if (w == "rules") {
                 next();
