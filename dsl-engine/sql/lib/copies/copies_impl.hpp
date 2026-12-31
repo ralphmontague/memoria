@@ -146,6 +146,7 @@ struct Channel {
     void once_more();
     void told_on_disk(const SWMRPlace& place);
     void about_to_show(uint64_t term, uint64_t number);
+    void may_show_all();            // that is confirmed: from now on it is not told what is shown
     void stop(std::string why);
     void resign(std::string why);
     std::string copy_wanted();      // not made yet

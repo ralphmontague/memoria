@@ -410,6 +410,8 @@ struct Server {
     Database& db(uint32_t oid) { return *dbs.at(oid).db; }
     bool leads(uint32_t oid) const { return up() && !closing && sound(oid) && dbs.at(oid).copy->status().leads; }
     bool sound(uint32_t oid) const { return up() && dbs.at(oid).copy && dbs.at(oid).stopped.empty(); }
+    // As msqld asks before it opens a session: nobody reads a last commit that may never be confirmed.
+    bool usable(uint32_t oid) const { return sound(oid) && dbs.at(oid).copy->usable(); }
 };
 
 struct Group {
@@ -526,6 +528,7 @@ struct Alone {
     fibers::fiber runs;
     int ended{};                    // how often its writers were to end
     std::string stopped;
+    std::function<void ()> lost;    // no session writes from now on
 
     using Event = copies_impl::Event;
     using Piece = copies_impl::Piece;
@@ -537,7 +540,7 @@ struct Alone {
         if (settled && storage(*db).doubt()) must(storage(*db).settle_doubt(true));
         channel->most = 100000;
         channel->bell = std::make_shared<copies_impl::Bell>();
-        copy = CopyAccess::make(5, *db, channel, {.end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every);
+        copy = CopyAccess::make(5, *db, channel, {.lost = [this] { if (lost) lost(); }, .end_writers = [this] { ended++; }, .stopped = [this](const std::string& why) { stopped = why; }}, 500, point_every);
         runs = fibers::fiber([this] { copy->run(); });
     }
     ~Alone() { stop(); }
@@ -1215,6 +1218,36 @@ TEST_CASE("copies: a transaction that is rolled back is told as gone, if any of 
     CHECK(tried(*a.db, "begin; insert into t values (100, 'small'); rollback") == "ok");
     CHECK(a.sent().empty());
     CHECK(commits(3, "insert into t values (100, 'small')") == 1);
+}
+
+TEST_CASE("copies: a database that is closed while it leads", "[sql][copies]")
+{
+    // The group's thread leads on meanwhile, and answers for this database: it has to know of all that a COMMIT returned for.
+    const Dir d = made({A}, "");
+    Alone a(d);
+    a.say(Alone::Kind::LEAD, 1);
+    const auto shows = [&] { const std::lock_guard guard(a.channel->lock); return a.channel->shows; };
+    const auto commits = [&](int id, std::string& result) {
+        fibers::fiber f([&a, &result, id] { result = tried(*a.db, std::format("insert into t values ({}, 'r')", id)); });
+        REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return !a.channel->pieces.empty() && a.channel->pieces.back().flags & Alone::Piece::LAST; }));
+        (void)a.sent();
+        return f;
+    };
+    std::string first, second;
+    auto one = commits(1, first);
+    a.say(Alone::Kind::AGREED, 1);
+    (void)one.join();
+    CHECK(first == "ok");
+    CHECK(shows() == 1);
+    auto two = commits(2, second);
+    CHECK(shows() == 1);
+    uint64_t then = 0;
+    a.lost = [&] { then = shows(); };
+    CHECK(a.channel->give({.kind = Alone::Kind::AGREED, .number = 2}));
+    a.stop();
+    (void)two.join();
+    CHECK(second == "ok");
+    CHECK(then >= 2);           // before any COMMIT finds out that the lead is over
 }
 
 TEST_CASE("copies: a database whose last commit nobody has confirmed", "[sql][copies]")
@@ -2454,7 +2487,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 Server* to = g.servers[pick(3)].get();
                 if (n < 2) for (auto& x: g.servers) if (x->leads(oid) && (!to->leads(oid) || pick(2))) to = x.get();
                 Server& s = *to;
-                if (!s.up() || s.closing || s.quiets || !s.sound(oid)) {
+                if (!s.up() || s.closing || s.quiets || !s.usable(oid)) {
                     pass(2ms);
                     continue;
                 }
@@ -2463,12 +2496,13 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 std::optional<Database> own(s.db(oid).session());
                 size_t seen = 0;
                 for (int i = 0; i < 20 && !s.closing && !s.quiets && !ends; i++) {
-                    const bool leads = s.leads(oid);
+                    bool leads = s.leads(oid);
                     const size_t known = told.size();
                     const std::set<int> before = seen_by_all[oid];
                     std::set<int> ids;
                     auto q = own->prepare("select id from t where id < 1000000");
                     Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
+                    leads &= s.leads(oid);          // if the lead was lost before the snapshot, it is a read on a server that follows
                     for (; r && *r; r = q->step()) ids.insert(std::stoi(*format(q->column(0))));
                     reads++;
                     if (!r) {
@@ -2511,7 +2545,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 }
                 s.busy--, s.reading--;
             };
-            const auto usable = [&](Server& s) { return s.up() && !s.closing && !s.quiets && s.sound(oid); };
+            const auto usable = [&](Server& s) { return s.up() && !s.closing && !s.quiets && s.usable(oid); };
             const auto value = [](Database& db, const std::string& text) -> Expected<std::string> {
                 LOGOS_TRY(auto q, db.prepare(text));
                 LOGOS_TRY(const bool row, q.step());
@@ -2559,7 +2593,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             while (!ends) {
                 pass(1ms);
                 Server& s = *g.servers[pick(3)];
-                if (!s.up() || s.closing || s.quiets || !s.sound(oid)) continue;
+                if (!s.up() || s.closing || s.quiets || !s.usable(oid)) continue;
                 s.busy++, s.reading++;
                 {
                     Database db = s.db(oid).session();

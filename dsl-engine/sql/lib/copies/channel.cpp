@@ -238,6 +238,12 @@ void Channel::about_to_show(uint64_t term, uint64_t number)
     shows_in = term;
 }
 
+void Channel::may_show_all()
+{
+    const std::lock_guard guard(lock);
+    shows = ~uint64_t{0};
+}
+
 void Channel::stop(std::string why)
 {
     {

@@ -139,6 +139,8 @@ Expected<void> Copy::Impl::leads(uint64_t term)
 
 Expected<void> Copy::Impl::go_back()
 {
+    // The COMMITs that are confirmed return now without a point of their own. The group may lead on for a while, when only the database is closed.
+    to->may_show_all();
     st().stop_leading();
     if (hooks.lost) hooks.lost();
     while (!st().can_go_back()) {

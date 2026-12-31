@@ -205,6 +205,8 @@ In msqld on one machine, in memory, a follower that reads right after a commit o
 
 After that 9 runs, 7 of them with servers that stood still or were killed, had none. The check is a part of `msqld.copies` (`seen_by_all`), and found followers without a bound in 3 of 3 runs. The model of the questions has entries of two transactions and points that end in the middle; it finds an answer that is too low. The random test of `[copies]` looks for RL17 too, and saw followers without a bound in 2 of 4 runs.
 
+**A database that closes while its server leads** (found 2026-12-31 by the random test on a full machine, in 6 of 72 runs). A server that is stopped closes its databases first, and its group leads on till another server takes over. A COMMIT that the group had confirmed returned at that moment without a point of its own, so the group did not know that it was shown, and an answer to a question of these milliseconds named an entry before it: a `fresh` read lacked a COMMIT that had returned. Now the database says before it lets its COMMITs go that all that is confirmed may be shown (`Channel::may_show_all`). 840 runs of the same kind had none. The test had two mistakes of its own: it read on servers whose last commit was in doubt, where msqld opens no session (`Copy::usable`), and it took a read for one on the leader though the lead was lost before the snapshot.
+
 A fresh read after a commit takes 0.23 ms as before. `msql_copies.behind` counted from the last heartbeat whose entry is shown; while somebody always writes the last one never is, so the last 600 are kept.
 
 **Costs**, 2026-12-30:
