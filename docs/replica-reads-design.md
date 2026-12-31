@@ -1,6 +1,6 @@
 # Reading in a replicated group
 
-Status: 2026-12-30, RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a design of its own and its first two steps are built, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
+Status: done 2026-12-31. RR-a to RR-e and RR-g are built (section 11), RR-f is measured (section 12), RR-h has a design of its own and is built without its third step, [shown-commits-design.md](shown-commits-design.md). RP7 of [replication-design.md](replication-design.md) (section 9 there): what a read is promised, on the server that leads and on the others, and what that costs. The questions are in section 9.
 
 ## 1. What was found
 

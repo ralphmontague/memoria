@@ -1,6 +1,6 @@
 # Commits that are shown before they are on the disk
 
-**Status:** 2026-12-31, accepted, SC-a and SC-b are built (sections 10 and 11). It is the last step of RP7 ([replica-reads-design.md](replica-reads-design.md), 12): RR-h. It changes a contract of the OLTP store. The decisions are in section 9.
+**Status:** 2026-12-31, built: SC-a and SC-b (sections 10 and 11). SC-c is not built, by the numbers of section 11 (the user, 2026-12-31). It is the last step of RP7 ([replica-reads-design.md](replica-reads-design.md), 12): RR-h. It changes a contract of the OLTP store. The decisions are in section 9.
 
 ## 1. Why
 
@@ -126,7 +126,7 @@ All four were decided as recommended (the user, 2026-12-31).
 
 - **Q1. Is it the default in a group?** *Recommended: yes*, without a switch, once SC-b is measured. In a group the log is what is promised.
 - **Q2. A second between points?** *Recommended: yes*, fixed. In the probe a point each second cost no more than none at all, within what runs differ by. Longer only makes a start slower.
-- **Q3. SC-c now, or after SC-b?** *Recommended: after*, by the numbers.
+- **Q3. SC-c now, or after SC-b?** *Recommended: after*, by the numbers. They came, and it is not built: section 11.
 - **Q4. A server alone.** It could get the same by a log of its own, as a group of one server, which works today by `--make-group`. *Recommended: nothing new for it here.*
 
 ## 10. SC-a as built
@@ -200,7 +200,7 @@ A follower's point may have what it applied and does not show yet. The group hea
 - **A start after `kill -9`** in the middle of UPDATEs from 8 clients: 1.2 s until all that is confirmed is read there, 1.3 s before, medians of nine. The second of entries that is applied again is not to be seen in it.
 - **With 32 clients it is more than the probe of section 1 had**, 2312 and 2048. There each COMMIT still wrote a point's header, and one point waited for the last.
 
-**What is left for SC-c**: with the databases in memory, which is the bound, section 1 has 304, 1321 and 4019 INSERTs and 308, 1361 and 3462 UPDATEs. So the writes that remain cost nothing for one client and at most a quarter to a third of the commits with 8 and 32. *Recommended: not to build it now.* It would be a table that all threads read, for x1.2 to x1.3 at best, on a disk of this kind and with many clients.
+**What is left for SC-c**: with the databases in memory, which is the bound, section 1 has 304, 1321 and 4019 INSERTs and 308, 1361 and 3462 UPDATEs. So the writes that remain cost nothing for one client and at most a quarter to a third of the commits with 8 and 32. **Decided (the user, 2026-12-31): it is not built.** It would be a table that all threads read, for x1.2 to x1.3 at best, on a disk of this kind and with many clients.
 
 **What the tests found that is older than this step**
 
