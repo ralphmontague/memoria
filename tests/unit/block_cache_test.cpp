@@ -25,6 +25,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <random>
@@ -1147,6 +1148,171 @@ TEST_CASE("block cache: a block changed by its holder after a flush (BC20)", "[c
     // Held by nobody it becomes clean.
     REQUIRE(cache.flush());
     CHECK(cache.dirty_count() == 0);
+}
+
+namespace {
+
+// Its writes end when the test says so, by position.
+class HeldDriver final: public IoDriver {
+    BlockDevice& device_;
+    std::vector<IoTransfer*> pending_;
+public:
+    explicit HeldDriver(BlockDevice& device): device_(device) {}
+    bool at_once{true};
+
+    DeviceLimits limits() const noexcept override { return device_.limits(); }
+    void start(IoTransfer& t) override {
+        if (at_once) t.complete_async(execute_transfer(device_, limits(), t));
+        else pending_.push_back(&t);
+    }
+    bool end(uint64_t pos) {
+        const auto ii = std::ranges::find_if(pending_, [&](const IoTransfer* t) { return t->pos == pos; });
+        if (ii == pending_.end()) return false;
+        IoTransfer* t = *ii;
+        pending_.erase(ii);
+        t->complete_async(execute_transfer(device_, limits(), *t));
+        return true;
+    }
+    void end_all() {
+        at_once = true;
+        while (!pending_.empty()) end(pending_.back()->pos);
+    }
+};
+
+}
+
+// Two flushes at once had marked blocks as being written, each waited for one
+// that the other had marked, and neither had submitted its own: for good.
+TEST_CASE("block cache: flushes at once do not wait for one another (BC21)", "[cache]")
+{
+    RamDevice dev(8 * B);
+    HeldDriver driver(dev);
+    BlockCache cache(driver, 8 * B);
+    cache.set_dirty_thresholds(0, 0);
+    // Apart, so that each is a transfer of its own.
+    const uint64_t first = 0, second = 2 * B, x = 4 * B, y = 6 * B;
+    const auto change = [&](uint64_t pos, uint64_t version) {
+        auto pin = version == 1 ? cache.create(pos, B) : cache.get(pos, B);
+        REQUIRE(pin);
+        stamp(pin->span(), pos, version);
+        cache.mark_dirty(*pin);
+    };
+    const auto let_run = [] { for (int c = 0; c < 20; c++) fibers::this_fiber::yield(); };
+
+    driver.at_once = false;
+    int ended = 0;
+    bool go = false;
+    std::vector<fibers::fiber> all;
+    const auto flusher = [&](bool waits) {
+        all.emplace_back([&, waits] {
+            while (waits && !go) fibers::this_fiber::yield();
+            CHECK(cache.flush());
+            ended++;
+        });
+    };
+    // Two writes that are under way, each of a flush of its own.
+    change(first, 1);
+    flusher(false);
+    let_run();
+    cache.hold(first, true);
+    cache.hold(first, false);
+    change(second, 1);
+    flusher(false);
+    let_run();
+    cache.hold(second, true);
+    cache.hold(second, false);
+
+    change(first, 2);
+    change(x, 1);
+    change(y, 1);
+    flusher(false);             // sees first, x, y, and waits for first
+    let_run();
+    cache.hold(first, true);
+    change(second, 2);
+    cache.hold(x, true);        // to the end of the list
+    cache.hold(x, false);
+    flusher(true);              // will see y, second, x, and wait for second
+    let_run();
+    go = true;
+    REQUIRE(driver.end(first));
+    let_run();
+    REQUIRE(driver.end(second));
+    let_run();
+    driver.end_all();
+    let_run();
+    if (ended < 4) {
+        // The cache would wait for them too.
+        INFO("flushes wait for one another: " << ended << " of 4 have ended");
+        std::abort();
+    }
+    for (auto& f: all) CHECK(f.join());
+    cache.hold(first, false);
+    REQUIRE(cache.flush());
+    CHECK(cache.dirty_count() == 0);
+    AlignedBuffer bytes(B);
+    for (uint64_t pos: {first, second, x, y}) {
+        REQUIRE(dev.read(pos, bytes.span()));
+        CHECK(version_of(bytes.span(), pos) == (pos < x ? 2 : 1));
+    }
+}
+
+TEST_CASE("block cache: flushes at once, of blocks that go on changing (BC21, C3)", "[cache]")
+{
+    constexpr uint64_t BLOCKS = 24;
+    for (uint64_t seed = 1; seed <= 20; seed++)
+    {
+        INFO("seed " << seed);
+        RamDevice dev(BLOCKS * B);
+        tests::FiberDeviceDriver driver(dev, seed);
+        // Some are evicted, most are written by the flushes.
+        BlockCache cache(driver, (seed % 2 ? 16 : 32) * B);
+        std::mt19937_64 rng(seed);
+        std::vector<uint64_t> last(BLOCKS, 1);
+        for (uint64_t c = 0; c < BLOCKS; c++) {
+            auto pin = cache.create(c * B, B);
+            REQUIRE(pin);
+            stamp(pin->span(), c * B, 1);
+        }
+        int wrong = 0, flushes = 0, running = 5;
+        std::vector<fibers::fiber> all;
+        for (int f = 0; f < 4; f++) {
+            all.emplace_back([&] {
+                AlignedBuffer bytes(B);
+                for (int n = 0; n < 150; n++) {
+                    const auto before = last;
+                    if (!cache.flush()) wrong++;
+                    // What was there when it began is on the device (C3).
+                    for (uint64_t c = 0; c < BLOCKS; c++) {
+                        if (!dev.read(c * B, bytes.span()) || version_of(bytes.span(), c * B) < int64_t(before[c])) wrong++;
+                    }
+                    flushes++;
+                    fibers::this_fiber::yield();
+                }
+                running--;
+            });
+        }
+        all.emplace_back([&] {
+            while (running > 1) {
+                const uint64_t c = rng() % BLOCKS;
+                auto pin = cache.get(c * B, B);
+                if (!pin || version_of(pin->span(), c * B) != int64_t(last[c])) { wrong++; break; }
+                stamp(pin->span(), c * B, last[c] + 1);
+                last[c]++;
+                cache.mark_dirty(*pin);
+                if (rng() % 4 == 0) fibers::this_fiber::yield();
+            }
+            running--;
+        });
+        for (int n = 0; n < 2000000 && running; n++) fibers::this_fiber::yield();
+        if (running) {
+            INFO("flushes wait for one another: " << flushes << " have ended");
+            std::abort();
+        }
+        for (auto& f: all) CHECK(f.join());
+        CHECK(wrong == 0);
+        REQUIRE(cache.flush());
+        CHECK(cache.dirty_count() == 0);
+    }
 }
 
 // BC20, C2: holders change their blocks before, during and after the flushes

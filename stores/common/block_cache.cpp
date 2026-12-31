@@ -573,15 +573,18 @@ Expected<void> BlockCache::write_dirty(IoRequest* then, bool together)
         dirty.push_back(e);
     }
 
-    // Pinned, a block is not chosen by an eviction or the controller again: a
-    // write in flight is waited out, and the dirty ones go in one plug (Q5,
-    // step 1), WRITING until it ends.
+    // Pinned, a block is not chosen by an eviction or the controller again.
+    // The dirty ones go in one plug (Q5, step 1), WRITING until it ends.
     using Item = FlushItem;
     std::vector<Item> items = std::exchange(flush_items_, {});
     items.reserve(dirty.size());
-    for (CacheEntry* e: dirty) {
-        wait_out(queue_, e, CacheEntry::WRITING);
-        if (e->state == CacheEntry::DIRTY && e->listed && !e->held) {
+    // What others are writing. No wait from here to the submission.
+    std::vector<CacheEntry*> in_flight;
+    const auto take = [&](CacheEntry* e) {
+        if (e->state == CacheEntry::WRITING) {
+            in_flight.push_back(e);
+        }
+        else if (e->state == CacheEntry::DIRTY && e->listed && !e->held) {
             // BC20: an open writer beside a flush_head() holds its blocks and
             // changes them in place with no word to the cache. Clean, such a
             // block was evicted with its last changes lost.
@@ -596,18 +599,70 @@ Expected<void> BlockCache::write_dirty(IoRequest* then, bool together)
                 .status = {},
             });
         }
+    };
+    for (CacheEntry* e: dirty) {
+        take(e);
     }
 
     std::vector<IoRequest*> requests = std::exchange(flush_requests_, {});
-    for (Item& item: items) {
-        item.request.context = &item;
-        item.request.done = [](IoRequest& r, Expected<void>&& status) noexcept {
-            static_cast<Item*>(r.context)->status = std::move(status);
-        };
-        requests.push_back(&item.request);
-    }
+    const auto make_requests = [&] {
+        for (Item& item: items) {
+            item.request.context = &item;
+            item.request.done = [](IoRequest& r, Expected<void>&& status) noexcept {
+                static_cast<Item*>(r.context)->status = std::move(status);
+            };
+            requests.push_back(&item.request);
+        }
+    };
+    const auto submit = [&] {
+        IoQueue::Plug plug(queue_);
+        for (IoRequest* r: requests) {
+            r->cancelled = false;
+            plug.add(*r);
+        }
+        plug.submit();
+    };
+    Expected<void> result;
+    const auto end_writes = [&] {
+        for (Item& item: items) {
+            const bool written = static_cast<bool>(item.status);
+            end_write(item.entry, written);
+            if (written) {
+                flushed_++;
+            }
+            else if (result) {
+                result = std::move(item.status);
+            }
+        }
+    };
 
-    if (together) {
+    // BC21: a write in flight is waited out with none of this call's marked
+    // and not submitted. Two flushes at once waited for one another so, for
+    // good. `then` goes with the last ones: it is after all of them.
+    while (!in_flight.empty()) {
+        make_requests();
+        if (!requests.empty()) {
+            submit();
+        }
+        end_writes();
+        items.clear();
+        requests.clear();
+        const std::vector<CacheEntry*> others = std::exchange(in_flight, {});
+        for (CacheEntry* e: others) {
+            wait_out(queue_, e, CacheEntry::WRITING);
+        }
+        if (result) {
+            for (CacheEntry* e: others) {
+                take(e);
+            }
+        }
+    }
+    make_requests();
+
+    if (!result) {
+        // Nothing of the last round is taken, and `then` does not run.
+    }
+    else if (together) {
         requests.push_back(then);
     }
     else if (then && queue_.start_chain(requests, *then))
@@ -627,27 +682,10 @@ Expected<void> BlockCache::write_dirty(IoRequest* then, bool together)
             then = nullptr;     // it ran
         }
     }
-    if (!requests.empty())
-    {
-        IoQueue::Plug plug(queue_);
-        for (IoRequest* r: requests) {
-            r->cancelled = false;
-            plug.add(*r);
-        }
-        plug.submit();
+    if (!requests.empty()) {
+        submit();
     }
-
-    Expected<void> result;
-    for (Item& item: items) {
-        const bool written = static_cast<bool>(item.status);
-        end_write(item.entry, written);
-        if (written) {
-            flushed_++;
-        }
-        else if (result) {
-            result = std::move(item.status);
-        }
-    }
+    end_writes();
     for (CacheEntry* e: dirty) {
         unpin(e);
     }
