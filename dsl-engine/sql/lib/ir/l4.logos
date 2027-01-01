@@ -146,9 +146,12 @@ pub schema Row : code(0x0004000000000023) { items: WSeq<WRef<Scalar>> = 1 }
 // A binding of a `LetRec`: its id (`work`, as a `Get` reads it), its merge (0 set, 1 bag; 2 lattice, refused by the
 // verifier), its first rows and its step (which reads the binding by `Get(work)`). Without a step: a relation that the
 // bindings after it and the body read, computed once for those of them that do not ask for some of its rows by an index;
-// `name` is EXPLAIN's.
+// `name` is EXPLAIN's. Bindings that follow one another with the same `group` are one recursion of
+// several relations: each step is a UNION ALL of rules, and reads the relations of its group as they are,
+// by `Get`s that are inputs of a rule's own block (docs/query-core-design.md, 9).
 pub schema Binding : code(0x0004000000000024) {
-    work: i32 = 1, merge: u8 = 2, init: WRef<Rel> = 3, step: Option<WRef<Rel>> = 4, name: Option<&str> = 5
+    work: i32 = 1, merge: u8 = 2, init: WRef<Rel> = 3, step: Option<WRef<Rel>> = 4, name: Option<&str> = 5,
+    group: Option<i32> = 6
 }
 
 // ---- Relations. Every relation: its columns' types (1), names (2), origins (3: a table's

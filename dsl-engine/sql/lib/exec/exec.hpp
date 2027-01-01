@@ -31,6 +31,7 @@ struct FkDeferred;
 struct GinRead;
 struct JsonExprSpec;
 struct KeyedRead;
+struct RecursionSpec;
 struct PartRead;
 struct PartRoute;
 struct Plan;
@@ -180,6 +181,9 @@ using WinSpec = WinSpecT<BExprP>;
 
 enum class LookupMode: uint8_t { join, semi, anti };
 
+// What a read of a recursion's relation sees: all rows that were there when the round began, those of the last round, those before them.
+enum class Round: uint8_t { all, fresh, before };
+
 // A set-returning function of a select list (docs/sql-pg-compat-design.md, P3).
 using JsonTableSpec = JsonTableSpecT<BExprP>;
 
@@ -256,7 +260,9 @@ struct Plan {
     int cte{};
     // lookup
     Relation* rel{};
-    bool delta{};                   // the rows [mark, hi), else [0, hi)
+    Round round{};
+    // relation, lookup, recursion: the recursion, the same one in all nodes of a plan that are of it.
+    std::shared_ptr<const RecursionSpec> recursion;
     LookupMode mode{};
     std::vector<uint32_t> key_cols;
     std::vector<uint32_t> take;
@@ -272,6 +278,9 @@ struct Plan {
     std::vector<BExprP> in_items;     // scan by an index: or that column's values (IN)
     // scan of a table, or PK::kept: by an index that the statement makes for itself (docs/sql-plan-conditions-design.md, P3).
     std::shared_ptr<const KeyedRead> keyed;
+    // join, bind_join, lateral, lookup: one match of a left row is enough (as_a_set).
+    bool first{};
+    bool found{};                     // scan by an index: whether there is a row is all that is asked; it is given with no values, unread
     bool keep_build{};                // join: its right side gives the same rows in each run; the hash table is kept from the second on (P5)
     int64_t reads{-1};                // kept: the rows of the tables below it, estimated
     int64_t est{-1};                  // a scan by an index, a filter: its rows as the planner has them; -1: it does not say
@@ -386,6 +395,10 @@ struct JoinBuild {
 struct KeptBuild {
     uint32_t runs{};
     std::shared_ptr<const JoinBuild> build;
+    // Past work_mem: the rows kept apart with an index by the keys, when the rows of the last run's other side were few beside them.
+    bool large{};
+    uint64_t left{}, right{};
+    std::shared_ptr<struct KeptRead> apart;
 };
 
 struct Ctx {
@@ -408,6 +421,7 @@ struct Ctx {
     DlState& dl_state();
     std::unordered_map<const Plan*, KeyedIndex> keyed;
     std::unordered_map<const Plan*, KeptBuild> builds;
+    std::unordered_map<const RecursionSpec*, std::shared_ptr<struct Recursion>> recursions;      // lib/exec/recursion.hpp
     std::unordered_map<const Plan*, std::shared_ptr<struct KeptRead>> kept;       // PK::kept (lib/exec/kept.hpp)
     std::unordered_map<const Plan*, OrderedScan> ordered;
     bool release_rows{};              // W1: rows given in loops release their consumers' strings (a SELECT's)

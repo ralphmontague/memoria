@@ -18,8 +18,10 @@
 // does not compile natively it asks the interpreter (`rt_eval`).
 
 #include "exec.hpp"
+#include "recursion.hpp"
 #include "relation.hpp"
 
+#include <algorithm>
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
@@ -75,6 +77,13 @@ struct Env {
     Ctx* ctx;
     const Sink* sink;
     std::optional<ErrT> err;
+    std::vector<std::pair<const Plan*, Relation*>> rels;        // of the fragment's lookups in a recursion
+
+    Relation& rel(const Plan& p) const noexcept
+    {
+        if (p.rel) return *p.rel;
+        return *std::ranges::find(rels, &p, &std::pair<const Plan*, Relation*>::first)->second;
+    }
 };
 
 // A lookup's walk (J4).
@@ -106,21 +115,20 @@ bool probe_row_ok(const Probe* st, uint32_t row) noexcept
 
 extern "C" {
 
-int32_t rt_probe_open(Env*, const Plan* p, const Value* key, Probe* st)
+int32_t rt_probe_open(Env* env, const Plan* p, const Value* key, Probe* st)
 {
-    Relation& rel = *p->rel;
+    Relation& rel = env->rel(*p);
     st->p = p;
     st->rel = &rel;
     st->key = key;
-    st->lo = p->delta ? rel.mark : 0;
-    st->hi = rel.hi;
+    std::tie(st->lo, st->hi) = rows_of_round(rel, p->round);
     st->scan = p->key_cols.empty();
     if (st->scan) {
         st->r = st->lo;
         return 1;
     }
     // The index's number, found once per plan (9.1).
-    if (p->index_slot < 0) p->index_slot = int64_t(rel.slot_of(p->key_cols));
+    if (p->index_slot < 0 || !rel.is_slot(size_t(p->index_slot), p->key_cols)) p->index_slot = int64_t(rel.slot_of(p->key_cols));
     st->ix = &rel.index_at(size_t(p->index_slot), st->hi);
     st->h = hash_values(RowRef(key, p->key_cols.size()));
     st->e = st->ix->first(st->h);
@@ -155,14 +163,14 @@ int32_t rt_probe_any(Env* env, const Plan* p, const Value* key)
     return rt_probe_next(&st) >= 0;
 }
 
-void rt_cell(const Rows* rows, uint64_t row, uint32_t col, Value* out)
+void rt_cell(const Probe* st, uint64_t row, uint32_t col, Value* out)
 {
-    *out = rows->cell(row, col);
+    *out = st->rel->rows().cell(row, col);
 }
 
-const uint64_t* rt_words(const Rows* rows, uint64_t row)
+const uint64_t* rt_words(const Probe* st, uint64_t row)
 {
-    return rows->row_words(row);
+    return st->rel->rows().row_words(row);
 }
 
 int32_t rt_eval(Env* env, const BExpr* e, const Value* row, uint64_t n, Value* out)
@@ -272,6 +280,7 @@ struct JitFragment {
     std::string name;
     int32_t (*fn)(Env*, const Value*){};
     std::shared_ptr<JitCode> code;
+    std::vector<const Plan*> lookups;      // those of the chain that are in a recursion
 };
 
 bool jit_available() noexcept { return the_jit().ok; }
@@ -301,7 +310,7 @@ bool chainable(const Plan& p) noexcept
         case PK::extend:
             return true;
         case PK::lookup:
-            return p.rel != nullptr;
+            return p.rel || p.recursion;
         default:
             return false;
     }
@@ -904,18 +913,17 @@ private:
                 LLVMValueRef r = call((void*)&rt_probe_next, i64, {st});
                 LLVMBuildCondBr(B, LLVMBuildICmp(B, LLVMIntSLT, r, LLVMConstInt(i64, 0, 0), ""), cont, body);
                 LLVMPositionBuilderAtEnd(B, body);
-                const Rows* rows = &p.rel->rows();
-                const RowLayout& lay = rows->layout();
+                const RowLayout lay(p.rel ? p.rel->types() : p.recursion->rels[size_t(p.cte)].types);
                 LLVMValueRef words = nullptr;
                 for (size_t i = 0; i < p.take.size(); i++) {
                     const uint32_t c = p.take[i];
                     const TypeId t = lay.types[c].id;
                     if (cat_of(t) == Cat::none) {
-                        call((void*)&rt_cell, LLVMVoidTypeInContext(C), {cptr(rows), r, LLVMConstInt(i32, c, 0), slot(row, w + i)});
+                        call((void*)&rt_cell, LLVMVoidTypeInContext(C), {st, r, LLVMConstInt(i32, c, 0), slot(row, w + i)});
                         continue;
                     }
                     // The cell from the row's words: its null bit, its slot.
-                    if (!words) words = call((void*)&rt_words, ptr, {cptr(rows), r});
+                    if (!words) words = call((void*)&rt_words, ptr, {st, r});
                     LLVMValueRef nw = LLVMBuildLoad2(B, i64, at(words, (c >> 6) * 8), "");
                     LLVMValueRef nb = LLVMBuildTrunc(B, LLVMBuildLShr(B, nw, LLVMConstInt(i64, c & 63, 0), ""), i1, "");
                     LLVMValueRef sv = LLVMBuildLoad2(B, i64, at(words, size_t(lay.slot[c]) * 8), "");
@@ -930,7 +938,14 @@ private:
                         LLVMBuildStore(B, sv, at(out, off_i));   // the integer's or the double's bits
                     }
                 }
-                gen(k + 1, RowV{row.buf, w + p.take.size()}, loop);
+                const RowV joined{row.buf, w + p.take.size()};
+                if (p.pred) {
+                    const CV c = expr(*p.pred, joined);
+                    LLVMBasicBlockRef pass = block("pass");
+                    LLVMBuildCondBr(B, LLVMBuildAnd(B, LLVMBuildNot(B, c.null, ""), c.v, ""), pass, loop);
+                    LLVMPositionBuilderAtEnd(B, pass);
+                }
+                gen(k + 1, joined, p.first ? cont : loop);
                 return;
             }
             default:
@@ -976,9 +991,12 @@ size_t chain_nodes(const std::vector<const Plan*>& chain)
 // The fragments of a tree: their chains, top down. `kept`: the nodes that several places read, met before.
 void find_fragments(Plan& p, std::vector<std::pair<Plan*, std::vector<const Plan*>>>& out, std::set<const Plan*>& kept)
 {
-    if (p.kind == PK::kept && !kept.insert(&p).second) return;
+    if ((p.kind == PK::kept || p.kind == PK::recursion) && !kept.insert(&p).second) return;
     if (p.jit) {
         // Compiled already: its input may not be.
+        for (const Plan* l: p.jit->lookups) {
+            for (const auto& in: l->inputs) find_fragments(*in, out, kept);
+        }
         if (p.jit->input) find_fragments(const_cast<Plan&>(*p.jit->input), out, kept);
         return;
     }
@@ -987,6 +1005,7 @@ void find_fragments(Plan& p, std::vector<std::pair<Plan*, std::vector<const Plan
         Plan* q = &p;
         while (q && chainable(*q)) {
             chain.push_back(q);
+            for (const auto& in: q->inputs) find_fragments(*in, out, kept);      // a lookup's recursion
             q = q->in.get();
         }
         out.emplace_back(&p, std::move(chain));
@@ -1035,6 +1054,9 @@ bool jit_compile(std::span<Plan* const> roots)
             const Plan* last = frags[i].second.back();
             f->input = last->in.get();
             f->width = f->input ? f->input->types.size() : 0;
+            for (const Plan* p: frags[i].second) {
+                if (p->kind == PK::lookup && p->recursion) f->lookups.push_back(p);
+            }
             g.fragment(f->name, frags[i].second, f->width);
             made.push_back(std::move(f));
         }
@@ -1076,7 +1098,11 @@ bool jit_compile(std::span<Plan* const> roots)
 Expected<bool> jit_run(const Plan& p, Ctx& ctx, const Sink& sink)
 {
     const JitFragment& f = *p.jit;
-    Env env{&ctx, &sink, {}};
+    Env env{&ctx, &sink, {}, {}};
+    for (const Plan* l: f.lookups) {
+        LOGOS_TRY(Relation* const rel, relation_of(*l, ctx));
+        env.rels.emplace_back(l, rel);
+    }
     auto call = [&](const Value* row) -> Expected<bool> {
         const int32_t st = f.fn(&env, row);
         if (st == 2) {

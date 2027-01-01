@@ -49,9 +49,9 @@ public:
         std::function<int()> work;              // a number for a relation that is read twice
     };
 
-    // How many atoms read each relation that `output` rests on, if the program can be a query: no recursion, nothing that counts
-    // in the order of the run (`ord`, `autoinc`, choice-domain, records).
-    static std::optional<std::vector<int>> reads(const ee::Analysed& a, int output, const std::set<int>& inputs);
+    // How many atoms read each relation that `output` rests on, if the program can be a query: nothing that counts in the order
+    // of the run (`ord`, `autoinc`, choice-domain, records), and no recursion without `recursion`.
+    static std::optional<std::vector<int>> reads(const ee::Analysed& a, int output, const std::set<int>& inputs, bool recursion);
 
     ProgramQuery(StoreAccess& st, const ee::Analysed& a, std::vector<int> reads, std::vector<Input> inputs, Ops ops);
 
@@ -103,6 +103,14 @@ private:
 
     std::vector<std::string> names_of(int rel) const;
     std::vector<SqlType> types_of(int rel) const;
+    bool recursive(int rel) const;
+    bool read_as_binding(int rel) const { return reads_[size_t(rel)] > 1 || recursive(rel); }
+    RExpr binding(int rel) const;
+    struct Parts;
+    Expected<void> rules(const std::vector<const ee::Rule*>& rs, int rel, Parts& p);
+    Expected<void> recursion(const ee::Stratum& s);
+    Expected<void> let(int rel);
+    Expected<Parts> parts(int rel, const std::vector<const ee::Rule*>& rs);
     Expected<RExpr> relation(int rel);
     Expected<RExpr> rule(const ee::Rule& r, const std::vector<SqlType>& types, const std::vector<std::string>& names);
     Expected<RExpr> given(RExpr r, const ee::RelDecl& d);

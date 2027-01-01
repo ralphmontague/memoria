@@ -218,7 +218,7 @@ ProgramQuery::ProgramQuery(StoreAccess& st, const Analysed& a, std::vector<int> 
     for (const Rule& r: a_.program.rules) rules_[size_t(r.head.rel_id)].push_back(&r);
 }
 
-std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int output, const std::set<int>& inputs)
+std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int output, const std::set<int>& inputs, bool recursion)
 {
     const ee::Program& p = a.program;
     std::vector<int> reads(p.rels.size()), depth(p.rels.size());
@@ -227,10 +227,21 @@ std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int outpu
     std::vector<std::vector<const Rule*>> rules(p.rels.size());
     for (const Rule& r: p.rules) rules[size_t(r.head.rel_id)].push_back(&r);
     for (const auto& s: a.strata | std::views::reverse) {
+        const auto of = [&](int rel) { return std::ranges::contains(s.rels, rel); };
+        if (s.recursive && std::ranges::any_of(s.rels, [&](int rel) { return wanted[size_t(rel)]; })) {
+            // Each of them rests on all.
+            if (!recursion) return std::nullopt;
+            int deepest = 0;
+            for (const int rel: s.rels) deepest = std::max(deepest, depth[size_t(rel)]);
+            for (const int rel: s.rels) {
+                wanted[size_t(rel)] = true;
+                depth[size_t(rel)] = deepest;
+            }
+        }
         for (const int rel: s.rels) {
             if (!wanted[size_t(rel)]) continue;
             const RelDecl& d = p.rels[size_t(rel)];
-            if (s.recursive || !d.choice.empty()) return std::nullopt;
+            if (!d.choice.empty()) return std::nullopt;
             if (std::ranges::any_of(d.attrs, [](const Attr& x) { return !x.record.empty(); })) return std::nullopt;
             if (inputs.contains(rel) && rules[size_t(rel)].empty()) continue;
             if (depth[size_t(rel)] > MaxDepth) return std::nullopt;
@@ -239,6 +250,7 @@ std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int outpu
                 const auto read = [&](const Atom& x) {
                     wanted[size_t(x.rel_id)] = true;
                     reads[size_t(x.rel_id)]++;
+                    if (s.recursive && of(x.rel_id)) return;
                     depth[size_t(x.rel_id)] = std::max(depth[size_t(x.rel_id)], depth[size_t(rel)] + 1);
                 };
                 each_atom(r->body, read);
@@ -675,15 +687,9 @@ Expected<std::vector<SExpr>> ProgramQuery::atom(const Atom& a, Body& b, bool dis
     };
     const Input* const in = input(rel);
     if (!in) {
-        if (reads_[size_t(rel)] > 1) {
-            if (!works_.contains(rel)) {
-                const int within = std::exchange(within_, 0);           // it stands by itself
-                LOGOS_TRY(auto r, relation(rel));
-                within_ = within;
-                works_[rel] = ops_.work();
-                lets_.push_back({works_[rel], a_.program.rels[size_t(rel)].name, std::move(r)});
-            }
-            as_is(make::worktable(works_[rel], types_of(rel), names_of(rel), {}));
+        if (read_as_binding(rel)) {
+            LOGOS_TRY_VOID(let(rel));
+            as_is(binding(rel));
             return columns;
         }
         LOGOS_TRY(auto r, relation(rel));
@@ -835,29 +841,81 @@ std::vector<std::string> ProgramQuery::names_of(int rel) const
 
 Expected<RExpr> ProgramQuery::rows(int output)
 {
-    LOGOS_TRY(auto r, relation(output));
+    RExpr r;
+    if (recursive(output)) {
+        LOGOS_TRY_VOID(let(output));
+        r = binding(output);
+    }
+    else { LOGOS_TRY(r, relation(output)); }
     return given(lets_.empty() ? std::move(r) : make::with(lets_, std::move(r)), a_.program.rels[size_t(output)]);
 }
 
-Expected<RExpr> ProgramQuery::relation(int rel)
+// A relation's rows as its rules give them.
+struct ProgramQuery::Parts {
+    std::vector<RExpr> of;
+    bool distinct{};            // a row may be there twice
+
+    // Not as deep as they are many.
+    RExpr all(const std::vector<SqlType>& types)
+    {
+        for (; of.size() > 1;) {
+            std::vector<RExpr> next;
+            for (size_t i = 0; i + 1 < of.size(); i += 2) next.push_back(make::setop(SetOp::union_, true, of[i], of[i + 1], types));
+            if (of.size() % 2) next.push_back(of.back());
+            of = std::move(next);
+        }
+        return std::move(of[0]);
+    }
+};
+
+bool ProgramQuery::recursive(int rel) const { return a_.strata[size_t(a_.stratum_of[size_t(rel)])].recursive; }
+
+RExpr ProgramQuery::binding(int rel) const { return make::worktable(works_.at(rel), types_of(rel), names_of(rel), {}); }
+
+Expected<void> ProgramQuery::let(int rel)
 {
-    if (stack_too_deep()) [[unlikely]] return stack_depth_error();
+    if (works_.contains(rel)) return {};
+    const int within = std::exchange(within_, 0);           // it stands by itself
+    if (recursive(rel)) { LOGOS_TRY_VOID(recursion(a_.strata[size_t(a_.stratum_of[size_t(rel)])])); }
+    else {
+        LOGOS_TRY(auto r, relation(rel));
+        works_[rel] = ops_.work();
+        lets_.push_back({works_[rel], a_.program.rels[size_t(rel)].name, std::move(r), {}, {}});
+    }
+    within_ = within;
+    return {};
+}
+
+// The relations of a recursion: the rules that read none of them, and the others.
+Expected<void> ProgramQuery::recursion(const Stratum& s)
+{
+    std::vector<make::Let> group;
+    for (const int rel: s.rels) works_[rel] = ops_.work();
+    for (const int rel: s.rels) {
+        std::vector<const Rule*> first, step;
+        for (const Rule* r: rules_[size_t(rel)]) {
+            const bool reads = std::ranges::any_of(r->body, [&](const Literal& l) { return l.kind == LitKind::atom && std::ranges::contains(s.rels, l.atom.rel_id); });
+            (reads ? step : first).push_back(r);
+        }
+        const std::vector<SqlType> types = types_of(rel);
+        LOGOS_TRY(auto init, parts(rel, first));
+        make::Let l{works_[rel], a_.program.rels[size_t(rel)].name, init.all(types), {}, works_[s.rels[0]]};
+        Parts steps;
+        LOGOS_TRY_VOID(rules(step, rel, steps));
+        if (steps.of.empty()) return sql_error("XX000", std::format("relation {} of a recursion has no rule that reads it", l.name));
+        l.step = steps.all(types);
+        group.push_back(std::move(l));
+    }
+    lets_.append_range(std::move(group));
+    return {};
+}
+
+Expected<void> ProgramQuery::rules(const std::vector<const Rule*>& rs, int rel, Parts& p)
+{
     const std::vector<SqlType> types = types_of(rel);
     const std::vector<std::string> names = names_of(rel);
-    std::vector<RExpr> parts;
     std::vector<std::vector<SExpr>> facts;
-    bool distinct = false;
-    if (const auto at = std::ranges::find(inputs_, rel, &Input::rel); at != inputs_.end()) {
-        // A table that has rows of rules too.
-        const RExpr& plan = at->rows;
-        std::vector<SExpr> xs;
-        for (size_t i = 0; i < types.size(); i++) {
-            LOGOS_TRY(auto x, typed(colref(int(i), plan->get_types()[i]), types[i]));
-            xs.push_back(std::move(x));
-        }
-        parts.push_back(make::project(plan, std::move(xs), names, types));
-    }
-    for (const Rule* r: rules_[size_t(rel)]) {
+    for (const Rule* r: rs) {
         const bool fact = r->body.empty() && std::ranges::all_of(r->head.args, [](const ExprPtr& x) { return x->op == ExprOp::constant; });
         if (fact) {
             auto& row = facts.emplace_back();
@@ -868,21 +926,42 @@ Expected<RExpr> ProgramQuery::relation(int rel)
             }
             continue;
         }
-        LOGOS_TRY(auto p, rule(*r, types, names));
-        distinct = distinct || !unique(*r);
-        parts.push_back(std::move(p));
+        LOGOS_TRY(auto x, rule(*r, types, names));
+        p.distinct = p.distinct || !unique(*r);
+        p.of.push_back(std::move(x));
     }
-    if (!facts.empty()) parts.push_back(make::values(facts, types, names));
-    if (parts.empty()) parts.push_back(make::values({}, types, names));
-    distinct = distinct || parts.size() > 1 || facts.size() > 1;
-    // (not as deep as the rules are many)
-    for (; parts.size() > 1;) {
-        std::vector<RExpr> next;
-        for (size_t i = 0; i + 1 < parts.size(); i += 2) next.push_back(make::setop(SetOp::union_, true, parts[i], parts[i + 1], types));
-        if (parts.size() % 2) next.push_back(parts.back());
-        parts = std::move(next);
+    p.distinct = p.distinct || facts.size() > 1;
+    if (!facts.empty()) p.of.push_back(make::values(facts, types, names));
+    return {};
+}
+
+Expected<ProgramQuery::Parts> ProgramQuery::parts(int rel, const std::vector<const Rule*>& rs)
+{
+    if (stack_too_deep()) [[unlikely]] return stack_depth_error();
+    const std::vector<SqlType> types = types_of(rel);
+    const std::vector<std::string> names = names_of(rel);
+    Parts p;
+    if (const auto at = std::ranges::find(inputs_, rel, &Input::rel); at != inputs_.end()) {
+        // A table that has rows of rules too.
+        const RExpr& plan = at->rows;
+        std::vector<SExpr> xs;
+        for (size_t i = 0; i < types.size(); i++) {
+            LOGOS_TRY(auto x, typed(colref(int(i), plan->get_types()[i]), types[i]));
+            xs.push_back(std::move(x));
+        }
+        p.of.push_back(make::project(plan, std::move(xs), names, types));
     }
-    return distinct ? make::distinct(std::move(parts[0])) : std::move(parts[0]);
+    LOGOS_TRY_VOID(rules(rs, rel, p));
+    if (p.of.empty()) p.of.push_back(make::values({}, types, names));
+    p.distinct = p.distinct || p.of.size() > 1;
+    return p;
+}
+
+Expected<RExpr> ProgramQuery::relation(int rel)
+{
+    LOGOS_TRY(auto p, parts(rel, rules_[size_t(rel)]));
+    auto r = p.all(types_of(rel));
+    return p.distinct ? make::distinct(std::move(r)) : std::move(r);
 }
 
 // The program's rows as its columns show them: a numeric without zeros behind it, no -0, an unsigned number as a bigint.

@@ -16,6 +16,7 @@
 
 #include "exec.hpp"
 #include "gin.hpp"
+#include "recursion.hpp"
 #include "../analyze/analyze.hpp"
 
 #include <memoria/tables/relation.hpp>
@@ -104,7 +105,7 @@ std::string line(const Plan& p)
             else if (p.lo || p.hi) {
                 cols += std::format("{}range of {}", cols.empty() ? "" : "; ", p.table->cols[p.bind_cols.back()].name);
             }
-            return std::format("Index Scan {} ({})", p.table->name, cols);
+            return std::format("{} {} ({})", p.found ? "Index Only Scan" : "Index Scan", p.table->name, cols);
         }
         case PK::values: return std::format("Values ({} rows)", p.rows.size());
         case PK::filter: return p.once ? "One-Time Filter" : "Filter";
@@ -131,9 +132,26 @@ std::string line(const Plan& p)
             for (size_t i = 0; i < slots.size(); i++) cols += (i ? ", " : "") + p.names[size_t(slots[i])];
             return std::format("Kept Rows (statement's index: {})", cols);
         }
+        case PK::relation: {
+            const auto& name = p.recursion->rels[size_t(p.cte)].name;
+            if (p.inputs.empty()) return std::format("{} {}", p.round == Round::fresh ? "New Rows of" : "Relation", name);
+            std::string by;
+            for (const uint32_t c: p.bind_cols) by += (by.empty() ? "; by " : ", ") + (c < p.names.size() ? p.names[c] : std::to_string(c + 1));
+            return std::format("Relation {} (recursive{})", name, by);
+        }
+        case PK::recursion: {
+            std::string s;
+            for (const auto& r: p.recursion->rels) s += (s.empty() ? "" : ", ") + r.name;
+            return std::format("Recursion ({})", s);
+        }
         case PK::recursive: return std::format("Recursive Union{}", p.all ? " All" : "");
         case PK::worktable: return "WorkTable Scan";
-        case PK::lookup: return "Lookup";
+        case PK::lookup: {
+            if (!p.recursion) return "Lookup";
+            std::string by;
+            for (const uint32_t c: p.key_cols) by += (by.empty() ? "" : ", ") + (size_t(c) + p.in->types.size() < p.names.size() ? p.names[p.in->types.size() + c] : std::to_string(c + 1));
+            return std::format("Lookup in {} ({})", p.recursion->rels[size_t(p.cte)].name, by);
+        }
         case PK::extend: return "Extend";
         case PK::range: return p.series ? std::format("Function Scan {}", p.names.empty() ? "" : p.names[0]) : "Range";
         case PK::apply: return "Apply (per row)";
@@ -150,13 +168,19 @@ void walk(const Plan& p, int depth, std::vector<std::string>& out, std::set<cons
 {
     std::string s = depth ? std::string(size_t(depth - 1) * 6, ' ') + "  ->  " : std::string();
     s += line(p);
+    if (p.first) s += " (first match)";
     if (p.jit) s += " [compiled]";
-    const bool again = p.kind == PK::kept && !kept.insert(&p).second;
+    const bool again = (p.kind == PK::kept || p.kind == PK::recursion) && !kept.insert(&p).second;
     out.push_back(std::move(s) + (again ? ", as above" : ""));
     if (again) return;
     if (p.in) walk(*p.in, depth + 1, out, kept);
     if (p.in2) walk(*p.in2, depth + 1, out, kept);
-    for (size_t i = 0; i < p.inputs.size(); i++) {
+    for (size_t i = 0; p.kind == PK::recursion && i < p.inputs.size(); i++) {
+        const auto& r = p.recursion->rules[i];
+        out.push_back(std::string(size_t(depth) * 6, ' ') + "  ->  " + std::format("{}{}", p.recursion->rels[r.to].name, r.fresh < 0 ? ", first rows" : ""));
+        walk(*p.inputs[i], depth + 2, out, kept);
+    }
+    for (size_t i = 0; p.kind != PK::recursion && i < p.inputs.size(); i++) {
         if (!p.question || p.question->whole[i]) walk(*p.inputs[i], depth + 1, out, kept);
     }
     if (p.question) {

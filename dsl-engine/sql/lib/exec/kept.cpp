@@ -114,9 +114,10 @@ Expected<void> keep(const Plan& p, KeptRead& k, Ctx& ctx)
     return {};
 }
 
-Expected<void> make_index(const Plan& p, KeptRead& k, Ctx& ctx)
+}
+
+Expected<void> index_kept(KeptRead& k, const std::vector<BExprP>& keys, Ctx& ctx)
 {
-    const auto& keys = p.keyed->keys;
     Places at;
     Row key(keys.size());
     LOGOS_TRY_VOID(k.rows->each(ctx, [&](uint64_t place, RowRef row) -> Expected<bool> {
@@ -132,8 +133,6 @@ Expected<void> make_index(const Plan& p, KeptRead& k, Ctx& ctx)
     return {};
 }
 
-}
-
 Expected<bool> run_kept(const Plan& p, Ctx& ctx, const Sink& sink)
 {
     if (!p.all && !p.keyed) return run(*p.inputs[0], ctx, sink);        // one reader, once
@@ -143,7 +142,7 @@ Expected<bool> run_kept(const Plan& p, Ctx& ctx, const Sink& sink)
     if (p.keyed && !std::exchange(k->run_before, true)) return run(*p.inputs[0], ctx, sink);
     LOGOS_TRY_VOID(keep(p, *k, ctx));
     const bool by_key = p.keyed && !p.keyed->keys.empty();
-    if (by_key && !k->at) { LOGOS_TRY_VOID(make_index(p, *k, ctx)); }
+    if (by_key && !k->at) { LOGOS_TRY_VOID(index_kept(*k, p.keyed->keys, ctx)); }
     if (!by_key) return k->rows->each(ctx, [&](uint64_t, RowRef r) { return give(sink, r, ctx); });
     const auto& vals = p.keyed->vals;
     Row key(vals.size());

@@ -20,6 +20,7 @@
 
 #include "../types/rows.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <span>
@@ -111,6 +112,7 @@ public:
     const RowIndex& index(std::span<const uint32_t> cols, size_t upto) { return index_of(cols, upto).index; }
     // The same by the index's number, which `slot_of` gives once (the JIT's).
     size_t slot_of(std::span<const uint32_t> cols) { index_of(cols, 0); return last_slot_; }
+    bool is_slot(size_t slot, std::span<const uint32_t> cols) const noexcept { return slot < indexes_.size() && std::ranges::equal(indexes_[slot].cols, cols); }
     const RowIndex& index_at(size_t slot, size_t upto)
     {
         Index& ix = indexes_[slot];

@@ -14,6 +14,8 @@
 
 #include "internal.hpp"
 
+#include "../exec/recursion.hpp"
+
 namespace memoria::sql {
 
 using namespace session_impl;
@@ -144,6 +146,7 @@ private:
         add(p->in);
         add(p->in2);
         for (const auto& in: p->inputs) add(in);
+        if (p->kind == PK::recursion) bytes_ += 128 * (p->recursion->rels.size() + p->recursion->rules.size());
         bytes_ += p->program.size();
         if (p->question) {
             bytes_ += 16 * p->program.size();           // its rules, about

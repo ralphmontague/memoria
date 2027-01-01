@@ -1058,9 +1058,11 @@ RExpr with(const std::vector<Let>& lets, RExpr body)
     for (const Let& x: lets) {
         auto b = must(l4ir::Binding::make(m.d->writ()));
         must(b.set_work(int32_t(x.work)));
-        must(b.set_merge(uint8_t(1)));
+        must(b.set_merge(uint8_t(x.group ? 0 : 1)));
         must(b.set_init(typed(x.rows)));
+        if (x.step) must(b.set_step(typed(x.step)));
         must(b.set_name(x.name));
+        if (x.group) must(b.set_group(int32_t(*x.group)));
         must(bs.push_back(b));
     }
     must(m.n.set_bindings(bs));

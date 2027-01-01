@@ -75,6 +75,10 @@ struct Let {
     int work{};
     std::string name;
     RExpr rows;
+    // One of a recursion of several, which follow one another with the same `group`: `rows` are its first ones, and the step, a
+    // UNION ALL of rules, reads all of them by `worktable`.
+    RExpr step;
+    std::optional<int> group;
 };
 RExpr with(const std::vector<Let>& lets, RExpr body);
 

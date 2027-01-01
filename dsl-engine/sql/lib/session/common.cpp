@@ -26,7 +26,7 @@ namespace session_impl {
 // read by an index few: none counted).
 static int64_t scanned(const Plan& p, std::set<const Plan*>& kept)
 {
-    if (p.kind == PK::kept && !kept.insert(&p).second) return 0;       // for another reader
+    if ((p.kind == PK::kept || p.kind == PK::recursion) && !kept.insert(&p).second) return 0;       // for another reader
     if (p.count_rows) return 0;   // count(*) of a table: its size, no row read
     int64_t n = p.kind == PK::scan && p.table && !p.index ? p.table->size_hint - 1 : 0;
     if (p.in) n += scanned(*p.in, kept);

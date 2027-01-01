@@ -26,6 +26,7 @@
 #include "gin.hpp"
 #include "kept.hpp"
 #include "places.hpp"
+#include "recursion.hpp"
 #include "pg_regex.hpp"
 #include "pg_trgm.hpp"
 #include "pg_tsearch.hpp"
@@ -1359,6 +1360,12 @@ Expected<bool> run_index_scan(const Plan& p, RowRef outer, Ctx& ctx, const Sink&
     else {
         LOGOS_TRY(ids, index_row_ids(*ctx.st, p.index, p.exprs, p.lo, p.lo_strict, p.hi, p.hi_strict, p.in_items, outer, ctx));
     }
+    if (p.found) {
+        if (ids.empty()) return true;
+        Row none;
+        for (const SqlType& t: p.types) none.push_back(Value::null_of(t.id));
+        return sink(none);
+    }
     LOGOS_TRY_VOID(ctx.st->fetch(*p.table, ids, [&](int64_t, RowRef row) -> Expected<bool> {
         if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
         LOGOS_TRY(bool more, give(sink, row, ctx));
@@ -1603,10 +1610,12 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
             for (size_t i = 0; i < block.size(); i++) { LOGOS_TRY_VOID(key_of(p.exprs, lrows[i], lkeys[i])); }
         }
         any.assign(block.size(), false);
+        size_t left = block.size();         // p.first: that have no match yet
         SpillReader rd(inner, 0, inner.size());
         std::string_view b;
         for (uint64_t ri = 0;; ri++) {
             if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+            if (p.first && !left) break;
             LOGOS_TRY(bool more, rd.next(b));
             if (!more) break;
             rcodec.decode(b, joined_right);
@@ -1616,12 +1625,14 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
             }
             for (size_t li = 0; li < lrows.size(); li++) {
                 if (keyed && !keys_match(lkeys[li], rkey)) continue;
+                if (p.first && any[li]) continue;
                 std::copy(lrows[li].begin(), lrows[li].end(), joined.begin());
                 if (p.pred) {
                     LOGOS_TRY(bool ok, eval_pred(*p.pred, joined, ctx));
                     if (!ok) continue;
                 }
                 any[li] = true;
+                left -= p.first;
                 if (keep_right) matched[ri] = true;
                 LOGOS_TRY(bool m, give(sink, joined, ctx));
                 if (!m) return false;
@@ -1663,6 +1674,53 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
         }
     }
     return true;
+}
+
+// A join whose right side is the same in each run and larger than work_mem: its rows are written once and found by an index.
+static Expected<bool> run_join_apart(const Plan& p, Ctx& ctx, const Sink& sink, KeptBuild& keep)
+{
+    const size_t lw = p.in->types.size(), rw = p.in2->types.size();
+    if (!keep.apart) {
+        auto k = std::make_shared<KeptRead>();
+        k->rows = std::make_shared<KeptRows>(p.in2->types);
+        LOGOS_TRY_VOID(run(*p.in2, ctx, [&](RowRef r) -> Expected<bool> {
+            LOGOS_TRY_VOID(k->rows->append(r, ctx));
+            return true;
+        }));
+        LOGOS_TRY_VOID(index_kept(*k, p.exprs2, ctx));
+        keep.apart = std::move(k);
+    }
+    const auto k = keep.apart;
+    Row joined(lw + rw), key(p.exprs.size());
+    std::vector<uint64_t> places;
+    return run(*p.in, ctx, [&](RowRef l) -> Expected<bool> {
+        bool any = false, go = true;
+        for (size_t j = 0; j < key.size(); j++) {
+            LOGOS_TRY(key[j], eval(*p.exprs[j], l, ctx));
+        }
+        std::ranges::copy(l, joined.begin());
+        places.clear();
+        LOGOS_TRY_VOID(k->at->find(hash_values(key), places));
+        LOGOS_TRY(const bool more, k->rows->give_at(places, ctx, [&](RowRef r) -> Expected<bool> {
+            for (size_t j = 0; j < key.size(); j++) {
+                LOGOS_TRY(const Value v, eval(*p.exprs2[j], r, ctx));
+                if (!same(v, key[j])) return true;          // (a NULL is the same as no value, and the index has none)
+            }
+            std::ranges::copy(r, joined.begin() + ptrdiff_t(lw));
+            if (p.pred) {
+                LOGOS_TRY(const bool ok, eval_pred(*p.pred, joined, ctx));
+                if (!ok) return true;
+            }
+            any = true;
+            LOGOS_TRY(go, sink(joined));
+            return go && !p.first;
+        }));
+        (void)more;
+        if (!go) return false;
+        if (any || p.join != JoinKind::left) return true;
+        for (size_t j = 0; j < rw; j++) joined[lw + j] = Value::null_of(p.in2->types[j].id);
+        return sink(joined);
+    });
 }
 
 static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
@@ -1713,6 +1771,7 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
     };
 
     KeptBuild* const keep = p.keep_build && depth == 0 ? &ctx.builds[&p] : nullptr;
+    if (keep && keep->large && keyed && !keep_right && (keep->apart || keep->left * 8 < keep->right)) return run_join_apart(p, ctx, sink, *keep);
     std::shared_ptr<const JoinBuild> kept = keep ? keep->build : nullptr;
     const auto own = kept ? nullptr : std::make_shared<JoinBuild>(JoinBuild{Rows(concat(p.in2->types, extra)), {}});
     if (own) {
@@ -1720,8 +1779,10 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
         RowIndex& index = own->index;
         Row k(p.exprs2.size()), ex(extra.size());
         uint32_t since_check = 0;
+        if (keep) keep->left = keep->right = 0;
         LOGOS_TRY(bool r1, right_in([&](RowRef r) -> Expected<bool> {
             bool null = false;
+            if (keep) keep->right++;
             for (size_t j = 0, x = 0; j < p.exprs2.size(); j++) {
                 if (at[j] < rw) {
                     k[j] = r[at[j]];
@@ -1788,6 +1849,7 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
             return true;
         }));
         (void)r1;
+        if (keep) keep->large = inner || spilling;
         // The first run keeps nothing: most joins are run once.
         if (keep && ++keep->runs == 2 && !inner && !spilling) keep->build = own;
         kept = own;
@@ -1820,6 +1882,7 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
     LOGOS_TRY(bool more, left_in([&](RowRef l) -> Expected<bool> {
         std::copy(l.begin(), l.end(), joined.begin());
         bool any = false;
+        if (keep) keep->left++;
         if (keyed) {
             bool null = false;
             for (size_t j = 0; j < p.exprs.size(); j++) {
@@ -1835,7 +1898,7 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
                 index.each(hash_values(key), [&](uint32_t ri) {
                     if (!key_equal(ri, key)) return true;
                     status = try_pair(ri, any);
-                    return status && *status;
+                    return status && *status && !(p.first && any);
                 });
                 LOGOS_TRY(bool m, std::move(status));
                 if (!m) return false;
@@ -1845,6 +1908,7 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
             for (size_t ri = 0; ri < right.size(); ri++) {
                 LOGOS_TRY(bool m, try_pair(ri, any));
                 if (!m) return false;
+                if (p.first && any) break;
             }
         }
         if (!any && keep_left) {
@@ -3335,7 +3399,8 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
         }
 
         case PK::kept: return run_kept(p, ctx, sink);
-        case PK::with: break;
+        case PK::relation: return run_relation(p, ctx, sink);
+        case PK::with: case PK::recursion: break;
 
         case PK::program: {
             if (p.question) {
@@ -3394,8 +3459,9 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
         }
         case PK::lookup: {
             // An index nested-loop join with a relation (5.5).
-            Relation& rel = *p.rel;
-            const size_t lo = p.delta ? rel.mark : 0, hi = rel.hi;
+            LOGOS_TRY(Relation* const found, relation_of(p, ctx));
+            Relation& rel = *found;
+            const auto [lo, hi] = rows_of_round(rel, p.round);
             const size_t w = p.in->types.size();
             const Rows& rows = rel.rows();
             Row key(p.exprs.size());
@@ -3427,8 +3493,16 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                     for (size_t i = 0; i < p.take.size(); i++) {
                         out[w + i] = rows.cell(row, p.take[i]);
                     }
+                    if (p.pred) {
+                        auto ok = eval_pred(*p.pred, out, ctx);
+                        if (!ok) {
+                            status = Unexpected(std::move(ok).error());
+                            return false;
+                        }
+                        if (!*ok) return true;
+                    }
                     status = sink(out);
-                    return status && *status;
+                    return status && *status && !p.first;
                 });
                 return status;
             });
@@ -3847,7 +3921,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                     LOGOS_TRY(frame[i], eval(*p.exprs[i], l, ctx));
                 }
                 std::copy(l.begin(), l.end(), out.begin());
-                bool any = false;
+                bool any = false, go = true;
                 ctx.corr.push_back(frame.data());
                 auto st = run(*p.in2, ctx, [&](RowRef r) -> Expected<bool> {
                     std::copy(r.begin(), r.end(), out.begin() + ptrdiff_t(w));
@@ -3866,11 +3940,12 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                     ctx.corr.pop_back();
                     auto more = sink(out);
                     ctx.corr.push_back(frame.data());
-                    return more;
+                    LOGOS_TRY(go, std::move(more));
+                    return go && !p.first;
                 });
                 ctx.corr.pop_back();
-                LOGOS_TRY(bool more, std::move(st));
-                if (!more) return false;
+                LOGOS_TRY_VOID(std::move(st));
+                if (!go) return false;
                 if (!any && p.join == JoinKind::left) {
                     for (size_t i = w; i < out.size(); i++) out[i] = Value::null_of(p.types[i].id);
                     return sink(out);
@@ -3887,7 +3962,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
             Row out(p.types.size());
             return run(*p.in, ctx, [&](RowRef l) -> Expected<bool> {
                 std::copy(l.begin(), l.end(), out.begin());
-                bool any = false;
+                bool any = false, go = true;
                 auto inner = [&](RowRef r) -> Expected<bool> {
                     std::copy(r.begin(), r.end(), out.begin() + ptrdiff_t(w));
                     if (p.pred) {
@@ -3895,11 +3970,12 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                         if (!ok) return true;
                     }
                     any = true;
-                    return sink(out);
+                    LOGOS_TRY(go, sink(out));
+                    return go && !p.first;
                 };
-                LOGOS_TRY(bool more, p.in2->kind == PK::scan ? run_index_scan(*p.in2, l, ctx, inner)
-                                                              : run_external(*p.in2, l, ctx, inner));
-                if (!more) return false;
+                LOGOS_TRY_VOID(p.in2->kind == PK::scan ? run_index_scan(*p.in2, l, ctx, inner)
+                                                       : run_external(*p.in2, l, ctx, inner));
+                if (!go) return false;
                 if (!any && p.join == JoinKind::left) {
                     for (size_t i = w; i < out.size(); i++) out[i] = Value::null_of(p.types[i].id);
                     return sink(out);

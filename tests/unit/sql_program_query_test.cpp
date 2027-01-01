@@ -43,24 +43,35 @@ void exec(Database& db, const std::string& text)
     if (!r) FAIL(text + ": " + to_string(r.error()));
 }
 
+std::string rows(Statement& st, char between = ' ')
+{
+    std::string r;
+    while (true) {
+        auto more = st.step();
+        if (!more) return std::string(sqlstate(more.error())) + ": " + sql_message(more.error());
+        if (!*more) return r;
+        if (!r.empty()) r += between;
+        for (int c = 0; c < int(st.column_count()); c++) r += (c ? "," : "") + format(st.column(c)).value_or("NULL");
+    }
+}
+
 std::string rows(Database& db, const std::string& text, char between = ' ')
 {
     auto st = db.prepare(text);
     if (!st) return std::string(sqlstate(st.error())) + ": " + sql_message(st.error());
-    std::string r;
-    while (true) {
-        auto more = st->step();
-        if (!more) return std::string(sqlstate(more.error())) + ": " + sql_message(more.error());
-        if (!*more) return r;
-        if (!r.empty()) r += between;
-        for (int c = 0; c < int(st->column_count()); c++) r += (c ? "," : "") + format(st->column(c)).value_or("NULL");
-    }
+    return rows(*st, between);
 }
 
 // While it lives programs run in the engine of their own.
 struct ByEngine {
     ByEngine() { Binder::programs_by_engine = true; }
     ~ByEngine() { Binder::programs_by_engine = false; }
+};
+
+// Recursive programs as queries (QC3a).
+struct Recursion {
+    Recursion() { Binder::recursion_by_query = true; }
+    ~Recursion() { Binder::recursion_by_query = false; }
 };
 
 std::string plan(Database& db, const std::string& q) { return rows(db, "EXPLAIN " + q, '\n'); }
@@ -715,8 +726,281 @@ TEST_CASE("program query: rows kept for a subquery's frames", "[sql][program-que
 }
 
 // Q1 of random programs: tables with keys, indexes, equal rows and NULLs; relations over them.
+TEST_CASE("program query: recursion", "[sql][program-query]")
+{
+    const Recursion recursion;
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE e(a int NOT NULL, b int NOT NULL, w int)");        // a graph with circles; no index
+    exec(*db, "INSERT INTO e SELECT g, (g * 7 + 3) % 60, g % 4 FROM generate_series(0, 59) g");
+    exec(*db, "INSERT INTO e SELECT g, (g * 5 + 1) % 60, NULL FROM generate_series(0, 59, 3) g");
+    exec(*db, "CREATE TABLE i(a int, b int, PRIMARY KEY (a, b))");             // the same edges, found by an index
+    exec(*db, "INSERT INTO i SELECT DISTINCT a, b FROM e");
+    exec(*db, "CREATE TABLE n(k bigint PRIMARY KEY, up bigint, name text NOT NULL, d date NOT NULL, m numeric NOT NULL)");      // a tree
+    exec(*db, "INSERT INTO n SELECT g, CASE WHEN g > 0 THEN (g - 1) / 3 END, 'n' || g % 10, date '2026-01-01' + g % 5, g / 4.0 FROM generate_series(0, 80) g");
+    exec(*db, "CREATE INDEX ON n(up)");
+
+    const auto query = [&](const std::string& program, const std::string& rest = "") {
+        INFO(program);
+        CHECK(same(*db, of(program, rest + " ORDER BY p")));
+    };
+    for (const char* edges: {"e(a: x, b: y)", "i(a: x, b: y)"}) {
+        const std::string E = std::format("g(x, y) :- {}. ", edges);
+        const std::string z = std::string(edges).substr(0, 1);
+        // To the right, to the left, twice itself, with the table in the rule and with a relation.
+        query(std::format("p(x, y) :- {0}(a: x, b: y). p(x, z) :- p(x, y), {0}(a: y, b: z).", z));
+        query(std::format("p(x, y) :- {0}(a: x, b: y). p(x, z) :- {0}(a: x, b: y), p(y, z).", z));
+        query(std::format("p(x, y) :- {0}(a: x, b: y). p(x, z) :- p(x, y), p(y, z).", z));
+        query(E + "p(x, y) :- g(x, y). p(x, z) :- p(x, y), g(y, z).");
+        query(E + "p(x, y) :- g(x, y), x < 9. p(x, z) :- p(x, y), p(y, z), p(z, _).");
+        // Of the same generation: between two tables.
+        query(std::format("s(x, y) :- {0}(a: q, b: x), {0}(a: q, b: y), x != y. s(x, y) :- {0}(a: a, b: x), s(a, b), {0}(a: b, b: y).", z));
+        // Several relations, each of the others.
+        query(std::format(".output odd odd(x, y) :- {0}(a: x, b: y). odd(x, z) :- even(x, y), {0}(a: y, b: z). even(x, z) :- odd(x, y), {0}(a: y, b: z).", z));
+        query(std::format(".output a a(x) :- b(x), x > 3. a(x) :- c(x). b(y) :- c(x), {0}(a: x, b: y). c(x) :- a(y), {0}(a: y, b: x), x % 3 != 1. c(1). b(7).", z));
+    }
+    // An atom with equal variables, with a constant, with an expression, twice the same; none that binds anything.
+    query("p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), i(a: y, b: z), p(z, z).");
+    query("p(x, y) :- i(a: x, b: y). p(x, y) :- p(y, 3), p(3, x).");
+    query("p(x, y) :- i(a: x, b: y), x < 20. p(x, y + 1) :- p(x, y), y < 30, !p2(x, y). p2(x, y) :- i(a: x, b: y), y > 9.");
+    query("p(x, y) :- i(a: x, b: y), x < 20. p(y, x) :- i(a: x, b: y), p(x, y * 2).");
+    query("p(x) :- i(a: x, b: 4). p(y) :- p(x), p(x), i(a: x, b: y), y > 20.");
+    query("p(x) :- i(a: x, b: 4). p(y) :- p(_), i(a: y, b: 7). p(y) :- p(5), i(a: y, b: 8). p(y) :- p(x), p(z), y = (x + z) % 41.");
+    query("p(0). p(x + 1) :- p(x), x < 300.");
+    query("p(0, \"\"). p(x + 1, cat(s, to_string(x % 3))) :- p(x, s), x < 30.");
+    query("p(1.5). p(x / 2.0) :- p(x), x > 0.001.");
+    query("p(0). p(100 / x) :- p(x). p(x - 7) :- p(x), x > -30. p(x + 50) :- p(x), x < 0.");
+    query(".decl p(u: unsigned) .decl r(t: symbol) .output r p(1u). p(x * 3u) :- p(x), x < 9223372036854775808u. r(to_string(x)) :- p(x).");
+    // Other types, a table's rows among those of the rules.
+    query("p(k, t) :- n(k: k, name: t), k > 75. p(u, t) :- p(k, t), n(k: k, up: u).");
+    query("p(k, d, m) :- n(k: k, d: d, m: m), k > 60. p(u, d, m) :- p(k, d, _), n(k: k, up: u), n(k: u, m: m).");
+    query("p(d, k) :- n(k: k, d: d), k < 2. p(d, k) :- p(d, j), n(k: k, up: j, d: d).");
+    query(".table i(a, b) .decl r(a: number, b: number) .output r i(a, c) :- i(a, b), i(b, c), a < 5. r(a, b) :- i(a, b).");
+    // What is not of it: absences, aggregates, a range, of tables and of relations; what rests on it.
+    query("p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), i(a: y, b: z), !e(a: x, b: z), !q(z). q(x) :- e(a: x, w: 2).");
+    query("p(x, 0) :- i(a: x, b: 4). p(y, n) :- p(x, _), i(a: x, b: y), n = count : { e(a: y) }.");
+    query("p(x, 0) :- i(a: x, b: 4). p(y, n) :- p(x, _), i(a: x, b: y), n = sum w : { q(y, w) }. q(a, w + 1) :- e(a: a, w: w).");
+    query("p(0). p(y) :- p(x), y = range(x, x + 4), y < 50.");
+    query("p(0). p(y) :- p(x), y = range(0, x + 4), i(a: x, b: y).");
+    query("r(x, n) :- p(x, _), n = count : { p(x, _) }. p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), i(a: y, b: z), z < 40.");
+    query("r(x) :- n(k: x), !p(0, x). p(k, c) :- n(k: c, up: k). p(x, z) :- p(x, y), p(y, z), y != 2.");
+    query("r(x) :- p(x, y), p(y, x), x < y. p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), i(a: y, b: z).");
+    // A recursion over another one.
+    query("o(x, y) :- p(x, y), !p(y, x). o(x, z) :- o(x, y), o(y, z). p(x, y) :- i(a: x, b: y), x < y. p(x, z) :- p(x, y), i(a: y, b: z), z > 30.");
+    query(".output r r(x, y) :- o(x, y), p(y, x). o(x, y) :- p(y, x). o(x, z) :- o(x, y), p(y, z). p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), i(a: y, b: z), z > 30.");
+    // Nothing to begin with, and a step that makes nothing.
+    query("p(x) :- i(a: x, b: 1000). p(y) :- p(x), i(a: x, b: y).");
+    query("p(x) :- i(a: x). p(y) :- p(x), i(a: x, b: y), y > 1000.");
+    query(".decl p(x: number) p(x) :- p(x). r(x) :- p(x). r(4). .output r");
+
+    const std::string path = "p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), i(a: y, b: z).";
+    const std::string in = "(DATALOG $$" + path + "$$) p";
+    // From outside.
+    for (const char* q: {"WHERE x = 5", "WHERE y = 7", "WHERE x = 5 AND y = 7", "WHERE x < 3 AND y > 50", "WHERE x IN (1, 9) AND x + y > 60", "WHERE x = 5000"}) query(path, q);
+    const auto both = [&](const std::string& q) { CHECK(same(*db, q)); };
+    both("SELECT i.a, count(*) FROM i JOIN " + in + " ON p.x = i.b GROUP BY i.a ORDER BY 1");
+    both("SELECT i.a, p.y FROM i LEFT JOIN " + in + " ON p.x = i.b AND p.y = 9 WHERE i.a < 9 ORDER BY 1, 2");
+    both("SELECT a, (SELECT sum(y) FROM " + in + " WHERE p.x = i.a AND p.y < 30) FROM i WHERE b < 20 ORDER BY 1, 2");
+    both("SELECT a, EXISTS (SELECT FROM " + in + " WHERE p.x = i.a AND p.y = i.b + 1) FROM i ORDER BY 1, 2");
+    both("SELECT p.x, q.y FROM " + in + ", (DATALOG $$" + path + "$$) q WHERE p.y = q.x AND p.x = 3 AND q.y < 9 ORDER BY 1, 2");
+    CHECK(rows(*db, "SELECT count(*) FROM (SELECT * FROM " + in + " LIMIT 7) l") == "7");
+
+    // A plan that is run again has nothing of its last run.
+    auto st = db->prepare("SELECT count(*) FROM " + in + " WHERE x = $1");
+    REQUIRE(st);
+    const auto count = [&](int64_t x) {
+        st->reset();
+        REQUIRE(st->bind(1, Value::of_int(TypeId::int8, x)));
+        const auto more = st->step();
+        REQUIRE(more);
+        REQUIRE(*more);
+        return st->column(0).i;
+    };
+    const int64_t before = count(5);
+    CHECK(count(1000) == 0);
+    exec(*db, "INSERT INTO i VALUES (1000, 5)");
+    CHECK(count(1000) >= before);
+    exec(*db, "DELETE FROM i WHERE a = 1000");
+    CHECK(count(1000) == 0);
+    CHECK(count(5) == before);
+
+    // Long, and with enough rows to be compiled.
+    exec(*db, "CREATE TABLE c(a int PRIMARY KEY, b int NOT NULL); INSERT INTO c SELECT g, g + 1 FROM generate_series(0, 299) g");
+    both("SELECT count(*), sum(x), sum(y) FROM (DATALOG $$p(x, y) :- c(a: x, b: y). p(x, z) :- p(x, y), c(a: y, b: z).$$) p");
+    both("SELECT count(*), sum(x), sum(y) FROM (DATALOG $$p(x, y) :- c(a: x, b: y). p(x, z) :- p(x, y), p(y, z).$$) p");
+    both("SELECT count(*), sum(x), max(s) FROM (DATALOG $$p(x, y, s) :- c(a: x, b: y), s = to_string(x). p(x, z, cat(\"s\", s)) :- p(x, y, s), p(y, z, _), strlen(s) < 6.$$) p");
+
+    // What is asked of a relation goes by its index; the table by its own.
+    const auto has = [&](const std::string& q, std::initializer_list<std::string_view> parts) {
+        const std::string p = plan(*db, q);
+        INFO(q + "\n" + p);
+        for (const auto x: parts) CHECK((x.starts_with('!') ? !p.contains(x.substr(1)) : p.contains(x)));
+    };
+    exec(*db, "INSERT INTO i SELECT g, g FROM generate_series(1000, 11000) g");
+    has(of(path), {"Relation p (recursive)", "Recursion (p)", "p, first rows", "New Rows of p", "Index Scan i (a)"});
+    has(of(path, "WHERE x = 5"), {"Relation p (recursive; by x)"});
+    has(of("p(x, y) :- i(a: x, b: y). p(x, z) :- p(x, y), p(y, z)."), {"Lookup in p (x)", "Lookup in p (y)"});
+    has(of("r(x) :- p(x, y), p(y, x). " + path + " .output r"), {"Recursion (p)", "Recursion (p), as above", "Lookup in p (x, y)"});
+}
+
+// What nobody reads of an atom is not multiplied: one match is enough (as_a_set). Of SQL's DISTINCT and UNION as well.
+TEST_CASE("program query: one match is enough where rows are a set", "[sql][program-query]")
+{
+    const Recursion recursion;
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE n(x int NOT NULL)");
+    exec(*db, "INSERT INTO n SELECT g % 400 FROM generate_series(1, 2000) g");
+    exec(*db, "CREATE TABLE i(a int NOT NULL, b int, c int)");                 // 40 rows of each a
+    exec(*db, "INSERT INTO i SELECT g % 50, CASE WHEN g % 3 > 0 THEN g END, g % 2 FROM generate_series(0, 1999) g");
+    exec(*db, "CREATE INDEX ON i(a)");
+    exec(*db, "CREATE TABLE l(a int PRIMARY KEY, b int)");                    // large beside the others
+    exec(*db, "INSERT INTO l SELECT g, g % 100 FROM generate_series(1, 20000) g");
+    exec(*db, "CREATE TABLE few(x int NOT NULL)");
+    exec(*db, "INSERT INTO few VALUES (1), (3), (3), (7), (500)");
+
+    // By the whole of it: 2000^6 rows.
+    const std::string cross = of("q(1) :- n(x: _), n(x: _), i(a: _), i(a: _, b: 7), l(a: _), l(b: 5).");
+    CHECK(same(*db, cross));
+    CHECK(plan(*db, cross).contains("(first match)"));
+    CHECK(same(*db, of("q(x) :- n(x: x), n(x: _), i(a: _), i(a: y, b: z), l(a: y, b: w), n(x: w), x < 9.", "ORDER BY p")));
+    CHECK(same(*db, of("q(x) :- few(x: x), i(a: x), i(a: x, c: 1), i(a: x, b: b), i(a: x, c: c), b > c.", "ORDER BY p")));
+    CHECK(same(*db, of("q(x) :- few(x: x), i(a: x), i(a: x), i(a: x), i(a: x), i(a: x).", "ORDER BY p")));
+    CHECK(same(*db, of("q(x) :- few(x: x), !l(a: x, b: 4), l(a: _, b: 500).", "ORDER BY p")));
+    CHECK(same(*db, of("p(x) :- few(x: x). p(y) :- p(x), y = x + 1, y < 30, n(x: _), i(a: x), i(a: y), i(a: y), l(b: _), l(b: _).", "ORDER BY p")));
+    CHECK(same(*db, of("p(x, y) :- few(x: x), y = x + 1. p(x, z) :- p(x, y), p(y, _), p(_, w), p(w, _), z = (y * 3) % 40, i(a: z).", "ORDER BY p")));
+
+    // A SELECT's rows in two ways: a set, and the groups of all rows.
+    const auto both = [&](const std::string& cols, const std::string& from) {
+        INFO("SELECT DISTINCT " + cols + " FROM " + from);
+        INFO(plan(*db, "SELECT DISTINCT " + cols + " FROM " + from));
+        const std::string set = rows(*db, "SELECT DISTINCT " + cols + " FROM " + from + " ORDER BY " + cols);
+        CHECK(!set.starts_with("42"));
+        CHECK(set == rows(*db, "SELECT " + cols + " FROM " + from + " GROUP BY " + cols + " ORDER BY " + cols));
+        CHECK(set == rows(*db, "SELECT * FROM (SELECT " + cols + " FROM " + from + " UNION SELECT " + cols + " FROM " + from + ") q ORDER BY q"));
+    };
+    both("few.x", "few JOIN i ON i.a = few.x");
+    both("few.x", "few JOIN i ON i.a = few.x AND i.b > few.x + 100");
+    both("few.x", "few JOIN n ON n.x = few.x");
+    both("few.x", "few JOIN n ON n.x > few.x");
+    both("few.x", "few LEFT JOIN n ON n.x = few.x");
+    both("few.x", "few LEFT JOIN i ON i.a = few.x AND i.c = 1");
+    both("i.c", "few LEFT JOIN i ON i.a = few.x AND i.c = 1");
+    both("few.x", "few, LATERAL (SELECT a FROM l WHERE l.b = few.x ORDER BY a LIMIT 3) q");
+    both("few.x", "few, LATERAL (SELECT a FROM l WHERE l.b = few.x ORDER BY a LIMIT 3) q WHERE q.a > few.x + 100");
+    both("few.x", "few RIGHT JOIN i ON i.a = few.x");
+    both("few.x, i.c", "few FULL JOIN i ON i.a = few.x");
+    both("l.b", "few JOIN l ON l.a = few.x JOIN i ON i.a = few.x");
+    both("few.x", "few RIGHT JOIN (SELECT * FROM i WHERE a = 3) i ON i.a = few.x");
+    both("few.x", "(SELECT * FROM few WHERE x < 2) few FULL JOIN (SELECT * FROM i WHERE a = 1) i ON i.a = few.x");
+    exec(*db, "CREATE TABLE z(x int, y int)");                                // no index
+    exec(*db, "INSERT INTO z SELECT g % 10, g FROM generate_series(1, 300) g");
+    both("few.x", "few JOIN z ON z.x = few.x AND z.y > few.x + 250");
+    both("few.x", "few JOIN z ON z.y > few.x + 290");
+    both("few.x", "few JOIN l ON l.a = few.x JOIN i ON i.a = l.b AND i.c = 1");
+    both("few.x", "few JOIN l ON l.a = few.x JOIN i ON i.a IN (l.b, l.b + 1) AND i.c = 1");
+    both("few.x", "few JOIN l ON l.a = few.x JOIN l m ON m.a > l.b AND m.a < l.b + 3");
+    // Of an EXCEPT or an INTERSECT each row counts as a whole.
+    both("q.x", "(SELECT few.x, z.y FROM few JOIN z ON z.x = few.x EXCEPT SELECT x, y FROM z WHERE y < 20) q");
+    both("q.x", "(SELECT few.x, z.y FROM few JOIN z ON z.x = few.x INTERSECT SELECT x, y FROM z WHERE y > 280) q");
+    both("q.x", "(SELECT few.x, z.y FROM few JOIN z ON z.x = few.x UNION SELECT x, y FROM z WHERE y > 298) q");
+    CHECK(plan(*db, "SELECT DISTINCT few.x FROM few JOIN i ON i.a = few.x").contains("(first match)"));
+    CHECK(!plan(*db, "SELECT DISTINCT i.b FROM few JOIN i ON i.a = few.x").contains("(first match)"));
+    CHECK(!plan(*db, "SELECT few.x FROM few JOIN i ON i.a = few.x").contains("(first match)"));
+    CHECK(!plan(*db, "SELECT few.x FROM few JOIN i ON i.a = few.x UNION ALL SELECT 1").contains("(first match)"));
+    CHECK(plan(*db, "SELECT DISTINCT few.x FROM few RIGHT JOIN i ON i.a = few.x AND i.b = few.x + 1").contains("Right"));
+    // Whether there is a row an index says by itself, when that is all of the condition.
+    exec(*db, "CREATE TABLE t(a int, s text, m numeric, d date)");
+    exec(*db, "INSERT INTO t SELECT g % 20, CASE WHEN g % 4 > 0 THEN 's' || g % 9 END, g % 5, date '2026-01-01' + g % 30 FROM generate_series(1, 5000) g");
+    for (const char* c: {"a, s", "s", "m", "d"}) exec(*db, std::string("CREATE INDEX ON t(") + c + ")");
+    exec(*db, "CREATE TABLE v(x bigint, s text, m numeric, d date)");
+    exec(*db, "INSERT INTO v VALUES (1, 's1', 1.00, '2026-01-03'), (2, 's22', 7, '2025-01-01'), (5000000000, NULL, 0, NULL), (NULL, 's3', NULL, '2026-01-04'), (19, 's4', 4, '2026-01-30')");
+    const auto by_index = [&](const std::string& cond) {
+        both("v.x", "v JOIN t ON " + cond);
+        return plan(*db, "SELECT DISTINCT v.x FROM v JOIN t ON " + cond).contains("Index Only Scan");
+    };
+    CHECK(by_index("t.a = v.x"));
+    CHECK(by_index("t.a = v.x AND t.s = v.s"));
+    CHECK(by_index("t.a = v.x AND t.s = 's' || v.x"));
+    CHECK(by_index("v.s = t.s"));
+    CHECK(by_index("t.d = v.d"));
+    CHECK(!by_index("t.m = v.m"));                         // 1 and 1.00 are two texts of one value
+    CHECK(!by_index("t.a = v.x AND t.d > v.d"));
+    CHECK(!by_index("t.a = v.x AND t.a = length(v.s)"));
+    CHECK(!by_index("t.a = v.x AND t.a <> v.x"));
+    CHECK(!by_index("t.a > v.x AND t.a < v.x + 3"));
+    CHECK(!by_index("t.a IN (v.x, v.x + 1)"));
+    CHECK(!by_index("t.a = v.x AND t.s > v.s"));
+    CHECK(!by_index("t.a = v.x AND t.m = v.m"));
+    both("v.x", "v LEFT JOIN t ON t.a = v.x");
+    CHECK(plan(*db, "SELECT DISTINCT v.x FROM v LEFT JOIN t ON t.a = v.x").contains("Index Only Scan"));
+    both("t.s", "v JOIN t ON t.a = v.x");
+    CHECK(rows(*db, "SELECT DISTINCT 1 FROM v JOIN t ON t.a = v.x") == "1");
+    // Nothing of the rows is read: the first one is enough.
+    CHECK(plan(*db, "SELECT DISTINCT 1 FROM l").contains("Limit"));
+    CHECK(rows(*db, "SELECT DISTINCT 1 FROM l") == "1");
+    CHECK(rows(*db, "SELECT DISTINCT 1 FROM l WHERE a < 0") == "");
+    CHECK(rows(*db, "SELECT 1 FROM l UNION SELECT 2 FROM few, l") == "1 2");
+    // What may differ from one time to another is computed for each row.
+    CHECK(!plan(*db, "SELECT DISTINCT few.x + 0 * random() FROM few JOIN i ON i.a = few.x").contains("(first match)"));
+    CHECK(!plan(*db, "SELECT DISTINCT few.x FROM few JOIN i ON i.a = few.x AND random() > i.b").contains("(first match)"));
+    CHECK(!plan(*db, "SELECT DISTINCT few.x FROM few LEFT JOIN i ON i.a = few.x WHERE random() > 0.5").contains("(first match)"));
+    // Larger than work_mem.
+    exec(*db, "SET work_mem = '64kB'");
+    both("n.x", "n JOIN l ON l.b > n.x");
+    both("n.x", "n JOIN l ON l.b = n.x");
+    both("n.x", "n JOIN l ON l.b * 4 + 3 >= n.x");         // one after another they have a match
+    // (Each match of each: 10^12 rows.)
+    CHECK(rows(*db, "SELECT count(*) FROM (SELECT DISTINCT n.x FROM n JOIN l ON l.b >= n.x % 3 JOIN l m ON m.b >= n.x % 3) q") == "400");
+}
+
+// A table that is larger than work_mem and has no index is read in each round and for each outer row: it is written once and its rows
+// are found (run_join_apart).
+TEST_CASE("program query: a join's side larger than work_mem, run again and again", "[sql][program-query]")
+{
+    const Recursion recursion;
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE e(a int, b int, t text)");          // 200 chains of 50, NULLs, and equal rows
+    exec(*db, "INSERT INTO e SELECT g, CASE WHEN g % 50 < 49 THEN g + 1 END, 'a row of some length ' || g % 3 FROM generate_series(0, 9999) g");
+    exec(*db, "INSERT INTO e SELECT CASE WHEN g % 2 = 0 THEN g END, g + 2, NULL FROM generate_series(100, 140) g");
+    exec(*db, "CREATE TABLE s(k int NOT NULL, v int)");
+    exec(*db, "INSERT INTO s SELECT g, CASE WHEN g % 5 > 0 THEN 97 + g * 3 END FROM generate_series(1, 40) g");
+
+    const char* const queries[] = {
+        "SELECT * FROM (DATALOG $$p(100). p(y) :- p(x), e(a: x, b: y).$$) p ORDER BY p",
+        "SELECT * FROM (DATALOG $$p(100, \"\"). p(y, t) :- p(x, _), e(a: x, b: y, t: t), y != 120.$$) p ORDER BY p",
+        "SELECT * FROM (DATALOG $$p(149). p(x) :- p(y), e(a: x, b: y - 1 + 1).$$) p ORDER BY p",
+        "SELECT * FROM (DATALOG $$p(100). p(y) :- p(x), e(a: z, b: y), z + 1 = x + 1.$$) p ORDER BY p",
+        "SELECT * FROM (DATALOG $$p(100). p(300). p(700). p(x + 1) :- p(x), e(a: x), x < 720.$$) p ORDER BY p",
+        "SELECT k, (SELECT count(*) || ' ' || count(i.k) FROM (SELECT * FROM s WHERE k > 38) i RIGHT JOIN e ON e.a = i.v AND i.k > s.k) FROM s WHERE k > 36 ORDER BY 1",
+        "WITH RECURSIVE w(x) AS (SELECT 100 UNION SELECT e.b FROM w JOIN e ON e.a = w.x) SELECT * FROM w ORDER BY 1",
+        "WITH RECURSIVE w(x, n) AS (SELECT 100, 0 UNION SELECT e.b, n + 1 FROM w LEFT JOIN e ON e.a = w.x AND e.b < 130 WHERE n < 40) SELECT * FROM w ORDER BY 1, 2",
+        "SELECT k, (SELECT count(*) || ' ' || count(e.a) || ' ' || coalesce(sum(e.b), 0) FROM s i LEFT JOIN e ON e.a = i.v WHERE i.k % 7 = s.k % 7) FROM s ORDER BY 1",
+        "SELECT k, (SELECT count(*) || ' ' || sum(e.b) FROM s i JOIN e ON e.a = i.v AND e.b > i.k + 110 WHERE i.k > s.k) FROM s ORDER BY 1",
+        "SELECT k, EXISTS (SELECT FROM s i JOIN e ON e.a = i.v WHERE i.k > s.k) FROM s ORDER BY 1",
+    };
+    std::vector<std::string> then;
+    for (const char* q: queries) then.push_back(rows(*db, q));
+    exec(*db, "SET work_mem = '64kB'");
+    for (size_t i = 0; i < std::size(queries); i++) {
+        INFO(queries[i]);
+        INFO(plan(*db, queries[i]));
+        CHECK(!then[i].starts_with("42"));
+        CHECK(rows(*db, queries[i]) == then[i]);
+        // A statement that is run again begins anew.
+        auto st = db->prepare(queries[i]);
+        REQUIRE(st);
+        for (int run = 0; run < 2; run++) {
+            CHECK(rows(*st) == then[i]);
+            st->reset();
+        }
+    }
+}
+
 TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
 {
+    const Recursion recursion;
     auto db = Database::open();
     REQUIRE(db);
     exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int, c text NOT NULL)");
@@ -735,7 +1019,7 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
     std::mt19937 rnd(given ? unsigned(std::atoi(given)) : 20261231);
     const auto die = [&](int n) { return int(rnd() % unsigned(n)); };
     const auto pick = [&](const std::vector<std::string>& v) { return v[size_t(die(int(v.size())))]; };
-    int queries = 0, rows_seen = 0, refused = 0;
+    int queries = 0, rows_seen = 0, refused = 0, recursive = 0;
     const int Programs = 1200;
     for (int k = 0; k < Programs; k++) {
         std::vector<std::string> unread;             // relations, all r(number, symbol); some of them read already
@@ -743,9 +1027,12 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
         const int relations = 1 + die(4);
         for (int rel = 0; rel < relations; rel++) {
             const std::string name = std::format("q{}", rel);
-            const int rules = 1 + (die(3) == 0) + (die(5) == 0);
+            // Some read themselves, and some the next one, which may read them.
+            const bool turns = die(3) == 0;
+            const int rules = 1 + turns + (die(3) == 0) + (die(5) == 0);
             for (int i = 0; i < rules; i++) {
                 int fresh = 0;
+                const bool step = turns && i > 0 && die(4);
                 // A body's text; `ns`, `ss`: the numbers and the strings bound.
                 auto body = [&](auto& self, std::vector<std::string>& ns, std::vector<std::string>& ss, int depth) -> std::string {
                     std::vector<std::string> ls;
@@ -760,7 +1047,12 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
                         if (die(5) == 0) return std::format("\"{}\"", char('a' + die(5)));
                         return ss.emplace_back(std::format("y{}", fresh++));
                     };
-                    for (int a = 0; a < atoms; a++) {
+                    for (int a = step && !depth ? 1 + die(2) : 0; a > 0; a--) {
+                        const std::string q = rel + 1 < relations && die(4) == 0 ? std::format("q{}", rel + 1) : name;
+                        const std::string n = die(5) ? num() : "_", s = die(3) ? text() : "_";
+                        ls.push_back(std::format("{}({}, {})", q, n, s));
+                    }
+                    for (int a = step && !depth ? die(2) : atoms; a > 0; a--) {
                         if (!unread.empty() && die(2)) {
                             const size_t at = size_t(die(int(unread.size())));
                             const std::string q = unread[at];
@@ -837,8 +1129,10 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
                     return r;
                 };
                 std::vector<std::string> ns, ss;
-                const std::string b = body(body, ns, ss, 0);
-                program += std::format("{}({}, {}) :- {}. ", name, ns.empty() ? "1" : pick(ns), ss.empty() ? "\"z\"" : pick(ss), b);
+                std::string b = body(body, ns, ss, 0);
+                const std::string head = ns.empty() ? "1" : pick(ns);
+                if (turns || rel > 0) b += std::format(", {0} < 12, {0} > -12", head);        // its numbers come to an end
+                program += std::format("{}({}, {}) :- {}. ", name, head, ss.empty() ? "\"z\"" : pick(ss), b);
             }
             unread.push_back(name);
         }
@@ -848,7 +1142,8 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
                                                  : die(2) ? std::format("WHERE n < {} AND w >= '{}'", die(6), char('a' + die(4))) : std::format("WHERE n IN ({}, {})", die(5), die(5)));
         const std::string r = rows(*db, q);
         // A name that is within an aggregate and without, bound too late.
-        if (r.starts_with("42P10:")) {
+        // Or a relation that is absent, or counted, in a recursion with its reader.
+        if (r.starts_with("42P10:") || r.starts_with("42P19:")) {
             refused++;
             ByEngine e;
             CHECK(rows(*db, q + " -- by the engine").substr(0, 5) == r.substr(0, 5));
@@ -861,8 +1156,10 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
         }
         rows_seen += !r.empty();
         queries += same(*db, q);
+        recursive += plan(*db, q).contains("Recursion (");
     }
-    CHECK(refused < Programs / 10);
+    CHECK(refused < Programs / 5);
     CHECK(queries == Programs - refused);
     CHECK(rows_seen > Programs / 3);
+    CHECK(recursive > Programs / 8);
 }

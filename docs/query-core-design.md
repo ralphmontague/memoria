@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3 is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3 begun (section 9). The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -293,3 +293,103 @@ an index, 10,000 values asked for:
 
 **Left.** `!q(x)` over an input whose index is in a spill is four times slower than the engine: it could be a join. A hash table that is larger than
 `work_mem` is made anew in each run of a frame. `c < a` in an aggregate has one way.
+
+## 9. QC3 in detail
+
+What is there. `DatalogEngine` runs a stratum in rounds over `Relation`, a set of rows numbered as they came, with indexes that catch up. It copies the
+tables first. `asked.cpp` makes of the program another one, which derives what a question asks for (magic sets), and that one is run by the same engine.
+SQL's `WITH RECURSIVE` has an operator of its own (`PK::recursive`): one binding, which its step reads once, and only the rows of the round before.
+
+### The recursion in L4
+
+A stratum is as many bindings of the program's `LetRec` as it has relations. Each has the rules that read nothing of the stratum as its first rows, and the
+others as its step. `group` is a number that the bindings of one recursion share. A `Get` of a binding within the steps of its group reads the relation
+as it is, all of its rows. That is what the rules say, and L4 says no more: what is new in a round is the planner's matter.
+
+### The operator
+
+- **Variants.** A rule of a step is a block with some atoms of its group. For each of these atoms it has one plan, in which this atom reads the rows of the last
+  round, the atoms before it all rows, and those after it the rows that were there before the last round. So a pair of rows meets once. (The programs' engine lets the
+  others read all rows, and a pair of new rows meets twice.) A variant whose atom has nothing new does not run.
+- **The order of a variant** is the block planner's. It begins with the new rows, as it does for a step of SQL's. A table with an index is then read by
+  it, and for another one the hash table is made once and kept over the rounds (P5).
+- **Another atom of the group** is found by the relation's own index, `PK::lookup`, which Datalog's rules use today.
+- **The relations** are in the statement (`Ctx`), and the plan has numbers for them, so a plan that is kept for the next run has nothing of the last one.
+- **Readers outside** (`PK::relation`) start the recursion when the first of them runs, and find rows by the relation's index too. Such rows are not copied into a
+  `Kept Rows`.
+- **EXPLAIN** shows `Relation path (recursive)` and below it the first rows and the steps, at the first place where the relation is read.
+
+### A question to a recursion
+
+`WHERE x = 5` above `path(x, y)`, or a join by `x` with few rows. Everything outside the recursion is a plan, and a condition goes down there by itself (`Want`). So
+magic sets are needed for the group alone, and are made by the planner as it makes the variants:
+
+- **A form** is a relation of the group with the columns that are known, `path[x]`. It has a relation for its rows and one for its questions.
+- **A rule for a form** has the questions as one more atom, equal to the head's known columns. Each atom of the group in it is a form too: known are the
+  columns that are equal to constants, to the question, or to columns of the atoms before it in the order that begins with the question.
+- **What it asks**: for each such atom a rule that gives its form's questions, the block without this atom and without those after it.
+- An atom that would be asked by nothing needs the whole relation. Then the question is not put, and the recursion is computed as a whole.
+- **Questions add up.** The values of a frame are a new row of the questions' relation. If it is there already, the answer is there. If not, the rounds go on from
+  where they stopped. So a join by many values computes nothing twice, as in `asked.cpp`.
+
+`asked.cpp`, which has the whole program to rewrite, is not needed then: aggregates and negations that read what is not of the group are units of the
+block.
+
+### What counts in the order of the run
+
+`choice-domain`, `autoinc()`, `ord()` and records keep the `Program` node until the last step. A choice is a condition on a row that goes into a relation, so it is a
+property of the binding. The others are functions with a state, which the statement has (`Ctx::dl_state`). A relation that they make is a binding always, so that it is
+computed once, and no question is passed into it.
+
+### Rows that are a set
+
+`r(x) :- n(x), e(x, _), d(_)` has as many rows as the product of what `e` and `d` have, and keeps one for each `x`. The programs' engine stops at the first match
+of an atom that gives nothing to the rest of the rule. The planner does so for all: a plan's reader says that it takes the rows as a set (`as_a_set`), and the
+plan goes down by what is read of each side.
+
+- A join whose right side nobody above reads takes the first match of each left row, conditions included: `(first match)` in EXPLAIN.
+- A left side that nothing is read of is one row: a `Limit` above it.
+- The readers are the rules of a recursion, `DISTINCT` and the set operations without `ALL`, those of SQL's queries too.
+- It changes nothing where an expression may differ from one time to another (`random()`), nor below an aggregate, a sort or a right join.
+
+- Where such a join reads a table by an index, and the index's columns are all of the condition (integers, texts, dates), the entry is the answer: the
+  table's row is not read, `Index Only Scan` in EXPLAIN.
+
+Found by the corpus: `existential` ran for more than three minutes as a product of 1.7 billion rows.
+
+### Memory
+
+The rows of a recursion are in memory, as are those that SQL's `UNION` has seen and the rows of the programs' engine today. To bound them the set has to
+be on disk, with an index that grows by each round. That is a step of its own (QC3d), to be measured first.
+
+### Steps
+
+1. **QC3a.** The recursion in L4, the operator, readers by index. A switch, `Binder::recursion_by_query`, off: a question to a recursion would read more than it does now.
+2. **QC3b.** Questions. The switch goes, and law Q1 covers recursive programs: the corpus and random ones.
+3. **QC3c.** Choice, counters, records. The `Program` node is then only what an incremental view is given by (until QC4). `asked.cpp` and the running of
+   programs in `lib/datalog` go from SQL. `DatalogEngine` stays for `deem`.
+4. **QC3d.** SQL's `WITH RECURSIVE .. UNION` by the same operator, where its step reads it in a FROM: questions from outside go into it then. Memory.
+
+**Costs** to be met: for the corpus and the probes (transitive closure of a chain, of a random graph, same generation), instructions no more than the
+programs' engine takes. It compiles the plans of a long recursion, so the operator does too.
+
+### QC3a, how it is built
+
+`lib/exec/recursion.hpp` and `.cpp` have the operator; `Lowerer::recursion` and `relation` (`lib/exec/l4_row.cpp`) make the variants and the readers;
+`ProgramQuery::recursion` (`lib/analyze/program_query.cpp`) writes the group; `as_a_set` is in `lib/exec/row_planner.cpp`.
+
+- **A join's side larger than work_mem** was read anew in each round. In a join that is run again (`keep_build`) it is now written once, and its rows are found by
+  an index of places (`run_join_apart`), as `Kept Rows` are. It holds for SQL's correlated subqueries too.
+- **Compiled code** takes a recursion's relation from the statement: the address of one that lives in a `Ctx` cannot be in a plan that is kept.
+
+`benchmarks/sql_bench 100000`, millions of instructions, the query and the programs' engine:
+
+| probe | query | engine |
+|---|---|---|
+| `rule-closure`: 400 nodes, 900 edges, by a relation | 555 | 671 |
+| `rule-closure-twice`: the same by itself twice, 90 nodes | 948 | 1126 |
+| `rule-generation`: a tree of 511 nodes | 289 | 483 |
+| `rule-chain`: 100 000 rounds of one row, a table by its key | 928 | 761 |
+
+The chain is the worst case: what a round costs to begin (about 9000 instructions, a third of them memory for its rows), and a table that is read whole by its index,
+which the engine copies first.

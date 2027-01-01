@@ -1309,6 +1309,9 @@ struct Binding {
     /// `name: logos.lang.option.Option<&str>` (key 5).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
+    /// `group: logos.lang.option.Option<i32>` (key 6).
+    std::optional<int32_t> group() const noexcept;
+    ::logos::expected<void> set_group(const std::optional<int32_t>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -2818,6 +2821,8 @@ struct Binding::Ref {
     ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::type step() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 5), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
+    /// `group: logos.lang.option.Option<i32>` (key 6), borrowed.
+    ::logos::idl::WireRef<std::optional<int32_t>>::type group() const noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -6160,7 +6165,7 @@ inline auto ::memoria::sql::ir::l4::LetRec::set_body(const std::optional<::memor
     return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l4::Rel>>(idl_map_, 11, v);
 }
 inline auto ::memoria::sql::ir::l4::Binding::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Binding> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(5));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(6));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l4::Binding{std::move(m)};
 }
@@ -6221,6 +6226,15 @@ inline auto ::memoria::sql::ir::l4::Binding::Ref::name() const noexcept -> ::log
 }
 inline auto ::memoria::sql::ir::l4::Binding::set_name(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 5, v);
+}
+inline auto ::memoria::sql::ir::l4::Binding::group() const noexcept -> std::optional<int32_t> {
+    return ::logos::idl::Wire<std::optional<int32_t>>::read(idl_map_.at(6), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Binding::Ref::group() const noexcept -> ::logos::idl::WireRef<std::optional<int32_t>>::type {
+    return ::logos::idl::WireRef<std::optional<int32_t>>::read(idl_map_.at(6), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Binding::set_group(const std::optional<int32_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<int32_t>>(idl_map_, 6, v);
 }
 inline auto ::memoria::sql::ir::l4::Apply::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Apply> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(14));

@@ -347,8 +347,11 @@ enum class PK: uint8_t {
     with,       // L4's: relations that several places read (`worktable`s), and what reads them
     kept,       // inputs[0], of no frame, its rows kept in the statement; all: for several readers; keyed: read by the
                 // values of some columns, in a frame (docs/query-core-design.md, 8)
+    recursion,  // inputs: the rules of `recursion`, which fill its relations; read by `relation` and `lookup`
+    relation,   // the relation `cte` of `recursion`: of its rows those of `round`, whose columns bind_cols equal exprs (over no
+                // slots); inputs[0]: the recursion, of a reader outside it
     // Datalog's (5.5):
-    lookup,     // in; rel, read; exprs: the key's values of key_cols; take: columns appended;
+    lookup,     // in; rel, or a `relation`'s fields; read; exprs: the key's values of key_cols; take: columns appended;
                 // equal: pairs of the relation's columns that must be equal; mode
     extend,     // in; exprs appended (a NULL drops the row)
     range,      // in; exprs: from, to[, step]; a row per value, appended (Soufflé's,

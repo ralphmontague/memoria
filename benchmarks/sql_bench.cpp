@@ -72,6 +72,14 @@ const std::vector<std::pair<std::string, std::string>> queries = {
     {"rule-max", "SELECT sum(n) FROM (DATALOG $$r(x, n) :- a(id: x), x <= 10000, n = max y : { k(g: x, id: y) }.$$) p"},
     {"rule-not", "SELECT count(*) FROM (DATALOG $$q(x + 1) :- k(g: x). r(x) :- a(id: x), x <= 10000, !q(x).$$) p"},
     {"rule-range", "SELECT count(*) FROM (DATALOG $$r(g, x) :- a(g: g, id: x).$$) p WHERE x < 1000"},
+    // Recursion (QC3): a round for each row; many rows a round, over a relation and over itself twice; of the same generation; a few
+    // values of it asked for, once and for each row outside.
+    {"rule-chain", "SELECT count(*) FROM (DATALOG $$p(1). p(y) :- p(x), a(id: x), y = x + 1.$$) p"},
+    {"rule-closure", "SELECT count(*) FROM (DATALOG $$.output p e(x % 400, (x * 7919 + x / 400) % 400) :- a(id: x), x <= 900. p(x, y) :- e(x, y). p(x, z) :- p(x, y), e(y, z).$$) p"},
+    {"rule-closure-twice", "SELECT count(*) FROM (DATALOG $$.output p e(x % 90, (x * 7919 + x / 90) % 90) :- a(id: x), x <= 200. p(x, y) :- e(x, y). p(x, z) :- p(x, y), p(y, z).$$) p"},
+    {"rule-generation", "SELECT count(*) FROM (DATALOG $$.output s up(x, x / 2) :- a(id: x), x > 1, x < 512. s(x, y) :- up(x, p), up(y, p), x != y. s(x, y) :- up(x, a), s(a, b), up(y, b).$$) p"},
+    {"rule-asked", "SELECT count(*) FROM (DATALOG $$p(x, y) :- a(id: x), y = x / 2. p(x, z) :- p(x, y), a(id: y), z = y / 2.$$) p WHERE x = 77777"},
+    {"rule-asked-by-row", "SELECT sum(n) FROM c, LATERAL (SELECT count(*) AS n FROM (DATALOG $$p(x, y) :- a(id: x), y = x / 2. p(x, z) :- p(x, y), a(id: y), z = y / 2.$$) p WHERE x = c.k) q"},
     {"sql-count", "SELECT sum(n) FROM (SELECT (SELECT count(*) FROM k WHERE k.g = a.id) AS n FROM a WHERE id <= 10000) p"},
     // H-R6: window aggregates: a sliding frame re-summed, a running one, RANGE's
     // offsets, an exclusion.

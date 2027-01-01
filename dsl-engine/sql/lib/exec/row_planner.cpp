@@ -128,6 +128,7 @@ bool same_each_run(const Plan& p, bool framed = false)
         case PK::one: case PK::values: case PK::range: case PK::scan: case PK::filter: case PK::project: case PK::extend: case PK::sort: case PK::distinct:
         case PK::aggregate: case PK::window: case PK::limit: case PK::join: case PK::bind_join: case PK::setop: case PK::lateral: break;
         case PK::program: return !p.question;            // it runs once
+        case PK::relation: case PK::lookup: if (p.inputs.empty()) return false; break;       // of a recursion that is done, not of one that runs
         default: return false;
     }
     if (any_own(p, [&](const BExprP& e) { return (!framed && reads_frame(e)) || !steady_expr(e); })) return false;
@@ -142,7 +143,7 @@ bool same_build(const Plan& join)
 
 bool reads_recursion(const Plan& p)
 {
-    return p.kind == PK::worktable || (p.in && reads_recursion(*p.in)) || (p.in2 && reads_recursion(*p.in2));
+    return p.kind == PK::worktable || (p.kind == PK::relation && p.inputs.empty()) || (p.in && reads_recursion(*p.in)) || (p.in2 && reads_recursion(*p.in2));
 }
 
 bool found_by(const Plan& p, const std::function<bool(const BExprP&)>& by)
@@ -156,6 +157,7 @@ bool found_by(const Plan& p, const std::function<bool(const BExprP&)>& by)
             }
             return p.index && !p.gin && std::ranges::any_of(p.exprs, by);
         case PK::program: return p.question && std::ranges::any_of(p.exprs, by);
+        case PK::relation: return std::ranges::any_of(p.exprs, by);
         case PK::filter: case PK::project: case PK::sort: case PK::distinct: case PK::aggregate: case PK::project_set: case PK::window: case PK::limit:
         case PK::bind_join: case PK::lateral: case PK::apply:
             return p.in && found_by(*p.in, by);
@@ -1020,13 +1022,28 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         }
         return r;
     };
+    // A relation of a recursion, its rows by the values that are known before the block's: it has an index by any columns.
+    // (Of the new rows all are read: they are few, and those of a value are met among the old ones.)
+    const auto of_recursion = [&](size_t u) { return units[u].plan->kind == PK::relation; };
+    const auto relation_by_keys = [&](size_t u) {
+        if (units[u].plan->round == Round::fresh || !units[u].plan->exprs.empty()) return;
+        std::shared_ptr<Plan> p;
+        for (auto& [col, val]: tab_eqs(u, false)) {
+            if (!steady_expr(val) || (p && std::ranges::contains(p->bind_cols, col))) continue;
+            if (!p) p = std::make_shared<Plan>(*units[u].plan);
+            p->bind_cols.push_back(col);
+            p->exprs.push_back(val);
+        }
+        if (p) units[u].plan = std::move(p);
+    };
     std::vector<int64_t> est(units.size(), 1000);   // a unit's rows, estimated
     for (size_t u = 0; u < units.size(); u++) {
         const Plan* rows = units[u].plan.get();
         while (rows->kind == PK::project && rows->in) rows = rows->in.get();
         if (rows->kind == PK::values) est[u] = std::max<int64_t>(1, int64_t(rows->rows.size()));
         if (!is_tab(u)) {
-            kept_by_keys(u);
+            if (of_recursion(u)) relation_by_keys(u);
+            else kept_by_keys(u);
             continue;
         }
         est[u] = tab_size(u);
@@ -1140,6 +1157,10 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             }
             else if (choose_index(st, *units[table].plan->table, eqs, 0, {}).ctr) first = u;
         }
+    }
+    // A rule of a recursion begins with what is new.
+    for (size_t u = 0; u < units.size(); u++) {
+        if (of_recursion(u) && units[u].plan->round == Round::fresh) first = u;
     }
     if (first == units.size()) first = 0;
     int64_t left_est = est[first];
@@ -1280,6 +1301,55 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             }
             if (!ready.empty()) j->pred = and_all(ready);
             plan = j;
+            bound = true;
+        }
+        if (bound) continue;
+
+        // A relation of a recursion, by its index.
+        for (size_t u = 0; u < units.size() && !bound; u++) {
+            if (joined.test(u) || !of_recursion(u) || units[u].plan->round == Round::fresh) continue;
+            const Plan& rel = *units[u].plan;
+            auto j = std::make_shared<Plan>();
+            j->key_cols = rel.bind_cols;
+            j->exprs = rel.exprs;
+            std::vector<Conj*> by;
+            for (auto& c: cs) {
+                if (c.used || !is_equi(c, u)) continue;
+                for (int side = 0; side < 2; side++) {
+                    const BExpr* const col = plain_column(c.e->args[size_t(side)]);
+                    const BExprP& val = c.e->args[size_t(1 - side)];
+                    if (!col || unit_of(col->index) != int(u) || !key_compatible(col->type, val->type) || !steady_expr(val)) continue;
+                    const uint32_t at = uint32_t(col->index - units[u].lo);
+                    if (std::ranges::contains(j->key_cols, at)) continue;
+                    j->key_cols.push_back(at);
+                    j->exprs.push_back(remap(val, map));
+                    by.push_back(&c);
+                    break;
+                }
+            }
+            if (by.empty()) continue;
+            for (Conj* const c: by) c->used = true;
+            j->kind = PK::lookup;
+            j->in = plan;
+            j->inputs = rel.inputs;
+            j->recursion = rel.recursion;
+            j->cte = rel.cte;
+            j->round = rel.round;
+            for (size_t i = 0; i < rel.types.size(); i++) j->take.push_back(uint32_t(i));
+            j->types = plan->types;
+            j->types.append_range(rel.types);
+            j->names = plan->names;
+            j->names.append_range(rel.names);
+            place(u);
+            std::vector<BExprP> ready;
+            for (auto& c: cs) {
+                if (!c.used && (c.units & ~joined) == 0) {
+                    c.used = true;
+                    ready.push_back(remap(c.e, map));
+                }
+            }
+            if (!ready.empty()) j->pred = and_all(ready);
+            plan = std::move(j);
             bound = true;
         }
         if (bound) continue;
@@ -1431,6 +1501,117 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     }
     return filtered_once(std::move(plan), once);
 }
+
+namespace {
+
+// Of rows that differ in nothing that is read the first one is enough.
+PlanP first_row(PlanP p)
+{
+    const PK k = p->kind;
+    if (k == PK::one || k == PK::limit || (k == PK::aggregate && p->exprs.empty())) return p;
+    auto one = std::make_shared<BExpr>();
+    one->kind = BK::constant;
+    one->type = SqlType{TypeId::int8};
+    one->val = Value::of_int(TypeId::int8, 1);
+    set_key(*one);
+    auto r = std::make_shared<Plan>();
+    r->kind = PK::limit;
+    r->types = p->types;
+    r->names = p->names;
+    r->limit = std::move(one);
+    r->in = std::move(p);
+    return r;
+}
+
+// Whether an entry of the index that the join reads says that the row is there and that it meets the join's conditions: they are
+// equalities that it is found by, of types whose equal values are one key. (All that a scan is bound by stays in the join's conditions.)
+bool found_by_index(const Plan& j)
+{
+    const Plan& s = *j.in2;
+    if (s.kind != PK::scan || !s.index) return false;
+    const auto one_key = [](TypeId t) {
+        return is_integer(t) || t == TypeId::text || t == TypeId::varchar || t == TypeId::date || t == TypeId::uuid || t == TypeId::timestamp || t == TypeId::timestamptz;
+    };
+    std::vector<BExprP> cs;
+    if (j.pred) conjuncts_of(j.pred, cs);
+    return std::ranges::all_of(cs, [&](const BExprP& c) {
+        if (c->kind != BK::call || c->fn != Fn::eq || collate_nondeterministic(c->coll)) return false;
+        for (const size_t side: {0u, 1u}) {
+            const BExpr* const col = plain_column(c->args[side]);
+            for (size_t i = 0; col && i < s.exprs.size(); i++) {
+                if (size_t(col->index) == j.in->types.size() + s.bind_cols[i] && one_key(col->type.id) && s.exprs[i]->key == c->args[1 - side]->key) return true;
+            }
+        }
+        return false;
+    });
+}
+
+// `need`: the columns that are read.
+PlanP as_a_set(const PlanP& p, std::vector<bool> need)
+{
+    const auto reads = [](const BExprP& e, std::vector<bool>& to) {
+        if (!e) return;
+        std::vector<int> slots;
+        slots_of(*e, slots);
+        for (const int s: slots) to[size_t(s)] = true;
+    };
+    const auto steady = [](const std::vector<BExprP>& es) { return std::ranges::all_of(es, steady_expr); };
+    const auto input = [](const PlanP& in, std::vector<bool> read) {
+        const bool none = std::ranges::find(read, true) == read.end();
+        auto r = as_a_set(in, std::move(read));
+        return none ? first_row(std::move(r)) : r;
+    };
+    switch (p->kind) {
+        case PK::project: {
+            if (!steady(p->exprs)) return p;
+            std::vector<bool> read(p->in->types.size());
+            for (size_t i = 0; i < p->exprs.size(); i++) {
+                if (need[i]) reads(p->exprs[i], read);
+            }
+            auto r = std::make_shared<Plan>(*p);
+            r->in = input(p->in, std::move(read));
+            return r;
+        }
+        case PK::filter: {
+            if (!steady_expr(p->pred)) return p;
+            if (!p->once) reads(p->pred, need);
+            auto r = std::make_shared<Plan>(*p);
+            r->in = input(p->in, std::move(need));
+            return r;
+        }
+        case PK::setop: {
+            if (p->setop != SetOp::union_) return p;
+            auto r = std::make_shared<Plan>(*p);
+            r->in = input(p->in, need);
+            r->in2 = input(p->in2, std::move(need));
+            return r;
+        }
+        case PK::join: case PK::bind_join: case PK::lateral: case PK::lookup: {
+            if (p->join == JoinKind::right || p->join == JoinKind::full || p->mode != LookupMode::join) return p;
+            if (!steady(p->exprs) || !steady(p->exprs2) || (p->pred && !steady_expr(p->pred))) return p;
+            const size_t w = p->in->types.size();
+            auto r = std::make_shared<Plan>(*p);
+            r->first = std::find(need.begin() + ptrdiff_t(w), need.end(), true) == need.end();
+            reads(p->pred, need);
+            need.resize(w);
+            for (const auto& e: p->exprs) reads(e, need);
+            // (What a bind join's right side reads of the left row its conditions read too.)
+            if (p->kind == PK::bind_join && r->first && found_by_index(*p)) {
+                auto only = std::make_shared<Plan>(*p->in2);
+                only->found = true;
+                r->in2 = std::move(only);
+                r->pred = nullptr;
+            }
+            r->in = input(p->in, std::move(need));
+            return r;
+        }
+        default: return p;
+    }
+}
+
+}   // namespace
+
+PlanP as_a_set(const PlanP& p) { return as_a_set(p, std::vector<bool>(p->types.size(), true)); }
 
 Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width)
 {
@@ -1957,7 +2138,7 @@ private:
         placed_[u] = true;
         auto n = node(PK::lookup);
         n->rel = x.rel;
-        n->delta = x.lit == delta();
+        n->round = x.lit == delta() ? Round::fresh : Round::all;
         for (const auto& [c, e]: x.fixed) {
             n->key_cols.push_back(c);
             n->exprs.push_back(here(e));

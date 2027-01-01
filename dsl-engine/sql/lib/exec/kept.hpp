@@ -65,4 +65,7 @@ struct KeptRead {
 
 Expected<bool> run_kept(const Plan& p, Ctx& ctx, const Sink& sink);
 
+// The index of the rows kept by `keys`, over a row.
+Expected<void> index_kept(KeptRead& k, const std::vector<BExprP>& keys, Ctx& ctx);
+
 }

@@ -135,6 +135,10 @@ int64_t table_rows(StoreAccess& st, const Table& t);
 // conjunct placed where its units are joined; the result's columns in the canonical order.
 Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector<BExprP> conjuncts, int width);
 
+// `p` for a reader that takes its rows as a set: a row may come fewer times, not less than once. Of a join's side whose columns nobody
+// above reads one match is enough.
+PlanP as_a_set(const PlanP& p);
+
 // A join of two inputs in their order (an outer join, or an inner join inside one): `cond`
 // over the canonical row, its sides' slots [lo, mid) and [mid, width). Its hash keys (the
 // equalities between the sides), the rest its predicate; a LEFT join of a table read by an
