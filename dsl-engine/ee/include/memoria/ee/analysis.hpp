@@ -40,6 +40,8 @@ struct Analysed {
 };
 
 Expected<Analysed> analyse(Program program);
+// What of the program only a machine has (docs/datalog-events-design.md), for a run has no steps: with its place, as an error.
+std::optional<std::string> needs_steps(const Program& program);
 
 // One more rule of an analysed program, not added to it: its names resolved and
 // typed, its variables checked. `file` is its text's name in errors.

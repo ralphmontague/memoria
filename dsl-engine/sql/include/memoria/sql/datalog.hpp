@@ -90,8 +90,9 @@ struct DatalogView {
 };
 
 // Reads the program of a view and checks what a view may not have: a machine's parts, files, no
-// output or several, an output of kinds that SQL has no type for.
-std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source);
+// output or several, an output of kinds that SQL has no type for. `library`: a program for a machine may use it; `sides`: and
+// ask what is possible, `may r(..)` and `gap r(..)`.
+std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source, const DatalogLibrary* library = nullptr, bool sides = false);
 
 // SQL's types in a program (docs/sql-datalog-views-design.md, 15). Integers, floats and strings are its number, float and symbol.
 // boolean, date, time, timestamp, timestamptz, numeric and uuid it has by these names, each a domain (Attr::domain): of the first

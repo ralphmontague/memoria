@@ -22,7 +22,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <format>
+#include <random>
 #include <string>
 
 using namespace memoria;
@@ -400,6 +402,163 @@ pub rules shut(c: relation) {
     CHECK(told("let n = 1;\nm.routes(sql select * from road, n)") == comma);
     CHECK(told("fn f(q: relation, n: int) { }\nlet n = 1;\nf(sql select a, b from road, n)") == comma);
     CHECK(told("fn f(q: relation, n: int) { }\nf(sql select a, b from road)") == "f(q: relation, n: int)");
+}
+
+// What of Deem needs no steps, in a module's rules: they run in a machine then (docs/deem-reeve-design.md, 7).
+TEST_CASE("reeve: a module's rules in a machine", "[reeve][deem][called]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "create table said (who text, room text, hot bool, at timestamptz); insert into said values ('ann', 'hall', true, '2026-01-01 00:00:00+00'), ('bob', 'hall', false, '2026-01-02 00:00:00+00'), "
+              "('ann', 'attic', true, '2026-01-01 00:00:00+00'), ('bob', 'barn', true, '2026-01-01 00:00:00+00'), ('ann', 'barn', false, '2026-01-01 00:00:00+00')");
+    exec(*db, "create table road (a text, b text, km int); insert into road values ('x', 'y', 3), ('y', 'z', 4), ('x', 'z', 9), ('z', 'x', 1), ('z', 'w', 2)");
+    exec(*db, "create table win (a text, b text); insert into win values ('a', 'b'), ('b', 'a'), ('b', 'c'), ('d', 'e')");
+    module(*db, R"(module m;
+pub rules trust(s: relation, best: text) {
+    .decl is(room: text, hot: bool) key room
+    any: is(r, h) :- s(_, r, h, _).
+    chosen: is(r, h) :- s($best, r, h, _).
+    .over chosen any
+    perhaps(r, h) :- gap is(r, h).
+    possible(r) :- may is(r, _).
+    sure(r) :- is(r, "true").
+    when(r, t) :- is(r, h), s(_, r, h, t).
+}
+pub rules ways(road: relation, from: text) {
+    .decl dist(a: text, km: number) least km
+    dist(b, k) :- road($from, b, k).
+    dist(c, d + k) :- dist(b, d), road(b, c, k).
+}
+pub rules plays(win: relation) {
+    .decl wins(p: text) circular
+    wins(p) :- win(p, q), !wins(q).
+    draw(p) :- gap wins(p).
+}
+pub rules about(s: relation) {
+    .decl heard(f: fact, r: text)
+    .decl told(w: text, r: text)
+    told(w, r) :- s(w, r, _, _).
+    heard(fact told(w, r), r) :- told(w, r).
+    who(w) :- heard(fact told(w, _), "barn").
+}
+pub fn trusted(w: text) { let t = trust(sql { select * from said }, w); return rows(sql { select i.room, i.hot, s.at from ${t.is} i join said s on s.room = i.room and s.who = $w order by 1 }); }
+pub fn held() { let t = trust(sql { select * from said }, "ann"); let all = len(rows(t.is)); let w = len(rows(t.when)); let n = count(t.sure); let h = count(sql { select from ${t.is} where hot }); return @[$all, $w, $n, $h]; }
+pub fn nested() { return rows(sql { select * from ${ways(sql { select room as a, 'end' as b, 1 as km from ${trust(sql { select * from said }, "ann").is} }, "hall").dist} }); }
+)");
+    const auto of = [&](const std::string& code) { return rows(*db, "select r ->> 'value' from reeve_try($r$return rows(" + code + ");$r$) r"); };
+    const auto sorted = [&](const std::string& code) { return of("sql select * from ${" + code + "} x order by 1, 2"); };
+    CHECK(sorted("m.trust(sql { select * from said }, \"ann\").is") == R"([{"hot": true, "room": "attic"}, {"hot": false, "room": "barn"}, {"hot": true, "room": "hall"}])");
+    CHECK(sorted("m.trust(sql { select * from said }, \"bob\").is") == R"([{"hot": true, "room": "attic"}, {"hot": true, "room": "barn"}, {"hot": false, "room": "hall"}])");
+    CHECK(sorted("m.trust(sql { select * from said }, \"bob\").perhaps") == "[]");
+    // Nobody is to be preferred: both are possible.
+    CHECK(sorted("m.trust(sql { select * from said }, \"eve\").is") == R"([{"hot": true, "room": "attic"}])");
+    CHECK(sorted("m.trust(sql { select * from said }, \"eve\").perhaps") == R"([{"h": false, "r": "barn"}, {"h": true, "r": "barn"}, {"h": false, "r": "hall"}, {"h": true, "r": "hall"}])");
+    CHECK(of("sql select * from ${m.trust(sql { select * from said }, \"eve\").possible} order by 1") == R"([{"r": "attic"}, {"r": "barn"}, {"r": "hall"}])");
+    CHECK(sorted("m.trust(sql { select * from said where room = 'hall' }, \"ann\").when") == R"([{"r": "hall", "t": "2026-01-01T00:00:00+00"}])");
+    CHECK(sorted("m.ways(sql { select * from road }, \"x\").dist") == R"([{"a": "w", "km": 9}, {"a": "x", "km": 8}, {"a": "y", "km": 3}, {"a": "z", "km": 7}])");
+    CHECK(of("m.plays(sql select * from win).draw") == "[]");
+    CHECK(of("sql select * from ${m.plays(sql select * from win).wins} order by 1") == R"([{"p": "b"}, {"p": "d"}])");
+    CHECK(of("sql select * from ${m.plays(sql select * from win where b <> 'c').draw} order by 1") == R"([{"p": "a"}, {"p": "b"}])");
+    CHECK(of("sql select * from ${m.about(sql select * from said).who} order by 1") == R"([{"w": "ann"}, {"w": "bob"}])");
+    // A relation as any other, in a query, in an array, in other rules; each use looks at the tables as they are.
+    CHECK(rows(*db, "select m.trusted('ann') -> 0 ->> 'room'") == "attic");
+    CHECK(rows(*db, "select m.held()") == "[3, 3, 2, 2]");
+    CHECK(rows(*db, "select m.nested()") == R"([{"a": "end", "km": 1}])");
+    exec(*db, "insert into said values ('ann', 'cellar', true, now())");
+    CHECK(rows(*db, "select m.held()") == "[4, 4, 3, 3]");
+    // What is derived when asked for is asked for here, and a run that goes on is stopped.
+    CHECK(rows(*db, "select r ->> 'value' from reeve_try($r$rules r(a: relation) { .decl d(x: int) demand d(x) :- a(x). .decl k(x: int, y: int) key x k(x, 1) :- a(x). } return rows(r(sql select 7 as n).d);$r$) r") == R"([{"x": 7}])");
+    exec(*db, "set statement_timeout = 100");
+    const auto began = std::chrono::steady_clock::now();
+    const auto late = error(*db, "select reeve_try($r$rules r(a: relation) { .decl k(x: int, y: int) key x k(x, 0) :- a(x). c(x) :- a(x). c(x + 1) :- c(x), x < 20000000. } return count(r(sql select 7 as n).c);$r$)");
+    INFO(late);
+    CHECK(late.starts_with("57014 "));
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(5));
+    exec(*db, "set statement_timeout = 0");
+    // Names of types, the module's own too, and of records' fields; what is over what.
+    const auto with = [&](const std::string& rules, const std::string& rel) { return rows(*db, "select coalesce(r ->> 'value', r #>> '{error,message}') from reeve_try($r$rules r(a: relation) {\n" + rules + "\n}\nreturn rows(r(sql select 7 as n)." + rel + ");$r$) r"); };
+    CHECK(with(".type int <: number\n.decl k(x: int, y: int) key x\nk(x, 1) :- a(x).", "k") == R"([{"x": 7, "y": 1}])");
+    CHECK(with(".type P = [x: bigint]\n.decl h(p: P, y: number) key p\nh([x], 1) :- a(x).\nk(x) :- h([x], _).", "k") == R"([{"x": 7}])");
+    CHECK(with(".type room <: text\n.decl k(x: room, y: number) key x\nk(to_string(x), 1) :- a(x).", "k") == R"([{"x": "7", "y": 1}])");
+    CHECK(with(".decl k(x: int, y: int) key x\none: k(x, 1) :- a(x).\ntwo: k(x, 2) :- a(x).\n.over two one\nis(x, y) :- sys_over(x, y).", "is") == R"([{"x": "two", "y": "one"}])");
+    CHECK(with(".decl k(x: int, y: int) key x\nk(x, 1) :- a(x).\nsys_x(x) :- a(x).", "k") == "rules `r`: 'sys_x': names that begin with 'sys_' are the machine's own");
+    CHECK(with("sys_over(x, x) :- a(x).\nb(x) :- a(x).", "b") == "relation 'sys_over' is not declared");
+    // Rules in rules run once: nothing has to run to tell what columns they have.
+    exec(*db, "create sequence seq");
+    CHECK(rows(*db, "select r ->> 'value' from reeve_try($r$rules one(a: relation) { .decl k(x: bigint, y: int) key x k(x, 1) :- a(x). } rules two(b: relation) { .decl k(x: bigint, y: int) key x k(x, y) :- b(x, y). } "
+                    "return rows(two(one(sql select nextval('seq') as n).k).k);$r$) r") == R"([{"x": 1, "y": 1}])");
+    CHECK(rows(*db, "select last_value from seq") == "1");
+    // No rows come in, and none go out.
+    CHECK(of("m.trust(sql { select * from said where false }, \"ann\").is") == "[]");
+    // Why, by the same machine.
+    auto why = [&](std::string_view code, std::string_view row) { return rows(*db, std::format("select reeve_why($r${}$r$, $r${}$r$)", code, row)); };
+    CHECK(why("m.trust(sql { select * from said where room = 'hall' }, \"ann\").is", R"({"room": "hall"})") ==
+          "is(\"hall\", true)  by 'chosen', line 5: chosen: is(r, h) :- s($best, r, h, _).\n"
+          "  s(\"ann\", \"hall\", true, \"2026-01-01T00:00:00+00\")  given\n"
+          "  wins over is(\"hall\", false)  by line 4: any: is(r, h) :- s(_, r, h, _).: 'chosen' is over 'any'\n");
+    CHECK(why("m.ways(sql { select * from road }, \"x\").dist", R"({"a": "z"})") ==
+          "dist(\"z\", 7)  by line 15: dist(c, d + k) :- dist(b, d), road(b, c, k).\n"
+          "  dist(\"y\", 3)  by line 14: dist(b, k) :- road($from, b, k).\n"
+          "    road(\"x\", \"y\", 3)  given\n"
+          "  road(\"y\", \"z\", 4)  given\n");
+    CHECK(why("m.trust(sql { select * from said }, \"eve\").is", R"({"hot": true, "room": "hall"})") ==
+          "no is(\"hall\", true)\n"
+          "  is(\"hall\", true)  by 'any', line 4: any: is(r, h) :- s(_, r, h, _)., does not win:\n"
+          "    IN THE WAY  is(\"hall\", false)  by line 4: any: is(r, h) :- s(_, r, h, _).: both rules are 'any'\n");
+    // What is wrong is told at its line.
+    const auto failing = [&](const std::string& code) { return rows(*db, "select coalesce(r #>> '{error,message}', 'none') || coalesce(' (' || (r #>> '{error,hint}') || ')', '') from reeve_try($r$return rows(" + code + ");$r$) r"); };
+    CHECK(failing("m.trust(sql { select who, room, hot, null::timestamptz as at from said }, \"ann\").is") == "a null in the column `at` of `s`, which is given to rules (rules know no null: leave such rows out, `where x is not null`, or give a value, `coalesce(x, ..)`)");
+    CHECK(failing("m.trust(sql { select who, room from said }, \"ann\").is") == "rules `trust`, line 4: `s` has 2 columns (who, room), 4 given (give the rules a query with the columns they need)");
+    CHECK(failing("m.trust(sql { select who, room, at as hot, at from said }, \"ann\").is") == "rules `trust`, line 4: variable h is a timestamptz here and a boolean elsewhere");
+    CHECK(failing("m.about(sql select * from said).heard") == "rules `about`, line 23: `heard` is of records or facts, and SQL has no type for them (derive a relation of their columns)");
+    const auto no = [&](const std::string& rules) { return error(*db, "create or replace module as $r$module n;\nrules r(e: relation) {\n" + rules + "\n}$r$"); };
+    CHECK(no(".decl s(x: int) state\n+s(x) :- e(x).") == "42601 line 3:7: rules: `s` is a state, which belongs to an actor (and 1 more)");
+    CHECK(no(".decl s(x: int) event\np(x) :- s(x).") == "42601 line 3:7: rules: `s` is an event, which belongs to an actor");
+    CHECK(no(".decl s(x: int) action\ns(x) :- e(x).") == "42601 line 3:7: rules: `s` is an action, which belongs to an actor");
+    CHECK(no("p(x) :- e(x).\n.budget p 3") == "42601 line 4:1: rules: `.budget` belongs to an actor");
+    CHECK(no("p(x) :- +e(x).") == "42601 line 3:9: rules: `+e` belongs to an actor");
+    CHECK(no("may p(x) :- e(x).") == "42601 line 3:1: rules: `may p` belongs to an actor");
+    CHECK(no("p(x) :- e(x), now(_).") == "42601 line 3:15: rules: there is no relation `now`");
+    CHECK(no(".phase one\np(x) :- e(x).") == "42601 line 2:7: rules: `.phase` belongs to an actor");
+    CHECK(no("p(x) :- e(x), sys_unfinished(_, _, _).") == "42601 line 3:15: rules: there is no relation `sys_unfinished`");
+}
+
+// R5: the same rules by the batch engine and in a machine, where a relation with a key that nobody asks about brings them.
+TEST_CASE("reeve: a machine gives a module's rules what the batch engine does", "[reeve][deem][called]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "create table a (x int, y int); create table b (x text, y int, d date, m numeric)");
+    size_t some = 0, none = 0;
+    for (uint64_t seed = 1; seed <= 60; seed++) {
+        std::mt19937_64 rnd(seed);
+        const auto dice = [&](int n) { return int(rnd() % uint64_t(n)); };
+        exec(*db, "delete from a; delete from b");
+        for (int i = dice(12); i > 0; i--) exec(*db, std::format("insert into a values ({}, {})", dice(5), dice(5)));
+        for (int i = dice(8); i > 0; i--) exec(*db, std::format("insert into b values ('{}', {}, '2026-01-0{}', {}.50)", "uvw"[dice(3)], dice(5), 1 + dice(3), dice(3)));
+        const auto var = [&] { return std::string(1, "xyz"[dice(3)]); };
+        std::string rules = "p(x, y) :- a(x, y).\nq(x, y) :- a(x, z), a(z, y), x != $n.\nt(w, d, m) :- b(w, y, d, m), a(y, _).\n";
+        for (int i = 0; i < 5; i++) {
+            const std::string x = var(), y = var();
+            std::string body = std::format("a({}, {}), {}({}, {})", x, y, "pq"[dice(2)], var(), var());
+            if (dice(3) == 0) body += std::format(", !a({}, {})", y, x);
+            if (dice(3) == 0) body += std::format(", b(_, {}, _, _)", x);
+            if (dice(4) == 0) body += std::format(", {} < {}", x, y);
+            rules += std::format("{}({}, {}) :- {}.\n", "pq"[dice(2)], x, dice(5) == 0 ? "(" + y + " + 1) % 5" : y, body);
+        }
+        rules += "s(x, n) :- a(x, _), n = count : { q(x, _) }.\nu(x, m) :- a(x, _), m = max y : { p(x, y) }.\n";
+        module(*db, "module m;\npub rules one(a: relation, b: relation, n: int) {\n" + rules + "}\npub rules two(a: relation, b: relation, n: int) {\n.decl k(x: int, y: int) key x\nk(x, 0) :- a(x, _).\n" + rules + "}\n");
+        INFO(rules);
+        for (const std::string of: {"p", "q", "t", "s", "u"}) {
+            const auto by = [&](const std::string& set) { return rows(*db, "select coalesce(r ->> 'value', r::text) from reeve_try($r$return rows(sql select * from ${m." + set + "(sql { select * from a }, sql { select * from b }, 2)." + of + "} v order by v::text);$r$) r"); };
+            const auto x = by("one");
+            CHECK(x.starts_with("["));
+            CHECK(x == by("two"));
+            (x == "[]" ? none : some)++;
+        }
+    }
+    CAPTURE(some, none);
+    CHECK(some > 150);
 }
 
 TEST_CASE("reeve: pieces one after another have their own rules", "[reeve]")

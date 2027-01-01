@@ -16,6 +16,7 @@
 // those it was given, with their values as parameters; statements kept by their texts; the
 // modules of the session.
 
+#include "rules_call.hpp"
 #include "vm_impl.hpp"
 
 #include <memoria/sql/array.hpp>
@@ -301,19 +302,26 @@ Expected<Run::RulesIn> Run::rules_input(const RulesetO& r, TextPool& pool)
     return in;
 }
 
-Expected<void> Run::rules_query(const RulesetO& r, int derived, Text& out)
+std::string Run::rules_key(const RulesetO& r, int derived, const RulesIn& in)
 {
-    const auto& read = r.program->rules[size_t(r.rules)];
-    const Rules& def = r.program->module->rules[size_t(r.rules)];
     std::string key = std::format("{}\1{}\1{}", r.program->number, r.rules, derived);
-    // Each relation is a CTE; the program names them by `.table`.
-    LOGOS_TRY(const auto in, rules_input(r, out.pool));
-    const auto& [tables, args, types] = in;
-    for (const auto& t: tables) {
+    for (const auto& t: in.tables) {
         key += "\2" + t.name;
         for (size_t c = 0; c < t.columns.size(); c++) key += std::format("\1{}\1{}", t.columns[c], type_name(t.types[c]));
     }
-    for (const auto& t: types) key += std::format("\3{}", type_name(t));
+    for (const auto& t: in.types) key += std::format("\3{}", type_name(t));
+    return key;
+}
+
+Expected<void> Run::rules_query(const RulesetO& r, int derived, Text& out)
+{
+    const auto& read = r.program->rules[size_t(r.rules)];
+    if (read.machine) return rules_rows(r, derived, out);
+    const Rules& def = r.program->module->rules[size_t(r.rules)];
+    // Each relation is a CTE; the program names them by `.table`.
+    LOGOS_TRY(const auto in, rules_input(r, out.pool));
+    const auto& [tables, args, types] = in;
+    std::string key = rules_key(r, derived, in);
     auto it = state_.rules.find(key);
     if (it == state_.rules.end()) {
         auto text = rules_program(read, tables, types, size_t(derived));
@@ -525,6 +533,20 @@ Expected<Val> Run::rows(const Val& v, size_t most)
 Expected<ShapeP> Run::columns(const Val& relation)
 {
     if (relation.is(VT::array)) return columns_of(relation.as<ArrayO>());
+    if (relation.is(VT::relation) && relation.as<RelationO>().rules.is(VT::ruleset)) {
+        // Rules in a machine would run for it.
+        const auto& of = relation.as<RelationO>();
+        const auto& r = of.rules.as<RulesetO>();
+        if (const auto& read = r.program->rules[size_t(r.rules)]; read.machine) {
+            TextPool pool;
+            LOGOS_TRY(const auto in, rules_input(r, pool));
+            LOGOS_TRY(const auto t, rules_type(r, of.derived, in));
+            auto shape = std::make_shared<Shape>();
+            shape->names = read.derived[size_t(of.derived)].columns;
+            for (const auto& a: t->decl(t->output()).attrs) shape->types.push_back(SqlType{datalog_column(a)});
+            return ShapeP(std::move(shape));
+        }
+    }
     Text t;
     t.text = "select * from ";
     LOGOS_TRY_VOID(relation_text(relation, t, false));

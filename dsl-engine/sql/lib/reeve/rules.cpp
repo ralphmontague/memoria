@@ -14,6 +14,7 @@
 
 #include "rules.hpp"
 
+#include <memoria/ee/analysis.hpp>
 #include <memoria/circuit/machine.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
@@ -317,7 +318,7 @@ RulesText rules_text(const Rules& r, const std::vector<std::string>* literals)
     return out;
 }
 
-std::expected<RulesRead, RulesError> read_rules(const Rules& r) { return read_rules(rules_text(r), r.pos); }
+std::expected<RulesRead, RulesError> read_rules(const Rules& r, const DatalogLibrary* library) { return read_rules(rules_text(r), r.pos, nullptr, library); }
 
 DatalogLibrary library_of(const LibraryTexts& texts)
 {
@@ -351,22 +352,44 @@ Found found(const RulesText& t, std::string_view file, ee::Loc l, Pos otherwise)
     return r;
 }
 
+namespace {
+
+// Reeve's names of types, where Datalog has others: what each is there.
+constexpr std::pair<std::string_view, std::string_view> Names[]{{"text", "symbol"}, {"int", "number"}, {"bigint", "number"}, {"bool", "boolean"},
+                                                                {"instant", "timestamptz"}};      // what `now` gives, for the library's texts
+const ee::Program& reeve_types()
+{
+    static const ee::Program p = [] {
+        ee::Program r;
+        for (const auto& [name, is]: Names) {
+            Type t;
+            t.name = name == "instant" ? is : name;
+            r.types.emplace(std::string(name), rule_attr(std::string(name), t));
+        }
+        return r;
+    }();
+    return p;
+}
+
+}
+
 std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known, const DatalogLibrary* library, const std::string& file)
 {
     RulesRead out;
     out.text = std::move(text);
-    auto p = parse_datalog(out.text.text, file, known, library, true);
+    auto p = parse_datalog(out.text.text, file, known ? known : &reeve_types(), library, true);
     auto place = [&](ee::Loc l) { return found(out.text, out.program.file_of(l), l, where).at; };
     if (!p) {
         const DatalogError e = datalog_error(p.error());
         std::string hint;
         if (e.what.contains("':'") || e.what.contains("'='")) hint = "Datalog compares by `=`, and a rule is `head(..) :- body(..), body(..).`";
         if (e.what.ends_with("there is no such relation")) hint = "a component is given what the actor has or what the rules declare: `.decl name(..)`";
-        if (e.what.contains("there is no library here")) hint = known ? "the server has none: the components can be written into the rules" : "an actor's rules may use the library; these run once, over what they are given";
+        if (e.what.contains("there is no library here")) hint = "the server has none: the components can be written into the rules";
         const Found at = found(out.text, e.file, e.loc, where);
         return std::unexpected(RulesError{at.at, "rules: " + e.what + at.in, hint});
     }
     out.program = std::move(*p);
+    out.machine = !out.program.uses.empty() || ee::needs_steps(out.program);
     // What an actor does is a `do`. An action of a component's is a relation in it, which a rule of the actor's makes one of its own of.
     for (size_t i = 0; known && i < out.program.rels.size(); i++) {
         const auto& d = out.program.rels[i];
@@ -384,8 +407,7 @@ std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const
     }
     for (const auto& rule: out.program.rules) {
         const auto& h = rule.head;
-        const bool known = std::ranges::any_of(out.derived, [&](const auto& d) { return d.rel == h.rel; });
-        if (known) continue;
+        if (h.rel == Over || std::ranges::any_of(out.derived, [&](const auto& d) { return d.rel == h.rel; })) continue;
         std::string name = h.rel;
         for (auto w: Free) if (name == std::string(w) + "_") name = w;
         RulesRead::Derived x{name, h.rel, {}, place(h.loc), false};
@@ -421,14 +443,7 @@ ee::Program actor_relations(const Module& m, const Actor& a)
 {
     ee::Program p;
     p.file = "rules";
-    // Reeve's names of types, where Datalog has others.
-    const auto called = [&](const char* name, const char* type) {
-        Type t;
-        t.name = type;
-        p.types.emplace(name, rule_attr(name, t));
-    };
-    for (const char* const name: {"text", "int", "bigint", "bool"}) called(name, name);
-    called("instant", "timestamptz");              // what `now` gives, for the library's texts
+    p.types = reeve_types().types;
     const auto declare = [&](std::string name, ee::RelKind is, const std::vector<Param>& cols) {
         ee::RelDecl d;
         d.name = std::move(name);
@@ -471,7 +486,7 @@ void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Di
 {
     circuit::Machine machine;
     if (a && !machine.declare(actor_relations(m, *a))) return;        // a name that cannot be: told when the actor is made
-    auto read = read_rules(rules_text(r), r.pos, a ? &machine.declared() : nullptr, a ? library : nullptr);
+    auto read = read_rules(rules_text(r), r.pos, a ? &machine.declared() : nullptr, library);
     if (!read) {
         errors.push_back({read.error().at, read.error().what, read.error().hint});
         return;
@@ -494,11 +509,11 @@ void check_relations(const RulesRead& read, std::span<const Param> params, Pos p
     }
     if (a) {
         for (const auto& d: declared.rels) if (!d.hidden) known.emplace(d.name, d.attrs.size());
-        known.emplace(Over, 2);       // it comes with a key
         for (const auto& x: a->rels) if (!x.denies) names.push_back(x.name);
         for (const int i: a->fns) if (m.fns[size_t(i)]->kind == FnKind::action) names.push_back(m.fns[size_t(i)]->name);
         names.push_back("now");
     }
+    known.emplace(Over, 2);           // it comes with a key
     for (const auto& d: read.derived) {
         if (std::ranges::find(params, d.name, &Param::name) != params.end() && !d.declared) {
             errors.push_back({d.at, std::format("`{}` is given to the rules and cannot be derived by them", d.name), "derive a relation of another name"});
@@ -530,7 +545,7 @@ void check_relations(const RulesRead& read, std::span<const Param> params, Pos p
         else if (it->second != SIZE_MAX && it->second != x.args.size()) {
             errors.push_back({place(x.loc), std::format("rules: `{}` has {} columns, {} given", n, it->second, x.args.size()), {}});
         }
-        if (!a && x.change) {
+        if (!a && x.change && (head || (x.change != 'm' && x.change != 'g'))) {
             errors.push_back({place(x.loc), std::format("rules: `{}{}` belongs to an actor", ee::sign_text(x.change), n), head ? "a relation of these rules is derived without `+`" : ""});
         }
     };
@@ -546,6 +561,11 @@ void check_relations(const RulesRead& read, std::span<const Param> params, Pos p
             else atom(l.atom, false);
         }
     };
+    if (!a && !read.program.budgets.empty()) errors.push_back({place(read.program.budgets[0].loc), "rules: `.budget` belongs to an actor", "these rules run till they are done"});
+    for (const auto& d: read.program.rels) {
+        static constexpr std::string_view kinds[]{"", "an event", "a state", "a timer", "an action"};
+        if (!a && d.is != ee::RelKind::plain) errors.push_back({place(d.loc), std::format("rules: `{}` is {}, which belongs to an actor", d.name, kinds[size_t(d.is)]), "these rules run once, over what they are given"});
+    }
     if (!a && !read.program.phases.empty()) errors.push_back({pos, "rules: `.phase` belongs to an actor", {}});
     for (const auto& rule: read.program.rules) {
         if (a) {
@@ -598,6 +618,12 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
 {
     Infer in{r.program.rules, {}, false};
     std::string text;
+    std::set<std::string_view> named;
+    const auto names = [&](const std::vector<ee::Attr>& attrs) { for (const auto& a: attrs) named.insert(a.type_name); };
+    for (const auto& d: r.program.rels) names(d.attrs);
+    for (const auto& [name, fields]: r.program.records) names(fields);
+    for (const auto& [name, a]: r.program.types) named.insert(a.type_name);
+    for (const auto& [name, is]: Names) if (named.contains(name) && !r.program.types.contains(name)) text += std::format(".type {} <: {}\n", name, is);
     auto add_table = [&](const std::string& from, const std::string& name, const std::vector<std::string>& cols, std::span<const SqlType> types) -> std::optional<RulesError> {
         std::vector<Type_> ts;
         text += ".table reeve_in_" + from + " as " + name + "(";   // a name of its own: a CTE hides a table
@@ -654,6 +680,7 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
         for (const auto& a: d.attrs) ts.push_back(type_of(a));
         in.rels[d.name] = std::move(ts);
     }
+    in.rels[Over] = {{ee::Kind::symbol, {}, true}, {ee::Kind::symbol, {}, true}};
     in.run();
     for (const auto& d: r.derived) {
         if (d.declared) continue;
@@ -665,7 +692,11 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
         }
         text += ")\n";
     }
-    text += ".output " + r.derived[want].rel + "\n";
+    const auto& of = r.derived[want];
+    if (std::ranges::any_of(in.rels[of.rel], [](const Type_& t) { return !t.record.empty(); })) {
+        return std::unexpected(RulesError{of.at, std::format("`{}` is of records or facts, and SQL has no type for them", of.name), "derive a relation of their columns"});
+    }
+    text += ".output " + of.rel + "\n";
     return text + r.text.text;
 }
 

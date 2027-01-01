@@ -2497,10 +2497,10 @@ std::expected<std::string, DatalogError> rename_tables(std::string_view source, 
     return r;
 }
 
-std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source)
+std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source, const DatalogLibrary* library, bool sides)
 {
     DatalogView v;
-    auto read = read_program(source, "program", &v.tables);
+    auto read = read_program(source, "program", &v.tables, nullptr, library);
     if (!read) return std::unexpected(std::move(read.error()));
     v.program = std::move(*read);
     Program& p = v.program;
@@ -2514,7 +2514,7 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
         static constexpr std::string_view kinds[]{"", "an event", "a state", "a timer", "an action"};
         if (r.is != RelKind::plain) return refused(r.loc, std::format("relation '{}' of a view is {}", r.name, kinds[size_t(r.is)]), machine);
         const bool table = std::ranges::contains(v.tables, r.name, &DatalogTable::rel);
-        if (r.input && !table) return refused(r.io.line ? r.io : r.loc, std::format("relation '{}' of a view is read from a file", r.name), files);
+        if (r.input && !table && !r.loc.text) return refused(r.io.line ? r.io : r.loc, std::format("relation '{}' of a view is read from a file", r.name), files);
         if (table && r.io.line && !r.output && !r.printsize) return refused(r.io, std::format("relation '{}' of a view is read from a file", r.name), files);
         if (r.printsize) return refused(r.io.line ? r.io : r.loc, std::format("the size of relation '{}' is printed by a view", r.name), files);
         if (!r.output) continue;
@@ -2546,7 +2546,7 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
     std::optional<DatalogError> bad;
     auto atom = [&](const Atom& a) {
         if (bad) return;
-        if (a.change) bad = DatalogError{a.loc, std::format("'{}{}' in a view's program: {}", ee::sign_text(a.change), a.rel, a.change == 'm' || a.change == 'g' ? "what is possible while a recursion is not finished" : "a relation's change"), "0A000", machine};
+        if (a.change && !(sides && (a.change == 'm' || a.change == 'g'))) bad = DatalogError{a.loc, std::format("'{}{}' in a view's program: {}", ee::sign_text(a.change), a.rel, a.change == 'm' || a.change == 'g' ? "what is possible while a recursion is not finished" : "a relation's change"), "0A000", machine};
         else if (a.rel == "now" && p.find_rel("now") < 0) bad = DatalogError{a.loc, "'now' in a view's program: the time of a step", "0A000", machine};
     };
     std::function<void(const std::vector<Literal>&)> body;

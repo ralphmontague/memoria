@@ -47,9 +47,11 @@ public:
             p_.test_codes.push_back(n);
             function(n, *t, std::format("test \"{}\"", t->name));
         }
+        const LibraryTexts none;
+        const DatalogLibrary library = library_of(m_.library ? *m_.library : none);
         for (const auto& r: m_.rules) {
             p_.rules_codes.push_back(captures(r));
-            p_.rules.push_back(*read_rules(r));   // read at the check
+            p_.rules.push_back(*read_rules(r, &library));   // read at the check
         }
         for (const auto& a: m_.actors) {
             auto& hs = p_.handler_codes.emplace_back();

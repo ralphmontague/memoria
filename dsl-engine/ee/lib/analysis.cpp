@@ -1417,9 +1417,6 @@ Expected<void> check_rule(const Program& program, Rule& rule, const std::string&
     return {};
 }
 
-namespace {
-
-// What only a machine has (docs/datalog-events-design.md): a run has no steps.
 std::optional<std::string> needs_steps(const Program& program)
 {
     const auto at = [&](Loc l, const std::string& what) {
@@ -1478,8 +1475,6 @@ std::optional<std::string> needs_steps(const Program& program)
         return at(b.loc, std::format("a budget for '{}'", b.rel));
     }
     return program.phases.size() < 2 ? std::nullopt : std::optional(at(program.phased, std::format("the phase '{}'", program.phases.back())));
-}
-
 }
 
 Expected<Analysed> analyse(Program program)

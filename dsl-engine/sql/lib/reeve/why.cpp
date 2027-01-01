@@ -13,15 +13,14 @@
 // limitations under the License.
 
 // Why a set of rules gives a row, or does not (docs/reeve-design.md, 11.8): the rules once more
-// in a circuit, over the same relations, and its search in the rules' bodies
+// in a machine, over the same relations, and its search in the rules' bodies
 // (docs/datalog-why-design.md).
 
 #include "changes.hpp"
-#include "rules.hpp"
+#include "rules_call.hpp"
 #include "trace.hpp"
 #include "vm_impl.hpp"
 
-#include <memoria/circuit/program.hpp>
 #include <memoria/circuit/tell.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
@@ -66,85 +65,15 @@ Expected<std::string> Run::why(const Val& relation, const Val& row)
     const auto& read = r.program->rules[size_t(r.rules)];
     TextPool pool;
     LOGOS_TRY(const auto in, rules_input(r, pool));
-    auto text = rules_program(read, in.tables, in.types, size_t(of.derived));
-    if (!text) return fail("42804", "rules: " + text.error().what, text.error().hint);
-    auto view = parse_datalog_view(*text);
-    if (!view) return fail(view.error().code, "rules: " + view.error().what, view.error().hint);
-    std::vector<std::vector<TypeId>> types;
-    for (const auto& t: in.tables) {
-        types.emplace_back();
-        for (const auto& c: t.types) types.back().push_back(c.id);
-    }
-    if (!in.args.empty()) {
-        types.emplace_back();
-        for (const auto& c: in.types) types.back().push_back(c.id);
-    }
-    if (const auto e = set_table_types(*view, types)) return fail(e->code, "rules: " + e->what, e->hint);
-
-    circuit::Program p;
-    ee::Program bare = view->program;
-    bare.rules.clear();
-    if (auto d = p.declare(bare); !d) return of_circuit(d.error());
-    const auto& declared = p.declared();
-    std::map<uint64_t, ee::Loc> places;
-    for (const auto& rule: view->program.rules) {
-        const ee::Loc loc = rule.head.loc;
-        if (auto a = p.add(rule, "rules"); !a) return of_circuit(a.error());
-        // One may get the number that another of them had: all out, then all in.
-        std::vector<std::pair<uint64_t, ee::Loc>> moved;
-        for (const auto& [was, is]: p.renumbered()) {
-            if (auto n = places.extract(was)) moved.emplace_back(is, n.mapped());
-        }
-        for (const auto& [is, at]: moved) places.insert_or_assign(is, at);
-        places.emplace(p.last().rule, loc);
-    }
-    auto& c = p.circuit();
-    auto word = [&](const ee::Attr& a, TypeId t, const Value& v) -> Expected<Word> {
-        LOGOS_TRY(const Value x, to_datalog(t, v, pool));
-        return a.kind == ee::Kind::symbol ? c.symbols().intern(x.s) : a.kind == ee::Kind::float_ ? flow::word_of_real(x.f) : flow::word_of_int(x.i);
-    };
-    std::vector<Word> words;
-    size_t n = 0;
-    auto given = [&](auto&& each) -> Expected<void> {
-        const int rel = declared.find_rel(view->tables[n].rel);
-        const auto& attrs = declared.rels[size_t(rel)].attrs;
-        LOGOS_TRY_VOID(each([&](auto&& cell) -> Expected<void> {
-            words.clear();
-            for (size_t i = 0; i < attrs.size(); i++) {
-                const Value& v = cell(i);
-                if (v.null) return fail("22004", std::format("a null in the column `{}` of `{}`, which is given to rules", view->tables[n].columns[i].name, view->tables[n].rel));
-                LOGOS_TRY(const Word w, word(attrs[i], types[n][i], v));
-                words.push_back(w);
-            }
-            if (auto x = c.change(size_t(rel), words, 1); !x) return of_circuit(x.error());
-            return poll();
-        }));
-        n++;
-        return {};
-    };
-    for (const auto& a: r.args) {
-        if (a.null()) continue;
-        Text q;
-        q.text = "select distinct * from ";
-        LOGOS_TRY_VOID(relation_text(a, q, false));
-        q.text += " x";
-        LOGOS_TRY(const auto got, run(q, 0, true));
-        const auto& it = got.as<Iter>();
-        LOGOS_TRY_VOID(given([&](auto&& put) -> Expected<void> {
-            for (size_t k = 0; k < it.r.rows.size(); k++) { LOGOS_TRY_VOID(put([&](size_t i) { return it.r.rows.cell(k, i); })); }
-            return {};
-        }));
-    }
-    const size_t args_at = in.args.empty() ? SIZE_MAX : size_t(declared.find_rel(view->tables[n].rel));
-    if (!in.args.empty()) {
-        LOGOS_TRY_VOID(given([&](auto&& put) { return put([&](size_t i) { return in.args[i].v; }); }));
-    }
-    if (auto s = p.step(); !s) return of_circuit(s.error());
+    LOGOS_TRY(const auto t, rules_type(r, of.derived, in));
+    LOGOS_TRY(const auto m, rules_machine(r, *t, in, pool));
+    const auto& declared = m->declared();
+    const size_t args_at = in.args.empty() ? SIZE_MAX : t->relation(in.tables.size());
 
     // The row asked for: what is not said is open.
     const auto& d = read.derived[size_t(of.derived)];
-    const int rel = declared.find_rel(d.rel);
-    const auto& attrs = declared.rels[size_t(rel)].attrs;
+    const size_t rel = t->output();
+    const auto& attrs = t->decl(rel).attrs;
     std::vector<std::optional<Word>> cells(attrs.size());
     if (!row.null()) {
         if (!row.is(VT::doc)) return fail("42804", std::format("a row is a document of columns, and this is {}", kind_of(row)), "`{\"a\": \"x\"}`; a column left out may be anything");
@@ -158,32 +87,35 @@ Expected<std::string> Run::why(const Val& relation, const Val& row)
                 return fail("42703", std::format("`{}` has no column `{}`", d.name, name), "it has " + has);
             }
             const auto& a = attrs[size_t(it - d.columns.begin())];
-            const TypeId t = datalog_column(a);
+            const TypeId is = datalog_column(a);
             LOGOS_TRY(auto x, to_sql(given.v[i], pool));
             if (x.v.null) return fail("22004", std::format("`{}` is null, and rules know no null", name), "leave the column out if it may be anything");
-            if (x.v.type != t) { LOGOS_TRY(x.v, cast(x.v, SqlType{t}, pool, true)); }
-            LOGOS_TRY(cells[size_t(it - d.columns.begin())], word(a, t, x.v));
+            if (x.v.type != is) { LOGOS_TRY(x.v, cast(x.v, SqlType{is}, pool, true)); }
+            LOGOS_TRY(const Value y, to_datalog(is, x.v, pool));
+            cells[size_t(it - d.columns.begin())] = rules_word(*m, a, y);
         }
     }
-    auto e = c.why_not(size_t(rel), cells);
+    auto e = m->why_not(rel, cells);
     if (!e) return of_circuit(e.error());
-    const size_t before = text->size() - read.text.text.size();           // of the program, before the module's text
-    circuit::Telling t{.declared = declared,
+    circuit::Telling told{.declared = declared,
                        .value = [&](std::optional<size_t> relation, size_t column, ee::Kind kind, Word w) -> std::string {
                            const ee::Attr* const a = relation ? &declared.rels[*relation].attrs[column] : nullptr;
                            if (a && !a->record.empty()) return "[..]";
-                           const TypeId t = a ? datalog_column(*a) : kind == ee::Kind::symbol ? TypeId::text : kind == ee::Kind::float_ ? TypeId::float8 : TypeId::int8;
-                           const Value v = kind == ee::Kind::symbol ? Value::of_text(TypeId::text, c.symbols().text(w)) : kind == ee::Kind::float_ ? Value::of_float(TypeId::float8, flow::real_of_word(w)) : Value::of_int(TypeId::int8, flow::int_of_word(w));
-                           auto x = from_datalog(t, v);
+                           const TypeId is = a ? datalog_column(*a) : kind == ee::Kind::symbol ? TypeId::text : kind == ee::Kind::float_ ? TypeId::float8 : TypeId::int8;
+                           auto x = rules_value(*m, kind, is, w, pool);
                            if (!x) return "?";
-                           auto y = from_sql(*x, SqlType{t});
+                           auto y = from_sql(*x, SqlType{is});
                            return y ? brief(*y) : "?";
                        },
                        .rule = [&](uint64_t number) -> std::string {
-                           const auto it = places.find(number);
-                           if (it == places.end()) return "a rule";
-                           const size_t at = datalog_offset(*text, it->second);
-                           return line_told(r.program->text, at < before ? 0 : read.text.place(at - before));
+                           const auto place = m->place_of(number);
+                           if (!place) return "a rule";
+                           const auto of = datalog_error(make_error(ErrorCode::INVALID_ARGUMENT, "{}: ", *place).error());
+                           if (!of.file.empty()) {
+                               const Found at = found(read.text, of.file, of.loc, 0);
+                               return line_told(r.program->text, at.at) + at.in;
+                           }
+                           return line_told(r.program->text, read.text.place(datalog_offset(t->text, of.loc) - t->before));
                        },
                        .name = [&](size_t relation) -> std::string {
                            const auto& n = declared.rels[relation].name;
@@ -192,7 +124,7 @@ Expected<std::string> Run::why(const Val& relation, const Val& row)
                        },
                        .hidden = [&](size_t relation) { return relation == args_at; }};
     bool cut = false;
-    auto out = t.tree(*e, 0, MostDepth, &cut, MostText);
+    auto out = told.tree(*e, 0, MostDepth, &cut, MostText);
     return cut ? out + "...\n" : out;
 }
 

@@ -1,6 +1,6 @@
 # Deem in Reeve
 
-**Status:** 2026-12-31, RD1 to RD4 built (sections 2 to 6), section 7 is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
+**Status:** 2026-12-31, RD1 to RD5 built. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
 
 ## 1. What there is
 
@@ -76,7 +76,7 @@ A rule's error keeps its place in the module's text. One within a component of t
 - The server gives the library to the engine (`Database::set_library`); msqld and msql do. Without one `.use` is refused.
 - An action of a component, `asks.put(q, n)` of `question`, is a relation in an actor, and a rule makes one of the actor's own actions of it: `ask(q, n) :- asks.put(q, n).` with `do ask(q: int, n: bigint) once { .. }`. `.decl f(..) action` at the top of an actor's rules is refused.
 - What a component is given by facts, `.decl limit(seconds: number) input`, is given so here too.
-- Rules that run once (`rules f(..)`) have no library until RD5.
+- The rules of a module, `rules f(..)`, have the library too (section 7).
 
 ## 5. Why
 
@@ -114,7 +114,7 @@ The answers of a machine are in the rules by section 3. Whoever stands outside a
 
 ## 7. A module's rules
 
-`rules f(q: relation)` with a word that needs a sequence of steps is refused at its run today: "'v' has a key: it needs steps, and this is a run". For some of these words the steps do not matter: `key` with labels and `.over`, `circular`, `least` and `greatest`, and `may` and `gap` of what rests on them, have a meaning over relations that are simply given. Such rules run in a machine instead, made for the call and gone after it: the relations it is given are inputs, and it makes one step.
+`rules f(q: relation)` with a word that needs a sequence of steps was refused at its run: "'v' has a key: it needs steps, and this is a run". For some of these words the steps do not matter: `key` with labels and `.over`, `circular`, `least` and `greatest`, and `may` and `gap` of what rests on them, have a meaning over relations that are simply given. Such rules run in a machine instead, made for the call and gone after it: the relations it is given are inputs, and it makes one step.
 
 - **Which engine** is decided by the text, at the definition: the batch engine takes all that it can. One of these words, or a fact as a value, and it is the machine.
 - **Still relations.** `f(q).v` is a relation as before: it can be a part of a query, and its rows are computed when it is used, each time anew.
@@ -122,7 +122,18 @@ The answers of a machine are in the rules by section 3. Whoever stands outside a
 - **The library.** `.use` works as in an actor's rules, and the texts stay with the module (section 4).
 - **Refused, at the definition now**: states, events, timers, actions, phases, budgets, `now`, `+r` and `-r`, traces, suppositions, texts. There is nothing for them to last over.
 - `reeve_why` runs the rules in a circuit already, and does it in the same machine then.
-- **Cost.** A machine is made for each use. For large relations and rules that both could run the batch engine is some times faster, which is why it stays.
+- **An interrupt** ends a run, `statement_timeout` too, between rows and between the levels of a recursion.
+- **What they are is made once.** The rules as a machine's type are kept by the session, by the rules, the relation asked for and the types of what is given. A call makes a machine of that type.
+
+Costs, one call of three sets of rules (a join, a recursion, a count) over two relations, by `benchmarks/reeve_rules_bench`, instructions:
+
+| Rows in each | Batch engine | Machine |
+|---|---|---|
+| 10 | 1.16 to 1.18 M | 0.68 to 0.71 M |
+| 1,000 | 13.8 to 14.6 M | 17.4 to 19.0 M |
+| 100,000 | 977 to 994 M | 1,440 to 1,477 M |
+
+Most of it is the rows that come in, so the three sets cost the same. The two engines stay what they are: the batch engine for what is computed once, and it answers a condition from outside by magic sets; the machine for rules with the words that only it has.
 
 Views, `CREATE VIEW .. AS DATALOG`, are not touched: whether a kept view may have a key or a least column is a question for the circuit under them.
 
@@ -133,7 +144,7 @@ Views, `CREATE VIEW .. AS DATALOG`, are not touched: whether a kept view may hav
 - **R3. Replay** (S1, S5) with texts, budgets, traces and suppositions among the rules.
 - **R4. A module is its texts.** With another library in the server a module that was defined does what it did; a new definition takes the new texts, and is another version.
 - **R5. A module's rules** in a machine give what the batch engine does, for programs that both take.
-- **Costs**: an actor that uses nothing of this pays nothing, by `benchmarks/reeve_actor_bench`.
+- **Costs**: section 7 for a module's rules. An actor that uses nothing of this pays nothing, by `benchmarks/reeve_actor_bench`.
 
 Measured for RD1, instructions for an entry before and after (`reeve_actor_bench N 1 EVENT`, the difference of two lengths):
 
@@ -154,6 +165,6 @@ With rules that came as texts (`taught`, `learnt` of the same benchmark): an ent
 2. **RD2.** Built. Section 4. R4: `memoria_unit_tests "[kept]"`, `msqld.pg_dump`.
 3. **RD3.** Built. Section 5: `memoria_unit_tests "[looks]"`. `circuit::Telling` writes the tree for `deem`, `reeve_why` and this.
 4. **RD4.** Built. Section 6: `memoria_unit_tests "[texts]"`. R1 and R3 by chance, half of the programs with rules that come, change and are refused while they run, budgets, traces and suppositions among them.
-5. **RD5.** Section 7. R5.
+5. **RD5.** Built. Section 7: `memoria_unit_tests "[called]"`. R5 by 60 programs made by chance.
 
 After them [reeve-brief.md](reeve-brief.md), what a model is given to write Reeve by, gets a page on this, and `examples/reeve` a program: an actor that watches a house, with an open state, exceptions between its rules, `time.Held`, and an answer to why.

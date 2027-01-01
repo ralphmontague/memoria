@@ -62,9 +62,10 @@ struct RulesRead {
         bool declared{};
     };
     std::vector<Derived> derived;
+    bool machine{};                          // a module's: no engine but a machine has all that is in them
     int find(std::string_view name) const noexcept;
 };
-std::expected<RulesRead, RulesError> read_rules(const Rules& r);
+std::expected<RulesRead, RulesError> read_rules(const Rules& r, const DatalogLibrary* library);
 
 // A column of an actor's relation as rules have it: a value that they can only pass on and compare is of a domain "=type".
 ee::Attr rule_attr(const std::string& name, const Type& t);

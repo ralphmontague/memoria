@@ -127,6 +127,7 @@ There are two forms. `sql { .. }` ends at its brace: it holds several statements
 - **Words of Datalog that are good names**, `contains` and `match`: if a relation or a parameter of the rules is called so, the word is its name there. Two models of three met this. *(trial)*
 - **The scan before the parse has to go.** Today a dot inside a name like `crm.company` is replaced in the text by another byte, since the lexer would take `.comp` for a directive. That scan does not know where the Datalog ends. It becomes a rule of the lexer.
 - Refused in a module: `.input` and `.printsize`, as in views. `event`, `state`, `timer`, `action`, `.phase`, `+r`, `-r` are for actors.
+- Since 2026-12-31 a module's rules may have keys, `.over`, `least`, `circular`, `may r` and `gap r` in a body, facts as values and the library by `.use`: they run in a machine then, which is made for the call ([deem-reeve-design.md](deem-reeve-design.md), 7). `.budget` is for actors too.
 
 ### 4.7. Comments and strings
 

@@ -27,6 +27,7 @@
 
 #include "../exec/exec.hpp"
 
+#include <memoria/circuit/machine.hpp>
 #include <memoria/core/stack/stack.hpp>
 
 #include <deque>
@@ -51,6 +52,7 @@ struct Ran {
 // A session's: its modules compiled and its statements bound. A statement is out of `idle`
 // while a run uses it (a function that calls itself in a loop over a query makes another).
 struct ServedAll;
+struct RulesType;
 struct SessionState {
     struct Module_ {
         std::weak_ptr<const Function> source;
@@ -62,6 +64,7 @@ struct SessionState {
     std::unordered_map<std::string, std::vector<Stmt_>> idle;   // by the text and the parameters' types
     size_t kept{};
     std::unordered_map<std::string, std::string> rules;         // rules_program's texts, by what they were made of
+    std::unordered_map<std::string, std::shared_ptr<const RulesType>> called;    // those that run in a machine, by the same
     std::unordered_map<int64_t, SqlRows> held;                  // the arrays of documents in the statements that run
     int64_t last_held{};
     static constexpr size_t MostKept = 2000, MostRuns = 10;
@@ -296,7 +299,12 @@ private:
         std::vector<SqlType> types;   // theirs
     };
     Expected<RulesIn> rules_input(const RulesetO& r, TextPool& pool);
+    static std::string rules_key(const RulesetO& r, int derived, const RulesIn& in);
     Expected<void> rules_query(const RulesetO& r, int derived, Text& out);
+    // The same in a machine (rules_call.cpp): what it is made of, one with what the rules are given, the rows of one relation.
+    Expected<std::shared_ptr<const RulesType>> rules_type(const RulesetO& r, int derived, const RulesIn& in);
+    Expected<std::unique_ptr<circuit::Machine>> rules_machine(const RulesetO& r, const RulesType& t, const RulesIn& in, TextPool& pool);
+    Expected<void> rules_rows(const RulesetO& r, int derived, Text& out);
     Expected<ShapeP> columns(const Val& relation);
     // Runs it: its rows are the iterator's.
     static std::string key_of(const Text& t);

@@ -1844,8 +1844,79 @@ TEST_CASE("reeve actors: what is wrong in a text of the library, and where", "[r
     CHECK(rules("+s(n) :- e(n).\n.use late\n.init c = late.C<int>(s)").contains(" (library/late.dl, line 4)"));
     CHECK(rules("+s(n) :- e(n).\n.use no").starts_with("line 5:1: rules: the library has no text 'no'; it has "));
     CHECK(rules(".decl r(n: int) input").contains("`r`: rules in a module read no files"));
-    // Rules that run once have no library.
-    CHECK(refused(db, "module r;\nrules q(a: relation) {\n.use bad\n}").ends_with("whose text is kept with the program (an actor's rules may use the library; these run once, over what they are given)"));
+    // Rules that run once, the same.
+    CHECK(refused(db, "module r;\nrules q(a: relation) {\n.use bad\n}") == "none");
+    CHECK(refused(db, "module r;\nrules q(a: relation) {\n.use torn\n}").starts_with("line 3:1: rules: syntax error"));
+    CHECK(refused(db, "module r;\nrules q(a: relation) {\n.decl b(x: int)\nb(x) :- a(x).\n.use late\n.init c = late.C<int>(b)\n}").starts_with("line 6:1: rules: `c.y` is a state, which belongs to an actor"));
+}
+
+TEST_CASE("reeve: what a component of the library is given by facts", "[reeve][deem][kept][called]")
+{
+    auto db = memory();
+    db.set_library(library_with({{"near", "// Near.\n.comp Near(on(x: number)) {\n    .decl span(n: number) input\n    .decl near(x: number, y: number)\n    near(x, y) :- on(x), on(y), span(n), x < y, y <= x + n.\n}\n"}}));
+    module(db, "module m;\npub rules q(a: relation) {\n.use near\n.decl b(x: int)\nb(x) :- a(x).\n.init w = near.Near(b)\nw.span(2).\nis(x, y) :- w.near(x, y).\n}\npub fn f() { return rows(q(sql values (1), (3), (6)).is); }");
+    CHECK(rows(db, "select m.f()") == R"([{"x": 1, "y": 3}])");
+}
+
+// What the rules are in a machine is made once.
+TEST_CASE("reeve: rules in a machine are kept by the session", "[reeve][deem][called]")
+{
+    auto outer = must(session_impl::make_bench(""));
+    must(outer->run(1, 0, {}, [&](Ctx& ctx, Storage&) -> Expected<void> {
+        const std::string text = "module m; rules r(a: relation) { .decl k(x: int, y: int) key x k(x, 1) :- a(x). j(x) :- k(x, _). } fn k(q: relation) { return rows(r(q).k); } fn j(q: relation) { return rows(r(q).j); }";
+        auto parsed = reeve::parse_module(text);
+        REQUIRE(parsed.module);
+        const auto program = reeve::compile(parsed.module, text);
+        reeve::Run run(ctx);
+        auto& kept = reeve::state_of(*ctx.session).called;
+        const auto call = [&](int fn, const std::string& column) -> Expected<void> {
+            const auto q = reeve::parse_module("module q; fn q() { return sql select 1 as " + column + "; }");
+            REQUIRE(q.module);
+            const auto p = reeve::compile(q.module, "module q; fn q() { return sql select 1 as " + column + "; }");
+            LOGOS_TRY(auto is, run.call(p, 0, {}));
+            LOGOS_TRY(const auto r, run.call(program, fn, {std::move(is)}));
+            CHECK(must(reeve::show(r)).contains("1"));
+            return {};
+        };
+        LOGOS_TRY_VOID(call(0, "x"));
+        REQUIRE(kept.size() == 1);
+        const auto first = kept.begin()->second;
+        LOGOS_TRY_VOID(call(0, "x"));
+        CHECK(kept.size() == 1);
+        CHECK(kept.begin()->second == first);
+        LOGOS_TRY_VOID(call(1, "x"));
+        CHECK(kept.size() == 2);
+        for (int i = 0; i < 300; i++) {
+            LOGOS_TRY_VOID(call(0, std::format("c{}", i)));
+            REQUIRE(kept.size() <= 200);
+        }
+        return {};
+    }));
+}
+
+TEST_CASE("reeve: a module's rules with the library", "[reeve][deem][kept][called]")
+{
+    auto db = memory();
+    db.set_library(library_with({{"words", "// Which.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T, w: symbol)\n    say(x, \"one\") :- on(x).\n}\n"}, {"bad", "// Bad.\n.comp C<T>(on(x: T)) {\n    .decl y(x: T) key x\n    y(x) :- on(x).\n}\n"}}));
+    const std::string head = "module m;\npub rules q(a: relation) {\n.use words\n.decl b(x: int)\nb(x) :- a(x).\n.init w = words.Say<int>(b)\nsaid(x, t) :- w.say(x, t).\n}\n";
+    module(db, head + "pub fn f() { return rows(q(sql select 5 as n).said); }");
+    const std::string one = R"([{"t": "one", "x": 5}])";
+    CHECK(rows(db, "select m.f()") == one);
+    CHECK(rows(db, "select name from m.library()") == "words");
+    CHECK(rows(db, "select reeve_why('m.q(sql select 5 as n).said', '{\"x\": 5}')") ==
+          "said(5, \"one\")  by line 7: said(x, t) :- w.say(x, t).\n  w.say(5, \"one\")  by line 6: .init w = words.Say<int>(b) (library/words.dl, line 4)\n    b(5)  by line 5: b(x) :- a(x).\n      a(5)  given\n");
+    db.set_library(library_with({}));
+    auto other = db.session();
+    CHECK(rows(other, "select m.f()") == one);
+    CHECK(refused(db, head) == "line 3:1: rules: the library has no text 'words'; it has none");
+    db.set_library({});
+    CHECK(refused(db, head).starts_with("line 3:1: rules: '.use words': there is no library here"));
+    // What a machine refuses in a text of the library.
+    db.set_library(library_with({{"bad", "// Bad.\n.comp C<T>(on(x: T)) {\n    .decl y(x: T, n: number) key x\n    y(x, 1) :- on(x).\n    y(1, 2).\n}\n"}}));
+    module(db, "module m;\npub rules q(a: relation) {\n.use bad\n.decl b(x: int)\nb(x) :- a(x).\n.init w = bad.C<int>(b)\nsaid(x) :- w.y(x, _).\n}\npub fn f() { return rows(q(sql select 5 as n).said); }");
+    const auto r = db.exec("select m.f()");
+    REQUIRE_FALSE(r);
+    CHECK(sql_message(r.error()) == "rules `q`, line 6: 'w.y' has a key, and rules derive it: a rule can carry a fact over from an input (library/bad.dl, line 5)");
 }
 
 TEST_CASE("reeve actors: an open state and a new version", "[reeve][deem][versions]")
