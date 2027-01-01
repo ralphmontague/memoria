@@ -382,6 +382,7 @@ private:
         std::chrono::steady_clock::time_point sick_from{}, next{}, well_from{};
         void begin(std::string what);
     };
+    std::map<uint32_t, std::string> damaged_;           // databases with a bad block, and which; under dbs_mutex_
     std::map<uint32_t, Sick> sick_;                     // by OID, under dbs_mutex_; a healed one stays for msql_health
     std::atomic<bool> heals_{};
     fibers::fiber healer_;                              // on the main thread, one at a time
@@ -390,6 +391,7 @@ private:
     // Until it is done, or something else than the disk is the cause, or the server stops. `tries`: so often at most; -1: without an end.
     Expected<void> patiently(const std::string& what, int tries, const std::function<Expected<void> ()>& fn);
     void look_after_disks();
+    void look_at_damage();
     std::vector<uint32_t> whose_time_has_come() const;
     std::string called(uint32_t oid, const std::string& name) const;
     std::unique_lock<fibers::mutex> without_sessions(const std::vector<std::shared_ptr<Hosted>>& these);

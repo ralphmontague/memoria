@@ -282,9 +282,28 @@ public:
         if (MMA_UNLIKELY(!cache_)) {
             throw_closed();
         }
-        auto pin = ok_or_throw(cache_->get(file_pos, size, validator));
+        auto loaded = cache_->get(file_pos, size, validator);
+        if (MMA_UNLIKELY(!loaded) && !cache_->failed_discarded()) {
+            this->note_damage(loaded.error(), file_pos, size);
+        }
+        auto pin = ok_or_throw(std::move(loaded));
         pin.set_seal_kind(seal_kind);
         return pin;
+    }
+
+    std::string damaged() override
+    {
+        if (MMA_LIKELY(!this->damage_->any())) return {};
+        const auto block = this->damage_->first();
+        if (!block || !block->unread) return block ? block->why : std::string();
+        if (!cache_) return {};
+        store::AlignedBuffer bytes(block->size);
+        if (cache_->queue().read(block->pos, bytes.span(), store::IoClass::SYNC_READ)) {
+            this->damage_->forget(block->pos);
+            return {};
+        }
+        // The disk may be gone for a moment, with all that is on it.
+        return std::chrono::steady_clock::now() - block->since >= std::chrono::seconds(5) ? block->why : std::string();
     }
 
     [[noreturn, gnu::cold]] static void throw_closed() {

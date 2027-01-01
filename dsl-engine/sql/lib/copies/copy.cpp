@@ -121,6 +121,12 @@ void Copy::Impl::points()
         due.wait_for(lk, again ? std::min(disk_every, std::chrono::milliseconds(20)) : disk_every, [&] { return ends || (much && !again); });
         if (ends) break;
         again = false;
+        if (stopped.empty()) {
+            lk.unlock();
+            to->tell_damaged(st().damaged());
+            lk.lock();
+            if (ends) break;
+        }
         const bool wants = stopped.empty() && !st().doubt() && st().point_lags();
         if (!wants) {
             much = false;
@@ -398,7 +404,7 @@ Copy::Status Copy::status() const
     const auto& m = *impl_;
     const SWMRPlace last = m.st().last_place();
     const auto role = m.st().copy_role();
-    return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number, m.to->sick};
+    return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number, m.to->sick, m.to->is_damaged()};
 }
 
 LogPlace Copy::place() const

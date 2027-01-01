@@ -1,6 +1,6 @@
 # msqld that heals itself
 
-Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a and SH-b are built: sections 13 and 14.
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a, SH-b and SH-c are built: sections 13 to 15.
 
 What msqld does when a disk fails for a while, when it is full, and when a file is damaged: today, and what it could do without somebody who starts it again. It is for a server alone and for one of a group ([msqld-copies-design.md](msqld-copies-design.md)). Shards of actors do most of this already ([shard-copies-design.md](shard-copies-design.md)) and are the model.
 
@@ -132,7 +132,7 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 
 - **SH-a** (built). Opening again, alone and in a group (section 4); the tests' disk; `msql_health`.
 - **SH-b** (built). Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
-- **SH-c.** `damaged()` of the store, and a leader that gives up the lead for it (section 6).
+- **SH-c** (built). `damaged()` of the store, and a leader that gives up the lead for it (section 6).
 - **SH-d.** Starts with damaged files (section 7).
 - **SH-e.** Another server in place of one (section 8), by its own document.
 
@@ -168,3 +168,29 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 An error was found on the way: the list of a copy whose files were all in their places was removed without a look at the result. If that failed the next start would have gone back to the group's state of that copy.
 
 **Tried (2027-01-01).** `ctest -R msqld.healing.files`: three servers; a copy that meets a full disk, the next one after 10 s whose files find no places at the first step and then at the last one, the same with the system database, and a stop in the middle. In one process: `copies: how often a database is asked for`, `copies: no copy is asked for while the disk does not take it, and later after pauses`, `copies: a database that differs again after a copy stays out for a while`, `copies: a database that waits for its copy does not keep the others from theirs`; all of these under ThreadSanitizer too.
+
+## 15. SH-c, as it is built
+
+**The store.** `BlockCache::get()` reads a block that fails its validation once more from the device, past the domain's cache; one that was read ahead goes the way of any other. If it is still bad the load fails as before, and the store notes it (`store/device/block_damage.hpp`): the first one, of the store and of its read contexts on other threads. `damaged()` of the store, `Database::damaged()` and `Copy::Status::damaged` have it, with the block's number.
+
+- Bytes that are not what was written are damage at once, and stay so till the store is opened again.
+- A block that can't be read is damage only after 5 s in which it could not, and no more when it can: a disk that is gone for a while is section 4's.
+- Not damage: a superblock that a read context reads while it is written, and a block that was freed while it was being read. An inspection of a store shows such blocks as before.
+- A read context let a block that failed its check through to its reader with a note, as an inspection does. It fails the load now, as the store's own thread always did.
+
+**In a group** (`Copies::Impl::mind_damage()`) a database with a bad block is not stopped. This is other than section 6 had it, and better by law SH2: it goes on with all but that block till the copy is here, and the copy takes its place as a database's that stopped does.
+
+- The server that leads hands the lead to the one that lacks least. If that one does not take it, it is tried again after 100 ticks. If none can lead this server goes on, and the log says so once.
+- A server that follows asks for the copy at once, with the pauses of section 14 and under the same conditions (disk, room). The others' databases are not copied.
+- While it waits for a copy a server can't be elected. If no other server has led for 30 ticks it gives up waiting and may lead again: a leader with a bad block is better than none.
+- The system database is healed in the same way.
+
+**A server alone** tells its log once which block of which database it is. Who needs that block gets XX001, and the rest is served.
+
+**What one sees**: the state `damaged` in `msql_health`, with the block, and in a group the number of copies that were tried, when the next one may be asked for and what keeps it.
+
+**Left.** Damage that nobody reads is not found. The list of blocks is not kept, only the first. A store in memory and a shard of actors have no part in this.
+
+**Tried (2027-01-01).** `ctest -R msqld.healing.damage`: a server alone, then three servers; blocks with a table's rows are overwritten in the file while the server runs, of the one that leads and of one that follows, and another database is written meanwhile. In one process: `copies: a server with a damaged block gives up the lead and gets the database anew` (also the system database), `copies: a server with a damaged block leads on if no other one can`, `damaged() tells of the first block that is bad on the disk`, `swmr read context: a damaged block is told of by the store`, `block cache: a block that fails its validation is read once more`. The same under ThreadSanitizer, but for the cache's and the store's own, which have one thread. Five errors made on purpose were all caught. `copies: whatever happens to servers and messages` has such blocks among its troubles now, and was run with eight other seeds for 20 s each.
+
+**Costs.** A block that is found in the cache takes the path it took. One row's COMMIT and a read by key on msqld have the instructions they had (1.91 M and 1.91 M; 0.30 M and 0.30 M, `perf`, `build/release`, the reactor's waiting included).

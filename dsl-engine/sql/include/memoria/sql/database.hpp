@@ -211,6 +211,8 @@ public:
     std::string dropped_point() const;
     // A write to its file failed, and nobody writes to the database until it is opened again: why. Empty: it is well. On its thread.
     std::string writers_refused() const;
+    // The first block of its file that was found bad on the disk: whoever needs it gets XX001, the rest is as ever. Empty: none was. On its thread.
+    std::string damaged() const;
     // A new session of the same database (P1, docs/msqld-parallelism-design.md):
     // its own transactions, settings, search path, temporary schema, prepared
     // statements and cursors, over the same store and committed catalog. It

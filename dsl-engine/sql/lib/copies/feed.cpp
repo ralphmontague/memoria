@@ -40,6 +40,7 @@ std::string Feed::look()
         there = std::exchange(to->on_disk, std::nullopt);
         shown = std::exchange(to->shown, std::nullopt);
         if (stopped.empty()) stopped = to->stopped;
+        if (damaged != to->damaged) damaged = to->damaged;
     }
     if (again) {
         cursor = needs();

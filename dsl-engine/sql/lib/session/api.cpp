@@ -377,6 +377,7 @@ void Database::set_commit_flushes(int n) noexcept
 }
 
 std::string Database::writers_refused() const { return e_->st->writers_refused(); }
+std::string Database::damaged() const { return e_->st->damaged(); }
 
 std::string Database::dropped_point() const
 {

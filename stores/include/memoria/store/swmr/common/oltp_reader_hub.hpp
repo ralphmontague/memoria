@@ -33,6 +33,7 @@
 
 #pragma once
 
+#include <memoria/store/device/block_damage.hpp>
 #include <memoria/store/device/domain_cache.hpp>
 
 #include <algorithm>
@@ -73,9 +74,12 @@ public:
 
     using Run = std::pair<uint64_t, uint64_t>;   // bytes: position, length
 
-    OLTPReaderHub(std::string path, Head head):
-        path_(std::move(path)), head_(head), sequence_(head.sequence)
+    OLTPReaderHub(std::string path, Head head, std::shared_ptr<store::BlockDamage> damage = {}):
+        path_(std::move(path)), head_(head), sequence_(head.sequence), damage_(std::move(damage))
     {}
+
+    // Where the contexts note the blocks that are bad on the disk. None: nowhere.
+    const std::shared_ptr<store::BlockDamage>& damage() const noexcept { return damage_; }
 
     const std::string& path() const noexcept { return path_; }
 
@@ -335,6 +339,7 @@ private:
     std::atomic<uint64_t> domain_bound_{0};
     std::atomic<uint64_t> bounds_generation_{0};
     std::atomic<uint64_t> device_reads_{0};
+    const std::shared_ptr<store::BlockDamage> damage_;
     mutable std::mutex mutex_;
     Head head_;
     std::vector<std::pair<std::string, Head>> branches_;

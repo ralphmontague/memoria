@@ -241,6 +241,10 @@ public:
         return store_->writers_refused();
     }
 
+    std::string damaged() override {
+        return store_->damaged();
+    }
+
     uint64_t set_cp_snapshot_threshold(uint64_t commits) override {
         return store_->set_cp_snapshot_threshold(commits);
     }
@@ -477,6 +481,8 @@ public:
         store_ = MakeShared<StoreT>(U8String(hub_->path()), inspect);
         store_->set_context_head(head.superblock_pos);
         store_->do_open_store();
+        // Not what its open may have met: the file's last point need not be whole yet.
+        if (hub_->damage()) store_->damage_ = hub_->damage();
         const uint64_t of_file = store_->head_sequence_id();
         // No later than the published one: a point rolled back gives its
         // sequence to another, whose blocks may be where its were.

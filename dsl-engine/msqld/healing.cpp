@@ -118,6 +118,7 @@ void Server::look_after_disks()
             return s.sick ? s.stopped : std::string();
         }));
     }
+    look_at_damage();
     const auto due = whose_time_has_come();
     if (due.empty() || heals_.exchange(true)) return;
     if (healer_.joinable()) (void)healer_.join();
@@ -129,6 +130,27 @@ void Server::look_after_disks()
         }
         heals_ = false;
     });
+}
+
+// Blocks that are bad on the disk. A server alone has nothing to mend them with; in a group the database's copy comes.
+void Server::look_at_damage()
+{
+    std::map<uint32_t, std::string> now;
+    const auto look = [&](uint32_t oid, const std::string& name, int home, const auto& db, const std::shared_ptr<sql::Copy>& copy) {
+        std::string why = on(home, [&] { return copy ? copy->status().damaged : db ? db->damaged() : std::string(); });
+        if (why.empty()) return;
+        bool said;
+        {
+            std::lock_guard lk(dbs_mutex_);
+            said = damaged_.contains(oid);
+        }
+        if (!said && !group_) std::fprintf(stderr, "msqld: %s is damaged, and what needs that block fails; the rest is served: %s\n", called(oid, name).c_str(), why.c_str());
+        now[oid] = std::move(why);
+    };
+    if (cluster_) look(SystemDatabase, {}, main_, cluster_, cluster_copy_);
+    for (const auto& h: hosts()) if (!h->path.empty() && serves(*h)) look(h->oid, h->name, h->home, h->db, h->copy);
+    std::lock_guard lk(dbs_mutex_);
+    damaged_ = std::move(now);
 }
 
 std::string Server::called(uint32_t oid, const std::string& name) const
@@ -529,11 +551,12 @@ std::vector<sql::HealthRow> Server::health_rows() const
             }
         }
         if (const auto s = stopped.find(name); h.state == "well" && s != stopped.end()) h.state = "stopped", h.why = s->second;
-        if (h.state == "stopped") {
-            if (!placing_.empty()) h.why = placing_;
+        if (const auto d = damaged_.find(oid); h.state == "well" && d != damaged_.end()) h.state = "damaged", h.why = d->second;
+        if (h.state == "stopped" || h.state == "damaged") {
+            if (h.state == "stopped" && !placing_.empty()) h.why = placing_;
             if (const auto w = waits.find(oid); w != waits.end()) {
                 h.tries = w->second.copies;
-                if (!w->second.why.empty()) h.why = w->second.why;
+                if (!w->second.why.empty()) h.why = h.state == "damaged" ? h.why + "; no copy comes now: " + w->second.why : w->second.why;
                 if (w->second.next > Steady::now()) h.next_try = in_time(w->second.next);
             }
         }

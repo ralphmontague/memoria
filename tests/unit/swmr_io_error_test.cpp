@@ -28,9 +28,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 
 using namespace memoria;
 using namespace memoria::store;
@@ -60,11 +63,16 @@ public:
     std::string describe() const override { return "flaky:" + device_.describe(); }
 
     Expected<void> read(uint64_t pos, std::span<uint8_t> out) override {
+        if (bad_ && *bad_ && *bad_ >= pos && *bad_ < pos + out.size()) {
+            return make_error(ErrorCode::IO, "flaky device: {} can't be read", *bad_);
+        }
         if (reads_fail_ && *reads_fail_ && ++*reads_ == *reads_fail_) {
             return make_error(ErrorCode::IO, "flaky device: read {} fails", *reads_);
         }
         return device_.read(pos, out);
     }
+    // Reads of the byte at *bad fail; 0: none.
+    void fail_reads_of(uint64_t* bad) { bad_ = bad; }
     void fail_reads(uint64_t* reads, uint64_t* fail_at) {
         reads_ = reads;
         reads_fail_ = fail_at;
@@ -110,6 +118,7 @@ private:
     uint64_t* ops_;
     uint64_t* fail_at_;
     uint64_t* reads_{};
+    uint64_t* bad_{};
     bool lands_{false};
     bool grow_fails_{false};
     bool barrier_fails_{false};
@@ -366,6 +375,74 @@ TEST_CASE("an I/O error in a read fails the snapshot; the store goes on after a 
             }
         }
         CHECK(total > 0);
+    }
+}
+
+// docs/self-healing-design.md, 6.
+TEST_CASE("damaged() tells of the first block that is bad on the disk", "[store][swmr]")
+{
+    introspect::store::init_memoria();
+    for (SWMRProfileKind kind: {SWMRProfileKind::COW, SWMRProfileKind::COW_LITE, SWMRProfileKind::OLTP})
+    {
+        INFO("kind " << static_cast<int>(kind));
+        AlignedBuffer region(64ull << 20);
+        Entries model;
+        {
+            auto st = create_device_swmr_store(std::make_unique<RamDevice>(region.span(), 4ull << 20), kind);
+            value_or_throw(st->write([&](auto& snp) {
+                snp.set_consistency_point(ConsistencyPoint::YES);
+                auto map = create(snp, MapT(), map_id());
+                for (int64_t k = 0; k < 20000; k++) map->upsert_key(k, model[k] = k ^ 0x5A5A5A5A5A5A);
+            }));
+            CHECK(st->damaged().empty());
+            st->close();
+        }
+        // A leaf: where the value of a key in the middle is.
+        const int64_t value = model[10000];
+        const auto bytes = region.span();
+        uint64_t at = 0;
+        for (uint64_t c = 0; c + 8 <= bytes.size(); c += 8) if (std::memcmp(&bytes[c], &value, 8) == 0) at = c;
+        REQUIRE(at);
+
+        RamDevice ram(bytes);
+        uint64_t ops = 0, fail = 0, bad = 0;
+        auto device = std::make_unique<FlakyDevice>(ram, &ops, &fail);
+        device->fail_reads_of(&bad);
+        auto st = open_device_swmr_store(std::move(device), kind);
+        CHECK(st->damaged().empty());
+
+        // It can't be read for a moment.
+        bad = at;
+        CHECK_THROWS(read(st->open()));
+        CHECK(st->damaged().empty());           // not for long yet
+        bad = 0;
+        CHECK(st->damaged().empty());
+        CHECK(read(st->open()) == model);
+        st->close();
+
+        // For longer, which is as bad as damage while it lasts.
+        device = std::make_unique<FlakyDevice>(ram, &ops, &fail);
+        device->fail_reads_of(&bad);
+        st = open_device_swmr_store(std::move(device), kind);
+        bad = at;
+        CHECK_THROWS(read(st->open()));
+        if (kind == SWMRProfileKind::OLTP) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5100));
+            CHECK(st->damaged().find("can't be read") != std::string::npos);
+        }
+        bad = 0;
+        CHECK(st->damaged().empty());
+
+        // Its bytes are others.
+        bytes[at] ^= 1;
+        CHECK_THROWS(read(st->open()));
+        const std::string why = st->damaged();
+        CHECK(why.find("its bytes hash to") != std::string::npos);
+        bytes[at] ^= 1;
+        CHECK(st->damaged() == why);            // whoever mends it opens the store again
+        // Writers are taken all the same.
+        CHECK_FALSE(writers_refused(st));
+        st->close();
     }
 }
 

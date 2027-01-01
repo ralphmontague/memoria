@@ -316,6 +316,7 @@ struct BlockCacheStats {
     uint64_t prefetch_hits{};   // get()s of a prefetched block
     uint64_t sealed{};          // seals made before writes (S2)
     uint64_t domain_hits{};     // misses served by the domain's cache (P3.3)
+    uint64_t rereads{};         // loads that failed their validation and were read once more
 };
 
 class BlockCache {
@@ -343,7 +344,8 @@ public:
     IoQueue& queue() noexcept { return queue_; }
 
     // The block of `size` bytes at `pos`, pinned; loaded and validated on a
-    // miss (by the cache's validator, then by this call's). A resident block
+    // miss (by the cache's validator, then by this call's). A block that fails
+    // it is read once more: the device has the last word. A resident block
     // at `pos` of another size is a programming error.
     Expected<CachePin> get(uint64_t pos, size_t size, const Validator& validator = {});
 
@@ -475,6 +477,10 @@ public:
     }
     BlockCacheStats stats() const noexcept;
 
+    // Of the get() that has just failed: its block was discarded meanwhile,
+    // and other bytes may be there by now. Nothing is wrong with the device.
+    bool failed_discarded() const noexcept { return failed_discarded_; }
+
 private:
     friend class CachePin;
 
@@ -540,6 +546,8 @@ private:
     Validator validator_;
     DomainCache* domain_{};
     uint64_t domain_hits_{};
+    uint64_t rereads_{};
+    bool failed_discarded_{};
     Sealer sealer_;
     size_t max_block_size_;
 

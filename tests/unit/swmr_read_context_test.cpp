@@ -32,6 +32,8 @@
 
 #include <atomic>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -183,6 +185,45 @@ TEST_CASE("swmr read context: published heads of a branch on another thread (RC-
     INFO(failure);
     REQUIRE(failure.empty());
     REQUIRE(reads.load() > 0);
+    store->close();
+}
+
+// docs/self-healing-design.md, 6: who reads on other threads finds it, and the store tells of it.
+TEST_CASE("swmr read context: a damaged block is told of by the store", "[swmr][read-context]")
+{
+    init_memoria();
+    TempDir dir;
+    const std::string path = (dir.path() / "store").string();
+    const CtrID id{CtrID::make_random()};
+    auto store = make_store(U8String(path), id);
+    auto hub = store->reader_hub();
+    CHECK(store->damaged().empty());
+    {
+        // A value in the middle, wherever it is.
+        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+        std::string bytes(std::istreambuf_iterator<char>(f), {});
+        f.clear();
+        const int64_t value = int64_t(ENTRIES) / 2 * 1000;
+        const std::string_view wanted(reinterpret_cast<const char*>(&value), sizeof value);
+        int found = 0;
+        for (size_t at = bytes.find(wanted); at != bytes.npos; at = bytes.find(wanted, at + 1), found++) {
+            f.seekp(std::streamoff(at));
+            f.put(char(bytes[at] ^ 1));
+        }
+        REQUIRE(found);
+    }
+    std::string first, again;
+    std::thread([&] {
+        ContextPtr ctx = open_oltp_read_context(hub, SWMRParams(64));
+        auto snp = ctx->open(U8StringView("main"));
+        for (std::string* said: {&first, &again}) {
+            try { version_of(snp, id); }
+            catch (const std::exception& e) { *said = e.what(); }
+        }
+    }).join();
+    CHECK(first.find("its bytes hash to") != std::string::npos);
+    CHECK(again.find("its bytes hash to") != std::string::npos);
+    CHECK(store->damaged().find("its bytes hash to") != std::string::npos);
     store->close();
 }
 

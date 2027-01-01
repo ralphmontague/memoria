@@ -136,6 +136,8 @@ protected:
     bool read_only_{false};
     // An OLTP store's read context's (SWMRParams::read_context()).
     bool read_context_{false};
+    // It shows blocks that fail their validation. A read context is a reader as any: its load fails.
+    bool inspects() const noexcept { return read_only_ && !validating_open_ && !read_context_; }
     uint64_t context_head_pos_{};       // set_context_head(); 0: the header's
 
     // CL2 (docs/msqld-cluster-design.md): the open drops the last
@@ -439,7 +441,7 @@ public:
                       point_confirmed() ? history_tree_.consistency_point1() : history_tree_.consistency_point2();
             reader_hub_ = std::make_shared<OLTPReaderHub>(std::move(path), OLTPReaderHub::Head{
                 cp->sequence_id(), cp->superblock_ptr(), buffer_size()
-            });
+            }, damage_);
             // A store of branches: the heads durable now (at or before the
             // consistency point).
             if (!is_queue_mode()) {
@@ -1649,6 +1651,19 @@ public:
     }
 
     std::string writers_refused() const override { return writer_refusal_; }
+
+    // What the store and its read contexts found bad on the disk.
+    std::shared_ptr<store::BlockDamage> damage_ = std::make_shared<store::BlockDamage>();
+
+    [[gnu::cold]] void note_damage(const Error& why, uint64_t pos, uint64_t size) noexcept
+    {
+        const bool unread = has_error_code(why, ErrorCode::IO);
+        if (!unread && !has_error_code(why, ErrorCode::CORRUPT_DATA)) return;
+        try {
+            damage_->note({.why = memoria::to_string(why), .pos = pos, .size = size, .unread = unread});
+        }
+        catch (...) {}          // no memory: the next one
+    }
 
     // Of a writer that is open already: refused as a new one is.
     void check_writers_taken()

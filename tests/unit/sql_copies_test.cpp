@@ -31,6 +31,7 @@
 #include <fstream>
 #include <random>
 #include <set>
+#include <thread>
 
 using namespace memoria;
 using namespace memoria::sql;
@@ -2359,6 +2360,152 @@ TEST_CASE("copies: a database that can't be opened again is asked of the server 
     g.same(B);
 }
 
+namespace {
+// Rows with a text that is found in the file, and the text spoiled there. Whoever reads them on another thread meets it: nothing is in that one's memory.
+constexpr std::string_view Needle = "a needle in the file";
+
+void needles(Group& g, uint32_t oid)
+{
+    CHECK(tried(g.led(oid).db(oid), std::format("insert into t select i, '{}' from generate_series(1000, 1400) i", Needle)) == "ok");
+    g.same(oid);
+}
+
+std::string read_elsewhere(Server& s, uint32_t oid)
+{
+    std::string r;
+    s.busy++;
+    std::atomic<bool> done{false};
+    std::thread reads([&] {
+        {
+            Database db = s.db(oid).session();
+            r = tried(db, "select count(*) from t where s like 'x%'");
+        }
+        Database::close_thread_reads();
+        done = true;
+    });
+    while (!done) pass();
+    reads.join();
+    s.busy--;
+    return r;
+}
+
+void spoil(Server& s, uint32_t oid)
+{
+    REQUIRE(until([&] { const auto st = s.dbs.at(oid).copy->status(); return st.shown == st.number; }));
+    must(s.db(oid).checkpoint());
+    std::fstream f(s.dir.file(oid), std::ios::in | std::ios::out | std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>(f), {});
+    f.clear();
+    int found = 0;
+    for (size_t at = bytes.find(Needle); at != bytes.npos; at = bytes.find(Needle, at + 1), found++) {
+        f.seekp(std::streamoff(at));
+        f.put('A');
+    }
+    f.close();
+    REQUIRE(found > 100);
+    CHECK(read_elsewhere(s, oid) == "XX001");
+}
+}
+
+TEST_CASE("copies: a server with a damaged block gives up the lead and gets the database anew", "[sql][copies]")
+{
+    const uint32_t which = GENERATE(A, uint32_t(System));
+    Group g(3, which == System ? std::vector<uint32_t>{System, A, B} : std::vector<uint32_t>{A, B}, "", 11);
+    needles(g, A);
+    for (const uint32_t oid: g.oids) g.same(oid);
+    const bool leads = GENERATE(true, false);
+    Server& bad = leads ? g.led(A) : *g.servers[g.led(A).id % 3];
+    INFO("the system database: " << (which == System) << ", it leads: " << leads);
+    const uint64_t term = bad.copies->status().term;
+    int next = 1;
+    if (which == System) {
+        // No row of it is easily found: as if one of its readers had said so.
+        must(bad.db(System).checkpoint());
+        CopyAccess::of(*bad.dbs.at(System).copy).st().meet_damage("a block of the roles");
+    }
+    else spoil(bad, A);
+    // Till the copy is here it goes on, and the others too.
+    bool stopped = false, led_by_other = false;
+    const bool came = until([&] {
+        if (!bad.closing && !bad.states) stopped |= !bad.dbs.at(which).stopped.empty();
+        if (Server* l = g.leader(A)) {
+            led_by_other |= l != &bad;
+            const auto r = tried(l->db(A), std::format("insert into t values ({}, 'x')", next));
+            if (r == "ok") next++;
+            else if (r == "40003") next = 500;
+        }
+        return bad.states == 1 && !bad.closing;
+    });
+    INFO(g.tell(A));
+    REQUIRE(came);
+    CHECK_FALSE(stopped);
+    CHECK(led_by_other);
+    if (which == A) CHECK(bad.stayed == std::set<uint32_t>{B});
+    if (!leads) CHECK(g.led(A).copies->status().term == term);           // nobody had to lead anew
+    CHECK(tried(g.led(A).db(A), "insert into t values (900, 'after')") == "ok");
+    for (const uint32_t oid: g.oids) g.same(oid);
+    CHECK(read_elsewhere(bad, A) == "ok");
+    CHECK(bad.dbs.at(which).copy->status().damaged.empty());
+    CHECK(ask(bad.db(A), "select count(*) from t where id >= 1000") == "401");
+    pass(300ms);
+    for (auto& s: g.servers) CHECK(s->states == (s.get() == &bad));
+    g.make_lead(A, bad);
+    CHECK(tried(bad.db(A), "insert into t values (901, 'led')") == "ok");
+    g.same(A);
+}
+
+TEST_CASE("copies: a server with a damaged block leads on if no other one can", "[sql][copies]")
+{
+    const auto room = std::make_shared<std::atomic<bool>>(false);
+    Group g(3, {A, B}, "", 12, [room](Copies::Settings& s) {
+        s.asks = s.self == 1;
+        s.can_take = [room](uint64_t) -> Expected<void> { return *room ? Expected<void>{} : make_error(ErrorCode::OUT_OF_SPACE, "no room"); };
+    });
+    Server& bad = *g.servers[0];
+    needles(g, A);
+    const auto writes = [&](int id) { return tried(bad.db(A), std::format("insert into t values ({}, 'x')", id)); };
+    SECTION("the others have a database that stopped") {
+        g.make_lead(A, bad);
+        for (int i: {1, 2}) {
+            g.servers[size_t(i)]->sicken(B);
+            g.servers[size_t(i)]->copies->give_up(B, "a test");
+        }
+        pass(200ms);
+        REQUIRE(until([&] { return bad.leads(A); }));
+        const uint64_t term = bad.copies->status().term;
+        spoil(bad, A);
+        REQUIRE(until([&] { return !bad.dbs.at(A).copy->status().damaged.empty(); }));
+        for (int i = 1; i < 50; i++) {
+            CHECK(writes(i) == "ok");
+            pass(10ms);
+        }
+        CHECK(bad.copies->status().term == term);
+        CHECK(bad.leads(A));
+    }
+    SECTION("who led is gone, and it waits for a copy for which there is no room") {
+        Server& lead = *g.servers[1];
+        g.make_lead(A, lead);
+        spoil(bad, A);
+        REQUIRE(until([&] { return bad.copies->status().waits.contains(A); }));
+        CHECK(bad.sound(A));
+        g.servers[2]->sicken(B);
+        g.servers[2]->copies->give_up(B, "a test");
+        pass(200ms);
+        lead.kill();
+        const bool again = until([&] { return bad.leads(A); });
+        INFO(g.tell(A));
+        REQUIRE(again);
+        CHECK(writes(1) == "ok");
+        must(lead.open());
+        *room = true;
+        // Now one can, and has all.
+        REQUIRE(until([&] { return bad.states == 1 && !bad.closing && bad.sound(A); }));
+        CHECK(read_elsewhere(bad, A) == "ok");
+        CHECK(ask(bad.db(A), "select count(*) from t where id = 1") == "1");
+    }
+    CHECK(ask(g.led(A).db(A), "select count(*) from t where id >= 1000") == "401");
+}
+
 TEST_CASE("copies: how often a database is asked for", "[sql][copies]")
 {
     using copies_impl::Asking;
@@ -3166,7 +3313,13 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     while (Clock::now() < end || (few() && Clock::now() < end + 60s)) {
         pass(std::chrono::milliseconds(20 + pick(150)));
         Server& s = *g.servers[pick(3)];
-        switch (pick(5)) {
+        switch (pick(6)) {
+            case 5: {
+                // A bad block, which nobody here reads: it goes on till it has a copy.
+                const uint32_t oid = pick(2) ? A : B;
+                if (s.sound(oid) && !s.closing) CopyAccess::of(*s.dbs.at(oid).copy).st().meet_damage("a bad block");
+                break;
+            }
             case 4: {
                 const uint32_t oid = pick(2) ? A : B;
                 if (!s.sound(oid) || s.closing) break;

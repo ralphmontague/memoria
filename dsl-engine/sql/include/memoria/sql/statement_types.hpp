@@ -156,7 +156,8 @@ struct CopyRow {
 // How a database of the server is, and what the server does about it (msql_health; docs/self-healing-design.md, 9). Times are microseconds from 2000-01-01.
 struct HealthRow {
     std::string name;                           // empty: the system database
-    std::string state;                          // well; sick: its disk failed, and it is to be opened again; stopped: another server is to give it
+    std::string state;                          // well; sick: its disk failed, and it is to be opened again; damaged: a block is bad, the rest is served;
+                                                // stopped: another server is to give it
     std::string why;
     std::optional<int64_t> since;               // of a sick one
     int64_t tries{};

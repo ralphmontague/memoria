@@ -290,6 +290,22 @@ void Channel::resign(std::string why)
     bell->ring();
 }
 
+void Channel::tell_damaged(std::string why)
+{
+    {
+        const std::lock_guard guard(lock);
+        if (damaged == why) return;
+        damaged = std::move(why);
+    }
+    bell->ring();
+}
+
+std::string Channel::is_damaged()
+{
+    const std::lock_guard guard(lock);
+    return damaged;
+}
+
 bool Channel::send(Piece& piece, bool wait)
 {
     {

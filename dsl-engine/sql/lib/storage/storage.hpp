@@ -435,6 +435,10 @@ public:
     Expected<void> checkpoint();
     // Why its store takes no writers until it is opened again (writers_refused() of the store), or a confirmed commit could not be written; empty: it does.
     std::string writers_refused() const;
+    // The first block that was found bad on its disk (damaged() of the store); empty: none was. It may read the disk.
+    std::string damaged() const;
+    // Tests': as if a reader had met one.
+    void meet_damage(std::string why);
     // A database that is to be one of a new group's: what follows from the documents is written anew from them, and no place is left of a
     // group that it was in. An OLTP store's, opened as ever, outside of a transaction.
     Expected<void> make_member();

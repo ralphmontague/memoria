@@ -1246,7 +1246,7 @@ public:
         if (valid) {
             valid = validate_loaded_block<Profile>(ptr_cast<const BlockType>(bytes.data()), bytes.size(), block_id);
         }
-        if (MMA_UNLIKELY(!valid) && store_->read_only_ && !store_->validating_open_) {
+        if (MMA_UNLIKELY(!valid) && store_->inspects()) {
             store_->inspected_corrupt_[pos] = memoria::to_string(valid.error());
             return {};
         }
@@ -1301,13 +1301,15 @@ public:
                     "block {} is not the block its parent sealed: its seal is {}, the parent's hash {}",
                     block_id, block->seal().to_string(), expected_seal.to_string());
             };
-            if (store_->read_only_ && !store_->validating_open_) {
+            if (store_->inspects()) {
                 // An inspection: recorded, refused by check_inspected_block().
                 Expected<void> e = error();
                 store_->inspected_corrupt_[pos] = memoria::to_string(e.error());
                 return;
             }
-            throw_error(error());
+            Expected<void> e = error();
+            store_->note_damage(e.error(), pos, pin.size());
+            throw_error(std::move(e.error()));
         }
         pin.mark_attested();
     }

@@ -319,11 +319,13 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
                     valid = validator(pos, e->bytes.span());
                 }
                 if (!valid) {
+                    // Loaded as any, from the device, or fails as one.
                     erase(e);
                     e->pins += CacheEntry::ERASED;
                     e->state = CacheEntry::FAILED;
                     unpin(e);
-                    return std::unexpected(std::move(valid.error()));
+                    rereads_++;
+                    continue;
                 }
                 e->prefetched = false;
                 prefetch_hits_++;
@@ -339,13 +341,22 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
 
         // The domain's copy, else the device's. May suspend: other fibers
         // find the entry LOADING and wait on it.
-        const bool from_domain = domain_ && domain_->get(pos, e->bytes.span());
+        bool from_domain = domain_ && domain_->get(pos, e->bytes.span());
         auto loaded = from_domain ? Expected<void>{} : queue_.read(pos, e->bytes.span(), IoClass::SYNC_READ);
-        if (loaded && validator_ && !from_domain) {
-            loaded = validator_(pos, e->bytes.span());
-        }
-        if (loaded && validator) {
-            loaded = validator(pos, e->bytes.span());
+        const auto validate = [&]() -> Expected<void> {
+            if (validator_ && !from_domain) {
+                LOGOS_TRY_VOID(validator_(pos, e->bytes.span()));
+            }
+            return validator ? validator(pos, e->bytes.span()) : Expected<void>{};
+        };
+        if (loaded) {
+            loaded = validate();
+            if (!loaded && e->pins < CacheEntry::ERASED) [[unlikely]] {
+                rereads_++;
+                from_domain = false;
+                loaded = queue_.read(pos, e->bytes.span(), IoClass::SYNC_READ);
+                if (loaded) loaded = validate();
+            }
         }
         // Discarded while it was loaded (BC19): the bytes are this call's, not the cache's.
         const bool detached = e->pins >= CacheEntry::ERASED;
@@ -354,6 +365,7 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
             e->state = CacheEntry::FAILED;
             e->waiters.notify_all();
             unpin(e);
+            failed_discarded_ = detached;
             return std::unexpected(std::move(loaded.error()));
         }
         e->state = CacheEntry::CLEAN;
@@ -1111,6 +1123,7 @@ BlockCacheStats BlockCache::stats() const noexcept
         .prefetch_hits = prefetch_hits_,
         .sealed = sealed_,
         .domain_hits = domain_hits_,
+        .rereads = rereads_,
     };
 }
 

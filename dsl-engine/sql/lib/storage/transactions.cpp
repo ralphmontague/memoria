@@ -226,6 +226,20 @@ std::string Storage::writers_refused() const
     return why;
 }
 
+std::string Storage::damaged() const
+{
+    const auto& sh = *impl_->sh;
+    std::string r;
+    auto looked = catch_as_error([&] { r = sh.oltp ? sh.oltp->damaged() : sh.swmr ? sh.swmr->damaged() : std::string(); });
+    (void)looked;                       // it is closed
+    return r;
+}
+
+void Storage::meet_damage(std::string why)
+{
+    impl_->sh->oltp->reader_hub()->damage()->note({.why = std::move(why)});
+}
+
 void Storage::follow() noexcept
 {
     auto& c = copied(*impl_);

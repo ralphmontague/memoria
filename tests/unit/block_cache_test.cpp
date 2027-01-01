@@ -23,7 +23,9 @@
 #include "fiber_device_driver.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -241,7 +243,8 @@ TEST_CASE("block cache: a failed validation caches nothing", "[cache]")
     REQUIRE_FALSE(cache.resident(2 * B));
     REQUIRE(cache.get(B, B));
     REQUIRE(cache.get(B, B));
-    REQUIRE(calls == 2);    // validated once per load
+    REQUIRE(calls == 3);    // validated once per load, and the bad one read once more
+    REQUIRE(cache.stats().rereads == 1);
 }
 
 TEST_CASE("block cache: pinned blocks outlive the bound", "[cache]")
@@ -510,6 +513,47 @@ TEST_CASE("block cache: a pin outlives its cache", "[cache]")
     }
     REQUIRE(version_of(pin.span(), B) == 9);
     pin.reset();
+}
+
+TEST_CASE("block cache: a block that fails its validation is read once more", "[cache]")
+{
+    // The bytes are bad on their way, once; or on the device.
+    struct Device final: BlockDevice {
+        RamDevice of{8 * B};
+        int reads{}, bad{};
+        size_t alignment() const noexcept override { return of.alignment(); }
+        uint64_t size() const noexcept override { return of.size(); }
+        uint64_t max_size() const noexcept override { return of.max_size(); }
+        DeviceLimits limits() const noexcept override { return of.limits(); }
+        std::string describe() const override { return "bad at times"; }
+        Expected<void> read(uint64_t pos, std::span<uint8_t> out) override
+        {
+            LOGOS_TRY_VOID(of.read(pos, out));
+            if (++reads <= bad) out[17] ^= 1;
+            return {};
+        }
+        Expected<void> write(uint64_t pos, std::span<const uint8_t> in) override { return of.write(pos, in); }
+        Expected<void> barrier() override { return of.barrier(); }
+        Expected<void> grow(uint64_t size) override { return of.grow(size); }
+        Expected<void> discard(uint64_t pos, uint64_t length) override { return of.discard(pos, length); }
+    } dev;
+    const BlockCache::Validator is_zero = [](uint64_t, std::span<const uint8_t> bytes) -> Expected<void> {
+        if (std::ranges::all_of(bytes, [](uint8_t b) { return b == 0; })) return {};
+        return make_error(ErrorCode::CORRUPT_DATA, "not zeros");
+    };
+    const bool ahead = GENERATE(false, true);
+    dev.bad = GENERATE(1, 100);
+    INFO("read ahead: " << ahead << ", bad reads: " << dev.bad);
+    BlockCache cache(dev, 1024 * B);
+    if (ahead) {
+        REQUIRE(cache.prefetch(B, B));
+        while (cache.prefetches_in_flight()) fibers::this_fiber::yield();
+    }
+    auto pin = cache.get(B, B, is_zero);
+    CHECK(bool(pin) == (dev.bad == 1));
+    CHECK(cache.resident(B) == (dev.bad == 1));
+    CHECK(cache.stats().rereads == (ahead && dev.bad > 1 ? 2 : 1));
+    if (!pin) CHECK(error_code(pin.error()) == ErrorCode::CORRUPT_DATA);
 }
 
 TEST_CASE("block cache: a per-call validator", "[cache]")

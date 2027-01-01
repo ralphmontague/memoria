@@ -385,6 +385,10 @@ struct ISWMRStore: IBasicSWMRStore<Profile> {
     // Why it takes no writers until it is opened again: a write to the device failed, and what is
     // on the disk is not known. Empty: it takes them.
     virtual std::string writers_refused() const = 0;
+
+    // The first block that was found bad on the disk, and how: its bytes are not what was written, or it can't be read for more than some seconds.
+    // Empty: none was. It may read the disk. On the store's thread.
+    virtual std::string damaged() = 0;
     using Base = IBasicSWMRStore<Profile>;
 
     using ProfileT = Profile;
@@ -948,6 +952,10 @@ struct IOLTPStore: IBasicSWMRStore<Profile> {
     // Why it takes no writers until it is opened again: a write to the device failed, and what is
     // on the disk is not known. Empty: it takes them.
     virtual std::string writers_refused() const = 0;
+
+    // The first block that was found bad on the disk, and how: its bytes are not what was written, or it can't be read for more than some seconds.
+    // Empty: none was. It may read the disk. On the store's thread.
+    virtual std::string damaged() = 0;
 
     // modify(fn) is gone: write(fn) is the writer as a function
     // (docs/write-transactions.md).

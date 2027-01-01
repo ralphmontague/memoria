@@ -98,6 +98,9 @@ struct Copies::Impl final: Confirmed, StateOf {
     bool for_entries{};                 // the last one that was asked for was wanted for them too
     std::string not_asked;              // why no copy is asked for though it is time, last
     std::set<uint32_t> held;            // databases that differ again, as the log has it
+    Clock::time_point hands_at{};       // the lead is not given away for a damaged database before this
+    unsigned alone{};                   // ticks since another server led
+    std::string stays;                  // why it leads on with a damaged database, last
     std::optional<Clock::time_point> broken_from;
     std::string said;                   // the last trouble that the log has, and when
     Clock::time_point said_at{};
@@ -177,6 +180,8 @@ struct Copies::Impl final: Confirmed, StateOf {
     void took(const Kept& state, const Expected<void>& r) override;
     Asking::Settings pauses() const { return {set.copies_first, set.copies_most, set.copies_calm}; }
     std::vector<uint32_t> lost() const;
+    uint64_t heir();
+    Expected<void> mind_damage();
     Expected<void> disk_takes(const std::vector<uint32_t>& these);
     std::string called(uint32_t oid) const;
     void no_answers();
@@ -543,7 +548,7 @@ std::string Copies::Impl::called(uint32_t oid) const
 std::vector<uint32_t> Copies::Impl::lost() const
 {
     std::vector<uint32_t> r;
-    for (const auto& [oid, d]: databases) if (!d.stopped.empty() && !d.sick()) r.push_back(oid);
+    for (const auto& [oid, d]: databases) if (d.lost()) r.push_back(oid);
     return r;
 }
 
@@ -634,7 +639,7 @@ Kept Copies::Impl::what_is_here()
     k.server = set.self;
     k.state.index = std::min(group->confirmed(), looked - given);
     for (const auto& [oid, d]: databases) {
-        if (!d.stopped.empty()) continue;           // also a sick one: what it lacks may be gone with the next answer
+        if (!d.stopped.empty() || d.replace) continue;          // also a sick one: what it lacks may be gone with the next answer
         k.state.index = std::min(k.state.index, d.needs());
         const std::lock_guard guard(d.to->lock);
         k.databases[oid].on_disk = d.to->doubt.value_or(d.on_disk);
@@ -699,7 +704,7 @@ void Copies::Impl::take_state(Done& d)
             f.to = i.to;
             f.has({}, i.place);
         }
-        else if (was != old.end() && was->second.stopped.empty()) {
+        else if (was != old.end() && d.what.stays.contains(oid) && was->second.stopped.empty()) {
             f.to = was->second.to;
             f.on_disk = was->second.on_disk;
             f.seen = was->second.seen;
@@ -846,8 +851,11 @@ Expected<void> Copies::Impl::step(bool tick)
     for (auto& [oid, d]: databases) {
         if (const auto why = d.look(); !why.empty() && d.led) return make_error(ErrorCode::CONFLICT, "this server gives up the lead: {}", why);
         if (!set.heals) d.to->sick = false;
-        sound &= d.stopped.empty();
-        lost |= !d.stopped.empty() && !d.sick();
+    }
+    if (tick) { LOGOS_TRY_VOID(mind_damage()); }
+    for (const auto& [oid, d]: databases) {
+        sound &= d.stopped.empty() && !d.replace;
+        lost |= d.lost();
     }
     // Alone in the group it goes on with the others, since nobody else can lead.
     if (!sound && (!yields || asks_state != lost) && !group->only_voter()) {
@@ -942,6 +950,45 @@ void Copies::Impl::tell_fresh(bool tick)
     bounds.tell(*set.links, set.self, servers, now, answered, may, tick);
 }
 
+// Of a server that leads: who lacks least of those that could. 0: nobody.
+uint64_t Copies::Impl::heir()
+{
+    uint64_t to = 0, least = ~uint64_t{0};
+    for (const auto& [id, name]: set.servers) {
+        const auto lacks = id == set.self ? std::nullopt : group->lacks(id, false);
+        if (lacks && *lacks < least) to = id, least = *lacks;
+    }
+    return to;
+}
+
+// A database with a bad block goes on till its copy is here (docs/self-healing-design.md, 6). First another server is to lead, if one can. With each tick.
+Expected<void> Copies::Impl::mind_damage()
+{
+    const uint64_t leader = group->leader();
+    alone = leader && leader != set.self ? 0 : alone + 1;
+    // Nobody gives the copy, and nobody but this server may be there to lead.
+    if (alone > 30) for (auto& [oid, d]: databases) d.replace = false;
+    if (!set.asks || group->only_voter()) return {};
+    for (auto& [oid, d]: databases) {
+        if (d.damaged.empty() || !d.stopped.empty() || d.replace) continue;
+        if (group->leads()) {
+            if (group->hands_to() || Clock::now() < hands_at) return {};
+            const uint64_t to = heir();
+            std::string why = std::format("{} has a damaged block, and {}: {}", called(oid), to ? std::format("server {} is to lead", to) : "this server leads on, since no other one can",
+                                          d.damaged);
+            if (to || why != stays) say(set.self, why);
+            stays = std::move(why);
+            if (!to) return {};
+            hands_at = Clock::now() + 100 * set.tick;
+            return group->hand_over(to);
+        }
+        if (alone || asking.next(oid, false, pauses(), Clock::now()) > Clock::now()) continue;
+        d.replace = true;
+        say(set.self, std::format("{} has a damaged block, and is asked of the server that leads: {}", called(oid), d.damaged));
+    }
+    return {};
+}
+
 // Another server is to lead, and this one goes when it does: the others need not find out that it is gone.
 void Copies::Impl::leave()
 {
@@ -949,11 +996,7 @@ void Copies::Impl::leave()
     auto next = Clock::now() + set.tick;
     while (group && group->leads() && !group->only_voter() && Clock::now() < till) {
         if (!group->hands_to()) {
-            uint64_t to = 0, least = ~uint64_t{0};
-            for (const auto& [id, name]: set.servers) {
-                const auto lacks = id == set.self ? std::nullopt : group->lacks(id, false);
-                if (lacks && *lacks < least) to = id, least = *lacks;
-            }
+            const uint64_t to = heir();
             if (!to) return;                                // nobody hears it
             (void)group->hand_over(to);
         }

@@ -54,6 +54,7 @@ public:
         uint64_t term{}, number{};      // the last commit's place
         uint64_t shown{};               // the number of the last commit that other sessions see
         bool sick{};                    // it stopped, its disk is the cause, and the log still has what it lacks: see Copies::Settings::heals
+        std::string damaged;            // a block of its file is bad on the disk. Another server gives a copy, if this one need not lead; till then it goes on
     };
     ~Copy();
 

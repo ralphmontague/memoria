@@ -17,7 +17,7 @@
 # what it was told. SH1: what it was told is committed is there. SH3: when the disk is well, so is the database, without a restart. SH4: in a group nobody
 # sends a copy for that (the file is the same one). SH5: sessions of other databases notice nothing, unless it is the system database.
 #
-#   healing_test.py MSQLD WORKDIR SHIM [alone | swmr | group | files]
+#   healing_test.py MSQLD WORKDIR SHIM [alone | swmr | group | files | damage]
 #
 # swmr: alone, with stores of that kind.
 
@@ -554,11 +554,111 @@ def files():
     g.stop()
 
 
+
+# Blocks of a database are damaged while its server runs (docs/self-healing-design.md, 6).
+NEEDLE = b"a needle in the file"
+
+
+def spoil(path):
+    with open(path, "r+b") as f:
+        data, at, n = f.read(), -1, 0
+        while (at := data.find(NEEDLE, at + 1)) >= 0:
+            f.seek(at)
+            f.write(b"A")
+            n += 1
+        os.fsync(f.fileno())
+    check(n > 1000, "the rows are in the file: %d" % n)
+
+
+def damage():
+    rows = "INSERT INTO n SELECT i, '%s ' || i FROM generate_series(1, 5000) i" % NEEDLE.decode()
+    reads = "SELECT count(*) FROM n WHERE s LIKE 'a needle%'"
+    _ns["ENV"] = dict(os.environ, TMPDIR=WORK)
+
+    # A server alone: this table can't be read, all else can, and it is told which block it is.
+    data = os.path.join(WORK, "damaged")
+    s = Server("--data", data)
+    for db in ("app", "other"):
+        ask(s, "CREATE DATABASE " + db)
+        ask(s, "CREATE TABLE n (a int, s text)", db)
+        ask(s, "CREATE TABLE t (a int)", db)
+        ask(s, rows, db)
+    # A server that has just begun does not have the rows in its memory.
+    s.stop()
+    s = Server("--data", data)
+    spoil(os.path.join(data, "app.mdb"))
+    check(health(s, "app")[0] == "well", "nobody has read it yet")
+
+    def code(s, db):
+        c = connect(s, db)
+        try:
+            return error_of(c, reads).get("C")
+        finally:
+            c.terminate()
+    check(code(s, "app") == "XX001", "the damaged rows are not read")
+    h = soon("it is told", lambda: (lambda h: h[0] == "damaged" and h)(health(s, "app")))
+    check("its bytes hash to" in h[3] and h[5] == "f", "which block it is: %s" % h)
+    check(s.said().count("database app is damaged") == 1, "the log has it once: " + s.said())
+    ask(s, "INSERT INTO t VALUES (1)", "app")
+    check(ask(s, "SELECT a FROM t", "app") == [["1"]], "another table is read and written")
+    check(code(s, "other") is None and health(s, "other")[0] == "well", "the other database is well")
+    time.sleep(1.5)
+    check(s.said().count("database app is damaged") == 1, "still once")
+    s.stop()
+
+    # The server that leads: another one leads, and the copy comes while this one goes on.
+    g = Group("d", databases=("app", "other"))
+    g.start(1, 2, 3)
+    n = g.leader("app")
+    ask(g.servers[n], "CREATE TABLE n (a int, s text)", "app")
+    ask(g.servers[n], rows, "app")
+    for m in (1, 2, 3):
+        g.shows(m, reads, [["5000"]], "app")
+    g.whole()
+    g.stop()
+    g.start(1, 2, 3)
+    for follows in (False, True):
+        g.whole()
+        n = g.leader("app")
+        if follows:
+            n = n % 3 + 1
+        if follows:
+            g.servers[n].stop()
+            g.start(n)
+            g.whole()
+        s, path = g.servers[n], os.path.join(g.dirs[n], "app.mdb")
+        spoil(path)
+        ino, said = os.stat(path).st_ino, len(s.said())
+        ask(g.servers[g.leader("other")], "CREATE TABLE w%d (a int)" % follows, "other")
+        w = Writer(list(g.servers.values()), "other", table="w%d" % follows, group=True)
+        # Whoever reads meets it. On a server that has just begun the rows are in nobody's memory.
+        codes = set()
+
+        def read():
+            try:
+                codes.add(code(s, "app"))
+            except GONE:
+                codes.add("gone")
+            return os.stat(path).st_ino != ino
+        soon(lambda: "another file is there, %s: %s" % (codes, s.said()[said:]), read)
+        check("XX001" in codes, "a reader met it: %s" % codes)
+        g.shows(n, reads, [["5000"]], "app")
+        soon("well", lambda: health(s, "app")[0] == "well")
+        check(s.said()[said:].count("the state of another server came") == 1, "one copy: " + s.said()[said:])
+        check(("is to lead" in s.said()[said:]) == (not follows), "who leads gives it away first: " + s.said()[said:])
+        w.end()
+        g.whole()
+        for x in g.live().values():
+            w.all_there(x)
+            w.verify(x, "after a damaged block")
+    g.stop()
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        {"alone": alone, "swmr": alone, "group": group, "files": files}[KIND]()
+        {"alone": alone, "swmr": alone, "group": group, "files": files, "damage": damage}[KIND]()
     finally:
         for s in _ns["running"]:
             if s.there():

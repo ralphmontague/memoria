@@ -137,6 +137,7 @@ struct Channel {
     };
     std::optional<Copied> copied;       // the last one that was asked for
     std::string wants_copy;             // a file to be made for another server, of what is confirmed. None: nobody waits for it any more
+    std::string damaged;                // a block of its file is bad, and the rest goes on; empty: none that is known
     std::string resigns;                // why this server is to give up its lead now
 
     // The group's thread. False: not taken, everything is to be given again.
@@ -153,6 +154,8 @@ struct Channel {
     void may_show_all();            // that is confirmed: from now on it is not told what is shown
     void stop(std::string why, bool sick = false);
     void resign(std::string why);
+    void tell_damaged(std::string why);
+    std::string is_damaged();
     std::string copy_wanted();      // not made yet
     void told_copied(Copied c);
     // False: there is no room for it.
@@ -193,6 +196,9 @@ struct Feed {
     uint64_t seen{};                // the number of the last transaction that its sessions see, on its disk or not
     std::string stopped;
     bool sick() const noexcept { return !stopped.empty() && to->sick; }
+    std::string damaged;            // as the channel has it
+    bool replace{};                 // it goes on, and another server is asked for a copy, which takes its place
+    bool lost() const noexcept { return replace || (!stopped.empty() && !sick()); }
     // The confirmed transactions that are not on its disk, and where each begins, by their numbers. The last one may have no end yet.
     struct Transaction {
         uint64_t number{}, entry{};
