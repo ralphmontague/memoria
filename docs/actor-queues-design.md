@@ -1,6 +1,6 @@
 # The actors' queues in order of arrival
 
-Status: 2026-12-31, draft; measured, nothing is built. The idea is the user's: the queues of a shard of actors in the container of the replication log ([log-list-design.md](log-list-design.md)), a list of blocks, so that less is copied on write. The questions are in section 8.
+Status: 2026-12-31, approved; AQ-a built, AQ-b to come. The idea is the user's: the queues of a shard of actors in the container of the replication log ([log-list-design.md](log-list-design.md)), a list of blocks, so that less is copied on write. The questions are in section 8.
 
 ## 1. In short
 
@@ -50,33 +50,37 @@ The run with 100 messages a turn was too short for a point, and says nothing abo
 
 ## 3. The list
 
-A shard gets a fourth container, `EntryLog`. **An entry of it is a commit's messages**: for each the actor, its number, and what the queue has today (time, what it is, its bytes). So the head of 32 bytes is there once in a commit. Nothing is written for a message that is taken and covered by a state in the same turn, as today.
+A shard has a fourth container, `EntryLog`. **A record of it is some messages of one commit**, about 4 KiB, or one that is longer: for each the actor, its number, and what the queue has (time, what it is, its bytes). A commit adds as many records as it needs, in one append. The draft had one record for a commit; then whoever wants one message of it would read all before it. Nothing is written for a message that is taken and covered by a state in the same turn, as before.
 
-- **In memory**, an actor that is loaded has its entries, as today. The shard has for each entry of the list how many of its messages are still needed. A message is needed until its actor's `done` is at or past it, or the actor is gone.
-- **The beginning is cut off** up to the first entry of which something is needed (`drop_before`), in the transaction that writes the states. No block is read for that.
-- **An open reads the list once**, from its beginning, and notes for each actor where its messages are. Today an open reads the rows only, 1 to 7 ms for 10,000 actors. `log_bench` reads 200 MB of a list in 99 ms, so the limit of section 4 is also one for the time of an open.
-- **An actor that is loaded** after that reads its messages by these places. They are not side by side as now, so it is a block for each in the worst case. This happens after an open only: an actor that leaves the memory has its state written, and nothing that waits.
+- **In memory**, an entry of an actor that is loaded knows its record. Of the others the shard has the places, 16 bytes an entry. For each record it has how many of its entries are still needed. An entry is needed until its actor's `done` is at or past it, or the actor is gone.
+- **The beginning is cut off** up to the first record of which something is needed (`drop_before`), when the commit has records to add. That is no write of its own, and reads the block where the list then begins, no other.
+- **An open reads the list once**, from its beginning, and notes the places.
+- **An actor that is loaded** reads its records by these places. They are not side by side as before, so it is a block for each in the worst case. This happens after an open only: an actor that leaves the memory has its state written, and nothing that waits.
+- **An entry that failed** after it was written is written once more, where it was: in the list again, and the later one counts, or aside.
+- **An actor that goes** leaves a mark in the list, since its number may be given to a new one. What is before the mark is not the new one's.
 
 ## 4. Who holds the beginning
 
-The list can be cut off at the beginning only. An actor with one old message and no state after it keeps all that came later. Two kinds do that:
+The list can be cut off at the beginning only. An actor with one old message and no state after it keeps all that came later. So when the list is longer than `queue_bytes` (64 MiB), a commit goes over the records at its beginning:
 
-- **Actors in memory that take little.** At most `loaded` of them, 10,000. When the list is longer than `queue_bytes` (64 MiB is proposed), those at its beginning have their states written. In the measured runs a state is about 10 KB with all blocks. With 64 MiB and messages of 80 bytes an actor of 10,000 has taken 80 messages by then, so that is 130 bytes a message at most. Actors that reach `keep_entries` before cost nothing more.
-- **Actors that can't write a state**: they stopped, or can't be read, or were not loaded since an open. The last are loaded, a few in each turn. Of the others the messages are **put aside**: into the tree by (actor, number), which is the container of today. So each message is moved once at most, and what is aside is read as now.
+- **An actor in memory that took the entry** has its state written, and with that all it took is free.
+- **The others' entries are put aside**: into the tree by (actor, number), the container of before. These are entries not taken yet, of actors that stopped, and of actors that are not in memory. An entry is moved once at most. The draft loaded the last ones; to move an entry is less than to read a state and run its entries again.
 
-So the tree stays, and is empty but for these. A commit has a message in one of the two places, never in both or none.
+So the tree stays, and is empty but for these. An entry is in one of the two places, never in both or none.
 
-A limit on moving is needed: a turn puts aside or writes states for at most as many bytes as it has written itself, and some more the longer the list is over its limit. So no turn stands still for it.
+**No turn stands still for it.** A commit moves at most twice the bytes that it writes itself, and writes the states of at most one actor for 16 new entries, and 16 more. If that is not enough, the record stays and the list may grow by a half. Past that the entries that were taken go aside too, so the list gets shorter with each turn.
+
+`queue_bytes` 0 is a shard without a list: all goes into the tree, and a list that is there gets empty.
 
 ## 5. What does not change
 
 - **An actor's view**: B1 to B5 of [actors-shard-design.md](actors-shard-design.md). Numbers are an actor's own, and it takes its messages in their order.
 - **The log of a shard, and other servers.** An entry of the log is a turn's calls, and has nothing of where messages lie. When states are written depends on a server's memory already, and is no part of what two servers compare (SL3).
-- **Shards in format 4** are opened: all their entries are "aside". The first commit makes the list and writes format 5. An older program refuses that.
+- **Shards in format 4** are opened: all their entries are "aside". The first commit writes format 5, and the first that has entries makes the list. An older program refuses that.
 
 With a log the list in the store has the same messages as the log, for a second time. They could be read from there instead. Then the log could not be cut off before the states are written, and a state for another server would need a part of the log. The gain is from 81 to 45 bytes, so this is not proposed.
 
-**What does change beside the store: a state for another server** ([shard-copies-design.md](shard-copies-design.md), SC-d). It goes as the rows of the three containers in the order of their keys, in pieces. The list goes after them, entry by entry, and the receiver appends it to a list of its own. The containers of a shard are numbered by threes, one three for each state in the store, so the lists need numbers of their own. Servers of a group then have to be of one version while a state goes over, or the older one refuses the piece.
+**What does change beside the store: a state for another server** ([shard-copies-design.md](shard-copies-design.md), SC-d). It goes as the rows of the three containers in the order of their keys, in pieces. The list goes after them, record by record, and the receiver appends it to a list of its own. The containers of a shard are numbered by threes, one three for each state in the store, so the lists have numbers of their own. Servers of a group then have to be of one version while a state goes over, or the older one refuses the piece.
 
 ## 6. The rows
 
@@ -86,11 +90,11 @@ This touches more of the shard: who reads a row has to ask the memory first, and
 
 ## 7. Steps and laws
 
-1. **AQ-a.** The list, what is put aside, format 5. Measured as in section 2, and the time of an open with a full list.
+1. **AQ-a, built.** The list, what is put aside, format 5. Section 9 has the numbers.
 2. **AQ-b.** The rows in the list. Only if the numbers after AQ-a are as expected.
 
-- **AQ1.** A shard with a list and one without give the same for the same calls. The model test of today's shard runs with both.
-- **AQ2.** A message is in the list or aside, once, until the state of its actor has it. After that it is in neither when the list's beginning has passed it. Checked after each commit in tests, against the rows.
+- **AQ1.** A shard with a list and one without give the same for the same calls. The random tests of a shard run with lists of 0, 1, 300 and 5000 bytes and of 64 MiB, and compare shards with different ones.
+- **AQ2.** A message is in the list or aside, once, until the state of its actor has it. After that it is in neither when the list's beginning has passed it. `Shard::check()` reads the store and compares; the random tests call it after each turn.
 - **AQ3.** After a crash at any write AQ1 and AQ2 hold.
 - **AQ4.** The list is shorter than twice `queue_bytes` if no single turn is longer, whatever actors do: some idle, some stopped, some that can't be read.
 
@@ -100,3 +104,34 @@ This touches more of the shard: who reads a row has to ask the memory first, and
 - **Q2.** `queue_bytes`: 64 MiB a shard? It bounds the file and the time of an open. *Proposed:* yes, a setting.
 - **Q3.** AQ-b right after AQ-a? *Proposed:* yes, if small turns matter: shards with few messages in a flush gain nothing much without it.
 - **Q4.** The log is off by default. What it saves with small turns is not known, since that run had no point. *Proposed:* it stays off; what is right without other servers can be asked again after AQ-b, with the two measured side by side.
+
+All four were accepted as proposed on 2026-12-31.
+
+## 9. What AQ-a gives
+
+`actors_bench` as in section 2, 2026-12-31, the same machine and disk (`/var/tmp`, Samsung 860 EVO), one run each, 14 at once. "Tree" is `queue_bytes` 0 (`ACTORS_BENCH_LIST=0`).
+
+| Actors | Messages a turn | Log | Bytes a message: tree, list | Instructions a message: tree, list |
+|---|---|---|---|---|
+| 1,000 | 1,000 | no | 2,473, **92** | 284,200, 219,400 |
+| 1,000, states are written too | 1,000 | no | 3,100, **129** | 297,000, 224,600 |
+| 10,000 | 1,000 | no | 3,014, **434** | 295,300, 227,700 |
+| 10,000 | 100 | no | 6,330, **2,809** | 296,300, 233,000 |
+| 10,000 | 10 | no | 10,958, **7,231** | 260,900, 204,700 |
+| 1,000, states are written too | 1,000 | yes | 128, **77** | 297,200, 224,800 |
+| 10,000 | 1,000 | yes | 276, **70** | 300,600, 226,000 |
+
+What is left without a log is near to the trial without queues (60, 96, 401, 2,767, 6,821), so the rest are the actors' rows: AQ-b.
+
+**At its limit**, 10,000 actors, 400,000 messages, 1,000 a turn, no log:
+
+| `queue_bytes` | Bytes a message | States a message | Entries put aside | Instructions |
+|---|---|---|---|---|
+| 0 | 5,303 | 0 | | 304,800 |
+| 1 MiB | 2,436 | 0.078 | 235,432 | 279,900 |
+| 4 MiB | 1,110 | 0.062 | 5,990 | 243,300 |
+| 16 MiB, not reached | 438 | 0 | 0 | 226,700 |
+
+**Many shards**, `many 10000 5 4 256 DIR 2`, two runs each in turn: 12,055 and 11,736 messages a second with the tree, 19,863 and 17,555 with the list. A commit asked for two flushes before (190 commits and 370 requests a second) and asks for one now (310 and 300): its new blocks fit into the header's list. The file has 18 MB and not 85.
+
+**An open** has to read the list. Alone on that disk: 104 ms with a list of 7.6 MB, 388 and 500 ms with one of 58 MB. In memory 28 ms with 7.6 MB. Without a list it is some milliseconds. Of a shard that is closed by `keep()` after an open the list stays as it is, since actors that are not in memory write no states.

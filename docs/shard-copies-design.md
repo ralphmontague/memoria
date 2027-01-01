@@ -243,7 +243,7 @@ A shard that nobody else has costs the same as before SC-c (`actors_bench one 10
 
 **What the log keeps for others.** The last 2^20 entries, and of these no more than the last blocks that have 1 GiB together (`Others::keep`, `keep_bytes`).
 
-**What goes.** The rows of the shard's three containers, as a snapshot of the leader's last commit has them, with the last entry that they have, its term and the members after it. The leader's thread reads a piece when it is needed, about 1 MiB at a time. So the shard goes on, and so do the others of the thread. While somebody gets a state the log keeps all entries after it.
+**What goes.** The rows of the shard's three containers, and after them the records of its list ([actor-queues-design.md](actor-queues-design.md)), as a snapshot of the leader's last commit has them, with the last entry that they have, its term and the members after it. The leader's thread reads a piece when it is needed, about 1 MiB at a time. So the shard goes on, and so do the others of the thread. While somebody gets a state the log keeps all entries after it.
 
 **A leader that is not sure of its own state.** One that was just elected has turns to run yet, and the first of them may say that the turn before went otherwise here. It can't simply wait: if one server is dead and the other lacks entries, no turn is confirmed until that one has a state. So it looks at the next turn in its log, confirmed or not. If the checksum there is not its own, it gives nothing, and is asked again. If it is, or if there is no such turn, it gives its state.
 

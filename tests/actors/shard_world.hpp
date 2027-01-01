@@ -48,6 +48,7 @@ using circuit::PackWriter;
 using test::Disk;
 using test::Raw;
 using test::Teller;
+using test::list_size;
 
 constexpr uint64_t MB = 1 << 20;
 

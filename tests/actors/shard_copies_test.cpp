@@ -206,6 +206,7 @@ struct World {
         set.refused_kept = pick(2) * 5;
         set.callers_kept = std::chrono::milliseconds(12);
         set.keep_entries = 1 + pick(6);
+        set.queue_bytes = list_size(pick(5));
         set.loaded = pick(6);
         set.point_bytes = pick(3) ? 1 + pick(4000) : 16 * MB;
         if (settings) settings(s.id, set);
@@ -1143,7 +1144,7 @@ TEST_CASE("a state that is not of the entry that it is said to be", "[shard][cop
 {
     Lacking f([](Shard::Others& o) { o.keep = 1; });
     Server& s = *f.third;
-    const uint64_t done = s.shard->done();
+    const uint64_t last = s.shard->last();
     const auto went = hear_here(f.w, s, [&](replication::Message& m) { if (m.kind == replication::Message::Kind::PIECE) m.index++; });
     REQUIRE_FALSE(went);
     CHECK(error_code(went.error()) == ErrorCode::CORRUPT_DATA);
@@ -1151,7 +1152,7 @@ TEST_CASE("a state that is not of the entry that it is said to be", "[shard][cop
     // What it had is as it was.
     s.shard.reset();
     must(f.w.start(s, false));
-    CHECK(s.shard->done() == done);
+    CHECK(s.shard->last() == last);
     CHECK(s.shard->useless().empty());
     f.ticks(12);
     CHECK(f.w.lacked == 1);
@@ -1195,15 +1196,15 @@ TEST_CASE("states that do not come to their end leave nothing", "[shard][copies]
         }
     }
     CHECK(w.replaced == 0);
-    CHECK(containers(w, s) == 6);                               // its own, and the last ones that came
-    CHECK(s.shard->stats().leftover == 3);
+    CHECK(containers(w, s) == 8);                               // its own, and the last ones that came
+    CHECK(s.shard->stats().leftover == 4);
     // Those are known since it was opened, and are not to be removed twice.
     REQUIRE(must(hear_here(w, s)).replaced);
     w.replace(s);
     f.deliver();
     f.ticks(12);
     CHECK(s.shard->stats().leftover == 0);
-    CHECK(containers(w, s) == 3);
+    CHECK(containers(w, s) == 4);
     CHECK(w.lacked == 1);
     f.same();
 }
@@ -1221,7 +1222,7 @@ TEST_CASE("what a server had before a state came goes in parts", "[shard][copies
     Server& s = *f.third;
     const auto left = [&] { return s.shard->stats().leftover; };
     const auto another = [&] {
-        f.ticks(3);                                             // the leader hears that the state before is there, and keeps no more entries for it
+        f.ticks(4);                                             // the leader hears that the state before is there, and keeps no more entries for it
         part(w, &s);
         // The log lets go of whole blocks, and entries are small here.
         const auto begin = [&] { return f.l->shard->done() - f.l->shard->stats().logged; };
@@ -1244,44 +1245,45 @@ TEST_CASE("what a server had before a state came goes in parts", "[shard][copies
         return n;
     };
     another();                                                  // it had little
-    CHECK(left() == 3);
-    CHECK(names() == 6);
+    CHECK(left() == 4);
+    CHECK(names() == 8);
     ticks();
     CHECK(left() == 0);
     cut_now(w, s);                                              // it is on the disk
     CHECK(left() == 0);
-    CHECK(names() == 3);
+    CHECK(names() == 4);
 
     another();
-    CHECK(left() == 3);
+    CHECK(left() == 4);
     const int n = ticks();
-    CHECK(n > 4);                                               // one for each of the three, and more for the actors
+    CHECK(n > 4);                                               // one for each of the four, and more for the actors
     CHECK(n < 20);                                              // and not 60: the parts grow
-    CHECK(names() == 3);
+    CHECK(names() == 4);
 
     // They get smaller while the disk is slow.
     another();
     cut_now(w, s);                                              // its cache is empty
     s.power->pause = std::chrono::milliseconds(35);
-    for (int i = 0; i < 3; i++) must(s.shard->tick());
+    for (int i = 0; i < 4; i++) must(s.shard->tick());
     s.power->pause = {};
-    CHECK(left() == 1);
+    CHECK(left() >= 1);
+    CHECK(left() <= 2);                                         // the queue may take two
     CHECK(ticks() > n);
-    CHECK(names() == 3);
+    CHECK(names() == 4);
 
     // The power goes in the middle.
     another();
-    for (int i = 0; i < 4; i++) must(s.shard->tick());
+    for (int i = 0; i < 5; i++) must(s.shard->tick());
     w.net.clear();
     CHECK(left() > 0);
     cut_now(w, s);
-    CHECK(left() == 3);
+    CHECK(left() == 4);
     f.send(1, 5);
     // Another state comes in the middle.
     another();
-    CHECK(left() > 3);
+    CHECK(left() > 4);
     CHECK(ticks() > 4);
-    CHECK(names() == 3);
+    CHECK(names() == 4);
 
     // A part that can't be read goes with the whole, and what can't go stays till the next open. The shard does not care.
     another();
@@ -1289,8 +1291,8 @@ TEST_CASE("what a server had before a state came goes in parts", "[shard][copies
     s.power->bad_reads = 1;
     must(s.shard->tick());
     CHECK(s.power->bad_reads == 0);
-    CHECK(left() == 2);
-    CHECK(names() == 5);
+    CHECK(left() == 3);
+    CHECK(names() == 7);
     another();
     cut_now(w, s);
     const uint64_t had = left();
@@ -1300,9 +1302,9 @@ TEST_CASE("what a server had before a state came goes in parts", "[shard][copies
     s.power->bad_reads = 0;
     CHECK(left() == had - 1);
     ticks();
-    CHECK(names() > 3);
+    CHECK(names() > 4);
     ticks();
-    CHECK(names() == 3);
+    CHECK(names() == 4);
     f.same();
 }
 
@@ -1331,13 +1333,27 @@ TEST_CASE("the last point after a state came is damaged", "[shard][copies]")
 // What a leader can't read the others can. None of its actors stops for that, and one of the others leads.
 TEST_CASE("a leader finds something that it can't read", "[shard][copies]")
 {
-    enum What { IN_A_TURN, LOOK, READ, SEND, SEND_MEANWHILE };
-    for (const What what: {IN_A_TURN, LOOK, READ, SEND, SEND_MEANWHILE})
+    enum What { IN_A_TURN, LOOK, READ, READ_LIST, SEND, SEND_MEANWHILE };
+    for (const What what: {IN_A_TURN, LOOK, READ, READ_LIST, SEND, SEND_MEANWHILE})
     {
         INFO("what " << int(what));
-        Few f([](uint64_t, Shard::Settings& s) { s.point_bytes = 1; s.loaded = 0; });
+        Few f([what](uint64_t, Shard::Settings& s) {
+            s.point_bytes = 1;
+            s.loaded = 0;
+            s.queue_bytes = 0;
+            if (what == READ_LIST) {                            // no state has what was taken
+                s.cache_mb = 1;
+                s.loaded = s.keep_entries = 1000;
+                s.keep_bytes = s.queue_bytes = 64 * MB;
+            }
+        });
         World& w = f.w;
+        std::vector<uint64_t> large;
         for (int i = 0; i < 3; i++) f.send(1, 5);
+        if (what == READ_LIST) {                                // the first ones are not in the cache when the whole list was read
+            f.turn([&](Shard& s) { for (int i = 0; i < 4; i++) large.push_back(must(s.make("t@1"))); });
+            for (int i = 0; i < 12; i++) f.turn([&](Shard& s) { auto big = note(0, 5); big.resize(300'000); must(s.send(large[size_t(i) % 4], std::move(big))); });
+        }
         for (int i = 0; i < 4; i++) f.turn([](Shard& s) { s.forward(actor_of(6, MARKS), note(0, 5)); });      // no states are read for these
         f.ticks(3);
         Server& s = *f.l;
@@ -1347,7 +1363,7 @@ TEST_CASE("a leader finds something that it can't read", "[shard][copies]")
         };
         if (what >= SEND) write(2, number_of(f.actor), 1'000'000, {0xff});
         // The queues or the states are in several blocks then, and the root alone is read when the shard is opened.
-        else for (int i = 0; i < 40; i++) write(what == READ ? 2 : 3, (what == READ ? 1'000 : 1'000'000) + i, 0, std::vector<uint8_t>(2'000));
+        else if (what != READ_LIST) for (int i = 0; i < 40; i++) write(what == READ ? 2 : 3, (what == READ ? 1'000 : 1'000'000) + i, 0, std::vector<uint8_t>(2'000));
         must(w.start(s, false));
         w.net.clear();
         for (int i = 0; i < 100 && !s.shard->leads(); i++) {
@@ -1358,9 +1374,12 @@ TEST_CASE("a leader finds something that it can't read", "[shard][copies]")
         const size_t lost = w.lost;
         s.differs = true;                                       // it may be found
         uint64_t entry = 0;
-        if (what == READ) {
-            s.power->bad_reads = 1;
-            const auto st = s.shard->room(f.actor);
+        if (what == READ || what == READ_LIST) {
+            s.power->bad_reads = what == READ ? 1 : 1000;       // a block of the list may be asked for ahead, and then once more
+            auto st = s.shard->room(what == READ ? f.actor : large[0]);
+            for (size_t i = 1; st && i < large.size(); i++) st = s.shard->room(large[i]);      // some were loaded to hear of the open
+            s.power->bad_reads = 0;
+            REQUIRE_FALSE(st);
             CHECK(error_code(st.error()) == ErrorCode::REFUSED);
             CHECK_THAT(message_of(st), ContainsSubstring("a bad sector"));
             f.ticks(1);

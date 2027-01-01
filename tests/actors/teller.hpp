@@ -24,6 +24,9 @@
 
 namespace memoria::test {
 
+// Shard::Settings::queue_bytes for the tests that go by chance: no list, one that is too long after each turn, now and then, never.
+inline uint64_t list_size(uint64_t n) { return (const uint64_t[]){0, 1, 300, 5000, 64 << 20}[n]; }
+
 // Tells the outside of each entry that it takes, so that what goes out is the order in which all of them were.
 struct Teller final: actors::Body {
     // What a test may do to the bodies of a shard: a step or a load that does not succeed, for reasons of the machine's. With it some of them ask

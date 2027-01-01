@@ -20,6 +20,7 @@
 #include <memoria/replication/group.hpp>
 
 #include <memoria/api/common/ctr_ranges.hpp>
+#include <memoria/api/entry_log/entry_log_api.hpp>
 #include <memoria/api/multimap/multimap_api.hpp>
 #include <memoria/api/store/swmr_store_api.hpp>
 #include <memoria/store/swmr/device_swmr_store.hpp>
@@ -54,14 +55,16 @@ namespace {
 
 using Values = Multimap<UUID, UTinyInt>;
 using Ctr = ICtrApi<Values, CoreApiProfile>;
+using List = ICtrApi<EntryLog, CoreApiProfile>;
 using CtrID = ApiProfileCtrID<CoreApiProfile>;
 using Store = IOLTPStore<CoreApiProfile>;
 
 // Raised by hand when the values are others: such a store is refused.
-// Format 2 is read too: its rows end before `reached`, and its shard's own row before the time. Format 3 is this one without callers.
-constexpr uint64_t FORMAT = 4, FORMAT_OLDEST = 2;
+// Format 2 is read too: its rows end before `reached`, and its shard's own row before the time. Format 3 is 4 without callers, and 4 is this one without the list.
+constexpr uint64_t FORMAT = 5, FORMAT_OLDEST = 2;
 
-enum Of: uint64_t { ACTORS, QUEUES, STATES, CONTAINERS };
+// QUEUES: what goes out, what was refused, and what was put aside of the list.
+enum Of: uint64_t { ACTORS, QUEUES, STATES, CONTAINERS, LIST = CONTAINERS };
 
 // `side`: 0, 1, 2 and so on. Another server's state is made beside the one that is there, as the next one. The last one that has the shard's own row counts.
 CtrID id_of(uint64_t which, uint64_t side)
@@ -70,8 +73,24 @@ CtrID id_of(uint64_t which, uint64_t side)
     id.set_type(CtrID::Type::TYPE1);
     return id;
 }
+// The list beside them. A shard of a former format has none till its first commit.
+CtrID list_of(uint64_t side)
+{
+    CtrID id(1, 0x4d41, 0x4151, side + 1);
+    id.set_type(CtrID::Type::TYPE1);
+    return id;
+}
+bool is_list(CtrID id)
+{
+    id.set_type(CtrID::Type::TYPE1);
+    const uint64_t number = id.atom(3) & 0xffff'ffff;
+    return number && id == list_of(number - 1);
+}
 std::optional<uint64_t> side_of(CtrID id)
 {
+    if (is_list(id)) {
+        return (id.atom(3) & 0xffff'ffff) - 1;
+    }
     id.set_type(CtrID::Type::TYPE1);
     const uint64_t number = id.atom(3) & 0xffff'ffff;
     const uint64_t side = number ? (number - 1) / CONTAINERS : 0;
@@ -95,6 +114,9 @@ constexpr size_t RAN = 1 << 16;
 
 // A new log's file, at first.
 constexpr uint64_t LOG_SIZE = 4 << 20;
+
+// A record of the list has about so many bytes: whoever wants one entry reads no more.
+constexpr size_t RECORD = 4096;
 
 // What an entry of a queue is.
 constexpr uint64_t FORMER = ~uint64_t{0};          // the place of the former types' row among those of TOLD
@@ -121,6 +143,14 @@ std::span<const uint8_t> rest_of(PackReader& r, std::span<const uint8_t> all)
 std::unexpected<Error> damaged(std::string_view what, uint64_t n)
 {
     return make_error(ErrorCode::CORRUPT_DATA, "the shard's {} {} cannot be read", what, n);
+}
+
+// What the store throws is an error, and so is the one that `fn` returns.
+template <typename Fn>
+Expected<void> caught(Fn&& fn)
+{
+    auto st = catch_as_error(fn);
+    return st ? std::move(*st) : Expected<void>(std::unexpected(std::move(st.error())));
 }
 
 // An actor's row: its state in the store has the entries up to `done`, and the actor itself took those up to `reached`.
@@ -238,6 +268,7 @@ struct Held {
     Bytes bytes;
     bool stored;                        // it is in the store
     bool written;                       // and as it is here
+    uint64_t at{};                      // its record of the list; 0: it is not in the store, or aside
 
     Bytes value() const
     {
@@ -269,6 +300,7 @@ struct Live {
     bool asks{};
     uint64_t place{};                   // as in the row
     bool is_new{}, touched{}, keeps{}, leaves{};
+    bool frees{};                       // its state is to be written, since its entries hold the list's beginning
     size_t weighs{};                    // of the body, as Impl::held has it
     std::chrono::steady_clock::time_point busy;    // when it last took something
     std::list<Live*>::iterator used;
@@ -279,6 +311,28 @@ struct Live {
 };
 
 UUID key(uint64_t hi, uint64_t lo) { return UUID::make(hi, lo); }
+
+// A record of the list: entries, each with its actor and its number. The number 0: the actor went, and nothing before is of one that has its number later.
+void put_listed(PackWriter& w, uint64_t actor, uint64_t number, std::span<const uint8_t> value)
+{
+    w.number(actor);
+    w.number(number);
+    w.text({reinterpret_cast<const char*>(value.data()), value.size()});
+}
+// `fn` says whether to go on.
+template <typename Fn>
+Expected<void> each_listed(std::span<const uint8_t> record, uint64_t at, Fn&& fn)
+{
+    PackReader r(record);
+    while (r.more()) {
+        const uint64_t actor = r.number(), number = r.number();
+        const std::string_view v = r.text();
+        if (r.ok && !fn(actor, number, std::span(reinterpret_cast<const uint8_t*>(v.data()), v.size()))) {
+            return {};
+        }
+    }
+    return r.ok ? Expected<void>{} : damaged("record of the list", at);
+}
 
 // An actor's part of the states.
 class ActorShelf final: public circuit::Shelf {
@@ -446,8 +500,10 @@ struct Shard::Impl {
     struct Last {
         decltype(std::declval<Store&>().open()) snapshot;
         decltype(find<Values>(std::declval<const decltype(snapshot)&>(), CtrID())) ctrs[CONTAINERS];
+        decltype(find<EntryLog>(std::declval<const decltype(snapshot)&>(), CtrID())) list;
+        uint64_t side;
 
-        Last(Store& store, uint64_t side): snapshot(store.open())
+        Last(Store& store, uint64_t its_side): snapshot(store.open()), side(its_side)
         {
             for (uint64_t i = 0; i < CONTAINERS; i++) {
                 ctrs[i] = find<Values>(snapshot, id_of(i, side));
@@ -455,6 +511,488 @@ struct Shard::Impl {
         }
     };
     std::unique_ptr<Last> last_commit;
+
+    // ---- The list of the actors' entries
+
+    struct Record {
+        uint64_t bytes;
+        uint32_t needed;                // entries that no state has yet, and that are not aside
+    };
+    struct Place {
+        uint64_t number, at;            // the entry of the actor; its record
+    };
+    std::deque<Record> records;
+    uint64_t first_record{1}, list_bytes{};
+    std::unordered_map<uint64_t, std::vector<Place>> listed;    // of actors that are not in memory; of the others Held::at says it
+    std::optional<LogTable> table;      // of the last commit
+    bool has_list{};
+    bool list_known{};                  // the three above are those of the last commit
+
+    // What the next commit changes.
+    struct Aside {
+        uint64_t actor, number, at;
+        Live* live;                     // none: it is not in memory
+        Bytes value;
+    };
+    struct ListChange {
+        std::vector<Aside> aside;
+        std::vector<std::pair<UUID, Bytes>> into_tree;
+        std::vector<Bytes> added;
+        std::vector<uint32_t> needed;   // of each that is added
+        std::vector<std::pair<Held*, uint64_t>> places;
+        size_t drop{};                  // records, from the first on
+        std::optional<LogTable> table;
+    };
+    ListChange list_change;
+
+    // The records from `from` on, while `fn` says true.
+    Expected<void> read_list(uint64_t from, const std::function<Expected<bool>(uint64_t at, std::span<const uint8_t>)>& fn)
+    {
+        LOGOS_TRY_VOID(read(ACTORS));
+        Expected<void> st{};
+        auto got = caught([&]() -> Expected<void> {
+            LOGOS_TRY(const List* const list, this->list(*last_commit));
+            return list->read(from, [&](const LogEntry& e, std::span<const uint8_t> bytes) {
+                auto more = fn(e.index, bytes);
+                if (!more) {
+                    st = std::unexpected(std::move(more.error()));
+                }
+                return more && *more;
+            });
+        });
+        if (got && st) {
+            return {};
+        }
+        Error e = got ? std::move(st.error()) : std::move(got.error());
+        spoil(e);
+        return std::unexpected(std::move(e));
+    }
+    Expected<const List*> list(Last& last)
+    {
+        if (!last.list) {
+            last.list = find<EntryLog>(last.snapshot, list_of(last.side));
+            if (table && &last == last_commit.get()) {
+                LOGOS_TRY_VOID(last.list->use_table(*table));
+            }
+        }
+        return &*last.list;
+    }
+
+    // Where the entries of an actor are that leaves the memory.
+    void remember(const Live& a)
+    {
+        std::vector<Place>* to = nullptr;
+        for (size_t i = 0; i < a.entries.size(); i++) {
+            if (a.entries[i].at) {
+                to = to ? to : &listed[a.number];
+                to->push_back({a.row.done + i + 1, a.entries[i].at});
+            }
+        }
+    }
+
+    using Places = std::unordered_map<uint64_t, std::vector<Place>>;
+    // The whole list, once after an open: where each actor's entries are.
+    Expected<Places> find_places()
+    {
+        Places found;
+        records.clear();
+        listed.clear();
+        list_bytes = 0;
+        first_record = 1;
+        table.reset();
+        list_change = {};
+        if (has_list) {
+            LOGOS_TRY_VOID(read(ACTORS));
+            LOGOS_TRY_VOID(caught([&]() -> Expected<void> {
+                LOGOS_TRY(const List* const list, this->list(*last_commit));
+                LOGOS_TRY(first_record, list->begin());
+                LOGOS_TRY(table, list->table());
+                return {};
+            }));
+            LOGOS_TRY_VOID(read_list(first_record, [&](uint64_t at, std::span<const uint8_t> bytes) -> Expected<bool> {
+                records.push_back({bytes.size(), 0});
+                list_bytes += bytes.size();
+                LOGOS_TRY_VOID(each_listed(bytes, at, [&](uint64_t actor, uint64_t number, std::span<const uint8_t>) {
+                    if (number) {
+                        found[actor].push_back({number, at});
+                    }
+                    else {
+                        found.erase(actor);
+                    }
+                    return true;
+                }));
+                return true;
+            }));
+        }
+        return found;
+    }
+    // Of these its state lacks those after `done`. An entry that failed after it was written is there twice, and the later one counts.
+    void need(uint64_t actor, std::vector<Place>& places, uint64_t done)
+    {
+        std::erase_if(places, [&](const Place& p) { return p.number <= done; });
+        std::ranges::stable_sort(places, {}, &Place::number);
+        size_t n = 0;
+        for (size_t i = 0; i < places.size(); i++) {
+            if (i + 1 == places.size() || places[i + 1].number != places[i].number) {
+                places[n++] = places[i];
+            }
+        }
+        places.resize(n);
+        for (const Place& p: places) {
+            record(p.at).needed++;
+        }
+        if (n) {
+            listed.emplace(actor, std::move(places));
+        }
+    }
+    Record& record(uint64_t at) { return records[at - first_record]; }
+
+    // The entries of an actor that is not in memory, as the list has them.
+    Expected<std::vector<std::pair<uint64_t, Held>>> from_list(uint64_t actor, std::vector<Place> places)
+    {
+        std::vector<std::pair<uint64_t, Held>> found;
+        std::ranges::sort(places, {}, &Place::at);
+        for (size_t i = 0; i < places.size();) {
+            const uint64_t at = places[i].at;
+            Expected<void> st{};
+            LOGOS_TRY_VOID(read_list(at, [&](uint64_t, std::span<const uint8_t> bytes) -> Expected<bool> {
+                LOGOS_TRY_VOID(each_listed(bytes, at, [&](uint64_t a, uint64_t number, std::span<const uint8_t> v) {
+                    if (a == actor && std::ranges::any_of(places.begin() + ptrdiff_t(i), places.end(), [&](const Place& p) { return p.at == at && p.number == number; })) {
+                        auto e = entry_of(v, at, actor);
+                        if (!e) {
+                            st = std::unexpected(std::move(e.error()));
+                            return false;
+                        }
+                        found.emplace_back(number, std::move(*e));
+                    }
+                    return true;
+                }));
+                return false;
+            }));
+            LOGOS_TRY_VOID(std::move(st));
+            while (i < places.size() && places[i].at == at) {
+                i++;
+            }
+            if (found.size() != i) {
+                return damaged("queue of the actor", actor);
+            }
+        }
+        return found;
+    }
+    static Expected<Held> entry_of(std::span<const uint8_t> v, uint64_t at, uint64_t actor)
+    {
+        PackReader r(v);
+        const uint8_t is = r.byte();
+        const int64_t time = get_int(r);
+        if (!r.ok) {
+            return damaged("queue of the actor", actor);
+        }
+        const auto bytes = rest_of(r, v);
+        return Held{time, is, Bytes(bytes.begin(), bytes.end()), true, true, at};
+    }
+
+    // The list can lose its beginning only. If it is too long, whoever has something there writes its state, if that has it. What no state can have,
+    // since it was not taken or the actor is not in memory, is put aside.
+    //
+    // A turn does no more of this than twice what it writes, so none stands still, and the list gets shorter. Many states are more than that: some of
+    // them, and the list may grow by a half. After that the others' entries go aside too.
+    Expected<void> shorten()
+    {
+        list_change = {};
+        if (list_bytes <= settings.queue_bytes) {
+            return {};
+        }
+        uint64_t fresh = 0, entries = 0;
+        for (const Live* const a: touched) {
+            for (const Held& e: a->entries) {
+                if (!e.written) {
+                    fresh += e.bytes.size() + 16;
+                    entries++;
+                }
+            }
+        }
+        if (!entries) {
+            return {};
+        }
+        const bool far = list_bytes > settings.queue_bytes + settings.queue_bytes / 2;
+        uint64_t most = 2 * fresh + 2 * RECORD, states = entries / 16 + 16, left = list_bytes;
+        size_t i = 0;
+        const auto pass = [&] {
+            while (i < records.size() && !records[i].needed) {
+                left -= records[i++].bytes;
+            }
+            return i < records.size() && left > settings.queue_bytes && most > 0;
+        };
+        if (!pass()) {
+            return {};
+        }
+        return read_list(first_record + i, [&](uint64_t at, std::span<const uint8_t> bytes) -> Expected<bool> {
+            if (at != first_record + i) {
+                return true;                                // nobody needs it
+            }
+            std::vector<Aside> aside;
+            bool stop = false;
+            LOGOS_TRY_VOID(each_listed(bytes, at, [&](uint64_t n, uint64_t number, std::span<const uint8_t> v) {
+                if (!number || gone.contains(n)) {
+                    return true;
+                }
+                if (const auto it = live.find(n); it != live.end()) {
+                    Live& a = *it->second;
+                    const uint64_t k = number - a.row.done - 1;
+                    if (number <= a.row.done || k >= a.entries.size() || a.entries[k].at != at || !a.entries[k].written) {
+                        return true;                        // a state has it, or a later record has it or will
+                    }
+                    if (k < a.took && a.body) {
+                        if (!a.frees && states) {
+                            states--;
+                            a.frees = true;
+                            touch(a);
+                        }
+                        if (a.frees) {
+                            return true;
+                        }
+                        if (!far) {
+                            stop = true;
+                            return false;
+                        }
+                    }
+                    aside.push_back({n, number, at, &a, Bytes(v.begin(), v.end())});
+                }
+                else if (const auto its = listed.find(n);
+                         its != listed.end() && std::ranges::any_of(its->second, [&](const Place& p) { return p.at == at && p.number == number; })) {
+                    aside.push_back({n, number, at, nullptr, Bytes(v.begin(), v.end())});
+                }
+                return true;
+            }));
+            if (stop) {
+                return false;                               // the record stays, and so nothing of it may be aside
+            }
+            std::ranges::move(aside, std::back_inserter(list_change.aside));
+            most -= std::min(most, bytes.size());
+            left -= bytes.size();
+            i++;
+            return pass();
+        });
+    }
+
+    // Law AQ2: each entry that no state has is in the list or aside, once, and the memory says which.
+    Expected<void> check_list()
+    {
+        const auto wrong = [&](std::string_view what, uint64_t n) { return make_error(ErrorCode::CORRUPT_DATA, "the shard's list: {} {}", what, n); };
+        if (!list_known) {
+            return wrong("it is not known, the first record", first_record);
+        }
+        Places found;
+        uint64_t n = 0, bytes_there = 0;
+        if (has_list) {
+            LOGOS_TRY_VOID(read_list(first_record, [&](uint64_t at, std::span<const uint8_t> bytes) -> Expected<bool> {
+                if (at != first_record + n || n == records.size() || records[n].bytes != bytes.size()) {
+                    return wrong("not in memory is the record", at);
+                }
+                n++;
+                bytes_there += bytes.size();
+                LOGOS_TRY_VOID(each_listed(bytes, at, [&](uint64_t actor, uint64_t number, std::span<const uint8_t>) {
+                    if (number) {
+                        found[actor].push_back({number, at});
+                    }
+                    else {
+                        found.erase(actor);
+                    }
+                    return true;
+                }));
+                return true;
+            }));
+        }
+        if (n != records.size() || bytes_there != list_bytes) {
+            return wrong("the records are", n);
+        }
+        std::vector<uint32_t> needed(records.size());
+        LOGOS_TRY(const Ctr* const rows, read(ACTORS));
+        LOGOS_TRY(const Ctr* const queues, read(QUEUES));
+        return caught([&]() -> Expected<void> {
+            Bytes buf;
+            uint64_t in_tree = 0;
+            for (auto cur = ctr::lower_bound(*rows, key(FIRST_ACTOR, 0)); cur; cur.advance()) {
+                const uint64_t actor = UUID(cur.key()).hi();
+                LOGOS_TRY(const Row row, Row::of(entry_bytes(cur, buf), actor));
+                std::map<uint64_t, uint64_t> there;
+                for (const Place& p: found[actor]) {
+                    if (p.number > row.done) {
+                        there[p.number] = p.at;
+                    }
+                }
+                for (auto q = ctr::lower_bound(*queues, key(actor, 0)); q && UUID(q.key()).hi() == actor; q.advance()) {
+                    if (!there.emplace(UUID(q.key()).lo(), 0).second) {
+                        return wrong("in both places is an entry of the actor", actor);
+                    }
+                    in_tree++;
+                }
+                uint64_t last = row.done;
+                for (const auto& [number, at]: there) {
+                    if (number != ++last) {
+                        return wrong("an entry is missing of the actor", actor);
+                    }
+                    if (at) {
+                        needed[at - first_record]++;
+                    }
+                }
+                if (const auto it = live.find(actor); it != live.end()) {
+                    for (size_t i = 0; i < it->second->entries.size(); i++) {
+                        const Held& e = it->second->entries[i];
+                        if (e.stored && (!there.contains(row.done + i + 1) || there.at(row.done + i + 1) != e.at)) {
+                            return wrong("the memory has another place for an entry of the actor", actor);
+                        }
+                    }
+                }
+                else {
+                    const auto away = listed.find(actor);
+                    const size_t n_listed = size_t(std::ranges::count_if(there, [](const auto& x) { return x.second != 0; }));
+                    if ((away == listed.end() ? 0 : away->second.size()) != n_listed) {
+                        return wrong("the memory has another number of entries of the actor", actor);
+                    }
+                }
+            }
+            uint64_t all = 0;
+            for (auto q = ctr::lower_bound(*queues, key(FIRST_ACTOR, 0)); q; q.advance()) {
+                all++;
+            }
+            if (all != in_tree) {
+                return wrong("entries of actors that are gone", all - in_tree);
+            }
+            for (size_t i = 0; i < needed.size(); i++) {
+                if (needed[i] != records[i].needed) {
+                    return wrong("another number of entries is needed in the record", first_record + i);
+                }
+            }
+            return {};
+        });
+    }
+
+    // What the commit does to the list, when it is known whose states it has. From here on the list in memory is that after the commit.
+    void plan_list(bool all)
+    {
+        ListChange& c = list_change;
+        list_known = false;
+        PackWriter w;
+        uint32_t needed = 0;
+        const uint64_t next = first_record + records.size();
+        const auto flush = [&] {
+            if (!w.out.empty()) {
+                c.added.push_back(std::exchange(w.out, {}));
+                c.needed.push_back(std::exchange(needed, 0));
+            }
+        };
+        if (!records.empty()) {
+            for (const uint64_t n: gone) {
+                if (const auto it = listed.find(n); it != listed.end()) {
+                    for (const Place& p: it->second) {
+                        record(p.at).needed--;
+                    }
+                    listed.erase(it);
+                }
+                put_listed(w, n, 0, {});
+            }
+        }
+        for (Live* const a: touched) {
+            const size_t covered = a->keeps ? a->took : 0;
+            for (size_t i = 0; i < a->entries.size(); i++) {
+                Held& e = a->entries[i];
+                if (e.at && (i < covered || !e.written)) {
+                    record(e.at).needed--;
+                }
+                if (i < covered || e.written) {
+                    continue;
+                }
+                const uint64_t number = a->row.done + i + 1;
+                // One that failed after it was written goes where it was, so that it is never in both places.
+                if (e.stored ? !e.at : !settings.queue_bytes) {
+                    c.into_tree.emplace_back(key(a->number, number), e.value());
+                    continue;
+                }
+                put_listed(w, a->number, number, e.value());
+                needed++;
+                c.places.emplace_back(&e, next + c.added.size());
+                if (w.out.size() >= RECORD) {
+                    flush();
+                }
+            }
+        }
+        flush();
+        for (Aside& x: c.aside) {
+            if (x.live && x.live->keeps && x.number <= x.live->reached()) {
+                continue;                                   // its state is written all the same
+            }
+            record(x.at).needed--;
+            c.into_tree.emplace_back(key(x.actor, x.number), std::move(x.value));
+            stats.aside++;
+            if (x.live) {
+                c.places.emplace_back(&x.live->entries[x.number - x.live->row.done - 1], 0);
+            }
+            else {
+                const auto it = listed.find(x.actor);
+                std::erase_if(it->second, [&](const Place& p) { return p.number == x.number; });
+                if (it->second.empty()) {
+                    listed.erase(it);
+                }
+            }
+        }
+        // To let the beginning go is a block of the list too, unless there is one in any case.
+        if (!c.added.empty() || !c.aside.empty() || all) {
+            while (c.drop < records.size() && !records[c.drop].needed) {
+                c.drop++;
+            }
+        }
+    }
+    Expected<void> write_list(auto& txn)
+    {
+        ListChange& c = list_change;
+        if (c.added.empty() && !c.drop) {
+            return {};
+        }
+        const auto list = has_list ? find<EntryLog>(txn, list_of(side)) : create<EntryLog>(txn, EntryLog(), list_of(side));
+        if (table) {
+            LOGOS_TRY_VOID(list->use_table(*table));
+        }
+        if (!c.added.empty()) {
+            std::vector<LogRecord> all;
+            for (const Bytes& v: c.added) {
+                all.push_back({.data = v});
+            }
+            LOGOS_TRY(const uint64_t at, list->append(all));
+            if (at != first_record + records.size()) {
+                return damaged("list, the record", at);
+            }
+        }
+        if (c.drop) {
+            LOGOS_TRY_VOID(list->drop_before(first_record + c.drop));
+        }
+        LOGOS_TRY(c.table, list->table());
+        return {};
+    }
+    // The commit was made.
+    void settle_list()
+    {
+        ListChange& c = list_change;
+        for (const auto& [e, at]: c.places) {
+            e->at = at;
+        }
+        for (; c.drop; c.drop--) {
+            list_bytes -= records.front().bytes;
+            records.pop_front();
+            first_record++;
+        }
+        for (size_t i = 0; i < c.added.size(); i++) {
+            records.push_back({c.added[i].size(), c.needed[i]});
+            list_bytes += c.added[i].size();
+        }
+        if (c.table) {
+            table = std::move(c.table);
+            has_list = true;
+        }
+        list_change = {};
+        list_known = true;
+    }
+
     uint64_t side{}, last_side{};       // id_of(); the last one that there is
     std::string spoiled;                // of several servers: why a row could not be read here; the next tick says that the state is of no use
     std::string useless;                // why; then all that is not of `states` is as it was, and nobody uses it
@@ -550,6 +1088,9 @@ struct Shard::Impl {
     Expected<void> start(bool opened)
     {
         for (const auto& [n, a]: live) {
+            if (list_known) {
+                remember(*a);
+            }
             if (a->body) {
                 a->body->done(false);
             }
@@ -604,6 +1145,12 @@ struct Shard::Impl {
             return make_error(ErrorCode::UNSUPPORTED, "the shard was written in format {}, and this version of the program knows {}", format, FORMAT);
         }
         actors_written = last_actor;
+        list_change = {};
+        const bool finds = !list_known;
+        Places found;
+        if (finds) {
+            LOGOS_TRY(found, find_places());
+        }
         LOGOS_TRY(const Ctr* const rows, read(ACTORS));
         LOGOS_TRY(const Ctr* const queues, read(QUEUES));
         Expected<void> st{};
@@ -660,6 +1207,9 @@ struct Shard::Impl {
                     if (!row) {
                         st = std::unexpected(std::move(row.error()));
                         return;
+                    }
+                    if (const auto it = found.find(n); it != found.end()) {
+                        need(n, it->second, row->done);
                     }
                     types[row->type]++;
                     if (!row->stuck.empty()) {
@@ -722,6 +1272,7 @@ struct Shard::Impl {
             }
         }));
         LOGOS_TRY_VOID(std::move(st));
+        list_known = true;
         // Their rows are to say that they go on, also if no turn comes to them soon.
         for (const uint64_t n: std::vector(were_stuck.begin(), were_stuck.end())) {
             LOGOS_TRY(Live* const a, actor(n));
@@ -1078,17 +1629,25 @@ struct Shard::Impl {
         if (!there) {
             return nullptr;
         }
+        std::vector<std::pair<uint64_t, Held>> entries;
+        const auto away = listed.find(n);
+        if (away != listed.end()) {
+            LOGOS_TRY(entries, from_list(n, away->second));
+        }
         LOGOS_TRY_VOID(each(QUEUES, n, a->row.done + 1, [&](uint64_t number, std::span<const uint8_t> v) -> Expected<bool> {
-            PackReader r(v);
-            const uint8_t is = r.byte();
-            const int64_t at = get_int(r);
-            if (!r.ok || number != a->last() + 1) {
-                return damaged("queue of the actor", n);
-            }
-            const auto bytes = rest_of(r, v);
-            a->entries.push_back({at, is, Bytes(bytes.begin(), bytes.end()), true, true});
+            LOGOS_TRY(auto e, entry_of(v, 0, n));
+            entries.emplace_back(number, std::move(e));
             return true;
         }));
+        if (away != listed.end()) {
+            std::ranges::sort(entries, {}, &std::pair<uint64_t, Held>::first);
+        }
+        for (auto& [number, e]: entries) {
+            if (number != a->last() + 1) {
+                return damaged("queue of the actor", n);
+            }
+            a->entries.push_back(std::move(e));
+        }
         if (a->last() < a->row.reached) {
             return damaged("queue of the actor", n);
         }
@@ -1110,6 +1669,9 @@ struct Shard::Impl {
         a->place = a->row.place;
         if (!were_stuck.contains(n) && !a->row.stuck.empty()) {
             a->stuck = a->row.stuck;
+        }
+        if (away != listed.end()) {
+            listed.erase(away);
         }
         Live& in = enter(std::move(a));
         if (in.row.old && in.waits()) {
@@ -1372,6 +1934,7 @@ struct Shard::Impl {
                     continue;                   // what it has is not in the store yet
                 }
                 weigh(was, 0);
+                remember(was);
                 used.erase(was.used);
                 live.erase(it);
             }
@@ -1599,7 +2162,8 @@ struct Shard::Impl {
         return {};
     }
 
-    // ---- A state for another server, and from one (docs/shard-copies-design.md, "SC-d in detail"): the rows of the three containers in their order
+    // ---- A state for another server, and from one (docs/shard-copies-design.md, "SC-d in detail"): the rows of the three containers in their order,
+    // and then the records of the list
 
     struct ShardStates final: replication::States {
         Impl& s;
@@ -1607,6 +2171,7 @@ struct Shard::Impl {
 
         struct Rows final: Copy {
             std::unique_ptr<Last> last;
+            bool has_list{};
             uint64_t which{}, hi{}, lo{};       // the next one is not before this key
 
             Expected<Bytes> next(size_t most) override
@@ -1630,6 +2195,28 @@ struct Shard::Impl {
                         }
                     }
                 }));
+                if (which == LIST && has_list && w.out.size() < most) {
+                    LOGOS_TRY_VOID(caught([&]() -> Expected<void> {
+                        if (!last->list) {
+                            last->list = find<EntryLog>(last->snapshot, list_of(last->side));
+                        }
+                        LOGOS_TRY(const uint64_t begin, last->list->begin());
+                        bool whole = true;
+                        LOGOS_TRY_VOID(last->list->read(std::max(hi, begin), [&](const LogEntry& e, std::span<const uint8_t> bytes) {
+                            hi = e.index;
+                            if (w.out.size() >= most) {
+                                return whole = false;
+                            }
+                            w.byte(uint8_t(LIST));
+                            w.number(hi);
+                            w.fixed(0);
+                            w.text({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+                            return true;
+                        }));
+                        which += whole;
+                        return {};
+                    }));
+                }
                 return std::move(w.out);
             }
         };
@@ -1648,6 +2235,7 @@ struct Shard::Impl {
             }
             auto rows = std::make_unique<Rows>();
             LOGOS_TRY(rows->last, catch_as_error([&] { return std::make_unique<Last>(*s.store, s.side); }));
+            rows->has_list = s.has_list;
             LOGOS_TRY(const auto log, log_state(*rows->last));
             if (!log) {
                 return damaged("own row", s.settings.index);
@@ -1667,6 +2255,7 @@ struct Shard::Impl {
                 for (uint64_t i = 0; i < CONTAINERS; i++) {
                     s.leftover.push_back(id_of(i, s.last_side));
                 }
+                s.leftover.push_back(list_of(s.last_side));
             }
             begun = true;
             s.last_side++;
@@ -1675,6 +2264,7 @@ struct Shard::Impl {
                 for (uint64_t i = 0; i < CONTAINERS; i++) {
                     memoria::create<Values>(txn, Values(), id_of(i, s.last_side));
                 }
+                memoria::create<EntryLog>(txn, EntryLog(), list_of(s.last_side));
             });
         }
         Expected<void> add(std::span<const uint8_t> bytes) override
@@ -1684,10 +2274,15 @@ struct Shard::Impl {
                 PackReader r(bytes);
                 std::optional<uint64_t> of;
                 decltype(find<Values>(txn, CtrID())) ctr;
+                std::vector<LogRecord> list;
                 while (r.more()) {
                     const uint64_t which = r.byte(), hi = r.number(), lo = r.fixed();
                     const std::string_view text = r.text();
                     const std::span value(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+                    if (r.ok && which == LIST) {
+                        list.push_back({.data = value});
+                        continue;
+                    }
                     if (!r.ok || which >= CONTAINERS) {
                         return make_error(ErrorCode::CORRUPT_DATA, "another server's state cannot be read");
                     }
@@ -1700,6 +2295,9 @@ struct Shard::Impl {
                         of = which;
                     }
                     put(*ctr, key(hi, lo), value);
+                }
+                if (!list.empty()) {
+                    LOGOS_TRY_VOID(find<EntryLog>(txn, list_of(s.last_side))->append(list));
                 }
                 return {};
             });
@@ -1749,6 +2347,7 @@ struct Shard::Impl {
                 }
             }
         }));
+        has_list = std::ranges::find(names, list_of(side)) != names.end();
         for (const CtrID& name: names) {
             if (side_of(name) != side) {
                 leftover.push_back(name);
@@ -1770,6 +2369,12 @@ struct Shard::Impl {
         bool whole = false;
         const auto remove = [&](uint64_t most) {
             return change([&](auto& txn) {
+                if (is_list(leftover.back())) {     // its blocks are freed unread
+                    whole = true;
+                    txn.set_consistency_point(leftover.size() == 1 ? ConsistencyPoint::YES : ConsistencyPoint::NO);
+                    txn.drop_ctr(leftover.back());
+                    return;
+                }
                 const auto ctr = find<Values>(txn, leftover.back());
                 whole = ctr->size() <= most;
                 txn.set_consistency_point(whole && leftover.size() == 1 ? ConsistencyPoint::YES : ConsistencyPoint::NO);
@@ -1997,6 +2602,7 @@ struct Shard::Impl {
     void unmake(Live& a)
     {
         const uint64_t n = a.number;
+        remember(a);                                    // till the commit
         set_wake(a, std::nullopt);
         count_less(a.type);
         crossing.erase(n);
@@ -2123,10 +2729,11 @@ struct Shard::Impl {
                 heavy -= std::min(heavy, a.weighs);
             }
         }
+        LOGOS_TRY_VOID(shorten());
         std::vector<std::pair<Live*, Row>> rows;
-        bool writes = logged || (all && since_point > 0) || !gone.empty() || !links_now.empty() || !callers_now.empty() || !callers_gone.empty() || last_actor != actors_written || !new_told.empty() || new_former || walk_written != std::pair(walked, walk);
+        bool writes = logged || !list_change.aside.empty() || (all && since_point > 0) || !gone.empty() || !links_now.empty() || !callers_now.empty() || !callers_gone.empty() || last_actor != actors_written || !new_told.empty() || new_former || walk_written != std::pair(walked, walk);
         for (Live* const a: touched) {
-            a->keeps = a->took > 0 && a->body && (all || a->leaves || a->crossed || a->took >= settings.keep_entries || a->took_bytes >= settings.keep_bytes);
+            a->keeps = a->took > 0 && a->body && (all || a->leaves || a->frees || a->crossed || a->took >= settings.keep_entries || a->took_bytes >= settings.keep_bytes);
             Row row = a->row;
             row.said = a->said;
             row.reached = a->reached();
@@ -2161,6 +2768,7 @@ struct Shard::Impl {
             writes = writes || !q->add.empty() || std::min(q->take, q->last) > q->done;
         }
         if (writes) {
+            plan_list(all);
             const auto now = std::chrono::steady_clock::now();
             const bool point = log ? all || since_point >= settings.point_bytes || now - last_point >= settings.point_time : settings.durable;
             LOGOS_TRY_VOID(change([&](auto& txn) -> Expected<void> {
@@ -2168,9 +2776,11 @@ struct Shard::Impl {
                 const auto actors = find<Values>(txn, id_of(ACTORS, side));
                 const auto queues = find<Values>(txn, id_of(QUEUES, side));
                 const auto states = find<Values>(txn, id_of(STATES, side));
-                return write(*actors, *queues, *states, rows);
+                LOGOS_TRY_VOID(write(*actors, *queues, *states, rows));
+                return write_list(txn);
             }));
             stats.commits++;
+            settle_list();
             last_commit.reset();
             stored = log ? log->index() : 0;
             if (log && point) {
@@ -2200,18 +2810,12 @@ struct Shard::Impl {
         return catch_as_error([&] {
             for (const auto& [a, row]: rows) {
                 put(actors, key(a->number, 0), row.bytes());
-                if (a->keeps && a->entries.front().stored) {
+                if (a->keeps && std::ranges::any_of(a->entries | std::views::take(a->took), [](const Held& e) { return e.stored && !e.at; })) {
                     queues.remove_all(key(a->number, 0), key(a->number, row.done + 1));
                 }
             }
-            for (const Live* const a: touched) {
-                uint64_t number = a->row.done;
-                for (const Held& e: a->entries) {
-                    number++;
-                    if (!e.written && (!a->keeps || number > a->reached())) {
-                        put(queues, key(a->number, number), e.value());
-                    }
-                }
+            for (const auto& [k, v]: list_change.into_tree) {
+                put(queues, k, v);
             }
             for (const uint64_t n: gone) {
                 for (Ctr* const ctr: {&actors, &queues, &states}) {
@@ -2353,13 +2957,14 @@ struct Shard::Impl {
             }
         }
         for (Live* const a: std::exchange(touched, {})) {
-            a->touched = a->keeps = false;
+            a->touched = a->keeps = a->frees = false;
             for (Held& e: a->entries) {
                 e.stored = e.written = true;
             }
             if (a->leaves) {
                 a->leaves = false;
                 weigh(*a, 0);
+                remember(*a);
                 used.erase(a->used);
                 live.erase(a->number);                  // its time in wakes stays
             }
@@ -2478,6 +3083,8 @@ Expected<std::unique_ptr<Shard>> Shard::start(std::unique_ptr<Impl> impl, const 
     if (names.empty()) {                // new, or its maker stopped before the first commit
         LOGOS_TRY_VOID(impl->change([&](auto& txn) {
             txn.set_consistency_point(ConsistencyPoint::YES);
+            memoria::create<EntryLog>(txn, EntryLog(), list_of(0));
+            impl->has_list = true;
             for (uint64_t i = 0; i < CONTAINERS; i++) {
                 const auto ctr = memoria::create<Values>(txn, Values(), id_of(i, 0));
                 if (i == ACTORS) {
@@ -3026,12 +3633,15 @@ std::vector<std::pair<uint64_t, std::string>> Shard::stuck() const
     return all;
 }
 
+Expected<void> Shard::check() { return impl_->check_list(); }
+
 Shard::Stats Shard::stats() const noexcept
 {
     Stats st = impl_->stats;
     st.loaded = impl_->live.size();
     st.bytes = impl_->held;
     st.leftover = impl_->leftover.size();
+    st.listed = impl_->list_bytes;
     if (impl_->log) {
         st.logged = impl_->log->end() - impl_->log->begin();
     }

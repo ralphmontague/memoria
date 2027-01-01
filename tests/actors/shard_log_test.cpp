@@ -93,6 +93,7 @@ TEST_CASE("a shard with a log does what one without does, whatever is cut (SL1, 
             one.shards = two.shards = 4 + pick(2) * 4;
             // What no actor sees.
             one.keep_entries = 1 + pick(6);
+            one.queue_bytes = list_size(pick(5));
             one.loaded = pick(6);
             one.point_bytes = pick(3) ? 1 + pick(2000) : 16 * MB;
         };
@@ -204,6 +205,8 @@ TEST_CASE("a shard with a log does what one without does, whatever is cut (SL1, 
                 continue;
             }
             const Seen x = same();
+            must(a->check());
+            must(b->check());
             most_logged = std::max(most_logged, a->stats().logged);
             if (!x.out.empty()) play.out = x.out.rbegin()->first;
             if (!x.bad.empty()) play.bad = x.bad.rbegin()->first;
@@ -268,6 +271,7 @@ TEST_CASE("what a shard with a log has told stays, also when actors stop (SL2, S
             settings.turn = 1 + pick(60);
             settings.follow = 1 + pick(4);
             settings.keep_entries = 1 + pick(6);
+            settings.queue_bytes = list_size(pick(5));
             settings.loaded = pick(4);
             settings.point_bytes = pick(3) ? 1 + pick(4000) : 16 * MB;
         };
@@ -314,6 +318,7 @@ TEST_CASE("what a shard with a log has told stays, also when actors stop (SL2, S
                 other.back([&] { return pick(4) != 0; });
                 Shard::Settings s = settings;
                 s.keep_entries = 1 + pick(6);
+                s.queue_bytes = list_size(pick(5));
                 s.loaded = pick(4);
                 s.turn = 1 + pick(60);
                 auto c = must(open(other, false, s, maker));

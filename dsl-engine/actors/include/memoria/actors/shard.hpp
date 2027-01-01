@@ -67,6 +67,10 @@ public:
         // An actor's state is written when it took so many entries, or bytes of them, since it last was.
         uint64_t keep_entries{256};
         uint64_t keep_bytes{64 << 10};
+        // What waits for actors, and what they took since their states were written, is in a list in the order in which it came
+        // (docs/actor-queues-design.md). Past so many bytes those at its beginning have their states written, or what is theirs is put aside. An open
+        // reads the whole list. 0: no list, each entry is put aside at once.
+        uint64_t queue_bytes{64 << 20};
         size_t loaded{10'000};          // actors in memory, about: one that has work is never put out
         size_t memory{};                // what they may take, by Body::bytes(), about; 0: any
         std::shared_ptr<Memory> together;   // with others: while all of them take less than that, this one may take more than `memory`
@@ -264,10 +268,13 @@ public:
         // Of a shard with a log: turns of which it says what came of them; commits that are on the disk; the entries that the log has now.
         uint64_t outcomes{}, points{}, logged{};
         uint64_t leftover{};            // containers of a former state, or of one that did not come to its end. They go in parts, with the ticks
+        uint64_t listed{}, aside{};     // bytes of the list; entries that were taken out of it and put aside
         size_t loaded{};
         size_t bytes{};                 // of the bodies, as they tell it
     };
     Stats stats() const noexcept;
+    // Right after a turn: whether the store and the memory say the same of what waits. It reads all of that, and is for tests.
+    Expected<void> check();
 
 private:
     struct Impl;

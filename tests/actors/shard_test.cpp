@@ -46,6 +46,7 @@ using namespace memoria;
 using namespace memoria::actors;
 using Catch::Matchers::ContainsSubstring;
 using test::Teller;
+using test::list_size;
 using circuit::PackReader;
 using circuit::PackWriter;
 namespace fs = std::filesystem;
@@ -278,6 +279,7 @@ TEST_CASE("what is sent is taken once and in order, whatever crashes (B1, B2, B3
         Shard::Settings settings;
         settings.cache_mb = 8;
         settings.keep_entries = 1 + pick(seed % 2 ? 4 : 60);
+        settings.queue_bytes = list_size(pick(5));
         settings.loaded = pick(8);
         settings.turn = 1 + pick(seed % 3 ? 10 : 300);
         settings.durable = pick(2);
@@ -329,6 +331,7 @@ TEST_CASE("what is sent is taken once and in order, whatever crashes (B1, B2, B3
             world.fail_writes = pick(4) ? 0 : 3;
             const auto n = shard->turn(now);
             if (n) {
+                must(shard->check());
                 accepted = trying;
                 bad_sent += bad_now;
                 carry(*shard);
@@ -338,6 +341,7 @@ TEST_CASE("what is sent is taken once and in order, whatever crashes (B1, B2, B3
                 undone++;
             }
             if (pick(6) == 0 && !shard->keep()) undone++;
+            must(shard->check());
             world.fail_writes = 0;
             if (settings.durable && pick(6) == 0) {
                 // A copy of the file is the shard after a loss of power; it comes to rest alone.
@@ -359,6 +363,7 @@ TEST_CASE("what is sent is taken once and in order, whatever crashes (B1, B2, B3
                 shard.reset();
                 settings.turn = 1 + pick(50);
                 settings.keep_entries = 1 + pick(20);
+                settings.queue_bytes = list_size(pick(5));
                 shard = must(Shard::open(path, settings, ledgers(world)));
                 crashes++;
             }
@@ -803,6 +808,7 @@ TEST_CASE("actors take new types in their order, whatever crashes (S8)", "[shard
         Shard::Settings settings;
         settings.cache_mb = 8;
         settings.keep_entries = 1 + pick(20);
+        settings.queue_bytes = list_size(pick(5));
         settings.loaded = pick(8);
         settings.turn = 1 + pick(seed % 3 ? 10 : 300);
         settings.follow = 1 + pick(5);
@@ -966,6 +972,7 @@ TEST_CASE("a turn does the same in each shard (SL3)", "[shard][same]")
         one.follow = two.follow = 1 + pick(4);
         one.refused_kept = two.refused_kept = pick(2) * 5;
         two.keep_entries = 1 + pick(6);
+        two.queue_bytes = list_size(pick(5));
         two.loaded = pick(6);
         const std::string path = dir / std::format("a{}", seed), other = dir / std::format("b{}", seed);
         auto a = must(Shard::open(path, one, maker));
@@ -1013,6 +1020,8 @@ TEST_CASE("a turn does the same in each shard (SL3)", "[shard][same]")
                 }
             }
             both([&](Shard& s) { return bool(s.turn(now)); });
+            both([&](Shard& s) { return message_of(s.check()); });
+            must(b->check());
             waited += a->busy();
             uint64_t last = seen;
             const auto went = both([&](Shard& s) {
@@ -1049,6 +1058,7 @@ TEST_CASE("a turn does the same in each shard (SL3)", "[shard][same]")
             if (pick(3) == 0) {
                 b.reset();
                 two.keep_entries = 1 + pick(6);
+                two.queue_bytes = list_size(pick(5));
                 two.loaded = pick(6);
                 b = must(Shard::open(other, two, maker));
                 opened++;
@@ -1081,6 +1091,32 @@ TEST_CASE("a turn does the same in each shard (SL3)", "[shard][same]")
 }
 
 namespace {
+
+// The shard at `path`, closed, in format 4: it has no list. There was nothing in it.
+void without_list(const std::string& path)
+{
+    using Values = Multimap<UUID, UTinyInt>;
+    const auto store = open_oltp_store(U8String(path), SWMRParams());
+    must(store->write([&](auto& txn) {
+        txn.set_consistency_point(ConsistencyPoint::YES);
+        ApiProfileCtrID<CoreApiProfile> id(1, 0x4d41, 0x4143, 1), list(1, 0x4d41, 0x4151, 1);
+        id.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
+        list.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
+        txn.drop_ctr(list);
+        const auto rows = find<Values>(txn, id);
+        actors::Bytes buf, own;
+        {
+            const auto cur = ctr::lower_bound(*rows, UUID::make(2, 0));
+            REQUIRE(cur);
+            const auto bytes = machine::entry_bytes(cur, buf);
+            own.assign(bytes.begin(), bytes.end());
+        }
+        REQUIRE(own[0] == 5);
+        own[0] = 4;
+        rows->upsert(UUID::make(2, 0), Span<const uint8_t>(own.data(), own.size()));
+    }));
+    store->close();
+}
 
 // The shard at `path`, closed, in format 2: a row ends before what the actor took beyond its state, and the shard's own before the time.
 void make_old(const std::string& path)
@@ -1132,6 +1168,7 @@ TEST_CASE("a shard of format 2 goes on", "[shard]")
         World world;
         Shard::Settings settings;
         settings.cache_mb = 8;
+        settings.queue_bytes = 0;                               // such a shard has no list
         settings.turn = 1 + dice() % 6;
         const std::string path = dir / std::format("shard{}", seed);
         auto shard = must(Shard::open(path, settings, ledgers(world)));
@@ -1147,6 +1184,7 @@ TEST_CASE("a shard of format 2 goes on", "[shard]")
         must(shard->keep());
         shard.reset();
         make_old(path);
+        settings.queue_bytes = list_size(1 + seed % 4);
         for (int opened = 0; opened < 3; opened++) {            // rows of both formats
             shard = must(Shard::open(path, settings, ledgers(world)));
             waited += shard->busy();
@@ -1163,6 +1201,151 @@ TEST_CASE("a shard of format 2 goes on", "[shard]")
         check_ledgers(*shard, world, sent, out);
     }
     CHECK(waited > 20);
+}
+
+TEST_CASE("a shard of format 4 goes on, and gets a list", "[shard][list]")
+{
+    const Dir dir("four");
+    World world;
+    Shard::Settings settings;
+    settings.cache_mb = 8;
+    settings.queue_bytes = 0;
+    settings.turn = 5;
+    const std::string path = dir / "shard";
+    auto s = must(Shard::open(path, settings, ledgers(world)));
+    for (int i = 0; i < 4; i++) world.actors.push_back(must(s->make("ledger")));
+    std::map<uint64_t, uint64_t> sent;
+    const auto send = [&](int n) {
+        for (int i = 0; i < n; i++) {
+            const uint64_t to = world.actors[size_t(i) % 4];
+            must(s->send(to, note(OUTSIDE, ++sent[to], 0, SEND)));
+        }
+    };
+    send(21);
+    must(s->turn(1));
+    REQUIRE(s->busy());                                         // entries that were taken, and some that were not
+    CHECK(s->stats().listed == 0);
+    s.reset();
+    without_list(path);
+    settings.queue_bytes = 64 << 20;
+    for (int i = 0; i < 3; i++) {
+        s = must(Shard::open(path, settings, ledgers(world)));
+        must(s->check());
+        CHECK((s->stats().listed > 0) == (i > 0));
+        send(3);
+        must(s->turn(2 + i));
+        must(s->check());
+        CHECK(s->stats().listed > 0);
+        s.reset();
+    }
+    s = must(Shard::open(path, settings, ledgers(world)));
+    while (s->busy()) must(s->turn(9));
+    must(s->check());
+    check_ledgers(*s, world, sent, 0);
+    must(s->keep());
+    must(s->check());
+    CHECK(s->stats().listed == 0);
+}
+
+// Idle actors, one that takes nothing, ones that are not in memory: whoever has entries at its beginning does not hold the list (AQ4).
+TEST_CASE("the list of what waits stays short", "[shard][list]")
+{
+    const Dir dir("list");
+    for (const auto& [log, keep]: {std::pair(false, 1 << 30), {true, 1 << 30}, {false, 12}}) {
+        INFO("log " << log << ", a state after " << keep << " entries");
+        World world;
+        bool ill = false;
+        const Maker maker = [&](std::string_view type, uint64_t actor) -> Expected<std::unique_ptr<Body>> {
+            if (ill && actor == world.actors[0]) return make_error(ErrorCode::UNSUPPORTED, "the type `{}` is of another version", type);
+            return std::make_unique<Ledger>(world, actor);
+        };
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.durable = false;
+        settings.log = log;
+        settings.keep_entries = uint64_t(keep);
+        settings.keep_bytes = 1 << 30;
+        settings.queue_bytes = 60'000;
+        settings.turn = 150;
+        const std::string path = dir / std::format("shard{}-{}", log, keep);
+        auto s = must(Shard::open(path, settings, maker));
+        for (int i = 0; i < 300; i++) world.actors.push_back(must(s->make("ledger")));
+        must(s->turn(0));
+        std::mt19937_64 dice(7);
+        std::map<uint64_t, uint64_t> sent;
+        uint64_t longest = 0, aside = 0, states = 0, most_states = 0;
+        for (int i = 1; i <= 600; i++) {
+            // To some much more often than to others, now and then more than a turn takes.
+            for (uint64_t n = i % 50 ? 100 : 1000; n > 0; n--) {
+                const uint64_t to = world.actors[i % 50 ? std::min(dice() % 300, dice() % 300) : 1 + dice() % 2];
+                must(s->send(to, note(OUTSIDE, ++sent[to], 0, SEND)));
+            }
+            const uint64_t before = s->stats().states;
+            must(s->turn(i));
+            if (keep > 12) most_states = std::max(most_states, s->stats().states - before);
+            // A turn of 1000 messages alone is longer than twice the limit, and it takes some turns till that is gone.
+            if (i % 50 >= 15) longest = std::max(longest, s->stats().listed);
+            if (i % 10 == 0) must(s->check());
+            if (i % 120 == 0) {
+                aside += s->stats().aside;
+                states += s->stats().states;
+                s.reset();
+                ill = i == 120 || i == 240;
+                s = must(Shard::open(path, settings, maker));
+                must(s->check());
+            }
+        }
+        CAPTURE(longest, aside, states, most_states);
+        CHECK(longest > 60'000);
+        CHECK(longest < 120'000);
+        CHECK(aside > 100);
+        CHECK(states > 300);
+        CHECK(most_states <= 1000 / 16 + 16);
+        while (s->busy()) must(s->turn(1000));
+        CHECK(s->stuck().empty());
+        check_ledgers(*s, world, sent, 0);
+    }
+}
+
+TEST_CASE("an actor under the number of one that went gets nothing of it", "[shard][list]")
+{
+    const Dir dir("remade");
+    for (const uint64_t size: {uint64_t{0}, uint64_t{1}, uint64_t{64 << 20}}) {
+        INFO("size " << size);
+        World world;
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.queue_bytes = size;
+        const std::string path = dir / std::format("shard{}", size);
+        auto s = must(Shard::open(path, settings, ledgers(world)));
+        for (int i = 0; i < 2; i++) world.actors.push_back(must(s->make("ledger")));
+        const auto [a, b] = std::pair{world.actors[0], world.actors[1]};
+        std::map<uint64_t, uint64_t> sent;
+        const auto send = [&](uint64_t to) { must(s->send(to, note(OUTSIDE, ++sent[to], 0, SEND))); };
+        const auto again = [&] {
+            must(s->check());
+            s.reset();
+            s = must(Shard::open(path, settings, ledgers(world)));
+            must(s->check());
+        };
+        for (int round = 0; round < 3; round++) {
+            send(b);                                            // it holds what comes after
+            for (int i = 0; i < 5; i++) send(a);
+            must(s->turn(1));
+            if (round) again();
+            must(s->unmake(a));
+            if (round == 2) send(b);
+            must(s->turn(2));
+            again();
+            must(s->make("ledger", a));
+            sent[a] = 0;
+            for (int i = 0; i < 2 + round; i++) send(a);
+            must(s->turn(3));
+            again();
+            CHECK_THAT(told(*s, a), ContainsSubstring(std::format("<0:{}", 2 + round)));
+        }
+        check_ledgers(*s, world, sent, 0);
+    }
 }
 
 // Whoever numbers its calls: one that comes twice is known, and its answer, whatever happens to the shard in between.
@@ -1278,7 +1461,7 @@ TEST_CASE("a shard of format 3 goes on, and one of a later format does not", "[s
             }));
             store->close();
         };
-        set_format(4, 3);
+        set_format(5, 3);
         s = must(Shard::open(path, settings, ledgers(world)));
         CHECK(s->callers().empty());
         CHECK(s->logged() == log);
@@ -1287,7 +1470,7 @@ TEST_CASE("a shard of format 3 goes on, and one of a later format does not", "[s
         must(s->turn(1001));
         must(s->keep());
         s.reset();
-        set_format(4, 5);
-        CHECK_THAT(message_of(Shard::open(path, settings, ledgers(world))), ContainsSubstring("was written in format 5, and this version of the program knows 4"));
+        set_format(5, 6);
+        CHECK_THAT(message_of(Shard::open(path, settings, ledgers(world))), ContainsSubstring("was written in format 6, and this version of the program knows 5"));
     }
 }

@@ -20,6 +20,7 @@
 //     all shards with their threads, one for each CPU: messages a second, each durable; CLIENTS: so many wait for one answer each at a time;
 //     WARM: seconds before the measurement, in which the file gets its size (on ext4 the first write of a block makes its flush dearer)
 //
+// ACTORS_BENCH_LIST is Shard::Settings::queue_bytes in MB, 0 for no list (docs/actor-queues-design.md).
 // With ACTORS_BENCH_LOG in the environment the shards have logs (docs/shard-log-design.md); its number, if not 0, is the MB of a log after which a
 // store makes a point.
 
@@ -146,6 +147,7 @@ void log_or_not(Shard::Settings& settings)
         settings.log = true;
         if (const uint64_t n = std::strtoull(mb, nullptr, 10)) settings.point_bytes = n << 20;
     }
+    if (const char* const mb = std::getenv("ACTORS_BENCH_LIST")) settings.queue_bytes = std::strtoull(mb, nullptr, 10) << 20;
 }
 
 int one(uint64_t actors, uint64_t messages, uint64_t a_turn, uint64_t keep, uint64_t loaded, const fs::path& file)
@@ -193,9 +195,9 @@ int one(uint64_t actors, uint64_t messages, uint64_t a_turn, uint64_t keep, uint
     const auto of = took(counter, messages, [&] { run(messages); });
     const auto s1 = shard->stats();
     const double bytes = (written() - w0) / double(messages);
-    std::printf("  a message, %llu a turn: %.0f instructions, %.2f us; %.3f states written and %.3f bodies loaded for each; memory %.0f MB, the file %.1f MB; %.0f bytes written\n",
+    std::printf("  a message, %llu a turn: %.0f instructions, %.2f us; %.3f states written and %.3f bodies loaded for each; memory %.0f MB, the file %.1f MB; %.0f bytes written; the list %.1f MB, %llu put aside\n",
                 (unsigned long long)a_turn, of.instructions, of.us, double(s1.states - s0.states) / double(messages), double(s1.loads - s0.loads) / double(messages), memory_mb(),
-                double(fs::file_size(file)) / 1e6, bytes);
+                double(fs::file_size(file)) / 1e6, bytes, double(s1.listed) / 1e6, (unsigned long long)s1.aside);
     shard.reset();
     uint64_t again = 0;
     const auto open = took(counter, 1, [&] {
