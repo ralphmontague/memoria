@@ -911,18 +911,34 @@ TEST_CASE("a server that did something else before it was opened again", "[shard
     f.same();
 }
 
+namespace {
+
+// A record of the list with a row of this actor.
+actors::Bytes bad_row(uint64_t actor)
+{
+    PackWriter w;
+    w.number(number_of(actor));
+    w.number(0);
+    w.text("\x01\xff");
+    return std::move(w.out);
+}
+
+}
+
 // A row that can't be read: found at an open, or when it is wanted. Also on the server that leads.
 TEST_CASE("a server with a damaged state gets another one", "[shard][copies]")
 {
     const std::vector<uint8_t> bad{0xff};
-    for (const bool leads: {false, true})
+    enum Where { ROWS, ROW_IN_LIST, LIST };
+    for (const auto& [leads, where]: {std::pair(false, ROWS), {true, ROWS}, {false, ROW_IN_LIST}, {true, ROW_IN_LIST}, {false, LIST}, {true, LIST}})
     {
-        INFO("leads " << leads);
-        Few f([](uint64_t, Shard::Settings& s) { s.point_bytes = 1; });
+        INFO("leads " << leads << ", where " << int(where));
+        Few f([where](uint64_t, Shard::Settings& s) { s.point_bytes = 1; s.queue_bytes = where == ROWS ? 0 : 64 * MB; });
         for (int i = 0; i < 3; i++) f.send(1, 5);
         Server& s = leads ? *f.l : *f.other;
         s.shard.reset();
-        write_row(std::make_unique<Wired>(*s.power, 0), 1, number_of(f.actor), 0, bad);
+        if (where == ROWS) write_row(std::make_unique<Wired>(*s.power, 0), 1, number_of(f.actor), 0, bad);
+        else write_record(std::make_unique<Wired>(*s.power, 0), where == LIST ? bad : bad_row(f.actor));
         s.asked = 0;
         must(f.w.start(s, false));
         CHECK_FALSE(s.shard->useless().empty());
@@ -2088,7 +2104,7 @@ TEST_CASE("the only server of a shard lost the end of its log", "[shard][copies]
     // The same if a row is damaged.
     {
         auto damaged = std::make_unique<Power>(*s.power);
-        write_row(std::make_unique<Wired>(*damaged, 0), 1, number_of(f.actor), 0, std::vector<uint8_t>{0xff});
+        write_record(std::make_unique<Wired>(*damaged, 0), bad_row(f.actor));
         std::swap(s.power, damaged);
         for (int i = 0; i < 2; i++) CHECK(error_code(w.start(s, false).error()) == ErrorCode::CORRUPT_DATA);
         std::swap(s.power, damaged);

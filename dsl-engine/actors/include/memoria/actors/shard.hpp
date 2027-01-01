@@ -68,8 +68,8 @@ public:
         uint64_t keep_entries{256};
         uint64_t keep_bytes{64 << 10};
         // What waits for actors, and what they took since their states were written, is in a list in the order in which it came
-        // (docs/actor-queues-design.md). Past so many bytes those at its beginning have their states written, or what is theirs is put aside. An open
-        // reads the whole list. 0: no list, each entry is put aside at once.
+        // (docs/actor-queues-design.md), and the actors' rows too if there is no log. Past so many bytes those at its beginning have their states
+        // written, or what is theirs is put aside. An open reads the whole list. 0: no list, each entry is put aside at once.
         uint64_t queue_bytes{64 << 20};
         size_t loaded{10'000};          // actors in memory, about: one that has work is never put out
         size_t memory{};                // what they may take, by Body::bytes(), about; 0: any
@@ -268,7 +268,7 @@ public:
         // Of a shard with a log: turns of which it says what came of them; commits that are on the disk; the entries that the log has now.
         uint64_t outcomes{}, points{}, logged{};
         uint64_t leftover{};            // containers of a former state, or of one that did not come to its end. They go in parts, with the ticks
-        uint64_t listed{}, aside{};     // bytes of the list; entries that were taken out of it and put aside
+        uint64_t listed{}, aside{};     // bytes of the list; entries and rows that were taken out of it and put aside
         size_t loaded{};
         size_t bytes{};                 // of the bodies, as they tell it
     };

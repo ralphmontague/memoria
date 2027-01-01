@@ -17,6 +17,7 @@
 // What is done to a shard with a log by its tests, and what others see of it: its disks and their power, a random world, the messages that went out.
 
 #include <memoria/actors/shard.hpp>
+#include <memoria/api/entry_log/entry_log_api.hpp>
 #include <memoria/api/multimap/multimap_api.hpp>
 #include <memoria/api/store/swmr_store_api.hpp>
 #include <memoria/memoria.hpp>
@@ -141,6 +142,20 @@ inline void write_row(store::BlockDevicePtr device, uint64_t which, uint64_t hi,
         ApiProfileCtrID<CoreApiProfile> id(1, 0x4d41, 0x4143, which);
         id.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
         find<Values>(txn, id)->upsert(UUID::make(hi, lo), Span<const uint8_t>(bytes.data(), bytes.size()));
+    }));
+    store->close();
+}
+
+// One more record at the end of the shard's list.
+inline void write_record(store::BlockDevicePtr device, std::span<const uint8_t> bytes)
+{
+    const auto store = open_oltp_store(std::move(device), SWMRParams());
+    must(store->write([&](auto& txn) -> Expected<void> {
+        txn.set_consistency_point(ConsistencyPoint::YES);
+        ApiProfileCtrID<CoreApiProfile> id(1, 0x4d41, 0x4151, 1);
+        id.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
+        LOGOS_TRY_VOID(find<EntryLog>(txn, id)->append(LogRecord{.data = bytes}));
+        return {};
     }));
     store->close();
 }

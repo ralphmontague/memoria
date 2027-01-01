@@ -1111,7 +1111,7 @@ void without_list(const std::string& path)
             const auto bytes = machine::entry_bytes(cur, buf);
             own.assign(bytes.begin(), bytes.end());
         }
-        REQUIRE(own[0] == 5);
+        REQUIRE(own[0] == 6);
         own[0] = 4;
         rows->upsert(UUID::make(2, 0), Span<const uint8_t>(own.data(), own.size()));
     }));
@@ -1307,6 +1307,71 @@ TEST_CASE("the list of what waits stays short", "[shard][list]")
     }
 }
 
+// Turns to which nothing comes write rows still, and those are in the list too (AQ4).
+TEST_CASE("the list stays short when nothing comes", "[shard][list]")
+{
+    const Dir dir("rows");
+    World world;
+    Shard::Settings settings;
+    settings.cache_mb = 8;
+    settings.durable = false;
+    settings.queue_bytes = 20'000;
+    settings.keep_entries = 1 << 30;
+    settings.keep_bytes = 1 << 30;
+    settings.turn = 1;
+    const std::string path = dir / "shard";
+    auto s = must(Shard::open(path, settings, ledgers(world)));
+    for (int i = 0; i < 2; i++) world.actors.push_back(must(s->make("ledger")));
+    std::map<uint64_t, uint64_t> sent;
+    const auto send = [&](uint64_t to) { must(s->send(to, note(OUTSIDE, ++sent[to], 0, SEND))); };
+    send(world.actors[0]);
+    must(s->turn(0));
+    for (int i = 0; i < 2000; i++) send(world.actors[1]);
+    uint64_t longest = 0;
+    for (int i = 1; s->busy(); i++) {
+        must(s->turn(i));
+        if (i > 200) longest = std::max(longest, s->stats().listed);
+        if (i % 100 == 0) must(s->check());
+    }
+    CAPTURE(longest);
+    CHECK(longest > 0);
+    CHECK(longest < 40'000);
+    s.reset();
+    s = must(Shard::open(path, settings, ledgers(world)));
+    must(s->check());
+    while (s->busy()) must(s->turn(9999));
+    check_ledgers(*s, world, sent, 0);
+}
+
+// The rows in the list are in memory too, so an actor that leaves the memory takes its own out of it, a changed one or not.
+TEST_CASE("the list has no rows of actors that left the memory", "[shard][list]")
+{
+    const Dir dir("left");
+    for (const uint64_t entries: {1, 1000}) {
+        INFO("a state after " << entries);
+        World world;
+        Shard::Settings settings;
+        settings.cache_mb = 8;
+        settings.loaded = 4;
+        settings.stays = {};
+        settings.keep_entries = entries;
+        auto s = must(Shard::open(dir / std::format("shard{}", entries), settings, ledgers(world)));
+        for (int i = 0; i < 40; i++) world.actors.push_back(must(s->make("ledger")));
+        std::map<uint64_t, uint64_t> sent;
+        for (int i = 0; i < 40; i++) {
+            must(s->send(world.actors[i], note(OUTSIDE, ++sent[world.actors[i]], 0, SEND)));
+            must(s->turn(1 + i));
+            must(s->check());
+        }
+        for (int i = 0; i < 5; i++) must(s->turn(1000 + i));
+        CHECK(s->stats().loaded <= 5);
+        must(s->keep());
+        must(s->check());
+        CHECK(s->stats().listed == 0);
+        check_ledgers(*s, world, sent, 0);
+    }
+}
+
 TEST_CASE("an actor under the number of one that went gets nothing of it", "[shard][list]")
 {
     const Dir dir("remade");
@@ -1461,6 +1526,11 @@ TEST_CASE("a shard of format 3 goes on, and one of a later format does not", "[s
             }));
             store->close();
         };
+        set_format(6, 5);
+        s = must(Shard::open(path, settings, ledgers(world)));
+        CHECK(must(s->type(a)) == "ledger");
+        must(s->check());
+        s.reset();
         set_format(5, 3);
         s = must(Shard::open(path, settings, ledgers(world)));
         CHECK(s->callers().empty());
@@ -1470,7 +1540,7 @@ TEST_CASE("a shard of format 3 goes on, and one of a later format does not", "[s
         must(s->turn(1001));
         must(s->keep());
         s.reset();
-        set_format(5, 6);
-        CHECK_THAT(message_of(Shard::open(path, settings, ledgers(world))), ContainsSubstring("was written in format 6, and this version of the program knows 5"));
+        set_format(6, 7);
+        CHECK_THAT(message_of(Shard::open(path, settings, ledgers(world))), ContainsSubstring("was written in format 7, and this version of the program knows 6"));
     }
 }

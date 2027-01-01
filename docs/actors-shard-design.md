@@ -22,7 +22,7 @@ A shard is a file, an OLTP store with one writer. It has three containers, for a
 
 | Container | Key | Value |
 |---|---|---|
-| actors | actor | of its state: its type, `done`, the time of the last entry done; of the actor itself: `reached`, `said`, when it wants to be woken, its place among those that wait, the last type that it was given |
+| actors | actor | of its state: its type, `done`, the time of the last entry done; of the actor itself: `reached`, `said`, when it wants to be woken, its place among those that wait, the last type that it was given. Since format 6 a shard without a log has the newest rows in that list too, and those count ([actor-queues-design.md](actor-queues-design.md), section 6) |
 | queues | (actor, number) | an entry: its time, what it is, its bytes. Since format 5 the actors' entries are in a list in the order in which they came, and here are only those that were put aside ([actor-queues-design.md](actor-queues-design.md)) |
 | states | (actor, part) | a part of its state |
 

@@ -1,6 +1,6 @@
 # The actors' queues in order of arrival
 
-Status: 2026-12-31, approved; AQ-a built, AQ-b to come. The idea is the user's: the queues of a shard of actors in the container of the replication log ([log-list-design.md](log-list-design.md)), a list of blocks, so that less is copied on write. The questions are in section 8.
+Status: 2026-12-31, approved; AQ-a and AQ-b built. The idea is the user's: the queues of a shard of actors in the container of the replication log ([log-list-design.md](log-list-design.md)), a list of blocks, so that less is copied on write. The questions are in section 8.
 
 ## 1. In short
 
@@ -84,17 +84,25 @@ With a log the list in the store has the same messages as the log, for a second 
 
 ## 6. The rows
 
-With 100 messages a turn to 10,000 actors, by arrival, 2,700 of the 3,000 bytes are the actors' rows. They change for each actor that took something. They could go the same way: the commit's entry in the list has the new rows too, and the tree gets a row only when the actor's state is written. An open reads the list anyway, and the last row that it meets is the one that counts. By the trial 300 bytes remain then, 20 times less than today.
+With 100 messages a turn to 10,000 actors, by arrival, 2,700 of the 3,000 bytes are the actors' rows. They change for each actor that took something. So they go the same way, in a shard **without a log**:
 
-This touches more of the shard: who reads a row has to ask the memory first, and that has rows of all actors that the list names. So it is a step of its own, after the list.
+- **A commit's records have the new rows too**, before its messages. An open reads the list anyway, and the last row that it meets is the one that counts. The container of the rows may have an older one of that actor, or none.
+- **The container gets a row** when its actor leaves the memory, when the shard is closed by `keep()`, and when the record of that row is at the beginning of a list that is too long (section 4). If the list still has an older row of it, a mark says that the container has a later one. The mark is not written when the beginning that is cut off in the same commit has all of these.
+- **Who reads a row asks the memory first.** An actor that is loaded has its row. Of the others the shard keeps the bytes of the rows that are in the list. An actor that leaves the memory takes its row out of the list, so after some time these are only rows that were there at an open.
+- **All rows in order** (an open, `actors()`, the walk after a new type) are the container's and the memory's, merged by number.
+- **A record is needed** while it has the last row of an actor, as with messages.
+
+**With a log the rows stay in their container.** It is written at points only, and has one row for an actor then. The list would have all that were in between. Measured both ways, three runs each: 94 to 117 bytes a message with the rows in the list and 70 to 84 without, for 10,000 actors and 1,000 a turn; 95 to 102 and 80 to 81 for 1,000 actors. The list saves 2 to 4 % of the instructions there, and that is not enough for it. A shard has a log or not since it was made, so it never goes from one to the other.
+
+This is format 6. Shards in format 5 are opened: their rows are in the container. The first draft had the row written to the tree with each state; that is not needed, and would be a write to the tree for each.
 
 ## 7. Steps and laws
 
 1. **AQ-a, built.** The list, what is put aside, format 5. Section 9 has the numbers.
-2. **AQ-b.** The rows in the list. Only if the numbers after AQ-a are as expected.
+2. **AQ-b, built.** The rows in the list, format 6. Section 10 has the numbers.
 
 - **AQ1.** A shard with a list and one without give the same for the same calls. The random tests of a shard run with lists of 0, 1, 300 and 5000 bytes and of 64 MiB, and compare shards with different ones.
-- **AQ2.** A message is in the list or aside, once, until the state of its actor has it. After that it is in neither when the list's beginning has passed it. `Shard::check()` reads the store and compares; the random tests call it after each turn.
+- **AQ2.** A message is in the list or aside, once, until the state of its actor has it. After that it is in neither when the list's beginning has passed it. The last row of an actor is in the list or in its container, and the memory knows in which. `Shard::check()` reads the store and compares; the random tests call it after each turn.
 - **AQ3.** After a crash at any write AQ1 and AQ2 hold.
 - **AQ4.** The list is shorter than twice `queue_bytes` if no single turn is longer, whatever actors do: some idle, some stopped, some that can't be read.
 
@@ -135,3 +143,31 @@ What is left without a log is near to the trial without queues (60, 96, 401, 2,7
 **Many shards**, `many 10000 5 4 256 DIR 2`, two runs each in turn: 12,055 and 11,736 messages a second with the tree, 19,863 and 17,555 with the list. A commit asked for two flushes before (190 commits and 370 requests a second) and asks for one now (310 and 300): its new blocks fit into the header's list. The file has 18 MB and not 85.
 
 **An open** has to read the list. Alone on that disk: 104 ms with a list of 7.6 MB, 388 and 500 ms with one of 58 MB. In memory 28 ms with 7.6 MB. Without a list it is some milliseconds. Of a shard that is closed by `keep()` after an open the list stays as it is, since actors that are not in memory write no states.
+
+## 10. What AQ-b gives
+
+As in section 9, 2026-12-31, the same benchmark, machine and disk. "List" is AQ-a, from section 9. "Trial" is the last column of section 2.
+
+| Actors | Messages a turn | Bytes a message: tree, list, rows too | Trial | Instructions a message: list, rows too |
+|---|---|---|---|---|
+| 1,000 | 1,000 | 2,473, 92, **72** | 79 | 219,400, 215,900 |
+| 1,000, states are written too | 1,000 | 3,100, 129, **91** | 111 | 224,600, 220,100 |
+| 10,000 | 1,000 | 3,014, 434, **88** | 79 | 227,700, 219,400 |
+| 10,000 | 100 | 6,330, 2,809, **247** | 300 | 233,000, 219,600 |
+| 10,000 | 10 | 10,958, 7,231, **1,693** | 2,105 | 204,700, 188,800 |
+
+With a log nothing changes, as section 6 says.
+
+**At its limit**, 10,000 actors, 400,000 messages, 1,000 a turn, no log:
+
+| `queue_bytes` | Bytes a message: list, rows too | States a message | Put aside, rows too | Instructions |
+|---|---|---|---|---|
+| 1 MiB | 2,436, 2,372 | 0.078 | 353,978 | 284,500 |
+| 4 MiB | 1,110, 795 | 0.078 | 34,574 | 237,900 |
+| 16 MiB | 438, 244 | 0.025 | 0 | 227,600 |
+
+The rows make the list longer, so a limit is reached sooner. With 1 MiB for 10,000 actors there is little gain, and 1.6 % more instructions than before.
+
+**Many shards**, `many 10000 5 4 256 DIR 2`, two runs each in turn: 19,907 and 22,132 messages a second, 11,231 and 10,951 with the tree. With AQ-a it was 17,555 to 19,863; the runs differ by as much, so a gain over AQ-a is not shown here.
+
+**An open** with a list of 51 MB took 286 and 337 ms, alone on the disk. After 300,000 messages to 1,000 actors the list has 7.7 MB and not 5.1.
