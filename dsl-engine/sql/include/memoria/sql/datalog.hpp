@@ -64,7 +64,7 @@ struct DatalogTable {
     struct Column {
         std::string name;
         std::string as;            // the program's name for it; empty: the column's
-        enum class Null: uint8_t { unsaid, value, out } null{};   // `or x`; `not null`: such rows are left out
+        enum class Null: uint8_t { unsaid, value, out, only } null{};   // `or x`; `not null`: such rows are left out; `null`: the others are, and the column is `true`
         ee::ExprPtr value;         // or's: a constant
         size_t at{};               // its name's place in the source
         size_t end{};
@@ -87,12 +87,16 @@ struct DatalogView {
     ee::Program program;
     std::vector<DatalogTable> tables;
     int output{-1};                // the relation that is the view's rows
+    bool open{};                   // it names relations that it does not declare: who has the catalog completes it (datalog_names.hpp)
 };
 
 // Reads the program of a view and checks what a view may not have: a machine's parts, files, no
 // output or several, an output of kinds that SQL has no type for. `library`: a program for a machine may use it; `sides`: and
 // ask what is possible, `may r(..)` and `gap r(..)`.
-std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source, const DatalogLibrary* library = nullptr, bool sides = false);
+// `open`: it may lack declarations and an output, and what it lacks is told.
+struct OpenProgram;
+std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source, const DatalogLibrary* library = nullptr, bool sides = false,
+                                                            OpenProgram* open = nullptr);
 
 // SQL's types in a program (docs/sql-datalog-views-design.md, 15). Integers, floats and strings are its number, float and symbol.
 // boolean, date, time, timestamp, timestamptz, numeric and uuid it has by these names, each a domain (Attr::domain): of the first
@@ -129,6 +133,8 @@ struct DatalogTableNames {
     std::string name;
     std::vector<std::string> columns;
 };
+// A name in a `.table`: an identifier, or quoted.
+std::string table_word_text(std::string_view name);
 std::expected<std::string, DatalogError> rename_tables(std::string_view source, std::span<const DatalogTableNames> now);
 
 // The place in a statement of a byte of a program that the statement has as a string constant:

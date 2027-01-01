@@ -15,7 +15,7 @@
 
 #include <memoria/sql/datalog.hpp>
 #include <memoria/ee/analysis.hpp>
-#include <memoria/sql/datalog_state.hpp>
+#include <memoria/sql/datalog_names.hpp>
 
 #include "datalog_parser.hpp"
 #include "../ir/datalog_ir.hpp"
@@ -658,6 +658,12 @@ std::optional<DatalogError> DatalogState::finish()
     }
     for (auto& io: ios_) {
         const int id = program.find_rel(io.name);
+        if (id < 0 && open && io.directive == ".output" && std::ranges::contains(program.rules, io.name, [](const Rule& r) { return r.head.rel; })) {
+            if (io.params.empty()) {
+                open->outputs.emplace_back(io.name, io.loc);
+                continue;
+            }
+        }
         if (id < 0) {
             add_error(io.loc, std::format("{} of '{}', which is not declared", io.directive, io.name));
             continue;
@@ -722,6 +728,17 @@ std::optional<DatalogError> DatalogState::finish()
         rule(atom("x", "z"), {lit("x", "y"), lit("y", "z")});
     }
     if (errors_.empty()) {
+        // A relation that is neither declared nor known stays as it is written: who knows its columns places them, and the analysis says of any
+        // other that it is not declared.
+        auto bad = place_names(program.rules, [&](std::string_view rel) -> const std::vector<Attr>* {
+            const Program* p = &program;
+            int id = p->find_rel(rel);
+            if (id < 0 && known) id = (p = known)->find_rel(rel);
+            return id < 0 ? nullptr : &p->rels[size_t(id)].attrs;
+        });
+        if (bad) add_error(bad->loc, std::move(bad->what), std::move(bad->code), std::move(bad->hint));
+    }
+    if (errors_.empty()) {
         // The records' places are looked at with all types there are.
         std::vector<std::string> lent[2];
         for (const auto& [name, fields]: known ? known->records : program.records) {
@@ -738,6 +755,74 @@ std::optional<DatalogError> DatalogState::finish()
         return errors_.front();
     }
     return std::nullopt;
+}
+
+// ---- arguments by their columns' names (docs/query-core-design.md, 2)
+
+size_t column_of(std::string_view name, size_t n, const std::function<std::string_view(size_t)>& column)
+{
+    for (size_t i = 0; i < n; i++) if (column(i) == name) return i;
+    std::string small(name);
+    for (char& c: small) c = char(std::tolower(uint8_t(c)));
+    for (size_t i = 0; i < n; i++) if (column(i) == small) return i;
+    return n;
+}
+
+std::optional<DatalogError> place_args(Atom& a, std::span<const Attr> columns, bool head)
+{
+    if (a.names.empty()) return std::nullopt;
+    const auto refused = [&](Loc at, std::string what, std::string hint = {}) { return DatalogError{at, std::move(what), "42703", std::move(hint)}; };
+    std::vector<ExprPtr> args(columns.size());
+    for (size_t i = 0; i < a.names.size(); i++) {
+        const Loc at = a.args[i] && a.args[i]->loc.line ? a.args[i]->loc : a.loc;
+        const auto c = columns.begin() + std::ptrdiff_t(column_of(a.names[i], columns.size(), [&](size_t k) -> std::string_view { return columns[k].name; }));
+        if (c == columns.end()) {
+            std::string has;
+            for (const Attr& x: columns) has += (has.empty() ? "" : ", ") + x.name;
+            return refused(at, std::format("relation '{}' has no column '{}'", a.rel, a.names[i]), "Its columns are " + has + ".");
+        }
+        auto& to = args[size_t(c - columns.begin())];
+        if (to) return refused(at, std::format("column '{}' of '{}' is given twice", a.names[i], a.rel), "Two conditions on a column are written after the atom: x = y.");
+        to = std::move(a.args[i]);
+    }
+    for (size_t i = 0; i < args.size(); i++) {
+        if (args[i]) continue;
+        if (head) return refused(a.loc, std::format("column '{}' of '{}' has no value in the rule's head", columns[i].name, a.rel));
+        args[i] = std::make_shared<Expr>();
+        args[i]->op = ExprOp::unnamed;
+        args[i]->loc = a.loc;
+    }
+    a.args = std::move(args);
+    a.names.clear();
+    return std::nullopt;
+}
+
+std::optional<DatalogError> place_names(std::vector<Rule>& rules, const ColumnsOf& columns)
+{
+    std::optional<DatalogError> bad;
+    std::function<void(std::vector<Literal>&)> body;
+    const auto atom = [&](Atom& a, bool head) {
+        if (bad || a.names.empty()) return;
+        if (const std::vector<Attr>* c = columns(a.rel)) bad = place_args(a, *c, head);
+    };
+    std::function<void(const ExprPtr&)> expr = [&](const ExprPtr& e) {
+        if (!e) return;
+        for (const auto& x: e->args) expr(x);
+        body(e->body);
+    };
+    body = [&](std::vector<Literal>& ls) {
+        for (Literal& l: ls) {
+            expr(l.cond);
+            atom(l.atom, false);
+            for (const auto& x: l.atom.args) expr(x);
+        }
+    };
+    for (Rule& r: rules) {
+        atom(r.head, true);
+        for (const auto& x: r.head.args) expr(x);
+        body(r.body);
+    }
+    return bad;
 }
 
 // ---- records (docs/sql-engine-design.md, 5.2.1, V7.2)
@@ -1682,6 +1767,10 @@ private:
                 k.null = DatalogTable::Column::Null::out;
                 i += 2;
             }
+            else if (i < ws.size() && is_word(ws[i], "null")) {
+                k.null = DatalogTable::Column::Null::only;
+                i++;
+            }
             else if (i + 1 < ws.size() && is_word(ws[i], "or") && !ws[i + 1].get_if<dl::Var>()) {
                 k.null = DatalogTable::Column::Null::value;
                 k.value = expr(ws[i + 1]);
@@ -1689,7 +1778,7 @@ private:
                 i += 2;
             }
             if (i < ws.size()) {
-                return st_.add_error(at(c), std::format("column '{}': after its name come 'as' and a name, then 'or' and a constant, or 'not null'", k.name));
+                return st_.add_error(at(c), std::format("column '{}': after its name come 'as' and a name, then 'or' and a constant, 'not null' or 'null'", k.name));
             }
             Attr a;
             a.name = k.as.empty() ? k.name : k.as;
@@ -1827,7 +1916,9 @@ private:
                     // A clause of a relation the deriving component overrides: not inherited.
                     if (ctx_.overridden.contains(qname(a.name()))) return;
                     written(qname(a.name()), at(a), "writes into");
+                    head_ = true;
                     heads.push_back(c ? change(*c) : atom(a));
+                    head_ = false;
                     if (tell_) of_heads.push_back(text(h));
                 }
                 const size_t from = st_.program.rules.size();
@@ -1983,7 +2074,20 @@ private:
         a.rel = resolve_rel(name);
         rename(n.name(), name, a.rel);
         a.loc = at(n);
-        a.args = exprs(n.args());
+        const auto given = elements<dl::Expr>(n.args());
+        for (const auto& x: given) {
+            const auto* c = x.get_if<dl::Named>();
+            if (c) {
+                const dl::Expr of = c->name();
+                a.names.push_back(of.get_if<dl::Var>() ? std::string(of.get_if<dl::Var>()->name()) : sql_name(of).value_or(std::pair(std::string(), true)).first);
+            }
+            a.args.push_back(expr(c ? dl::Expr(c->value()) : x));
+        }
+        if (!a.names.empty() && a.names.size() != a.args.size()) {
+            st_.add_error(a.loc, std::format("the arguments of '{}' are by their columns' names or by their places, not both", name));
+            a.names.clear();
+        }
+        if (st_.open && st_.own()) open(n, a, given);
         // Some of a machine's own relations are there once a text names them.
         if (a.rel.starts_with("sys_") && st_.program.find_rel(a.rel) < 0 && !(st_.known && st_.known->find_rel(a.rel) >= 0)) {
             for (RelDecl& d: ee::relations_with(a.rel)) {
@@ -2002,6 +2106,43 @@ private:
             }
         }
         return a;
+    }
+
+    // An atom for who finds its relation elsewhere.
+    void open(const dl::Atom& n, const Atom& a, const std::vector<dl::Expr>& given)
+    {
+        const auto begins = [](const auto& x) { return tom::span_start(uint64_t(x.span())); };
+        const auto ends = [](const auto& x) { return tom::span_start(uint64_t(x.span())) + tom::span_length(uint64_t(x.span())); };
+        const std::string_view text = st_.reading()->text->text;
+        OpenProgram::Atom r{.rel = a.rel, .at = begins(n.name()), .counted = counted_ > 0, .head = head_, .loc = a.loc};
+        // The name's own parts: its node may end with what the parser skipped.
+        each(n.name().items(), [&](const dl::NameRef& p) { r.end = begins(p) + p.value().size(); });
+        // The next `(` or comma after what is skipped and the parentheses around an argument.
+        const auto next = [&](size_t i, char c) {
+            for (; i < text.size() && text[i] != c; i++) {
+                if (text.substr(i).starts_with("//")) i = std::min(text.find('\n', i), text.size());
+                else if (text.substr(i).starts_with("/*")) i = std::min(text.find("*/", i + 2), text.size() - 2) + 1;
+            }
+            return i;
+        };
+        size_t at = next(r.end, '(') + 1;
+        for (size_t i = 0; i < given.size(); i++) {
+            const auto* c = given[i].get_if<dl::Named>();
+            const dl::Expr x = c ? dl::Expr(c->value()) : given[i];
+            const size_t from = x.visit([&](const auto& e) { return size_t(ends(e)); });
+            const auto* v = x.get_if<dl::Var>();
+            using Is = OpenProgram::Arg::Is;
+            r.args.push_back({c ? a.names[i] : std::string(), !v ? Is::value : v->name() == "_" ? Is::any : v->name() == "null" ? Is::null : Is::value, at,
+                              i + 1 < given.size() ? next(from, ',') : close(from, ends(n))});
+            at = r.args.back().end + 1;
+        }
+        st_.open->atoms.push_back(std::move(r));
+    }
+    // The `)` of an atom that ends before `end`.
+    size_t close(size_t from, size_t end) const
+    {
+        const size_t at = st_.reading()->text->text.rfind(')', end ? end - 1 : 0);
+        return at == std::string::npos || at < from ? from : at;
     }
 
     std::vector<ExprPtr> exprs(const std::optional<dl::List>& l)
@@ -2027,8 +2168,10 @@ private:
             [&](const dl::Record& x) { return st_.record(at(x), exprs(x.args())); },
             [&](const dl::Nil& x) { return st_.nil(at(x)); },
             [&](const dl::Ctor& x) { return st_.constructor(x.name(), at(x), exprs(x.args())); },
+            [&](const dl::Named& x) { return expr(x.value()); },      // in an atom only, which reads it
             [&](const dl::Fact& x) {
                 Atom a = atom(x.value());
+                if (!a.names.empty()) st_.add_error(a.loc, std::format("the columns of a fact are by their places: fact {}(..)", a.rel));
                 if (x.name() != Program::FACT) {
                     st_.add_error(at(x), std::format("'{}' before '{}': only `fact` can be there; or an operator or a comma is missing", x.name(), a.rel));
                 }
@@ -2036,6 +2179,8 @@ private:
             },
             [&](const dl::Aggregate& x) {
                 std::vector<Literal> lits;
+                const bool counts = x.name() == "count" || x.name() == "sum" || x.name() == "mean" || x.name() == "pick";
+                counted_ += counts;
                 x.body().visit(overloaded{
                     [&](const dl::Atom& a) { lits.push_back(positive(atom(a))); },
                     [&](const dl::Conj& c) {
@@ -2047,6 +2192,7 @@ private:
                         });
                     },
                 });
+                counted_ -= counts;
                 const auto target = x.value();
                 std::vector<ExprPtr> by;
                 if (const auto word = x.op()) {
@@ -2077,6 +2223,8 @@ private:
     std::vector<const CompDef*> expanding_;     // the components in one another, the innermost last
     size_t made_{};                             // the items of components, once for each time they are read
     bool too_many_{};
+    bool head_{};
+    int counted_{};                             // the counts, sums and means around what is read
 };
 
 }
@@ -2365,7 +2513,7 @@ std::expected<Tree, DatalogError> parsed(std::string_view t, const DatalogState&
 }
 
 std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables, const Program* known = nullptr,
-                                                  const DatalogLibrary* library = nullptr, bool sql_types = false)
+                                                  const DatalogLibrary* library = nullptr, bool sql_types = false, OpenProgram* open = nullptr)
 {
     auto text = expanded(source);
     if (!text) return std::unexpected(std::move(text.error()));
@@ -2376,8 +2524,10 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
     if (!root) return std::unexpected(DatalogError{{}, "the parse is not a program", "XX000", {}});
     st.sql_types = tables != nullptr || sql_types;
     st.known = known;
+    st.open = open;
     Reader(st, tables, library).program(*root);
     if (auto err = st.finish()) return std::unexpected(std::move(*err));
+    if (open) open->text = std::move(*text);
     return std::move(st.program);
 }
 
@@ -2439,14 +2589,15 @@ size_t place_in_statement(std::string_view source, size_t off, size_t at, uint8_
     return at + off + (quote == 1 ? size_t(std::ranges::count(source.substr(0, off), '\'')) : 0);
 }
 
-namespace {
-
 // A name as .table has it: an identifier in lower case, else SQL's quoted name.
 std::string table_word_text(std::string_view name)
 {
+    // The words of a .table, and those that the lexer has for itself.
+    static constexpr std::string_view Words[]{"as", "or", "not", "null", "lor", "lxor", "land", "bor", "bxor", "band", "bshl", "bshr", "bshru", "bnot", "lnot", "match",
+                                              "contains", "true", "false", "count", "sum", "min", "max", "mean", "nil"};
     const bool plain = !name.empty() && !std::isdigit(uint8_t(name[0]))
         && std::ranges::all_of(name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; })
-        && name != "as" && name != "or" && name != "not" && name != "null";
+        && !std::ranges::contains(Words, name);
     if (plain) return std::string(name);
     std::string r = "\"";
     for (char c: name) {
@@ -2457,8 +2608,6 @@ std::string table_word_text(std::string_view name)
         else r += c;
     }
     return r + '"';
-}
-
 }
 
 std::expected<std::string, DatalogError> rename_tables(std::string_view source, std::span<const DatalogTableNames> now)
@@ -2497,10 +2646,10 @@ std::expected<std::string, DatalogError> rename_tables(std::string_view source, 
     return r;
 }
 
-std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source, const DatalogLibrary* library, bool sides)
+std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source, const DatalogLibrary* library, bool sides, OpenProgram* open)
 {
     DatalogView v;
-    auto read = read_program(source, "program", &v.tables, nullptr, library);
+    auto read = read_program(source, "program", &v.tables, nullptr, library, false, open);
     if (!read) return std::unexpected(std::move(read.error()));
     v.program = std::move(*read);
     Program& p = v.program;
@@ -2538,8 +2687,15 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
         if (r.attrs.empty()) return refused(r.loc, std::format("the view's output '{}' has no attributes", r.name), {}, "42P16");
         v.output = int(i);
     }
-    if (v.output < 0) {
+    if (open) {
+        const auto lacks = [&](const OpenProgram::Atom& a) { return p.find_rel(a.rel) < 0 && a.rel != "now" && a.rel != "sys_over"; };
+        v.open = v.output < 0 || std::ranges::any_of(open->atoms, lacks);
+    }
+    if (v.output < 0 && !v.open) {
         return refused({}, "the program of a view has no output", "Name the relation that is the view's rows: .output r", "42P16");
+    }
+    if (!v.open) {
+        if (auto e = stray_null(p.rules, [](const Atom&) { return false; })) return std::unexpected(std::move(*e));
     }
     if (!p.budgets.empty()) return refused(p.budgets[0].loc, "a view has no .budget", machine);
     // A clock and changes of relations: a machine's.

@@ -1033,7 +1033,7 @@ Expected<std::string> binder_impl::program_sql(RangeRef t, const std::vector<std
         std::tie(x.schema, x.name) = name(in.query.from()[0]);
         for (const ItemRef it: in.query.items()) {
             ExprRef e = it.expr();
-            if (e && e.kind() == EK::func && !e.args().empty()) e = e.args()[0];   // coalesce(column, constant)
+            if (e && e.kind() != EK::column && !e.args().empty()) e = e.args()[0];   // coalesce(column, constant), column IS NULL
             if (!e || e.kind() != EK::column) return sql_error("XX000", "a .table's column is none");
             x.columns.emplace_back(e.text());
         }

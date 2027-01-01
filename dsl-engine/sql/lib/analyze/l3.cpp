@@ -1005,8 +1005,10 @@ private:
             }
             case ast::TableRef::K::program: {
                 LOGOS_TRY(auto x, ir::ProgramRange::make(doc_));
-                LOGOS_TRY_VOID(x.set_text(t.program_text()));
-                const auto inputs = t.program_inputs();
+                const RangeRef p = s_.rec->program(t);       // QC1: what is kept lacks nothing
+                if (std::string_view(p.program_kinds()).empty()) return sql_error("XX000", "the binder's record has no whole program");
+                LOGOS_TRY_VOID(x.set_text(p.program_text()));
+                const auto inputs = p.program_inputs();
                 LOGOS_TRY(auto is, Seq<ir::ProgramInput>::make(doc_, std::max<size_t>(1, inputs.size())));
                 for (const auto& in: inputs) {
                     LOGOS_TRY(auto i, ir::ProgramInput::make(doc_));
@@ -1017,9 +1019,9 @@ private:
                 }
                 LOGOS_TRY_VOID(x.set_inputs(is));
                 LOGOS_TRY_VOID(aliases(x));
-                LOGOS_TRY(auto cs, names(t.program_cols().strings()));
+                LOGOS_TRY(auto cs, names(p.program_cols().strings()));
                 LOGOS_TRY_VOID(x.set_cols(cs));
-                LOGOS_TRY_VOID(x.set_kinds(t.program_kinds()));
+                LOGOS_TRY_VOID(x.set_kinds(p.program_kinds()));
                 return ir::Range(x);
             }
             case ast::TableRef::K::function: {
@@ -3063,11 +3065,11 @@ Expected<ProgramQuery> program_query(const lw::WritCtr& doc)
                 ProgramQuery::Read r;
                 (*in.ranges())[0].visit(overloaded{[&](const ir::RelRange& x) { r.rid = x.rid(); }, [](const auto&) {}});
                 for (uint64_t c = 0; c < in.targets()->size(); c++) {
-                    // The column, or coalesce(column, value).
+                    // The column, coalesce(column, value), or column IS NULL.
                     ir::Expr e = (*in.targets())[c].expr();
                     int32_t at = 0;
                     const auto column = overloaded{[&](const ir::Var& v) { at = v.attno(); }, [](const auto&) {}};
-                    e.visit(overloaded{[&](const ir::Func& f) { f.args()[0].visit(column); }, [&](const ir::Var& v) { at = v.attno(); }, [](const auto&) {}});
+                    e.visit(overloaded{[&](const ir::Func& f) { f.args()[0].visit(column); }, [&](const ir::Is& f) { f.arg().visit(column); }, [&](const ir::Var& v) { at = v.attno(); }, [](const auto&) {}});
                     if (at <= 0 && r.rid) bad = sql_error("XX000", "a Datalog program's table: no column where one is read");
                     r.attnums.push_back(at);
                 }

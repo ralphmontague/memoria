@@ -16,7 +16,7 @@
 
 #include <memoria/ee/analysis.hpp>
 #include <memoria/circuit/machine.hpp>
-#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/datalog_names.hpp>
 #include <memoria/sql/errors.hpp>
 
 #include <algorithm>
@@ -37,123 +37,33 @@ bool word_char(char c) noexcept { return std::isalnum(uint8_t(c)) || c == '_'; }
 constexpr std::string_view Free[] = {"contains", "match"};
 std::string free_name(std::string_view n) { return std::ranges::find(Free, n) == std::end(Free) ? std::string(n) : std::string(n) + "_"; }
 
-struct Type_ {
-    ee::Kind kind{};
-    std::string domain;
-    bool known{};
-    std::string record{};
-};
-Type_ type_of(const ee::Attr& a) { return {a.kind, a.domain, true, a.record}; }
+ColumnKind kind_of(const ee::Attr& a) { return {a.kind, a.domain, true, a.record}; }
 
-struct Infer {
-    const std::vector<ee::Rule>& rules;
-    std::map<std::string, std::vector<Type_>, std::less<>> rels;
-    bool changed{};
-
-    using Env = std::map<std::string, Type_, std::less<>>;
-
-    // A field of a fact or a record, whose kind is told by its name.
-    static Type_ read(const ee::Expr& e)
-    {
-        using K = ee::Kind;
-        for (const K k: {K::number, K::unsigned_, K::float_, K::symbol}) {
-            if (e.text == ee::to_string(k)) return {k, e.domain, true};
-        }
-        return {};
-    }
-    void put(Env& env, const std::string& v, const Type_& t)
-    {
-        if (!t.known) return;
-        auto& e = env[v];
-        if (!e.known) e = t, changed = true;
-    }
-    Type_ type(const ee::Expr& e, Env& env)
-    {
-        using K = ee::Kind;
-        auto is = [](K k) { return Type_{k, {}, true}; };
-        switch (e.op) {
-            case ee::ExprOp::var: {
-                auto it = env.find(e.name);
-                return it == env.end() ? Type_{} : it->second;
-            }
-            case ee::ExprOp::constant:
-                return is(e.literal_string ? K::symbol : e.literal_float ? K::float_ : e.literal_unsigned ? K::unsigned_ : K::number);
-            case ee::ExprOp::aggregate: {
-                if (e.name == "count") return is(K::number);
-                if (e.name == "mean") return is(K::float_);
-                Env in = env;
-                for (int i = 0; i < 4; i++) body(e.body, in);
-                return e.args.empty() || !e.args[0] ? Type_{} : type(*e.args[0], in);
-            }
-            case ee::ExprOp::functor: {
-                static const std::map<std::string, K, std::less<>> fixed{
-                    {"cat", K::symbol}, {"substr", K::symbol}, {"to_string", K::symbol}, {"strlen", K::number}, {"ord", K::number}, {"to_number", K::number},
-                    {"to_float", K::float_}, {"to_unsigned", K::unsigned_}, {"autoinc", K::number}, {"bits", K::number}, {"lot", K::number},
-                    {"@pack", K::number}, {"path", K::unsigned_}, {"steps", K::symbol}, {"len", K::number}, {"up", K::unsigned_}, {"common", K::unsigned_}};
-                if (e.name == "@pack" && ee::Program::is_fact_type(e.text)) return {K::number, {}, true, std::string(ee::Program::FACT)};
-                if (e.name == "@rf" && !e.text.empty()) return read(e);
-                if (auto it = fixed.find(e.name); it != fixed.end()) return is(it->second);
-                std::optional<Type_> first;
-                for (const auto& a: e.args) {
-                    Type_ t = type(*a, env);
-                    if (!t.known) continue;
-                    // One time less another is a number.
-                    if (first && e.name == "-" && !first->domain.empty() && !t.domain.empty()) return is(K::number);
-                    if (!first || (first->domain.empty() && !t.domain.empty())) first = std::move(t);
-                }
-                return first.value_or(Type_{});
-            }
-            default: return {};
-        }
-    }
-    void body(const std::vector<ee::Literal>& ls, Env& env)
-    {
-        for (const auto& l: ls) {
-            if (l.kind == ee::LitKind::atom) {
-                auto it = rels.find(l.atom.rel);
-                if (it == rels.end()) continue;
-                for (size_t i = 0; i < l.atom.args.size() && i < it->second.size(); i++) {
-                    if (l.atom.args[i]->op == ee::ExprOp::var) put(env, l.atom.args[i]->name, it->second[i]);
-                }
-            }
-            else if (l.kind == ee::LitKind::constraint && l.cond && l.cond->op == ee::ExprOp::functor && l.cond->name == "=" && l.cond->args.size() == 2) {
-                const auto &a = *l.cond->args[0], &b = *l.cond->args[1];
-                if (a.op == ee::ExprOp::var) put(env, a.name, type(b, env));
-                if (b.op == ee::ExprOp::var) put(env, b.name, type(a, env));
-            }
-        }
-    }
-    void run()
-    {
-        do {
-            changed = false;
-            for (const auto& rule: rules) {
-                auto it = rels.find(rule.head.rel);
-                if (it == rels.end()) continue;
-                Env env;
-                const bool was = changed;
-                for (int i = 0; i < 4; i++) body(rule.body, env);
-                changed = was;
-                for (size_t i = 0; i < rule.head.args.size() && i < it->second.size(); i++) {
-                    if (it->second[i].known) continue;
-                    Type_ t = type(*rule.head.args[i], env);
-                    if (t.known) it->second[i] = std::move(t), changed = true;
-                }
-            }
-        } while (changed);
-    }
-};
-
-std::string type_word(const Type_& t)
+// The atoms of the bodies, those in aggregates too.
+void each_atom(const std::vector<ee::Rule>& rules, const std::function<void(const ee::Atom&)>& f)
 {
-    if (!t.record.empty()) return t.record;
-    if (!t.domain.empty()) return t.domain;
-    switch (t.kind) {
-        case ee::Kind::float_: return "float";
-        case ee::Kind::symbol: return "symbol";
-        case ee::Kind::unsigned_: return "unsigned";
-        default: return "number";
-    }
+    std::function<void(const std::vector<ee::Literal>&)> body;
+    const std::function<void(const ee::ExprPtr&)> expr = [&](const ee::ExprPtr& e) {
+        if (!e) return;
+        for (const auto& x: e->args) expr(x);
+        body(e->body);
+    };
+    body = [&](const std::vector<ee::Literal>& ls) {
+        for (const auto& l: ls) {
+            expr(l.cond);
+            if (l.kind == ee::LitKind::constraint) continue;
+            f(l.atom);
+            for (const auto& x: l.atom.args) expr(x);
+        }
+    };
+    for (const auto& r: rules) body(r.body);
+}
+
+std::vector<ee::Attr> attrs_of(const std::vector<std::string>& names)
+{
+    std::vector<ee::Attr> r;
+    for (const auto& n: names) r.emplace_back().name = n;
+    return r;
 }
 
 std::string quoted_column(std::string_view n)
@@ -318,7 +228,18 @@ RulesText rules_text(const Rules& r, const std::vector<std::string>* literals)
     return out;
 }
 
-std::expected<RulesRead, RulesError> read_rules(const Rules& r, const DatalogLibrary* library) { return read_rules(rules_text(r), r.pos, nullptr, library); }
+std::expected<RulesRead, RulesError> read_rules(const Rules& r, const DatalogLibrary* library)
+{
+    auto out = read_rules(rules_text(r), r.pos, nullptr, library);
+    if (!out) return out;
+    // A name that is neither given nor derived is a table's: the definition has looked.
+    each_atom(out->program.rules, [&](const ee::Atom& a) {
+        const auto given = [&](const Param& p) { return free_name(p.name) == a.rel; };
+        out->reads = out->reads || (a.rel != "reeve_args" && a.rel != Over && out->program.find_rel(a.rel) < 0 && !std::ranges::contains(out->derived, a.rel, &RulesRead::Derived::rel)
+                                    && std::ranges::none_of(r.params, given));
+    });
+    return out;
+}
 
 DatalogLibrary library_of(const LibraryTexts& texts)
 {
@@ -405,18 +326,20 @@ std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const
         for (const auto& a: d.attrs) x.columns.push_back(a.name);
         out.derived.push_back(std::move(x));
     }
-    for (const auto& rule: out.program.rules) {
-        const auto& h = rule.head;
-        if (h.rel == Over || std::ranges::any_of(out.derived, [&](const auto& d) { return d.rel == h.rel; })) continue;
-        std::string name = h.rel;
+    for (const auto* h: naming_heads(out.program)) {
+        std::string name = h->rel;
         for (auto w: Free) if (name == std::string(w) + "_") name = w;
-        RulesRead::Derived x{name, h.rel, {}, place(h.loc), false};
-        for (size_t i = 0; i < h.args.size(); i++) {
-            std::string c = h.args[i]->op == ee::ExprOp::var && !h.args[i]->name.starts_with("reeve_c") ? h.args[i]->name : std::format("c{}", i + 1);
-            if (std::ranges::find(x.columns, c) != x.columns.end()) c = std::format("c{}", i + 1);
-            x.columns.push_back(std::move(c));
-        }
-        out.derived.push_back(std::move(x));
+        out.derived.push_back({name, h->rel, head_columns(*h, "reeve_c"), place(h->loc), false});
+    }
+    // Columns by their names: those of what the rules derive are known here, those of a parameter when it is given.
+    std::map<std::string, std::vector<ee::Attr>, std::less<>> columns;
+    for (const auto& d: out.derived) if (!d.declared) columns.emplace(d.rel, attrs_of(d.columns));
+    if (const auto e = place_names(out.program.rules, [&](std::string_view n) {
+            const auto it = columns.find(n);
+            out.named = out.named || it == columns.end();
+            return it == columns.end() ? nullptr : &it->second;
+        })) {
+        return std::unexpected(RulesError{place(e->loc), "rules: " + e->what, e->hint});
     }
     return out;
 }
@@ -482,7 +405,7 @@ ee::Program actor_relations(const Module& m, const Actor& a)
     return p;
 }
 
-void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors, const DatalogLibrary* library, LibraryTexts& used)
+void check_rules(const Rules& r, Module& m, const Actor* a, std::vector<Diag>& errors, const DatalogLibrary* library, LibraryTexts& used)
 {
     circuit::Machine machine;
     if (a && !machine.declare(actor_relations(m, *a))) return;        // a name that cannot be: told when the actor is made
@@ -492,10 +415,11 @@ void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Di
         return;
     }
     for (const auto& [name, text]: read->program.uses) used.emplace(name, text);
-    check_relations(*read, r.params, r.pos, machine.declared(), m, a, errors);
+    check_relations(*read, r.params, r.pos, machine.declared(), m, a, errors, a ? nullptr : &m.rule_tables);
 }
 
-void check_relations(const RulesRead& read, std::span<const Param> params, Pos pos, const ee::Program& declared, const Module& m, const Actor* a, std::vector<Diag>& errors)
+void check_relations(const RulesRead& read, std::span<const Param> params, Pos pos, const ee::Program& declared, const Module& m, const Actor* a, std::vector<Diag>& errors,
+                     std::vector<Module::RuleTable>* tables)
 {
     const auto place = [&](ee::Loc l) { return found(read.text, read.program.file_of(l), l, pos).at; };
     std::map<std::string, size_t, std::less<>> known;
@@ -540,9 +464,20 @@ void check_relations(const RulesRead& read, std::span<const Param> params, Pos p
         }
         if (it == known.end()) {
             const auto near = nearest(n, names);
-            errors.push_back({place(x.loc), std::format("rules: there is no relation `{}`", n), near.empty() ? "a relation is a parameter of the rules, or stands at a rule's beginning" : std::format("is `{}` meant?", near)});
+            std::string what = std::format("rules: there is no relation `{}`", n);
+            std::string hint = near.empty() ? "a relation is a parameter of the rules, or stands at a rule's beginning" : std::format("is `{}` meant?", near);
+            if (!tables || head) errors.push_back({place(x.loc), std::move(what), std::move(hint)});
+            else if (std::ranges::none_of(*tables, [&](const auto& t) { return t.at == place(x.loc); })) {
+                const auto [schema, name] = catalog_name(n);
+                std::string program = std::format("r(1) :- {}(", n);
+                for (size_t i = 0; i < x.args.size(); i++) {
+                    const bool null = x.args[i]->op == ee::ExprOp::var && x.args[i]->name == "null";
+                    program += (i ? ", " : "") + (x.names.empty() ? std::string() : table_word_text(x.names[i]) + ": ") + (null ? "null" : x.args[i]->op == ee::ExprOp::unnamed ? "_" : std::format("x{}", i));
+                }
+                tables->push_back({schema, name, place(x.loc), what + ", and the database has no table or view of that name", near.empty() ? hint + ", or is a table" : hint, program + ")."});
+            }
         }
-        else if (it->second != SIZE_MAX && it->second != x.args.size()) {
+        else if (it->second != SIZE_MAX && x.names.empty() && it->second != x.args.size()) {
             errors.push_back({place(x.loc), std::format("rules: `{}` has {} columns, {} given", n, it->second, x.args.size()), {}});
         }
         if (!a && x.change && (head || (x.change != 'm' && x.change != 'g'))) {
@@ -561,6 +496,7 @@ void check_relations(const RulesRead& read, std::span<const Param> params, Pos p
             else atom(l.atom, false);
         }
     };
+    if (const auto e = stray_null(read.program.rules, [&](const ee::Atom& x) { return tables && !known.contains(x.rel); })) errors.push_back({place(e->loc), "rules: " + e->what, e->hint});
     if (!a && !read.program.budgets.empty()) errors.push_back({place(read.program.budgets[0].loc), "rules: `.budget` belongs to an actor", "these rules run till they are done"});
     for (const auto& d: read.program.rels) {
         static constexpr std::string_view kinds[]{"", "an event", "a state", "a timer", "an action"};
@@ -583,30 +519,30 @@ void check_relations(const RulesRead& read, std::span<const Param> params, Pos p
 
 std::expected<std::vector<ee::RelDecl>, RulesError> derived_relations(const RulesRead& r, std::span<const ee::RelDecl> known)
 {
-    Infer in{r.program.rules, {}, false};
+    RelationKinds kinds;
     const auto types_of = [&](const ee::RelDecl& d) {
-        std::vector<Type_> ts;
-        for (const auto& a: d.attrs) ts.push_back(type_of(a));
-        in.rels[d.name] = std::move(ts);
+        std::vector<ColumnKind> ts;
+        for (const auto& a: d.attrs) ts.push_back(kind_of(a));
+        kinds[d.name] = std::move(ts);
     };
-    for (const auto& d: r.derived) in.rels.emplace(d.rel, std::vector<Type_>(d.columns.size()));
+    for (const auto& d: r.derived) kinds.emplace(d.rel, std::vector<ColumnKind>(d.columns.size()));
     for (const auto& d: r.program.rels) types_of(d);
     for (const auto& d: known) types_of(d);
-    in.run();
+    infer_kinds(r.program.rules, kinds);
     std::vector<ee::RelDecl> out;
     for (const auto& d: r.derived) {
         if (d.declared || std::ranges::any_of(known, [&](const auto& k) { return k.name == d.rel; })) continue;
         ee::RelDecl x;
         x.name = d.rel;
-        const auto& ts = in.rels[d.rel];
+        const auto& ts = kinds[d.rel];
         for (size_t i = 0; i < ts.size(); i++) {
             if (!ts[i].known) return std::unexpected(RulesError{d.at, std::format("the type of column {} of `{}` does not follow from the rules", i + 1, d.name), std::format("declare it: `.decl {}(..: number, ..: symbol)`", d.name)});
             ee::Attr a;
-            a.name = std::format("c{}", i + 1);
+            a.name = d.columns[i];
             a.kind = ts[i].kind;
             a.domain = ts[i].domain;
             a.record = ts[i].record;
-            a.type_name = type_word(ts[i]);
+            a.type_name = kind_word(ts[i]);
             x.attrs.push_back(std::move(a));
         }
         out.push_back(std::move(x));
@@ -616,7 +552,7 @@ std::expected<std::vector<ee::RelDecl>, RulesError> derived_relations(const Rule
 
 std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::span<const RulesTable> tables, std::span<const SqlType> args, size_t want)
 {
-    Infer in{r.program.rules, {}, false};
+    RelationKinds kinds;
     std::string text;
     std::set<std::string_view> named;
     const auto names = [&](const std::vector<ee::Attr>& attrs) { for (const auto& a: attrs) named.insert(a.type_name); };
@@ -625,16 +561,16 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
     for (const auto& [name, a]: r.program.types) named.insert(a.type_name);
     for (const auto& [name, is]: Names) if (named.contains(name) && !r.program.types.contains(name)) text += std::format(".type {} <: {}\n", name, is);
     auto add_table = [&](const std::string& from, const std::string& name, const std::vector<std::string>& cols, std::span<const SqlType> types) -> std::optional<RulesError> {
-        std::vector<Type_> ts;
+        std::vector<ColumnKind> ts;
         text += ".table reeve_in_" + from + " as " + name + "(";   // a name of its own: a CTE hides a table
         for (size_t i = 0; i < cols.size(); i++) {
             const auto k = datalog_kind(types[i].id);
             if (!k) return RulesError{0, std::format("the column `{}` of `{}` is of a type that rules do not know", cols[i], name), "cast it in the query that is given to them"};
             ts.push_back({*k, std::string(datalog_domain(types[i].id)), true});
-            text += (i ? ", " : "") + quoted_column(cols[i]) + std::format(" as c{} not null", i + 1);
+            text += (i ? ", " : "") + quoted_column(cols[i]) + " not null";
         }
         text += ")\n";
-        in.rels[name] = std::move(ts);
+        kinds[name] = std::move(ts);
         return std::nullopt;
     };
     for (size_t i = 0; i < tables.size(); i++) {
@@ -651,7 +587,7 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
     std::optional<RulesError> bad;
     auto check = [&](const ee::Atom& a) {
         for (const auto& t: tables) {
-            if (!bad && free_name(t.name) == a.rel && t.columns.size() != a.args.size()) {
+            if (!bad && a.names.empty() && free_name(t.name) == a.rel && t.columns.size() != a.args.size()) {
                 std::string cols;
                 for (const auto& c: t.columns) cols += (cols.empty() ? "" : ", ") + c;
                 bad = RulesError{place(a.loc), std::format("`{}` has {} columns ({}), {} given", t.name, t.columns.size(), cols, a.args.size()), "give the rules a query with the columns they need"};
@@ -673,27 +609,41 @@ std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::sp
     for (const auto& rule: r.program.rules) body(rule.body);
     if (bad) return std::unexpected(std::move(*bad));
     for (const auto& d: r.derived) {
-        if (!d.declared) in.rels.emplace(d.rel, std::vector<Type_>(d.columns.size()));
+        if (!d.declared) kinds.emplace(d.rel, std::vector<ColumnKind>(d.columns.size()));
     }
     for (const auto& d: r.program.rels) {
-        std::vector<Type_> ts;
-        for (const auto& a: d.attrs) ts.push_back(type_of(a));
-        in.rels[d.name] = std::move(ts);
+        std::vector<ColumnKind> ts;
+        for (const auto& a: d.attrs) ts.push_back(kind_of(a));
+        kinds[d.name] = std::move(ts);
     }
-    in.rels[Over] = {{ee::Kind::symbol, {}, true}, {ee::Kind::symbol, {}, true}};
-    in.run();
+    kinds[Over] = {{ee::Kind::symbol, {}, true}, {ee::Kind::symbol, {}, true}};
+    if (r.named) {
+        std::map<std::string, std::vector<ee::Attr>, std::less<>> columns;
+        for (const auto& t: tables) columns.emplace(free_name(t.name), attrs_of(t.columns));
+        auto rules = r.program.rules;
+        for (auto& rule: rules) {
+            rule.head = clone(rule.head);
+            for (auto& l: rule.body) l = clone(l);
+        }
+        if (auto e = place_names(rules, [&](std::string_view n) { const auto it = columns.find(n); return it == columns.end() ? nullptr : &it->second; })) {
+            return std::unexpected(RulesError{place(e->loc), "rules: " + e->what, e->hint});
+        }
+        infer_kinds(rules, kinds);
+    }
+    else infer_kinds(r.program.rules, kinds);
+    // Of a program that reads tables of the database the binder says what it derives: the columns there are its to know.
     for (const auto& d: r.derived) {
-        if (d.declared) continue;
-        const auto& ts = in.rels[d.rel];
+        if (d.declared || r.reads) continue;
+        const auto& ts = kinds[d.rel];
         text += ".decl " + d.rel + "(";
         for (size_t i = 0; i < ts.size(); i++) {
             if (!ts[i].known) return std::unexpected(RulesError{d.at, std::format("the type of column {} of `{}` does not follow from the rules", i + 1, d.name), std::format("declare it: `.decl {}(..: number, ..: symbol)`", d.name)});
-            text += std::format("{}c{}: {}", i ? ", " : "", i + 1, type_word(ts[i]));
+            text += std::format("{}{}: {}", i ? ", " : "", d.columns[i], kind_word(ts[i]));
         }
         text += ")\n";
     }
     const auto& of = r.derived[want];
-    if (std::ranges::any_of(in.rels[of.rel], [](const Type_& t) { return !t.record.empty(); })) {
+    if (!r.reads && std::ranges::any_of(kinds[of.rel], [](const ColumnKind& t) { return !t.record.empty(); })) {
         return std::unexpected(RulesError{of.at, std::format("`{}` is of records or facts, and SQL has no type for them", of.name), "derive a relation of their columns"});
     }
     text += ".output " + of.rel + "\n";

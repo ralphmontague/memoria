@@ -362,9 +362,9 @@ Expected<void> Run::rules_query(const RulesetO& r, int derived, Text& out)
         out.text += ")";
     }
     const auto& d = read.derived[size_t(derived)];
-    out.text += " select ";
-    for (size_t i = 0; i < d.columns.size(); i++) out.text += std::format("{}{} as {}", i ? ", " : "", d.declared ? quote_ident_text(d.columns[i]) : std::format("c{}", i + 1), quote_ident_text(d.columns[i]));
-    out.text += " from (datalog " + it->second + ") x";
+    out.text += " select * from (datalog " + it->second + ") x(";
+    for (size_t i = 0; i < d.columns.size(); i++) out.text += (i ? ", " : "") + quote_ident_text(d.columns[i]);
+    out.text += ")";
     return {};
 }
 

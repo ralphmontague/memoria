@@ -106,6 +106,7 @@
     OVER        = 49    // ITEMS: LIST of QNAME, labels, each over the next (docs/deem-exceptions-design.md)
     TCOLUMN     = 48    // NAME: a name, ITEMS: the words, names and constants after it, for the reader to tell
     USE         = 50    // NAME: a text of the library (docs/deem-components-design.md)
+    NAMED       = 53    // NAME: a name (VAR, or STR_CONST: a quoted one), VALUE: an argument of the column of that name (docs/query-core-design.md, 2)
     FACT        = 52    // NAME: the word `fact`, OP: ! or null, VALUE: ATOM: a row as a value (docs/deem-traces-design.md)
     FORMAL      = 51    // NAME, ARGS: LIST of ATTR or null: a relation that a component is given
 }
@@ -318,7 +319,11 @@
     pred_kw <- KW_MATCH / KW_CONTAINS
     bool_kw <- KW_TRUE / KW_FALSE
 
-    atom <- qname LPAREN args? RPAREN => { CODE: ATOM, NAME: $1, ARGS: $3 }
+    atom <- qname LPAREN atom_args? RPAREN => { CODE: ATOM, NAME: $1, ARGS: $3 }
+    atom_args <- atom_arg (COMMA atom_arg)* => { CODE: LIST, ITEMS: $... }
+    // `orders(customer: c)`: by the column's name.
+    atom_arg <- sql_name COLON expr => { CODE: NAMED, NAME: $1, VALUE: $3 }
+              / expr
     args <- expr (COMMA expr)* => { CODE: LIST, ITEMS: $... }
 
     // ── Expressions ───────────────────────────────────────────────────────

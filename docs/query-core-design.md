@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, step QC1 is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 built 2026-12-31, QC2 is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -52,6 +52,25 @@ $$;
 **NULL.** A variable stands for a value. So `orders(customer: c)` is true of the rows that have a customer, which is what `c = c` does in SQL's WHERE. `orders(id: o, customer: null)` asks for those without one, and `_`, or a column that is not named, for either. Today a column that may be NULL is refused until the program says `not null` or `or 0`. The reason was that rows vanish without a word. With columns by name a row is a set of facts about it, and a fact that is not there is no row that vanished. `.table` keeps its rule.
 
 **Types** are SQL's. `number` and `symbol` are names for `bigint` and `text`. What the circuit keeps words of is its own matter, as it is for SQL's views today.
+
+### How it is built
+
+The binder completes the program to the one of today: a `.table` for each name of the catalog, a `.decl` for each relation without one, an `.output`. They stand behind the program's text, and its atoms are changed in place. The planner, what the store keeps, a dump and the circuit see nothing new. `complete_program` does it (`lib/front/datalog_names.cpp`), `Binder::completed` gives it the catalog.
+
+- **The grammar**: an argument of an atom is `column: value`. The column is a word or `"a name in quotes"`; a word of the language, such as `count`, needs the quotes. An atom has all its arguments by name or all by place. In a head names tell which columns of the relation get the values. `fact r(..)` takes them by place only.
+- **Which name is meant**: first what the program declares or derives, then the catalog, in small letters as in SQL. A `WITH` around the program counts as the catalog.
+- **NULL**: each set of wishes about NULL is a `.table` of its own, `orders`, `orders_2`. A column that is bound is `not null`. `customer: null` is a new word of `.table`, `customer null`: the rows without a value. `_` goes from the atom.
+- **Counting**: `count`, `sum`, `mean` and `pick` over a table read its primary key too, so equal values of two rows count twice, as in SQL. Without a key they read all columns. If one of those may be NULL, the program is refused, and the hint says to derive a relation first. QC2 takes this away.
+  Until then a view that counts rows by a primary key goes on with its columns when the key is dropped.
+- **`DROP NOT NULL`** of a column that a program reads is refused, as with `.table`, and the hint says what to write. A view of SQL would not mind;
+  after QC2 a program does not either.
+- **Types** of what is derived are inferred by the rules for a module's rules. What cannot be inferred is 42P18. The columns have the names that a head gives them, or else those of the head with the most variables.
+- **Output**: `.output`, or the relation of the view's name, or the only head that no other rule reads. If there are several, 42P16 names them.
+- **Places of errors** are turned back from the completed text to the written one.
+- **`null`** stands in an atom of a table only. Anywhere else it is an error, as it would be a variable of that name.
+- **Components** (`.init h = c.C<..>(orders)`) take a relation of the program, so a table goes to them through a rule or a `.table`.
+- **A module's rules** look the names of tables and columns up in the catalog when the module is defined (not with `check_function_bodies` off,
+  as in a dump, which makes functions before tables), and again at a call. The batch engine gets the program with its names. The machine gets a completed one and reads its tables by queries. `reeve_uses` shows the tables and the columns. Rules of an actor refuse them.
 
 ## 3. A program is L4
 
@@ -107,7 +126,6 @@ An actor's rules read no tables of the database at any of these steps: a replay 
 
 ## 7. To be settled on the way
 
-- **`:` for a column** is free in an atom today (a syntax error). Whether a program of Soufflé's has it anywhere in a body is to be looked at with QC1.
 - **Equal rows.** A table without a key can have a row twice. What a rule derives is a set, so it does not matter there. Inside `count` and `sum` it does, and Datalog says that a relation is a set: the atom is made distinct, unless a key of the table is among its columns.
 - **Floats and numerics**: a program knows no -0 and no zeros behind a numeric. Comparisons are by value in SQL as well, so an index gives the same rows; what comes out has to be looked at.
 - **Which containers of a store** SQL should be able to name, beside tables. A question for the user, after QC2.

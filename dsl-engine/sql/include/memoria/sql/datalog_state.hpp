@@ -89,6 +89,38 @@ struct ProgramSource {
     std::vector<size_t> line_starts;
 };
 
+// What the text of a program leaves to others (docs/query-core-design.md, 2): relations that it neither declares nor derives.
+// Places are in the text that the parser reads.
+struct OpenProgram {
+    struct Arg {
+        std::string column;          // as it is named; empty: by its place
+        enum class Is: uint8_t { value, any, null } is{};
+        size_t at{};                 // from after the `(` or the comma to the next one
+        size_t end{};
+    };
+    struct Atom {
+        std::string rel;
+        size_t at{};                 // its name
+        size_t end{};
+        std::vector<Arg> args;
+        bool counted{};              // in a count, a sum or a mean: how many rows there are matters
+        bool head{};
+        ee::Loc loc;
+    };
+    std::vector<Atom> atoms;
+    std::vector<std::pair<std::string, ee::Loc>> outputs;      // of `.output`, where the relation is not declared
+    ProgramText text;
+};
+
+// The column of this name, or else of the name in small letters, as SQL reads it; `n`: none.
+size_t column_of(std::string_view name, size_t n, const std::function<std::string_view(size_t)>& column);
+
+// The arguments of an atom that name their columns, in the places of these. What is wrong; none: nothing.
+std::optional<DatalogError> place_args(ee::Atom& a, std::span<const ee::Attr> columns, bool head);
+// The same in all rules, for the relations that `columns` knows.
+using ColumnsOf = std::function<const std::vector<ee::Attr>*(std::string_view relation)>;
+std::optional<DatalogError> place_names(std::vector<ee::Rule>& rules, const ColumnsOf& columns);
+
 class DatalogState {
 public:
     // The source as written, and the text the tree was read from.
@@ -160,6 +192,9 @@ public:
     ee::Program program;
     bool sql_types{};      // a view's program: a type may be one of SQL's (datalog_domain_kind)
     const ee::Program* known{};      // what was declared before this text
+    OpenProgram* open{};             // what the program lacks is collected
+    // Whether the text that is read is the program's own, not the library's.
+    bool own() const noexcept { return now_ == &source_; }
 
 private:
     ProgramSource source_;

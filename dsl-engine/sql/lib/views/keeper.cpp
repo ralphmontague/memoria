@@ -1372,11 +1372,18 @@ private:
                 if (c.null == Null::out) {
                     return false;
                 }
+                if (c.null == Null::only) {
+                    out.push_back(flow::word_of_int(1));
+                    continue;
+                }
                 if (c.null == Null::unsaid) {
                     return sql_error("22004", std::format("a column that an incremental view reads is NULL, and its program does not say what that means"));
                 }
                 out.push_back(c.kind == Kind::symbol ? circuit_->symbols().intern(c.text) : c.word);
                 continue;
+            }
+            if (c.null == Null::only) {
+                return false;
             }
             if (!c.own) {
                 out.push_back(word_of(c.kind, v));
@@ -1454,13 +1461,13 @@ private:
         for (size_t i = 0; i < t.columns.size(); i++) {
             const auto& c = t.columns[i];
             const int at = column_at(*table, int16_t(read.attnums[i]));
-            const auto kind = at < 0 ? std::nullopt : datalog_kind(table->cols[size_t(at)].type.id);
+            const TypeId type = at < 0 ? TypeId::unknown : c.null == Null::only ? TypeId::boolean : table->cols[size_t(at)].type.id;
+            const auto kind = datalog_kind(type);
             if (!kind) {
                 return sql_error("XX000", std::format("the incremental view \"{}\": column {} of \"{}\"", w.name, c.name, table->name));
             }
-            const TypeId type = table->cols[size_t(at)].type.id;
             Base::Column x{type, !datalog_domain(type).empty(), *kind, c.null, {}};
-            key += std::format(",{}{}", read.attnums[i], c.null == Null::out ? "n" : "");
+            key += std::format(",{}{}", read.attnums[i], c.null == Null::out ? "n" : c.null == Null::only ? "z" : "");
             if (c.null == Null::value) {
                 const std::string& text = c.value->text;
                 if (*kind == Kind::symbol) {
@@ -1648,20 +1655,22 @@ private:
             return sql_error("XX000", std::format("the incremental view \"{}\": a program of {} tables over {}", w.name, v->tables.size(), w.is->reads.size()));
         }
         std::vector<std::vector<TypeId>> types;
-        for (const auto& r: w.is->reads) {
+        for (size_t i = 0; i < w.is->reads.size(); i++) {
+            const auto& r = w.is->reads[i];
             auto& of = types.emplace_back();
+            const auto add = [&](TypeId t) { of.push_back(v->tables[i].columns.at(of.size()).null == Null::only ? TypeId::boolean : t); };
             if (shape_.wanted.contains(r.rid)) {
                 LOGOS_TRY_VOID(load(st, r.rid));
                 const Loaded& view = programs_.at(r.rid);
                 for (const int32_t a: r.attnums) {
-                    of.push_back(view.layout.columns.at(size_t(a - 1)).type.id);
+                    add(view.layout.columns.at(size_t(a - 1)).type.id);
                 }
                 continue;
             }
             const auto table = st.catalog().table_of_rid(r.rid);
             for (const int32_t a: r.attnums) {
                 const int at = table ? column_at(*table, int16_t(a)) : -1;
-                of.push_back(at < 0 ? TypeId::unknown : table->cols[size_t(at)].type.id);
+                add(at < 0 ? TypeId::unknown : table->cols[size_t(at)].type.id);
             }
         }
         if (const auto e = set_table_types(*v, types)) {
@@ -1678,7 +1687,12 @@ private:
                     kinds.push_back(datalog_kind(t).value_or(Kind::number));
                 }
                 p.programs.push_back(r.rid);
-                if (of.is.is->plain) {
+                // A column asked for its NULLs that has none: there are no rows.
+                bool never = false;
+                for (size_t c = 0; c < r.attnums.size(); c++) {
+                    never = never || (v->tables[i].columns[c].null == Null::only && !of.layout.columns.at(size_t(r.attnums[c] - 1)).null);
+                }
+                if (of.is.is->plain && !never) {
                     f.relation = of.output;
                     f.kinds = of.layout.kinds;
                     for (const int32_t a: r.attnums) {
@@ -1689,8 +1703,9 @@ private:
                     // SQL's rows are a bag, with NULLs.
                     std::vector<views::Taken> columns;
                     for (size_t c = 0; c < r.attnums.size(); c++) {
-                        columns.push_back({size_t(r.attnums[c] - 1), {}, {}});
-                        if (const auto& x = v->tables[i].columns[c]; x.null == Null::value) {
+                        const auto& x = v->tables[i].columns[c];
+                        columns.push_back({size_t(r.attnums[c] - 1), {}, {}, x.null == Null::only});
+                        if (x.null == Null::value) {
                             columns.back().key = std::format("{}:{}", int(kinds[c]), x.value->text);
                             if (kinds[c] == Kind::symbol) {
                                 columns.back().instead = [&symbols = circuit_->symbols(), text = x.value->text] { return symbols.intern(text); };
@@ -1705,7 +1720,9 @@ private:
                     for (size_t c = 0; c < kinds.size(); c++) {
                         f.columns.push_back(c);
                     }
-                    LOGOS_TRY_VOID(take(p, w, views::taking({of.output, of.layout}, columns, f.relation, *scalars_)));
+                    if (!never) {
+                        LOGOS_TRY_VOID(take(p, w, views::taking({of.output, of.layout}, columns, f.relation, *scalars_)));
+                    }
                 }
             }
             else {
@@ -2233,8 +2250,15 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
         if (!t.program_at()) {
             return r;
         }
-        return Unexpected(with_position(std::move(r.error()), e.loc.line ? Pos(place_in_statement(q.text, datalog_offset(q.text, e.loc), t.program_at(), t.program_quote()))
-                                                                         : t.pos()));
+        const std::string source = t.program_text();
+        ee::Loc at = e.loc;
+        if (source != q.text) {          // the binder completed it: a place of the whole text as one of the written one
+            TextPool pool;
+            std::vector<SqlType> none;
+            const auto whole = Binder(st, pool, none).whole_program(source, nullptr, false, view.name);
+            at = whole && *whole && (*whole)->text == q.text ? (*whole)->in_source(e).loc : ee::Loc{};
+        }
+        return Unexpected(with_position(std::move(r.error()), at.line ? Pos(place_in_statement(source, datalog_offset(source, at), t.program_at(), t.program_quote())) : t.pos()));
     };
     auto v = parse_datalog_view(q.text);
     if (!v) {
@@ -2244,10 +2268,11 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
     for (size_t i = 0; i < v->tables.size() && i < q.reads.size(); i++) {
         const auto& r = q.reads[i];
         auto& of_columns = types.emplace_back();
+        const auto add = [&](TypeId t) { of_columns.push_back(v->tables[i].columns.at(of_columns.size()).null == Null::only ? TypeId::boolean : t); };
         if (const auto t = st.catalog().table_of_rid(r.rid)) {
             for (const int32_t a: r.attnums) {
                 const int at = column_at(*t, int16_t(a));
-                of_columns.push_back(at < 0 ? TypeId::unknown : t->cols[size_t(at)].type.id);
+                add(at < 0 ? TypeId::unknown : t->cols[size_t(at)].type.id);
             }
         }
         else if (const View* x = view_of(st.catalog().cat(), r.rid)) {
@@ -2256,7 +2281,7 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
                 LOGOS_TRY(const auto is, views::Query::read(st, *x->query, views::Query::Of{x->name, st.catalog().owner_of(x->oid)}));
                 LOGOS_TRY(const auto shape, view_table(st, rel_key(x->schema, x->name)));
                 for (const int32_t a: r.attnums) {
-                    of_columns.push_back(shape->cols.at(size_t(a - 1)).type.id);
+                    add(shape->cols.at(size_t(a - 1)).type.id);
                 }
                 continue;
             }
@@ -2265,7 +2290,7 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
                 return refused(is.error());
             }
             for (const int32_t a: r.attnums) {
-                of_columns.push_back(datalog_column(is->program.rels[size_t(is->output)].attrs.at(size_t(a - 1))));
+                add(datalog_column(is->program.rels[size_t(is->output)].attrs.at(size_t(a - 1))));
             }
         }
         else {

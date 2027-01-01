@@ -1342,7 +1342,7 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
     if (auto fits = reeve::check_service_calls(*d, text, *ctx.session, p.engine->st->catalog()); !fits) return placed(std::move(fits.error()));
     const bool serves = p.engine->domains && p.engine->domains->serves_modules;
     const auto was = serves ? module_description(*p.engine, d->name) : nullptr;
-    if (auto done = reeve::define_module(*d, text, r.or_replace(), ctx); !done) return placed(std::move(done.error()));
+    if (auto done = reeve::define_module(*d, text, r.or_replace(), check_bodies(*p.engine), ctx); !done) return placed(std::move(done.error()));
     if (const auto is = was ? module_description(*p.engine, d->name) : nullptr) {
         for (auto& x: reeve::misread(*was, *is)) {
             notice(p, "00000", "a client that was made for the module as it was will misread it: " + std::move(x), "One that asks for the interface, as another database does, sees that it has changed. In a schema new fields go to the end.");

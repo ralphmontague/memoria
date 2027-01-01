@@ -1898,6 +1898,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     std::vector<BExprP> exec_args;
     PlanP plan;
     std::shared_ptr<const logos::writ::WritCtr> mv_def;
+    QueryH mv_query = statement_query(s);      // QC1: its programs with what they lacked
     if (!ts.exec_name().empty()) {
         LOGOS_TRY(target, find_prepared(*p.engine, ts.exec_name()));
         if (target->stmt->kind != SK::select) return sql_error("42809", "prepared statement is not a SELECT");
@@ -1911,7 +1912,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     }
     else {
         Resolutions rec;   // M3 Q3b: a materialized view's query's names, for its tree
-        if (ts.matview()) b.resolutions = &rec;
+        if (ts.matview()) b.resolutions = &rec, b.defines = std::string(ts.name());
         LOGOS_TRY(plan, compile(b.bind_query(*statement_query(s))));
         b.resolutions = nullptr;
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));   // G7b2
@@ -1923,6 +1924,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
             sc.path = &path;
             LOGOS_TRY(auto doc, l3::query_of(*statement_query(s), sc));
             mv_def = std::make_shared<const logos::writ::WritCtr>(std::move(doc));
+            if (!rec.programs.empty()) { LOGOS_TRY(mv_query, l3::query_l2(*mv_def, sc)); }
         }
     }
     if (ts_names.size() > plan->types.size()) {
@@ -1930,7 +1932,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     }
     if (ts.matview()) {   // G11: transformCreateTableAsStmt's checks
         if (!pts.empty()) return sql_error("0A000", "materialized views may not be defined using bound parameters");
-        for (const auto& [schema, name]: query_relations(*statement_query(s))) {
+        for (const auto& [schema, name]: query_relations(*mv_query)) {
             const auto key = st.catalog().resolve(schema, name);
             if (key.empty()) continue;
             uint64_t oid = 0;
@@ -1980,7 +1982,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
         }
         if (!t->reloptions.empty()) t->sql += ")";
         if (t->incremental()) {
-            LOGOS_TRY_VOID(view_keeping()->check(st, *t, *statement_query(s)));
+            LOGOS_TRY_VOID(view_keeping()->check(st, *t, is_program(*statement_query(s)) ? *statement_query(s) : *mv_query));   // a program as written: its places
             number_columns(*t);
             LOGOS_TRY_VOID(st.create_table(t));
             p.engine->created_in[t->oid] = p.engine->current_sub();

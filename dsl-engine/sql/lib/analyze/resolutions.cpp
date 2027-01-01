@@ -95,6 +95,8 @@ struct LawWalk {
                 break;
             case TableRef::K::subquery: query(t.query()); break;
             case TableRef::K::program:
+                t = rec.program(t);
+                if (std::string_view(t.program_kinds()).empty()) miss("a Datalog program", t.pos());
                 for (const auto& in: t.program_inputs()) query(in.query);
                 break;
             case TableRef::K::join:

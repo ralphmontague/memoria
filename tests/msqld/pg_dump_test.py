@@ -232,7 +232,8 @@ try:
         tool(d, "pg_restore", port, "--exit-on-error", "-d", f"custom_{v}", arch)
         compare(f"pg_dump {v}, custom", src, tool(d, "pg_dump", port, "-d", f"custom_{v}"))
         for db in (f"plain_{v}", f"custom_{v}"):     # with the texts of the library that it had
-            for q, is_ in (("SELECT name || ' ' || (text LIKE '%.comp Held<T>%')::text FROM house.library()", "time true"), ("SELECT test, ok FROM house.test()", "held|t")):
+            for q, is_ in (("SELECT name || ' ' || (text LIKE '%.comp Held<T>%')::text FROM house.library()", "time true"), ("SELECT test, ok FROM house.test()", "held|t"),
+                           ("SELECT reeve_try('return @[${rows(rooms.cold(20).of)}, ${rows(rooms.cold(20).none)}];') ->> 'value'", '[[{"r": 1}], [{"r": 3}]]')):
                 got = tool(d, "psql", port, "-X", "-A", "-t", "-d", db, "-c", q).strip()
                 if got != is_:
                     sys.exit(f"FAIL: pg_dump {v}, {db}: {q}: {got}")

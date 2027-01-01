@@ -342,7 +342,7 @@ Expected<Definition> define(std::string_view text, const DatalogLibrary* library
     return d;
 }
 
-Expected<void> define_module(const Definition& d, std::string_view text, bool or_replace, Ctx& ctx)
+Expected<void> define_module(const Definition& d, std::string_view text, bool or_replace, bool check, Ctx& ctx)
 {
     auto cat = [&]() -> const SessionCatalog& { return ctx.st->catalog(); };
     const bool there = is_module(cat(), d.name);
@@ -356,6 +356,18 @@ Expected<void> define_module(const Definition& d, std::string_view text, bool or
     for (const auto& [n, at]: d.sql_functions) {
         if (std::ranges::find(special, n) != std::end(special) || pg_builtin_function_named(n) || !cat().functions(0, n).empty()) continue;
         errors.push_back({at, std::format("there is no function `{}`, neither here nor in SQL", n), "a module's function is `fn`, a field's value is `d.name`"});
+    }
+    for (const auto& t: d.module->rule_tables) {
+        if (!check) break;
+        if (cat().resolve(t.schema, t.name).empty()) {
+            errors.push_back({t.at, t.what, t.hint});
+            continue;
+        }
+        TextPool pool;
+        std::vector<SqlType> none;
+        Binder b(*ctx.st, pool, none);
+        LOGOS_TRY(const auto reads, b.whole_program(t.program, nullptr, false));
+        if (!reads) errors.push_back({t.at, "rules: " + reads.error().what, reads.error().hint});
     }
     if (!errors.empty()) return told(text, errors);
     const std::string schema = in_quotes(d.name);

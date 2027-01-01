@@ -59,11 +59,13 @@ struct Host {
 // The rows of the query. All that is new for it is asked of the host.
 Expected<RowsAt> rules_of(Query& q, Host& host);
 
-// The rule that gives a Datalog program columns of `from`. A row with a NULL is left out, unless there is a word instead of it.
+// The rule that gives a Datalog program columns of `from`. A row with a NULL is left out, unless there is a word instead of it, or
+// NULLs are what is asked for: then the others are left out, and the column says true. Such a column can have NULLs.
 struct Taken {
     size_t column{};
     std::function<Word()> instead;
     std::string key;                             // of the word
+    bool null{};
 };
 ee::Rule taking(const RowsAt& from, std::span<const Taken> columns, size_t to, Scalars& scalars);
 

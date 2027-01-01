@@ -33,6 +33,7 @@ struct RulesType {
     size_t before{};                  // where these begin
     DatalogView view;
     std::vector<std::vector<TypeId>> types;       // of the columns of view.tables
+    std::vector<std::string> reads;               // the queries of the last of them: tables of the database, which the rules name themselves
     std::shared_ptr<const circuit::MachineType> type;
 
     size_t relation(size_t table) const { return size_t(type->machine().declared().find_rel(view.tables[table].rel)); }

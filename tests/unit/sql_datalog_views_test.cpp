@@ -254,7 +254,7 @@ TEST_CASE("datalog views: each error has its code and its place", "[sql][datalog
         {".decl e(x: number) event .decl r(x: number) .output r r(x) :- e(x).", "0A000", "", ""},
         {".decl r(x: number) .input r .output r", "0A000", "", ""},
         {".decl r(x: number) .output r .output s .decl s(x: number) r(1). s(1).", "42P16", "", ""},
-        {".decl r(x: number) r(1).", "42P16", "", ""},
+        {".decl r(x: number) .decl s(x: number) r(1). s(1).", "42P16", "", ""},
         {".decl r(x: unsigned) .output r r(1).", "42P16", "", ""},
         {"#define T1 t\n#define Z zz\n.table T1(a) .decl r(x: number) .output r\nr(x) :- T1(x),\n   Z(x).", "42P01", "Z(x).", "relation 'zz' is not declared"},
     };

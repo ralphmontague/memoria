@@ -28,6 +28,7 @@
 #include <functional>
 #include <unordered_map>
 #include <memoria/ee/ir.hpp>
+#include <memoria/sql/datalog_names.hpp>
 
 namespace memoria::sql {
 
@@ -344,6 +345,14 @@ struct Resolutions {
     // type whose fields the columns of a function in FROM are, by the FROM item.
     std::unordered_map<const void*, SqlType> types;
     std::unordered_map<const void*, SqlType> coerced;
+    // QC1: a program without declarations (by its ast::TableRef): the query of it with what it lacked.
+    std::unordered_map<const void*, QueryH> programs;
+    // The program of a range: as it is, or completed.
+    RangeRef program(RangeRef t) const
+    {
+        const auto it = programs.find(t.id());
+        return it == programs.end() ? t : (*it->second).from()[0];
+    }
 };
 
 // S9c (docs/sql-stored-queries-design.md, Q13): an INSERT, UPDATE, DELETE or MERGE as a
@@ -383,6 +392,8 @@ public:
     // What is bound is L4: a handle of the binder's document, alive while the binder is. Who
     // runs it compiles it (`compile`, below).
     Expected<RExpr> bind_query(QueryRef q);
+    // QC1: a program of a machine's with the tables that it names (complete_program).
+    Expected<std::expected<CompleteProgram, DatalogError>> whole_program(std::string_view source, const DatalogLibrary* library, bool sides, std::string_view view = {});
     // The slot `i` of a row, a value of `t`: for what is made over a row of a caller's.
     SExpr row_slot(int i, const SqlType& t);
     SExpr value_of(const Value& v, const SqlType& t);
@@ -435,6 +446,7 @@ public:
     bool check_populated{true};
     // G16: tables read without their row security (a definition's binding: CREATE VIEW's).
     bool rls_off{};
+    std::string defines;        // QC1: the view that the query is made for: a program's relation of its name is the output
     bool collect_relations{};   // G16: `perms` lists the relations read without roles too
     std::shared_ptr<std::vector<uint8_t>> target_read;
     void need_relation(uint64_t rid, char kind, std::string_view what, std::string_view name, std::shared_ptr<const Table> t,
@@ -643,6 +655,15 @@ private:
     Expected<RExpr> relation_body(RangeRef t, Scope& s);
     // V-a: a Datalog program, its .tables bound (program.cpp).
     Expected<RExpr> program(RangeRef t);
+    // QC1 (docs/query-core-design.md, 2): the program `t`, which names relations of the catalog without a word, with its .tables, its
+    // declarations and its output.
+    struct Completed {
+        QueryH query;
+        std::shared_ptr<const CompleteProgram> made;
+    };
+    Expected<const Completed*> completed(RangeRef t);
+    Expected<std::optional<FoundRelation>> catalog_relation(const std::string& schema, const std::string& name);
+    std::unordered_map<const void*, Completed> completed_;
     bool never_null(RangeRef rel, std::string_view column) const;
     int view_depth_ = 0;   // binding a view's query: its positions are its own text's
     std::vector<std::string> view_keys_;   // the views being bound, outermost first (a cycle: 42P17)

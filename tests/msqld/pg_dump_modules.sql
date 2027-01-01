@@ -23,3 +23,10 @@ test "held" {
     assert(ask r.logged() == @["a minute"], ask r.logged());
 }
 $$;
+-- Its rules read a table, which a dump makes after the module.
+CREATE TABLE module_rooms(id int PRIMARY KEY, heat int);
+CREATE MODULE AS $$
+module rooms;
+pub rules cold(below: int) { of(r) :- module_rooms(id: r, heat: h), h < $below.  none(r) :- module_rooms(id: r, heat: null). }
+$$;
+INSERT INTO module_rooms VALUES (1, 15), (2, 25), (3, NULL);

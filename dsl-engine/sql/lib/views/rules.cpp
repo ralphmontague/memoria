@@ -83,6 +83,12 @@ ExprPtr none_of(ExprPtr mask, Word bits)
     return functor("=", Kind::boolean, {std::move(of), constant(Kind::unsigned_, "0")});
 }
 
+ExprPtr some_of(ExprPtr mask, Word bits)
+{
+    auto of = functor("band", Kind::unsigned_, {std::move(mask), constant(Kind::unsigned_, std::to_string(bits))});
+    return functor("!=", Kind::boolean, {std::move(of), constant(Kind::unsigned_, "0")});
+}
+
 // A float as Datalog has it: -0 is 0.
 ExprPtr no_minus(ExprPtr x)
 {
@@ -1299,6 +1305,11 @@ ee::Rule taking(const RowsAt& from, std::span<const Taken> columns, size_t to, S
     std::map<size_t, Word> not_null;
     for (const Taken& t: columns) {
         const auto& c = from.layout.columns[t.column];
+        if (t.null) {
+            r.body.push_back(condition(some_of(cell(c.null->cell), Word{1} << c.null->bit)));
+            r.head.args.push_back(constant(Kind::number, "1"));
+            continue;
+        }
         auto x = cell(c.cell);
         if (c.type.id == TypeId::numeric) {
             x = c.null ? outside(scalars.trimmed(c.null->bit), x->kind, {x, cell(c.null->cell)}) : outside(scalars.trimmed({}), x->kind, {x});

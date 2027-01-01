@@ -53,7 +53,7 @@ MODULES = [
                 'include/memoria/sql/statement.hpp', 'include/memoria/sql/kinds.hpp',
                 'include/memoria/sql/defs.hpp']),
     ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'include/memoria/sql/datalog.hpp',
-                   'include/memoria/sql/datalog_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
+                   'include/memoria/sql/datalog_state.hpp', 'include/memoria/sql/datalog_names.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
     ('sql-catalog', ['lib/catalog/*', 'include/memoria/sql/functions.hpp']),
     # L4's verifier, printer and rewrites (docs/sql-l4-design.md, M5).
     ('sql-core', ['lib/core/*']),

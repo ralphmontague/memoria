@@ -518,9 +518,9 @@ pub fn nested() { return rows(sql { select * from ${ways(sql { select room as a,
     CHECK(no("p(x) :- e(x).\n.budget p 3") == "42601 line 4:1: rules: `.budget` belongs to an actor");
     CHECK(no("p(x) :- +e(x).") == "42601 line 3:9: rules: `+e` belongs to an actor");
     CHECK(no("may p(x) :- e(x).") == "42601 line 3:1: rules: `may p` belongs to an actor");
-    CHECK(no("p(x) :- e(x), now(_).") == "42601 line 3:15: rules: there is no relation `now`");
+    CHECK(no("p(x) :- e(x), now(_).") == "42601 line 3:15: rules: there is no relation `now`, and the database has no table or view of that name");
     CHECK(no(".phase one\np(x) :- e(x).") == "42601 line 2:7: rules: `.phase` belongs to an actor");
-    CHECK(no("p(x) :- e(x), sys_unfinished(_, _, _).") == "42601 line 3:15: rules: there is no relation `sys_unfinished`");
+    CHECK(no("p(x) :- e(x), sys_unfinished(_, _, _).") == "42601 line 3:15: rules: there is no relation `sys_unfinished`, and the database has no table or view of that name");
 }
 
 // R5: the same rules by the batch engine and in a machine, where a relation with a key that nobody asks about brings them.

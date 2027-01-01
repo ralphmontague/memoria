@@ -36,6 +36,7 @@ Reeve is a small dynamic language inside a database. It joins control flow, SQL 
 ## Rules (Datalog)
 
 - `rules reach(road: relation) { r(a, b) :- road(a, b).  r(a, c) :- r(a, b), road(b, c). }`. A call gives its relations: `reach(q).r`. Arguments go by position; the columns have the names of the variables in the first head. `reach(sql { .. })` takes any query; a null in it is an error. A `numeric` in rules is only equal or not, and loses its zeros at the end; compare, add and round in SQL before or after.
+- **Rules read tables** of the database without being given them, and name the columns that they want: `late(o, n) :- orders(id: o, customer: c), customers(id: c, name: n).` A variable is a value, so a row with a null there is left out; `orders(id: o, customer: null)` asks for those. The columns of a parameter and of what the rules derive can be named too. An actor's rules read no tables: an event brings what they need.
 - `!p(x)` is negation, `x != y` compares, `n = sum s : { p(_, s) }` and `n = count : { p(x, _) }` count, `cat(a, b)` joins texts, `to_string(n)` makes one of a number. `$name` and `${expr}` are the program's values; a parameter may be a plain value, too: `rules r(road: relation, from: text)`, then `$from`.
 
 ## Exceptions, and what is not known

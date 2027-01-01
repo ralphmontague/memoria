@@ -1833,6 +1833,20 @@ static Expected<void> programs_bind(Storage& st, const std::string& relation, st
     return {};
 }
 
+// QC1: a temporary relation among those that the definition's programs name without a word.
+static std::optional<std::pair<std::string, std::string>> temp_read_by_programs(const Storage& st, const Resolutions& rec)
+{
+    for (const auto& [at, q]: rec.programs) {
+        for (const auto& [schema, name]: query_relations(*q)) {
+            const auto key = st.catalog().resolve(schema, name);
+            const auto t = key.empty() ? nullptr : st.catalog().table(key);
+            const View* const v = key.empty() || t ? nullptr : st.catalog().view(key);
+            if (SessionCatalog::is_temp_id(t ? t->oid : v ? v->oid : 0)) return std::pair{std::string(t ? "table" : "view"), name};
+        }
+    }
+    return std::nullopt;
+}
+
 // CREATE VIEW (run_ddl's).
 Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
@@ -1877,8 +1891,15 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     Resolutions rec;   // M3 Q3: what its query names, for its tree
     b.resolutions = &rec;
+    b.defines = std::string(vr.name());
     LOGOS_TRY(auto plan, compile(b.bind_query(*statement_query(s))));
     b.resolutions = nullptr;
+    if (const auto read = temp ? std::nullopt : temp_read_by_programs(st, rec)) {
+        temp = true;
+        notice(p, "00000", std::format("view \"{}\" will be a temporary view", std::string_view(vr.name())),
+               std::format("It depends on temporary {} {}.", read->first, read->second));
+        LOGOS_TRY_VOID(place());
+    }
     if (!temp && b.temp_function) {
         // X1: one calling a temporary function is temporary too.
         const Function& tf = *b.temp_function;

@@ -19,7 +19,7 @@
 // a table's constraints gathered, each statement's text.
 
 #include "../types/sql_types.hpp"
-#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/datalog_state.hpp>
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/parser.hpp>
 
@@ -1779,7 +1779,8 @@ private:
         else p->quote = 2;
         p->text_at = pos(lit) + Pos(lead);
         auto place = [&](size_t off) { return Pos(place_in_statement(p->text, off, p->text_at, p->quote)); };
-        auto v = parse_datalog_view(p->text);
+        OpenProgram open;
+        auto v = parse_datalog_view(p->text, nullptr, false, &open);
         if (!v) {
             const DatalogError& e = v.error();
             if (!literal_error) {
@@ -1787,10 +1788,13 @@ private:
             }
             return q;
         }
-        for (const DatalogTable& t: v->tables) p->inputs.push_back(datalog_table(t, place));
-        for (const auto& a: v->program.rels[size_t(v->output)].attrs) {
-            p->cols.push_back(a.name);
-            p->kinds += datalog_letter(datalog_column(a));
+        // One that names relations of the catalog without a word has no tables and no columns here: the binder completes it.
+        if (!v->open) {
+            for (const DatalogTable& t: v->tables) p->inputs.push_back(datalog_table(t, place));
+            for (const auto& a: v->program.rels[size_t(v->output)].attrs) {
+                p->cols.push_back(a.name);
+                p->kinds += datalog_letter(datalog_column(a));
+            }
         }
         auto r = std::make_shared<TableRef>();
         r->kind = TableRef::K::program;
@@ -1815,8 +1819,15 @@ private:
         };
         for (const auto& c: t.columns) {
             using Null = DatalogTable::Column::Null;
-            in.words += c.null == Null::value ? 'v' : c.null == Null::out ? 'n' : '-';
-            ExprH x = column(c);
+            in.words += c.null == Null::value ? 'v' : c.null == Null::unsaid ? '-' : 'n';
+            const auto is_null = [&](bool negated) {
+                auto is = node(EK::is, place(c.at));
+                is->op = "null";
+                is->negated = negated;
+                is->args.push_back(column(c));
+                return is;
+            };
+            ExprH x = c.null == Null::only ? ExprH(is_null(false)) : ExprH(column(c));
             if (c.null == Null::value) {
                 const Pos at = place(c.value_at);
                 const ee::Expr& k = *c.value;
@@ -1824,11 +1835,8 @@ private:
                 x = func("coalesce", place(c.at), {std::move(x), literal(kind, at, k.literal_string || k.literal_float ? k.text : datalog_integer(k.text))});
             }
             q->items.push_back(SelectItem{std::move(x), c.as.empty() ? c.name : c.as, false, {}});
-            if (c.null == Null::out) {
-                auto is = node(EK::is, place(c.at));
-                is->op = "null";
-                is->negated = true;
-                is->args.push_back(column(c));
+            if (c.null == Null::out || c.null == Null::only) {
+                auto is = is_null(c.null == Null::out);
                 if (!q->where) {
                     q->where = std::move(is);
                 }

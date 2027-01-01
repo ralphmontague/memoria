@@ -282,6 +282,14 @@ struct Module {
     // The checker's: functions of SQL's called by name (4.1's `lower(x)`): the definition looks
     // whether there are such.
     std::vector<std::pair<std::string, Pos>> sql_functions;
+    // The same of relations that its rules name and neither have nor derive: tables and views, or else the error that there is none.
+    struct RuleTable {
+        std::string schema, name;
+        Pos at{};
+        std::string what, hint;
+        std::string program;      // one rule that reads the same columns of it
+    };
+    std::vector<RuleTable> rule_tables;
     // A piece of code (parse_piece): its statements' number in `fns`, whether they are a task's
     // by what they do.
     int piece{-1};
@@ -351,7 +359,7 @@ SqlText sql_text_of(const SqlPiece& p);
 
 // The rules' text checked by Datalog's parser (rules.cpp).
 // `used`: gets the library's texts that they bring in.
-void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Diag>& errors, const DatalogLibrary* library, LibraryTexts& used);
+void check_rules(const Rules& r, Module& m, const Actor* a, std::vector<Diag>& errors, const DatalogLibrary* library, LibraryTexts& used);
 
 std::pair<uint32_t, uint32_t> line_column(std::string_view text, Pos at) noexcept;
 

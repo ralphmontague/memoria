@@ -62,6 +62,8 @@ struct RulesRead {
         bool declared{};
     };
     std::vector<Derived> derived;
+    bool named{};                            // an argument names a column of a relation that is given: its place is known with that
+    bool reads{};                            // tables of the database, by their names there
     bool machine{};                          // a module's: no engine but a machine has all that is in them
     int find(std::string_view name) const noexcept;
 };
@@ -76,8 +78,10 @@ constexpr const char* Over = "sys_over";
 // `known`: an actor's, with the relations that a machine has for it.
 std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known = nullptr, const DatalogLibrary* library = nullptr,
                                                const std::string& file = "rules");
+// `tables`: where a module's rules put the names that only the database can have.
 // Whether all that they name is there: for an actor what a machine has `declared`, and what no one else may name, for others `params`.
-void check_relations(const RulesRead& read, std::span<const Param> params, Pos otherwise, const ee::Program& declared, const Module& m, const Actor* a, std::vector<Diag>& errors);
+void check_relations(const RulesRead& read, std::span<const Param> params, Pos otherwise, const ee::Program& declared, const Module& m, const Actor* a, std::vector<Diag>& errors,
+                     std::vector<Module::RuleTable>* tables = nullptr);
 // What was kept, as a library.
 DatalogLibrary library_of(const LibraryTexts& texts);
 

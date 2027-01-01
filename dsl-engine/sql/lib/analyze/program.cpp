@@ -20,7 +20,8 @@
 #include "relation.hpp"
 
 #include <memoria/ee/analysis.hpp>
-#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/datalog_names.hpp>
+#include <memoria/sql/parser.hpp>
 #include <memoria/sql/errors.hpp>
 
 #include <format>
@@ -61,9 +62,89 @@ bool Binder::never_null(RangeRef rel, std::string_view column) const
     return v && is_program(*v->query);
 }
 
-Expected<RExpr> Binder::program(RangeRef t)
+// The relation that a program's text names, by the rules of any name in FROM.
+Expected<std::optional<FoundRelation>> Binder::catalog_relation(const std::string& schema, const std::string& name)
+{
+    FoundRelation r;
+    const auto quoted = [](std::string_view n) {        // a word of SQL too
+        std::string q = "\"";
+        for (const char c: n) q += c == '"' ? std::string("\"\"") : std::string(1, c);
+        return q + '"';
+    };
+    const std::string text = "SELECT * FROM " + (schema.empty() ? "" : quoted(schema) + ".") + quoted(name);
+    LOGOS_TRY(const auto stmts, parse_sql(text));
+    const QueryH q = statement_query(*stmts.at(0));
+    const RangeRef rel = (*q).from()[0];
+    const bool cte = cte_of(rel);
+    const std::string key = cte ? std::string() : st_.catalog().resolve(schema, name);
+    if (!cte && key.empty()) return std::nullopt;
+    if (const auto t = cte ? nullptr : st_.catalog().table(key)) {
+        for (const auto& c: t->cols) r.columns.push_back({c.name, c.type.id, tname(c.type), c.not_null});
+        for (const auto& u: t->uniques) {
+            if (u.primary) r.key.assign(u.cols.begin(), u.cols.end());
+        }
+        return r;
+    }
+    // Its columns are asked for: nothing of it is read yet, so nobody's rights are, and no record.
+    auto* const record = std::exchange(resolutions, nullptr);
+    const size_t needs = perms.size();
+    from_sub_.push_back(depth_);
+    auto bound = query(*q, nullptr, nullptr);
+    from_sub_.pop_back();
+    resolutions = record;
+    perms.resize(std::min(perms.size(), needs));
+    LOGOS_TRY(const auto plan, std::move(bound));
+    const auto& names = plan->get_names();
+    const auto& types = plan->get_types();
+    for (size_t i = 0; i < names.size(); i++) {
+        const SqlType ty = types[i];
+        const std::string name(names[i]);
+        r.columns.push_back({name, ty.id == TypeId::unknown ? TypeId::text : ty.id, tname(ty), !cte && never_null(rel, name)});
+    }
+    return r;
+}
+
+Expected<std::expected<CompleteProgram, DatalogError>> Binder::whole_program(std::string_view source, const DatalogLibrary* library, bool sides, std::string_view view)
+{
+    const auto in = doc_.scope(st_);
+    return complete_program(source, view, [this](const std::string& s, const std::string& n) { return catalog_relation(s, n); }, library, sides);
+}
+
+Expected<const Binder::Completed*> Binder::completed(RangeRef t)
+{
+    if (const auto it = completed_.find(t.id()); it != completed_.end()) return &it->second;
+    const std::string source = t.program_text();
+    LOGOS_TRY(auto made, complete_program(source, defines, [this](const std::string& s, const std::string& n) { return catalog_relation(s, n); }));
+    if (!made) {
+        const DatalogError& e = made.error();
+        const Pos at = !t.program_at() ? 0 : e.loc.line ? Pos(place_in_statement(source, datalog_offset(source, e.loc), t.program_at(), t.program_quote())) : t.pos();
+        auto r = sql_error_detail_hint(e.code, e.what, "", e.hint);
+        return at ? Unexpected(with_position(std::move(r.error()), at)) : std::move(r);
+    }
+    std::string quote = "$program$";
+    for (int i = 0; made->text.contains(quote); i++) quote = std::format("$program{}$", i);
+    LOGOS_TRY(const auto stmts, parse_sql("DATALOG " + quote + made->text + quote));
+    const QueryH q = stmts.size() == 1 ? statement_query(*stmts[0]) : QueryH();
+    if (!q || !is_program(*q) || (*q).from()[0].program_kinds().empty()) return sql_error("XX000", "a program that was completed still lacks something: " + made->text);
+    return &completed_.emplace(t.id(), Completed{q, std::make_shared<const CompleteProgram>(std::move(*made))}).first->second;
+}
+
+Expected<RExpr> Binder::program(RangeRef written)
 {
     if (locks_.range) return sql_error("0A000", "FOR UPDATE and FOR SHARE cannot lock the rows of a Datalog program");
+    const Completed* whole = nullptr;
+    if (std::string_view(written.program_kinds()).empty()) {
+        LOGOS_TRY(whole, completed(written));
+        if (resolutions) resolutions->programs[written.id()] = whole->query;
+    }
+    const RangeRef t = whole ? (*whole->query).from()[0] : written;
+    // A place in the completed text as one in the statement's; 0: in what was added.
+    auto place = [&](Pos at) -> Pos {
+        if (!whole || !at) return at;
+        const std::string& source = whole->made->source;
+        const ee::Loc l = whole->made->in_source(DatalogError{place_of(whole->made->text, size_t(at) - t.program_at()), {}, {}, {}}).loc;
+        return l.line && written.program_at() ? Pos(place_in_statement(source, datalog_offset(source, l), written.program_at(), written.program_quote())) : 0;
+    };
     // An error at a place of the program's text: the statement's, but in a view (its text is not the statement's).
     auto refused = [&](std::string_view code, std::string message, std::string_view hint, Pos at) -> Unexpected {
         auto e = sql_error_detail_hint(code, std::move(message), "", hint);
@@ -76,6 +157,11 @@ Expected<RExpr> Binder::program(RangeRef t)
         from_sub_.push_back(depth_);
         auto bound = query(in.query, nullptr, nullptr);   // it sees no column of a query around the program
         from_sub_.pop_back();
+        if (!bound && whole) {
+            const Pos at = place(Pos(sql_position(bound.error())));
+            auto e = placeless(std::move(bound.error()));
+            return Unexpected(at ? with_position(std::move(e), at) : std::move(e));
+        }
         LOGOS_TRY(auto plan, std::move(bound));
         LOGOS_TRY(plan, unknowns_as_text(plan));
         const RangeRef rel = in.query.from()[0];
@@ -84,18 +170,18 @@ Expected<RExpr> Binder::program(RangeRef t)
         bool same = true;
         for (size_t i = 0; i < in.query.items().size(); i++) {
             ExprRef col = in.query.items()[i].expr();
-            if (col.kind() == EK::func) col = col.args()[0];
+            if (col.kind() != EK::column) col = col.args()[0];      // coalesce(column, constant), column IS NULL
             const SqlType ty = plan->get_types()[i];
             if (!datalog_kind(ty.id)) {
                 return refused("0A000", std::format("column \"{}\" of \"{}\" is {}, which a Datalog program cannot read yet", col.text(), rel.name(), tname(ty)),
                                "It reads integers, real, double precision, numeric, text, varchar, boolean, uuid, dates, times and timestamps: make a view that casts "
                                "the column to one of them, and name the view.",
-                               col.pos());
+                               place(col.pos()));
             }
             if (i < in.words.size() && in.words[i] == '-' && !never_null(rel, col.text())) {
                 return refused("42P16", std::format("column \"{}\" of \"{}\" may be NULL, and Datalog has no NULL", col.text(), rel.name()),
                                std::format("Say what a NULL means: \"{0} or <constant>\" puts the constant in its place, \"{0} not null\" leaves such rows out.", col.text()),
-                               col.pos());
+                               place(col.pos()));
             }
             const SqlType to = program_type(ty.id);
             LOGOS_TRY(auto x, coerce(colref(int(i), ty), to));
@@ -117,8 +203,8 @@ Expected<RExpr> Binder::program(RangeRef t)
         }
         if (!v) {
             const DatalogError& e = v.error();
-            const Pos at = e.loc.line ? Pos(place_in_statement(text, datalog_offset(text, e.loc), t.program_at(), t.program_quote())) : t.pos();
-            return refused(e.code, e.what, e.hint, t.program_at() ? at : 0);
+            const Pos at = e.loc.line ? place(Pos(place_in_statement(text, datalog_offset(text, e.loc), t.program_at(), t.program_quote()))) : 0;
+            return refused(e.code, e.what, e.hint, written.program_at() ? (at ? at : written.pos()) : 0);
         }
     }
     std::vector<SqlType> types;

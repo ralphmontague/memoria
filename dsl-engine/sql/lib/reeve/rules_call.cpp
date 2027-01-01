@@ -18,6 +18,7 @@
 #include "rules_call.hpp"
 #include "changes.hpp"
 #include "vm_impl.hpp"
+#include "../analyze/analyze.hpp"
 
 #include <memoria/sql/errors.hpp>
 
@@ -37,11 +38,25 @@ Expected<Value> rules_value(const circuit::Machine& m, ee::Kind kind, TypeId t, 
                            : kind == ee::Kind::float_ ? Value::of_float(TypeId::float8, flow::real_of_word(w)) : Value::of_int(TypeId::int8, flow::int_of_word(w)));
 }
 
+// A .table that was added, as a query.
+static std::string table_query(const DatalogTable& t)
+{
+    using Null = DatalogTable::Column::Null;
+    std::string columns, where;
+    for (const auto& c: t.columns) {
+        const std::string name = quote_ident_text(c.name);
+        columns += (columns.empty() ? "" : ", ") + name + (c.null == Null::only ? " is null" : "");
+        if (c.null != Null::unsaid) where += (where.empty() ? " where " : " and ") + name + (c.null == Null::only ? " is null" : " is not null");
+    }
+    return "select " + columns + " from " + (t.schema.empty() ? "" : quote_ident_text(t.schema) + ".") + quote_ident_text(t.name) + where;
+}
+
 Expected<std::shared_ptr<const RulesType>> Run::rules_type(const RulesetO& r, int derived, const RulesIn& in)
 {
-    const std::string key = rules_key(r, derived, in);
-    if (const auto it = state_.called.find(key); it != state_.called.end()) return it->second;
     const auto& read = r.program->rules[size_t(r.rules)];
+    std::string key = rules_key(r, derived, in);
+    if (read.reads) key += std::format("\4{}", ctx_.st->version());      // which tables they are, and their columns, are in the program; the search path too
+    if (const auto it = state_.called.find(key); it != state_.called.end()) return it->second;
     const Rules& def = r.program->module->rules[size_t(r.rules)];
     const auto refused = [&](const std::string& code, Pos at, const std::string& what, const std::string& hint) {
         return fail(code, at ? std::format("rules `{}`, line {}: {}", def.name, line_column(r.program->text, at).first, what) : std::format("rules `{}`: {}", def.name, what), hint);
@@ -51,14 +66,25 @@ Expected<std::shared_ptr<const RulesType>> Run::rules_type(const RulesetO& r, in
     if (!text) return refused("42804", text.error().at, text.error().what, text.error().hint);
     made->text = std::move(*text);
     made->before = made->text.size() - read.text.text.size();
-    const auto wrong = [&](const DatalogError& e) {
+    std::optional<CompleteProgram> whole;
+    const auto wrong = [&](DatalogError e) {
+        if (whole) e = whole->in_source(std::move(e));      // its places are those of the text it was made of
         Found at;
         if (!e.file.empty()) at = found(read.text, e.file, e.loc, 0);
-        else if (const size_t n = e.loc.line ? datalog_offset(made->text, e.loc) : 0; n >= made->before) at.at = read.text.place(n - made->before);
+        else if (const size_t n = e.loc.line ? datalog_offset(whole ? whole->source : made->text, e.loc) : 0; n >= made->before) at.at = read.text.place(n - made->before);
         return refused(e.code.empty() ? "0A000" : e.code, at.at, e.what + at.in, e.hint);
     };
     const LibraryTexts none;
     const DatalogLibrary library = library_of(r.program->module->library ? *r.program->module->library : none);
+    if (read.reads) {
+        TextPool pool;
+        std::vector<SqlType> none_given;
+        Binder b(*ctx_.st, pool, none_given);
+        LOGOS_TRY(auto completed, b.whole_program(made->text, &library, true));
+        if (!completed) return wrong(std::move(completed.error()));
+        whole = std::move(*completed);
+        made->text = whole->text;
+    }
     auto view = parse_datalog_view(made->text, &library, true);
     if (!view) return wrong(view.error());
     for (const auto& t: in.tables) {
@@ -68,6 +94,11 @@ Expected<std::shared_ptr<const RulesType>> Run::rules_type(const RulesetO& r, in
     if (!in.args.empty()) {
         auto& types = made->types.emplace_back();
         for (const auto& c: in.types) types.push_back(c.id);
+    }
+    // The tables of the database come after those that are given.
+    for (size_t i = made->types.size(); i < view->tables.size(); i++) {
+        made->types.push_back(whole->types.at(i - (view->tables.size() - whole->types.size())));
+        made->reads.push_back(table_query(view->tables[i]));
     }
     if (const auto e = set_table_types(*view, made->types)) return wrong(*e);
     auto m = std::make_unique<circuit::Machine>();
@@ -113,7 +144,18 @@ Expected<std::unique_ptr<circuit::Machine>> Run::rules_machine(const RulesetO& r
         for (size_t k = 0; k < it.r.rows.size(); k++) { LOGOS_TRY_VOID(given([&](size_t i) { return it.r.rows.cell(k, i); })); }
         n++;
     }
-    if (!in.args.empty()) { LOGOS_TRY_VOID(given([&](size_t i) { return in.args[i].v; })); }
+    if (!in.args.empty()) {
+        LOGOS_TRY_VOID(given([&](size_t i) { return in.args[i].v; }));
+        n++;
+    }
+    for (const auto& text: t.reads) {
+        Text q;
+        q.text = text;
+        LOGOS_TRY(const auto got, run(q, 0, true));
+        const auto& it = got.as<Iter>();
+        for (size_t k = 0; k < it.r.rows.size(); k++) { LOGOS_TRY_VOID(given([&](size_t i) { return it.r.rows.cell(k, i); })); }
+        n++;
+    }
     LOGOS_TRY_VOID(m->step(0));
     return m;
 }

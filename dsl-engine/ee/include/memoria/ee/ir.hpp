@@ -130,6 +130,7 @@ struct Atom {
     char change{};
     std::string rel;
     std::vector<ExprPtr> args;
+    std::vector<std::string> names{};    // the columns that the arguments are of, where they are named; the reader of a text puts them in their places
     Loc loc;
     int rel_id{-1};
     bool first{};              // to be met before the rule's other conditions: what a question asks

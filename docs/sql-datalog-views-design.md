@@ -64,6 +64,12 @@ SELECT b FROM reach WHERE a = 1;
 - Only the columns named are read and kept, so a table's wide columns cost nothing.
 - Every name of an SQL object is in these lines. A rename is written into the line, and `DROP` finds its dependents.
 
+- `customer null` (QC1) is for the rows that have no value there. The column is then `true` in the program.
+
+**A program without `.table`** (QC1, [query-core-design.md](query-core-design.md), 2): `late(o) :- orders(id: o, customer: c).` names the table and its
+columns in the rule. The binder writes the `.table`, the `.decl` and the `.output` that are not there, so what follows is true of it too, and
+`pg_get_viewdef` shows them.
+
 **It is a query.** The line above means `SELECT id, customer, coalesce(amount, 0), "Closed At" FROM crm.orders WHERE "Closed At" IS NOT NULL`, and
 is made into one before the binder. So rights, row security, views of views, snapshots, renames and dependencies are those that
 queries have, and nothing of it is written a second time.

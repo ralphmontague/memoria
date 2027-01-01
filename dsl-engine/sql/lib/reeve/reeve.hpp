@@ -70,7 +70,8 @@ std::shared_ptr<const std::map<std::string, std::string, std::less<>>> library_k
 bool is_library(const Function& f) noexcept;
 // Its functions made, those that are gone dropped, by SQL of the session's. `place`: the
 // statement's byte of a byte of the text.
-Expected<void> define_module(const Definition& d, std::string_view text, bool or_replace, Ctx& ctx);
+// `check`: the tables that its rules read are looked at (check_function_bodies).
+Expected<void> define_module(const Definition& d, std::string_view text, bool or_replace, bool check, Ctx& ctx);
 Expected<void> drop_module(const std::string& name, bool cascade, Ctx& ctx);
 bool is_module(const SessionCatalog& c, std::string_view name);
 // SV2 (docs/reeve-services-design.md): its calls of services against what these say of themselves, where it is known.

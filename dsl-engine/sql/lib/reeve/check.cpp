@@ -627,7 +627,12 @@ private:
         for (auto& c: r.text.captures) expr(c.expr);
         end();
         r.slots = frame.slots;
+        const size_t before = m_.rule_tables.size();
         check_rules(r, m_, a, errors_, library_, used_);
+        for (size_t i = before; i < m_.rule_tables.size(); i++) {
+            const auto& t = m_.rule_tables[i];
+            m_.texts.emplace_back(t.at, "select 1 from (datalog $rules$" + t.program + "$rules$) x");
+        }
     }
 
     // ---- Statements
