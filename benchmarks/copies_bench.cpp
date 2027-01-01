@@ -16,7 +16,7 @@
 // What copies of shards cost (docs/shard-copies-design.md, SC-b and SC-c): servers in one process, each with a directory, threads and a reactor's thread of its own,
 // connected by HRPC over the loopback.
 //
-//   copies_bench SERVERS SHARDS CLIENTS [SECONDS=4] [DIR=/dev/shm] [WARM=2] [THREADS=8] [LOST=0] [ANY=0] [AWAY=0] [SETTLED=3000] [ASKS=0]
+//   copies_bench SERVERS SHARDS CLIENTS [SECONDS=4] [DIR=/dev/shm] [WARM=2] [THREADS=8] [LOST=0] [ANY=0] [AWAY=0] [SETTLED=3000] [ASKS=0] [KEYS]
 //     SERVERS: 1 is shards with logs and nobody else. Each client waits for one answer at a time, from whoever leads the shard. THREADS: of each server.
 //     LOST: so many times in turn a server that leads something goes without a word, and comes back a second later: how long nobody answers for its shards.
 //     Less than 0: it stops as it should, and hands its shards over before.
@@ -25,6 +25,7 @@
 //     when it comes back: how long that takes, and how long the clients wait meanwhile.
 //     SETTLED: Shards::Others::settled in ms, 0 with AWAY if it is not given.
 //     ASKS: of 100 calls so many are questions (Shards::ask()), which change nothing.
+//     KEYS: a directory with group.crt, node-N.crt and node-N.key ("DNS:node-N"): the connections are QUIC with certificates (docs/group-links-design.md).
 
 #include <memoria/actors/hrpc_links.hpp>
 #include <memoria/actors/shards.hpp>
@@ -32,6 +33,9 @@
 #include <memoria/core/error_adapters.hpp>
 #include <memoria/core/memory/heaps.hpp>
 #include <memoria/reactor/application.hpp>
+#ifdef MEMORIA_LINKS_QUIC
+#include <memoria/quic/tls.hpp>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -165,7 +169,7 @@ int main(int argc, char** argv)
     const auto arg = [&](int i, double otherwise) { return argc > i ? std::atof(argv[i]) : otherwise; };
     const size_t servers = size_t(arg(1, 0)), shards = size_t(arg(2, 1)), clients = size_t(arg(3, 64));
     if (!servers || !shards || !clients || servers > 5) {
-        std::fprintf(stderr, "usage: copies_bench SERVERS SHARDS CLIENTS [SECONDS] [DIR] [WARM] [THREADS] [LOST] [ANY] [AWAY] [SETTLED] [ASKS]\n");
+        std::fprintf(stderr, "usage: copies_bench SERVERS SHARDS CLIENTS [SECONDS] [DIR] [WARM] [THREADS] [LOST] [ANY] [AWAY] [SETTLED] [ASKS] [KEYS]\n");
         return 2;
     }
     const double seconds = arg(4, 4), warm = arg(6, 2);
@@ -176,10 +180,14 @@ int main(int argc, char** argv)
     const uint64_t away = uint64_t(arg(10, 0));
     const std::chrono::milliseconds settled(int64_t(arg(11, away ? 0 : 3000)));        // Others::settled; that server is to lead nothing
     const uint64_t asks = uint64_t(arg(12, 0));
+    const std::string keys = argc > 13 ? argv[13] : "";
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::signal(SIGPIPE, SIG_IGN);
     fs::create_directories(directory);
     memory::start_heaps({.cpus = uint32_t(servers + servers * threads)});
+#ifdef MEMORIA_LINKS_QUIC
+    if (!keys.empty()) must(quic::init_tls());
+#endif
     reactor::Application::Settings as;
     as.threads = uint32_t(servers);
     reactor::Application app(as);
@@ -188,7 +196,7 @@ int main(int argc, char** argv)
     std::vector<Server> all(servers);
     std::vector<std::atomic<double>> spent(servers);
     std::map<uint64_t, HrpcLinks::Address> addresses;
-    for (size_t i = 0; i < servers; i++) addresses[i + 1] = {"127.0.0.1", uint16_t(20'000 + ::getpid() % 20'000 + int(i))};
+    for (size_t i = 0; i < servers; i++) addresses[i + 1] = {"127.0.0.1", uint16_t(20'000 + ::getpid() % 10'000 + int(i)), keys.empty() ? "" : std::format("node-{}", i + 1)};
     const auto cpus = usable_cpus();
     const auto open = [&](size_t i) {
         Shards::Settings s;
@@ -206,7 +214,12 @@ int main(int argc, char** argv)
             l.self = i + 1;
             l.shards = shards;
             l.servers = addresses;
-            l.plain = true;
+            l.plain = keys.empty();
+            if (!keys.empty()) {
+                l.authority = keys + "/group.crt";
+                l.certificate = std::format("{}/node-{}.crt", keys, i + 1);
+                l.key = std::format("{}/node-{}.key", keys, i + 1);
+            }
             l.build = "bench";
             l.cpu = int(i);
             links = must(HrpcLinks::make(l));

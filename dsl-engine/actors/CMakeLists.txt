@@ -27,5 +27,7 @@ set_target_properties(MemoriaActors PROPERTIES OUTPUT_NAME memoria_actors)
 
 # The way between servers over HRPC (docs/shard-copies-design.md, SC-b). Apart, so that a shard needs no reactor.
 add_library(MemoriaActorsLinks STATIC links/hrpc_links.cpp)
-target_link_libraries(MemoriaActorsLinks PUBLIC MemoriaActors ReactorLib)
+target_link_libraries(MemoriaActorsLinks PUBLIC MemoriaActors ReactorLib $<$<TARGET_EXISTS:HRPCQuicLib>:HRPCQuicLib>)
+# Certificates (docs/group-links-design.md). The runtimes are configured after this, so it is asked when the build files are written.
+target_compile_definitions(MemoriaActorsLinks PUBLIC $<$<TARGET_EXISTS:HRPCQuicLib>:MEMORIA_LINKS_QUIC>)
 set_target_properties(MemoriaActorsLinks PROPERTIES OUTPUT_NAME memoria_actors_links)

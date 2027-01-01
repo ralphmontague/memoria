@@ -1,6 +1,6 @@
 # Certificates and QUIC between the servers of a group
 
-Status: 2027-01-01, draft. Nothing of it is built. The questions are in section 11.
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). GL-a is built: `HrpcLinks` over QUIC with certificates, so shards of actors can use it. msqld can't yet (GL-b).
 
 The servers of a group talk over TCP, and whoever reaches a port is believed (`HrpcLinks::Settings::plain`, `msqld --copies-plain`). That is for a closed network only. This document says how a server knows who it talks to, and that nobody else reads it. It is for both users of `actors::HrpcLinks`: msqld with copies ([msqld-copies-design.md](msqld-copies-design.md)) and shards of actors on several servers ([shard-copies-design.md](shard-copies-design.md)).
 
@@ -47,7 +47,7 @@ Files on a server's disk are not encrypted by this, and its keys are as safe as 
 
 - It is the host of the address, if nothing else is said: `1=10.0.0.5:6000` wants `IP:10.0.0.5`.
 - `1=db1.lab@10.0.0.5:6000` wants `DNS:db1.lab`. This is for two servers on one machine, for an address that changes, and for containers.
-- Two servers of a list can't have one name.
+- Two servers of a list can't have one name, and the case of its letters makes no difference. A pattern in the list is refused.
 
 **Both sides look.** Who connects knows the number that it calls, and checks the name before it says hello. Who is called takes the hello's number and checks that the caller's certificate has the name of that number. Everything after the hello is taken as from that number, as today. The same function does both.
 
@@ -56,6 +56,8 @@ Files on a server's disk are not encrypted by this, and its keys are as safe as 
 *Not taken: fingerprints in the list instead of an authority.* Each new certificate would change the list on all servers.
 
 *Not taken: the number in the certificate*, as a URI of ours. Tools that give certificates give DNS names and addresses, and not all give URIs.
+
+**A certificate for one use only** is let in one way. One that is for servers only can be called and can't call. A start of msqld refuses it (section 5); `HrpcLinks` by itself does not.
 
 **A key that was stolen.** The server gets a new certificate with another name, and the list gets this name. The old certificate is nobody's then. In msqld the list is read at a start, so the servers are restarted one after another, as for any change of the list. Lists of revoked certificates are not read.
 
@@ -88,6 +90,19 @@ The date that a server has matters here: one that is a year off finds all certif
 | a call and its answer, µs | 20.4 | 38.5 | 48.7 |
 | a channel with messages of 64 KiB, MB/s | 1,356 | 462 to 556 | 494 to 502 |
 
+**With shards of actors**, `benchmarks/copies_bench 3 16 CLIENTS 4 DIR 1 4` on 2027-01-01: three servers in one process, 16 shards, the stores in memory, so that no disk hides the links. The middle one of three runs each:
+
+| | TCP, plain | QUIC |
+|---|---|---|
+| 1 client: answers a second | 6,629 | 5,968 |
+| one waits, ms (half of them; 99 %) | 0.15; 0.22 | 0.16; 0.28 |
+| 64 clients: answers a second | 92,850 | 75,674 |
+| one waits, ms (half of them; 99 %) | 0.62; 2.62 | 0.81; 1.65 |
+
+So at most a tenth less with one client and a fifth less with 64, where everything waits for the processor. On a disk, 64 clients got 1,339 and 1,259 answers a second over TCP, 1,224 and 1,177 over QUIC. With one client the disk's own swings were larger than any difference.
+
+**Where QUIC's time goes**, for large messages: encryption 41 %, the QUIC library 26 %, the kernel 14 %, our code 9 %. It is about 1.1 µs for a packet on each side, and 750 packets for a MiB.
+
 So encryption costs about what it costs, by either way. What decides is the rest:
 
 - **QUIC tells who the other one is**, and HTTP/2 does not yet.
@@ -114,7 +129,7 @@ With TCP the kernel says that a process is gone. With QUIC nobody does: the new 
 - **The port's secret is made of the server's private key** (HMAC-SHA256 with a label of its own), `QuicServerConfig::secret`. It is the same after a restart, no other file is needed, and who knows the key can do worse. After a change of the key the next restart is seen by the silence.
 - **The silence is 3 seconds.** A server that hears of no leader for 1 to 2 seconds begins an election anyway (`Copies::Settings::tick`), so a link that is silent for longer is of no use. An idle connection sends something each 1.5 s by itself.
 
-**Here QUIC is better than what we have.** A server that stands still, or whose machine lost its power, is seen after 3 seconds. The TCP link of the trial did not see one that stood still in 45 s, where the measurement ended. After a power cut the kernel repeats what was not received ever more rarely, so a server that is back after minutes may have to wait for its peers longer than needed. That was not measured. `TCP_USER_TIMEOUT` of 3 s would do the same for the plain links, and is a part of GL-a.
+**Here QUIC is better than what we have.** A server that stands still, or whose machine lost its power, is seen after 3 seconds. The TCP link of the trial did not see one that stood still in 45 s, where the measurement ended. After a power cut the kernel repeats what was not received ever more rarely, so a server that is back after minutes may have to wait for its peers longer than needed. That was not measured. The plain links now have `TCP_USER_TIMEOUT` of 3 s and ask an idle connection each second. That sees a machine or a network that is gone. It does not see a process that stands still, since the kernel answers for it.
 
 ## 8. How it is set
 
@@ -156,20 +171,22 @@ A command of msqld for that is not proposed.
 ## 10. Laws and steps
 
 - **GL1. Nothing is said to anybody, and nothing taken, before he has shown a certificate** of the group's authority with the name of the number that he is called by, or calls himself.
-- **GL2. A number that is not in the list is nobody**, and its connections end when it is taken out.
-- **GL3. Two servers that are both there and reach each other are connected** after at most the silence and the longest pause, 5 s, however they lost each other.
+- **GL2. A number that is not in the list is nobody.** When it is taken out, or its name there changes, the connection to it ends. The one from it ends with the next thing it says, and that is not taken.
+- **GL3. Two servers that are both there and reach each other are connected** after at most the silence and about 5 s more, however they lost each other. A try to a server that is not there lasts up to 3 s, since nobody says that a UDP port is closed.
 - **GL4. New files never end a connection**, and wrong ones change nothing.
 - **GL5. Everything that holds for plain links holds for these.** The same tests run over both.
 
 | Step | | Tests |
 |---|---|---|
-| **GL-a** | `HrpcLinks` over QUIC, names, the secret, the silence; `TCP_USER_TIMEOUT` for plain ones | `links_test.cpp` over both; every wrong certificate there is: none, another authority's, ended, not yet valid, for servers only, another member's, one with `*`; a proxy between two servers that reads, changes and repeats packets; SIGKILL, SIGSTOP and a cut network |
+| **GL-a**, built | `HrpcLinks` over QUIC, names, the secret, the silence; `TCP_USER_TIMEOUT` for plain ones | `links_test.cpp` over both; every wrong certificate there is: none, another authority's, ended, not yet valid, for servers only, another member's, one with `*`; a proxy between two servers that reads, changes and repeats packets; SIGKILL, SIGSTOP and a cut network |
 | **GL-b** | msqld: the options, the checks at a start, SIGHUP, `certificate_until`, the daily line | `msqld.copies` with certificates; certificates changed under load, the authority changed one server after another, certificates of some seconds |
 | **GL-c** | names of hosts | an address that changes, a name that is not known for a while |
 
-After GL-b the numbers of `copies_bench` and of a COMMIT with both kinds of links.
+After GL-b the numbers of a COMMIT with both kinds of links.
 
 ## 11. Questions
+
+All decided as proposed (user, 2027-01-01).
 
 | | | Proposed |
 |---|---|---|

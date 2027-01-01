@@ -257,16 +257,28 @@ std::string SslCall::errors()
     return take_openssl_errors();
 }
 
+namespace {
+
+std::string verify_failure(SSL* ssl)
+{
+    long vr = SSL_get_verify_result(ssl);
+    return vr == X509_V_OK ? std::string() : fmt::format(" [verify: {}]", X509_verify_cert_error_string(vr));
+}
+
+}
+
+std::string SslCall::errors(SSL* ssl)
+{
+    std::string text = errors();
+    return text.empty() ? text : text + verify_failure(ssl);
+}
+
 Unexpected SslCall::failure(SSL* ssl, int result, std::string_view what)
 {
     assert_no_switch();
     int kind = SSL_get_error(ssl, result);
     std::string errors = take_openssl_errors();
-    std::string verify;
-    long vr = SSL_get_verify_result(ssl);
-    if (vr != X509_V_OK) {
-        verify = fmt::format(" [verify: {}]", X509_verify_cert_error_string(vr));
-    }
+    std::string verify = verify_failure(ssl);
     return make_error(ErrorCode::TLS, "TLS {} failed ({}): {}{}", what, ssl_error_kind(kind),
                       errors.empty() ? "no OpenSSL error" : errors, verify);
 }

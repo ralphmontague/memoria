@@ -93,9 +93,18 @@ Expected<void> QuicClientConnection::wait_connected()
 {
     {
         std::unique_lock<fibers::mutex> lock(mutex_);
-        state_cv_.wait(lock, [this] {
+        auto over = [this] {
             return (handshake_done_ && app_started_ && (confirmed_ || !config_.wait_confirmed)) || ended_;
-        });
+        };
+        if (!config_.gives_up) {
+            state_cv_.wait(lock, over);
+        }
+        while (!over()) {
+            if (config_.gives_up()) {
+                return make_error(ErrorCode::CLOSED, "{} to {}: the caller gave up", protocol_, peer_text_);
+            }
+            state_cv_.wait_for(lock, std::chrono::milliseconds(20), over);
+        }
     }
     if (!handshake_done_ || ended_)
     {
@@ -408,7 +417,7 @@ void QuicClientConnection::read_packet(std::span<const uint8_t> data, const reac
         SslCall call(&tls_stats_);
         rv = ngtcp2_conn_read_pkt(conn_, &path, &pi, data.data(), data.size(), quic_now());
         if (rv != 0) {
-            tls_errors = call.errors();
+            tls_errors = call.errors(ssl_);
         }
     }
     if (rv == 0) {

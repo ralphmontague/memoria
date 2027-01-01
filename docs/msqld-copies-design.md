@@ -288,7 +288,7 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 2. MC-d, section 16. Of it is left: a server whose `global/catalog.mdb` is damaged does not start (a database's file that is damaged is asked of the others). Copy that file from another server while both are stopped.
 3. A comparison of whole databases between servers from time to time: only rows that a transaction touches are compared (section 11).
 4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
-5. Connections with certificates: QUIC for `HrpcLinks`, [group-links-design.md](group-links-design.md), a draft.
+5. Connections with certificates: QUIC for `HrpcLinks`, [group-links-design.md](group-links-design.md). Built for shards of actors; msqld is the next step, GL-b.
 
 ## 15. Costs
 

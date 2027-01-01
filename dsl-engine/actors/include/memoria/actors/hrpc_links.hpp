@@ -13,7 +13,8 @@
 // limitations under the License.
 
 
-// Links over HRPC (docs/shard-copies-design.md, "SC-b in detail"): from each server a connection to each other one, over which it sends.
+// Links over HRPC (docs/shard-copies-design.md, "SC-b in detail"): from each server a connection to each other one, over which it sends. Over QUIC, where both
+// show a certificate that is bound to their number (docs/group-links-design.md), or over plain TCP.
 
 #pragma once
 
@@ -36,6 +37,7 @@ public:
     struct Address {
         std::string host;                       // an IPv4 address
         uint16_t port{};
+        std::string name{};                     // what this server's certificate has among its subject alternative names, DNS or IP. None: the host
         bool operator==(const Address&) const = default;
     };
     struct Settings {
@@ -43,6 +45,9 @@ public:
         uint64_t self{};
         uint64_t shards{};                      // of the directory
         std::map<uint64_t, Address> servers;    // all of them; this one listens at its own
+        // PEM files: this server's certificate with what is between it and the authority, its key, and the authorities whose certificates are believed, which
+        // are the group's own. All three, or `plain`. The program calls quic::init_tls() first.
+        std::string certificate, key, authority;
         bool plain{};                           // TCP: whoever can reach the port is believed. It has to be said
         std::string build;                      // none: build_of_this_program()
         int cpu{};                              // the reactor's thread that has the connections; the program has started it
@@ -50,6 +55,8 @@ public:
         size_t waiting{64 << 20};               // bytes for one server; what is more is lost, entries and notes first. One message may be larger if it is the only one
         std::chrono::milliseconds pause{100};   // before a connection is tried again, at first
         std::chrono::milliseconds longest{2000};
+        std::chrono::milliseconds silence{3000};    // another one that says nothing for so long is gone. Over TCP its machine is asked, which answers for a
+                                                    // process that stands still
     };
     static Expected<std::shared_ptr<HrpcLinks>> make(Settings settings);
     ~HrpcLinks() noexcept override;

@@ -49,6 +49,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -223,7 +224,14 @@ struct QuicServerConfig {
     // connection IDs, Retry and NEW_TOKEN tokens and TLS session tickets
     // are keyed from it, so a server restarted with it, or another process
     // with it, takes the tokens and tickets this one gave. Empty: random.
+    // With the same secret a peer learns from its first packet that this
+    // server was restarted (a stateless reset); without it, from the idle
+    // timeout only.
     std::string secret;
+    // Failures that no session tells: a client whose handshake failed (its
+    // certificate was refused), an I/O error of the socket. In a fiber of
+    // this CPU, which it must not hold.
+    std::function<void(const Error&)> on_error;
 };
 
 class QuicServer: public st::Server {

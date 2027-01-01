@@ -1,6 +1,6 @@
 # Shards on several servers
 
-Status: 2026-12-29, draft (RP4 of [replication-design.md](replication-design.md)). SC-a to SC-e are built: shards on several servers, connected by HRPC over TCP, any server takes a call, one that was away for too long or whose state is wrong gets the leader's, the lead is handed over, and servers come and go (section 10). QUIC between the servers is to come: [group-links-design.md](group-links-design.md). Q1 to Q3 of section 11 are decided (user, 2026-12-28).
+Status: 2026-12-29, draft (RP4 of [replication-design.md](replication-design.md)). SC-a to SC-e are built: shards on several servers, connected by HRPC, any server takes a call, one that was away for too long or whose state is wrong gets the leader's, the lead is handed over, and servers come and go (section 10). The connections are QUIC with certificates, or plain TCP: [group-links-design.md](group-links-design.md). Q1 to Q3 of section 11 are decided (user, 2026-12-28).
 
 A directory of shards ([actors-shard-design.md](actors-shard-design.md)) is kept by 3 or 5 servers. Each shard is a group of its own, with a leader. If a server is lost, its shards go on elsewhere with everything that anybody was told.
 
@@ -52,7 +52,7 @@ SL3 of [shard-log-design.md](shard-log-design.md) holds for one program on one m
 - A turn takes calls till it has 8 MiB (`Others::turn_bytes`), and one call has at most 64 MiB (`Others::largest`): a server that writes and sends a large entry says nothing meanwhile ([msqld-disk-review.md](msqld-disk-review.md)).
 - **Nothing is certain.** A message may be lost, come twice or late; the core is made for that. If a connection's queue is longer than 64 MiB, messages are thrown away, those with entries first. A message that is larger by itself goes when no other waits.
 - The first message says: the directory's number, made by chance when it was made; who this is; the build. A server of another directory is refused, so a copied configuration can't mix two of them.
-- **Who may connect:** over QUIC the certificate's name is the server's name. Over TCP anybody can, which is for a closed network; it takes a setting to say so.
+- **Who may connect:** over QUIC the certificate has to have the name that the list of servers gives to the number. Over TCP anybody can, which is for a closed network; it takes a setting to say so.
 
 **Time** comes in ticks of 100 ms from the shards' thread. A server waits for its leader for 1 to 2 s. A point holds up a thread for up to 0.16 s, as measured, which is far from that.
 
@@ -118,7 +118,7 @@ They are tested in two ways. First three shards in one process, with the time, t
 ## 10. Steps
 
 1. **SC-a**, built. The group with others, a turn in two halves, followers, a new leader, in one process and a simulated network. SC1, SC3, SC4, SC6. A group of one goes the same way, and may cost no more instructions than now.
-2. **SC-b**, built, over TCP. The connections, and `Shards` with several servers, in three processes. SC5. QUIC with the servers' names in certificates is still to come.
+2. **SC-b**, built. The connections, and `Shards` with several servers, in three processes. SC5. First over TCP, since 2027-01-01 also over QUIC with the servers' names in certificates.
 3. **SC-c**, built. Calls that are passed on, the table of callers, messages between shards on different servers. SC2.
 4. **SC-d**, built. The state for another server.
 5. **SC-e**, built. SC-e1: handing over, preferred leaders. SC-e2: servers that come and go.

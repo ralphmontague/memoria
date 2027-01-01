@@ -887,7 +887,7 @@ void QuicServerConnection::on_packet(std::span<const uint8_t> data, const reacto
         SslCall call(&tls_stats_);
         rv = ngtcp2_conn_read_pkt(conn_, &path, &pi, data.data(), data.size(), quic_now());
         if (rv != 0) {
-            tls_errors = call.errors();
+            tls_errors = call.errors(ssl_);
         }
     }
     switch (rv)

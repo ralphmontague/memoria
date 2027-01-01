@@ -1063,9 +1063,9 @@ public:
 
     static constexpr NamedCode      PORT = NamedCode(3, "port");
     static constexpr uint16_t       PORT_DEFAULT = 3145;
-    // Room for every field of ProtocolConfig too (codes 1 to 9): a record's
-    // capacity is fixed when it is made.
-    static constexpr uint64_t       FIELDS = 9;
+    // Room for every field of ProtocolConfig too (codes 1 to 9) and for
+    // PEER_TIMEOUT: a record's capacity is fixed when it is made.
+    static constexpr uint64_t       FIELDS = 10;
 
     TCPProtocolConfig() {}
 
@@ -1098,13 +1098,30 @@ public:
     void set_port(uint16_t value) {
         put(PORT, value);
     }
+
+    // The connection ends when the peer's machine, or the network, has not
+    // acknowledged for this long what was sent; an idle connection is asked
+    // each second (TCP_USER_TIMEOUT, SO_KEEPALIVE). 0, the default: the
+    // kernel's time, a quarter of an hour. The kernel answers for a process
+    // that stands still, so that is not seen.
+    std::chrono::milliseconds peer_timeout() const {
+        auto val = get(PEER_TIMEOUT);
+        return std::chrono::milliseconds(val ? val->as_u64().value_or(0) : 0);
+    }
+
+    void set_peer_timeout(std::chrono::milliseconds timeout) {
+        put(PEER_TIMEOUT, static_cast<uint64_t>(timeout.count()));
+    }
+
+private:
+    static constexpr NamedCode PEER_TIMEOUT = NamedCode(11, "peer_timeout_ms");
 };
 
 
 class TCPClientSocketConfig: public TCPProtocolConfig {
     static constexpr NamedCode CONNECT_TIMEOUT = NamedCode(10, "connect_timeout_ms");
 public:
-    static constexpr uint64_t FIELDS = 10;
+    static constexpr uint64_t FIELDS = 11;
 
     TCPClientSocketConfig() {}
 

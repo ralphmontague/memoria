@@ -101,6 +101,10 @@ Expected<ClientSocket> ClientSocket::create(const IPAddress& ip_address, uint16_
     return ClientSocket(std::move(impl));
 }
 
+int ClientSocket::fd() const {
+    return ptr_->fd();
+}
+
 BinaryInputStream ClientSocket::input() {
     return this->ptr_->input();
 }

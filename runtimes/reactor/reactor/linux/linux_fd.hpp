@@ -20,6 +20,7 @@
 
 #include <memoria/core/error.hpp>
 
+#include <chrono>
 #include <cstdint>
 
 namespace memoria::reactor {
@@ -31,6 +32,11 @@ namespace memoria::reactor {
 // request/response traffic (HTTP, HRPC), where Nagle's algorithm holds a small
 // write back until the previous one is acknowledged.
 [[nodiscard]] Expected<void> set_tcp_nodelay(int fd);
+
+// A TCP connection ends when nothing of what was sent is acknowledged for
+// `timeout`; an idle one is asked each second (TCPProtocolConfig::
+// peer_timeout()).
+[[nodiscard]] Expected<void> set_tcp_peer_timeout(int fd, std::chrono::milliseconds timeout);
 
 // Adds `fd` to the calling reactor's epoll set; events go to `message`
 // (epoll_event.data.ptr).

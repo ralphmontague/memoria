@@ -2738,7 +2738,7 @@ public:
             MEMORIA_TRY_CONTEXT(router, quic::QuicRouter::make(config_.secret, engine().cpu_num()),
                 "HRPC: starting a QUIC server on {}:{}", config_.quic.address, config_.quic.port);
         }
-        MEMORIA_TRY_CONTEXT(server_, quic::QuicServer::start(std::move(qc), std::move(registry), {}, std::move(router)),
+        MEMORIA_TRY_CONTEXT(server_, quic::QuicServer::start(std::move(qc), std::move(registry), config_.on_error, std::move(router)),
             "HRPC: starting a QUIC server on {}:{}", config_.quic.address, config_.quic.port);
         listening_ = true;
         return {};

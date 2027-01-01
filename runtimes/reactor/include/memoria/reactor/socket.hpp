@@ -126,6 +126,8 @@ public:
     [[nodiscard]] static Expected<ClientSocket> create(const IPAddress& ip_address, uint16_t ip_port,
                                                        std::chrono::milliseconds limit = std::chrono::milliseconds{0});
 
+    int fd() const;
+
     BinaryInputStream  input();
     BinaryOutputStream output();
 

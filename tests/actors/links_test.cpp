@@ -22,8 +22,14 @@
 
 #include <memoria/core/error_adapters.hpp>
 #include <memoria/reactor/application.hpp>
+#ifdef MEMORIA_LINKS_QUIC
+#include <memoria/quic/tls.hpp>
+
+#include "certificates.hpp"
+#endif
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
@@ -32,6 +38,8 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <functional>
 #include <mutex>
 #include <random>
 #include <set>
@@ -41,6 +49,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -82,6 +91,9 @@ void reactor_runs()
 {
     static const auto app = [] {
         std::signal(SIGPIPE, SIG_IGN);
+#ifdef MEMORIA_LINKS_QUIC
+        must(quic::init_tls());
+#endif
         reactor::Application::Settings s;
         s.threads = 2;
         auto a = std::make_unique<reactor::Application>(s);
@@ -131,11 +143,61 @@ std::vector<uint16_t> ports(size_t n)
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         a.sin_port = htons(port);
         all.push_back(fd);
-        if (::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0) ports.push_back(port);
+        const int udp = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        all.push_back(udp);
+        if (::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0 && ::bind(udp, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0) ports.push_back(port);
     }
     for (const int fd: all) ::close(fd);
     return ports;
 }
+
+// Whether the links of this test have certificates. All tests of what a link does run with both kinds.
+bool certified = false;
+#ifdef MEMORIA_LINKS_QUIC
+#define BOTH_KINDS() certified = GENERATE(false, true); CAPTURE(certified)
+
+// The authority of the tests' group and the certificates of its servers, node-1 to node-5. A process that a test starts has those of the test.
+struct Keys {
+    fs::path dir;
+    bool mine{true};
+    std::unique_ptr<tests::Authority> group;
+    Keys()
+    {
+        if (const char* const given = std::getenv("MEMORIA_LINKS_KEYS")) {
+            dir = given;
+            mine = false;
+            return;
+        }
+        dir = fs::temp_directory_path() / std::format("memoria-links-keys-{}", ::getpid());
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        group = std::make_unique<tests::Authority>(dir, "group");
+        for (int i = 1; i <= 5; i++) group->sign(std::format("node-{}", i), {.names = std::format("DNS:node-{}", i)});
+    }
+    ~Keys() { if (mine) fs::remove_all(dir); }
+    std::string file(const std::string& name) const { return (dir / name).string(); }
+};
+Keys& keys()
+{
+    static Keys all;
+    return all;
+}
+#else
+#define BOTH_KINDS() certified = false
+#endif
+
+void certify(HrpcLinks::Settings& s)
+{
+#ifdef MEMORIA_LINKS_QUIC
+    s.plain = false;
+    s.authority = keys().file("group.crt");
+    s.certificate = keys().file(std::format("node-{}.crt", s.self));
+    s.key = keys().file(std::format("node-{}.key", s.self));
+#else
+    (void)s;
+#endif
+}
+HrpcLinks::Address at_port(uint64_t server, uint16_t port) { return {"127.0.0.1", port, certified ? std::format("node-{}", server) : ""}; }
 
 HrpcLinks::Settings settings(uint64_t self, const std::vector<uint16_t>& ports)
 {
@@ -143,8 +205,9 @@ HrpcLinks::Settings settings(uint64_t self, const std::vector<uint16_t>& ports)
     s.group = "a test";
     s.self = self;
     s.shards = 4;
-    for (size_t i = 0; i < ports.size(); i++) s.servers[i + 1] = {"127.0.0.1", ports[i]};
+    for (size_t i = 0; i < ports.size(); i++) s.servers[i + 1] = at_port(i + 1, ports[i]);
     s.plain = true;
+    if (certified) certify(s);
     s.build = "this one";
     s.pause = 20ms;
     s.longest = 100ms;
@@ -309,6 +372,7 @@ TEST_CASE("messages of groups in a batch, and damaged ones", "[links]")
 TEST_CASE("servers that are not of one group", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(2);
     Got got;
     const auto one = must(HrpcLinks::make(settings(1, at)));
@@ -331,8 +395,9 @@ TEST_CASE("servers that are not of one group", "[links]")
     CHECK_THAT(refused([](auto& s) { s.build = "that one"; }), ContainsSubstring("different builds") && ContainsSubstring("that one") && ContainsSubstring("this one"));
     CHECK_THAT(refused([](auto& s) {
         s.self = 3;
-        s.servers[3] = s.servers[2];
+        s.servers[3] = at_port(3, s.servers[2].port);
         s.servers.erase(2);
+        if (certified) certify(s);
     }), ContainsSubstring("the server 3 is not one of the group") || ContainsSubstring("the server 2 is called, and this is the server 3"));
     CHECK(got.size() == 0);
     // Tried again and again, it is said once on each side.
@@ -370,7 +435,7 @@ TEST_CASE("servers that are not of one group", "[links]")
         const auto l = HrpcLinks::make(s);
         return l ? std::string("no error") : std::string(l.error().message());
     };
-    CHECK_THAT(bad([](auto& s) { s.plain = false; }), ContainsSubstring("are not protected"));
+    CHECK_THAT(bad([](auto& s) { s.plain = false; s.certificate = s.key = s.authority = ""; }), ContainsSubstring("are not protected"));
     CHECK_THAT(bad([](auto& s) { s.self = 7; }), ContainsSubstring("all addresses"));
     CHECK_THAT(bad([](auto& s) { s.group = ""; }), ContainsSubstring("group's name"));
     CHECK_THAT(bad([](auto& s) { s.servers[2].host = "a.b"; }), ContainsSubstring("no IPv4 address"));
@@ -383,6 +448,7 @@ TEST_CASE("servers that are not of one group", "[links]")
 TEST_CASE("what is sent comes in its order, over a connection that is there", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(3);
     std::array<Got, 3> got;
     std::array<std::shared_ptr<HrpcLinks>, 3> links;
@@ -483,6 +549,7 @@ TEST_CASE("what is sent comes in its order, over a connection that is there", "[
 TEST_CASE("what waits for a server that is slow", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(2);
     std::atomic<bool> holds{};
     std::atomic<size_t> came{}, votes{};
@@ -538,6 +605,7 @@ TEST_CASE("what waits for a server that is slow", "[links]")
 TEST_CASE("what waits is not for the next connection, and goes in parts", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(2);
     std::atomic<bool> holds{};
     std::atomic<size_t> came{};
@@ -603,6 +671,7 @@ TEST_CASE("what waits is not for the next connection, and goes in parts", "[link
 TEST_CASE("an entry larger than all that may wait", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(2);
     std::atomic<size_t> came{};
     auto s = settings(1, at);
@@ -640,6 +709,7 @@ constexpr size_t LARGE = 300 << 20, MANY_OF = 8 << 20, ONE_OF = 60 << 20;
 TEST_CASE("an entry larger than a message of HRPC", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(2);
     const auto one = must(HrpcLinks::make(settings(1, at)));
     const auto two = must(HrpcLinks::make(settings(2, at)));
@@ -718,12 +788,13 @@ TEST_CASE("an entry larger than a message of HRPC", "[links]")
 TEST_CASE("addresses that change", "[links]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(4);
     std::array<Got, 3> got;
     std::array<std::shared_ptr<HrpcLinks>, 3> links;
     const auto servers = [&](std::initializer_list<uint64_t> ids) {
         std::map<uint64_t, HrpcLinks::Address> all;
-        for (const uint64_t id: ids) all[id] = {"127.0.0.1", at[id - 1]};
+        for (const uint64_t id: ids) all[id] = at_port(id, at[id - 1]);
         return all;
     };
     const auto open = [&](size_t i, std::map<uint64_t, HrpcLinks::Address> all, bool starts = true) {
@@ -878,6 +949,506 @@ TEST_CASE("a server that goes before it is connected", "[links]")
     one->stop();
 }
 
+// Plain links ask the other machine whether it is there: nothing else would say that it lost its power.
+TEST_CASE("plain links have a time for the other machine", "[links]")
+{
+    certified = false;
+    reactor_runs();
+    const auto at = ports(2);
+    Got got;
+    auto s = settings(1, at);
+    s.silence = 1234ms;
+    const auto one = must(HrpcLinks::make(s));
+    const auto two = must(HrpcLinks::make(settings(2, at)));
+    must(one->start(got.take(), got.hear()));
+    must(two->start(got.take(), got.hear()));
+    REQUIRE(in(10s, [&] { return one->connected(2) && two->connected(1); }));
+    // The sockets of this process: each of the two servers has one that it opened and one that it accepted.
+    std::multiset<unsigned> limits;
+    for (const auto& f: fs::directory_iterator("/proc/self/fd")) {
+        const int fd = std::atoi(f.path().filename().c_str());
+        sockaddr_in a{}, b{};
+        socklen_t na = sizeof(a), nb = sizeof(b);
+        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &na) || ::getpeername(fd, reinterpret_cast<sockaddr*>(&b), &nb) || a.sin_family != AF_INET) continue;
+        if (std::ranges::none_of(at, [&](uint16_t p) { return p == ntohs(a.sin_port) || p == ntohs(b.sin_port); })) continue;
+        unsigned limit = 0;
+        int alive = 0;
+        socklen_t n = sizeof(limit), m = sizeof(alive);
+        if (::getsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &limit, &n) || ::getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &alive, &m)) continue;
+        limits.insert(alive ? limit : 0);
+    }
+    CHECK(limits == std::multiset<unsigned>{1234, 1234, 3000, 3000});
+    one->stop();
+    two->stop();
+}
+
+#ifdef MEMORIA_LINKS_QUIC
+
+namespace {
+
+// What is between a server and another one: it hands on each datagram, and does to it what the test says.
+class Between {
+    int listens_{-1};
+    sockaddr_in to_{};
+    std::atomic<bool> ends_{};
+    std::thread thread_;
+public:
+    // `back`: it goes to who connected.
+    std::function<void(std::vector<uint8_t>& datagram, bool back, const std::function<void(std::span<const uint8_t>)>& send)> does;     // set before, and not changed
+    std::atomic<bool> holds{};                  // nothing goes through
+    std::atomic<uint64_t> went{};
+
+    Between(uint16_t at, uint16_t to, decltype(does) what = {}): does(std::move(what))
+    {
+        const auto address = [](uint16_t port) {
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            a.sin_port = htons(port);
+            return a;
+        };
+        to_ = address(to);
+        const auto own = address(at);
+        listens_ = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        const int large = 4 << 20;
+        ::setsockopt(listens_, SOL_SOCKET, SO_RCVBUF, &large, sizeof(large));
+        REQUIRE(::bind(listens_, reinterpret_cast<const sockaddr*>(&own), sizeof(own)) == 0);
+        thread_ = std::thread([this] { run(); });
+    }
+    ~Between()
+    {
+        ends_ = true;
+        thread_.join();
+        ::close(listens_);
+    }
+
+private:
+    void run()
+    {
+        std::map<std::pair<uint32_t, uint16_t>, std::pair<int, sockaddr_in>> all;       // who connects: a socket for each
+        std::vector<uint8_t> buffer(65536);
+        const auto pass = [&](bool back, const std::function<void(std::span<const uint8_t>)>& send, ssize_t n) {
+            if (holds) return;
+            went++;
+            std::vector<uint8_t> d(buffer.begin(), buffer.begin() + n);
+            if (does) does(d, back, send);
+            else send(d);
+        };
+        while (!ends_) {
+            bool idle = true;
+            sockaddr_in from{};
+            socklen_t size = sizeof(from);
+            for (ssize_t n; (n = ::recvfrom(listens_, buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &size)) >= 0; size = sizeof(from)) {
+                idle = false;
+                auto [it, fresh] = all.try_emplace({from.sin_addr.s_addr, from.sin_port}, -1, from);
+                if (fresh) {
+                    it->second.first = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+                    (void)::connect(it->second.first, reinterpret_cast<const sockaddr*>(&to_), sizeof(to_));
+                }
+                pass(false, [fd = it->second.first](std::span<const uint8_t> d) { (void)!::send(fd, d.data(), d.size(), 0); }, n);
+            }
+            for (const auto& [who, at]: all) {
+                const auto& [fd, a] = at;
+                for (ssize_t n; (n = ::recv(fd, buffer.data(), buffer.size(), 0)) >= 0;) {
+                    idle = false;
+                    pass(true, [&](std::span<const uint8_t> d) { (void)!::sendto(listens_, d.data(), d.size(), 0, reinterpret_cast<const sockaddr*>(&a), sizeof(a)); }, n);
+                }
+            }
+            if (idle) std::this_thread::sleep_for(200us);
+        }
+        for (const auto& [who, at]: all) ::close(at.first);
+    }
+};
+
+replication::Message a_vote(uint64_t from, uint64_t to, uint64_t term = 1)
+{
+    replication::Message m;
+    m.kind = Kind::VOTE;
+    m.from = from;
+    m.to = to;
+    m.term = term;
+    return m;
+}
+
+}
+
+// GL1: whatever there is that is not the certificate of this server (docs/group-links-design.md).
+TEST_CASE("who is let in, and who is not", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    Keys& k = keys();
+    tests::Authority strangers(k.dir, "strangers"), same(k.dir, "same");     // and below one that says that it is the group's
+    fs::create_directories(k.dir / "false");
+    tests::Authority liar(k.dir / "false", "group");
+    // All at once, a pair of servers for each. One that calls before the other listens asks again after one second and after three.
+    struct Pair {
+        tests::Certificate has;                 // the second server
+        std::string ends;                       // "in", "out"; "calls only", "is called only": it is let in one way
+        std::string why{};                      // what it is told, or says itself
+        std::string authority{}, name{"node-2"};    // that it believes, and that it has in the lists
+        std::string other{};                    // what the first one is told or says
+        std::shared_ptr<HrpcLinks> one{}, two{};
+        std::unique_ptr<Got> got{std::make_unique<Got>()}, back{std::make_unique<Got>()};
+    };
+    std::vector<Pair> all;
+    const auto add = [&](Pair p) { all.push_back(std::move(p)); };
+    add({k.group->sign("right", {.names = "DNS:node-2"}), "in"});
+    add({k.group->sign("one-of-many", {.names = "DNS:other.lab,IP:10.1.1.1,DNS:NODE-2"}), "in"});
+    add({k.group->sign("says-no-uses", {.names = "DNS:node-2", .uses = ""}), "in"});
+    add({strangers.sign("stranger", {.names = "DNS:node-2"}), "out", "unknown CA", "", "node-2", "verify: "});
+    add({liar.sign("liar", {.names = "DNS:node-2"}), "out"});
+    add({strangers.sign("stranger-2", {.names = "DNS:node-2"}), "out", "", strangers.file()});             // that believes nobody here
+    add({k.group->sign("believes-others", {.names = "DNS:node-2"}), "out", "verify: ", strangers.file()});
+    add({k.group->sign("ended", {.names = "DNS:node-2", .till = -60}), "out", "expired", "", "node-2", "verify: certificate has expired"});
+    add({k.group->sign("not-yet", {.names = "DNS:node-2", .from = 3600}), "out", "", "", "node-2", "verify: certificate is not yet valid"});
+    add({k.group->sign("server-only", {.names = "DNS:node-2", .uses = "serverAuth"}), "is called only"});
+    add({k.group->sign("client-only", {.names = "DNS:node-2", .uses = "clientAuth"}), "calls only"});
+    add({k.group->sign("another", {.names = "DNS:node-3"}), "out", "the server 2 is to have a certificate of \"node-2\", and this one is of DNS:node-3"});
+    add({k.group->sign("first", {.names = "DNS:node-1"}), "out", "is of DNS:node-1"});
+    add({k.group->sign("only-cn", {.names = "", .cn = "node-2"}), "out", "is of no name"});
+    add({k.group->sign("longer", {.names = "DNS:node-2.lab,DNS:xnode-2,DNS:node-22,URI:node-2,email:a@node-2"}), "out", "node-22"});
+    // A pattern is nobody, also one that TLS takes.
+    add({k.group->sign("pattern", {.names = "DNS:*.a.lab"}), "out", "\"two.a.lab\", and this one is of DNS:*.a.lab", "", "two.a.lab"});
+    add({k.group->sign("no-pattern", {.names = "DNS:two.a.lab"}), "in", "", "", "two.a.lab"});
+    // An address as the name, which is the host if nothing else is said.
+    add({k.group->sign("address", {.names = "IP:127.0.0.1"}), "in", "", "", ""});
+    add({k.group->sign("address-as-dns", {.names = "DNS:127.0.0.1"}), "out", "is of DNS:127.0.0.1", "", ""});
+    add({k.group->sign("other-address", {.names = "IP:127.0.0.2"}), "out", "is of IP Address:127.0.0.2", "", ""});
+    for (Pair& p: all) {
+        const auto at = ports(2);
+        auto s = settings(1, at), t = settings(2, at);
+        s.servers[2].name = t.servers[2].name = p.name;
+        t.certificate = p.has.chain;
+        t.key = p.has.key;
+        if (!p.authority.empty()) t.authority = p.authority;
+        p.one = must(HrpcLinks::make(s));
+        p.two = must(HrpcLinks::make(t));
+        must(p.one->start(p.got->take(), p.got->hear()));
+        must(p.two->start(p.back->take(), p.back->hear()));
+    }
+    // By what came: a connection that is about to be refused is there for a moment.
+    const auto ends = [](const Pair& p) { return p.got->size() ? p.back->size() ? "in" : "calls only" : p.back->size() ? "is called only" : "out"; };
+    const auto began = std::chrono::steady_clock::now();
+    const auto as_it_should = [&] { return std::ranges::all_of(all, [&](const Pair& p) { return ends(p) == p.ends; }); };
+    // Who is not let in has tried after 3 s.
+    for (auto took = 0ns; took < 3500ms || (took < 10s && !as_it_should()); took = std::chrono::steady_clock::now() - began) {
+        for (Pair& p: all) {                    // each says what it has to say as if it were let in
+            p.two->send(0, a_vote(2, 1));
+            p.two->tell(1, 0, actors::Bytes(3));
+            p.one->send(0, a_vote(1, 2));
+        }
+        std::this_thread::sleep_for(2ms);
+    }
+    for (Pair& p: all) {
+        CAPTURE(p.has.chain, p.two->stats().why, p.one->stats().why);
+        CHECK(ends(p) == p.ends);
+        CHECK((p.got->heard() > 0) == (p.ends == "in" || p.ends == "calls only"));
+        CHECK((p.one->stats().refused + p.two->stats().refused > 0) == (p.ends != "in"));
+        if (!p.why.empty()) CHECK_THAT(p.two->stats().why, ContainsSubstring(p.why));
+        if (!p.other.empty()) CHECK_THAT(p.one->stats().why, ContainsSubstring(p.other));
+    }
+    for (Pair& p: all) {
+        p.two->stop();
+        p.one->stop();
+    }
+
+    // Two authorities in one file, as when the group gets a new one.
+    {
+        const auto file = (k.dir / "both.crt").string();
+        std::ofstream out(file);
+        for (const std::string& f: {k.group->file(), same.file()}) out << std::ifstream(f).rdbuf();
+    }
+    const auto at = ports(2);
+    Got got;
+    auto s = settings(1, at);
+    s.authority = k.file("both.crt");
+    const auto again = must(HrpcLinks::make(s));
+    must(again->start(got.take(), got.hear()));
+    auto t = settings(2, at);
+    t.authority = k.file("both.crt");
+    const auto c = same.sign("of-the-new-one", {.names = "DNS:node-2"});
+    t.certificate = c.chain;
+    t.key = c.key;
+    const auto two = must(HrpcLinks::make(t));
+    must(two->start(got.take(), got.hear()));
+    CHECK(in(10s, [&] { return again->connected(2) && two->connected(1); }));
+    two->stop();
+    again->stop();
+}
+
+TEST_CASE("files and names that can't be", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    const auto at = ports(2);
+    const auto bad = [&](auto&& other) {
+        auto s = settings(1, at);
+        other(s);
+        const auto l = HrpcLinks::make(s);
+        return l ? std::string("no error") : std::string(l.error().message());
+    };
+    CHECK(bad([](auto&) {}) == "no error");
+    for (auto part: {&HrpcLinks::Settings::certificate, &HrpcLinks::Settings::key, &HrpcLinks::Settings::authority}) {
+        CHECK_THAT(bad([&](auto& s) { s.*part = ""; }), ContainsSubstring("go together"));
+        CHECK_THAT(bad([&](auto& s) { s.*part = "/nowhere/a.pem"; }), ContainsSubstring("/nowhere/a.pem"));
+        CHECK(bad([&](auto& s) { s.*part = "/dev/null"; }) != "no error");
+    }
+    CHECK_THAT(bad([](auto& s) { s.plain = true; }), ContainsSubstring("not with Settings::plain"));
+    CHECK(bad([](auto& s) { s.key = keys().file("node-2.key"); }) != "no error");
+    CHECK_THAT(bad([](auto& s) { s.servers[2].name = "node-1"; }), ContainsSubstring("the servers 1 and 2 both have the name \"node-1\""));
+    CHECK_THAT(bad([](auto& s) { s.servers[2].name = "Node-1"; }), ContainsSubstring("the servers 1 and 2 both have the name"));
+    CHECK_THAT(bad([](auto& s) { s.servers[1].name = s.servers[2].name = ""; }), ContainsSubstring("both have the name \"127.0.0.1\""));
+    CHECK_THAT(bad([](auto& s) { s.servers[2].name = "*.lab"; }), ContainsSubstring("a pattern would be any server"));
+    const auto one = must(HrpcLinks::make(settings(1, at)));
+    auto servers = settings(1, at).servers;
+    servers[2].name = "node-1";
+    const auto st = one->set_servers(servers);
+    REQUIRE_FALSE(st);
+    CHECK_THAT(std::string(st.error().message()), ContainsSubstring("both have the name"));
+}
+
+// GL2: a key that was stolen is of no use when its server has another name.
+TEST_CASE("a server that gets another name", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    const auto at = ports(2);
+    Got got, other;
+    const auto one = must(HrpcLinks::make(settings(1, at)));
+    const auto thief = must(HrpcLinks::make(settings(2, at)));
+    must(one->start(got.take(), got.hear()));
+    must(thief->start(other.take(), other.hear()));
+    REQUIRE(in(10s, [&] { return one->connected(2) && thief->connected(1); }));
+    thief->send(0, a_vote(2, 1));
+    REQUIRE(in(5s, [&] { return got.size() == 1; }));
+    auto servers = settings(1, at).servers;
+    servers[2].name = "node-2b";
+    must(one->set_servers(servers));
+    CHECK_FALSE(one->connected(2));
+    for (int i = 0; i < 50; i++) {              // over the connection that it has
+        thief->send(0, a_vote(2, 1));
+        one->send(0, a_vote(1, 2));
+        std::this_thread::sleep_for(2ms);
+    }
+    CHECK(in(5s, [&] { return !thief->connected(1) && thief->stats().refused > 1; }));
+    CHECK(got.size() == 1);
+    CHECK(other.size() == 0);
+    CHECK_THAT(thief->stats().why, ContainsSubstring("\"node-2b\", and this one is of DNS:node-2"));
+    thief->stop();
+    auto s = settings(2, at);
+    s.servers = servers;
+    const auto c = keys().group->sign("node-2b", {.names = "DNS:node-2b"});
+    s.certificate = c.chain;
+    s.key = c.key;
+    const auto two = must(HrpcLinks::make(s));
+    must(two->start(other.take(), other.hear()));
+    CHECK(in(10s, [&] { return one->connected(2) && two->connected(1); }));
+    two->stop();
+    one->stop();
+}
+
+// GL1 once more: one that is between two servers reads nothing, and what it changes, doubles and sends again later does nothing.
+TEST_CASE("one between two servers", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    const auto at = ports(3);
+    std::mutex lock;
+    std::mt19937_64 dice(std::random_device{}()), others(dice());      // the messages', and that of the one between
+    std::vector<std::vector<uint8_t>> kept;
+    const std::string secret = "the row that nobody is to read";
+    std::atomic<size_t> read{}, changed{};
+    std::atomic<bool> bad{};
+    const auto one_way = [&](std::vector<uint8_t>& d, bool, const std::function<void(std::span<const uint8_t>)>& send) {
+        const std::lock_guard guard(lock);
+        read += std::string_view(reinterpret_cast<const char*>(d.data()), d.size()).find(secret.substr(0, 12)) != std::string_view::npos;
+        if (!bad) return send(d);
+        switch (others() % 40) {
+            case 0: {                           // changed, and not as it was after it
+                for (int i = 1 + int(others() % 3); i; i--) d[others() % d.size()] ^= uint8_t(1 + others() % 255);
+                changed++;
+                return send(d);
+            }
+            case 1: send(d); return send(d);
+            case 2: d.resize(1 + others() % d.size()); changed++; return send(d);
+            case 3: {
+                std::vector<uint8_t> any(1 + others() % 1400);
+                for (uint8_t& b: any) b = uint8_t(others());
+                send(any);
+                return send(d);
+            }
+            case 4: {                           // one of before
+                if (kept.size() < 200) kept.push_back(d);
+                else kept[others() % kept.size()] = d;
+                send(d);
+                return send(kept[others() % kept.size()]);
+            }
+            default: return send(d);
+        }
+    };
+    Between between(at[2], at[1], one_way);
+    Got got, back;
+    auto s = settings(1, at);
+    s.servers.erase(3);
+    s.servers[2].port = at[2];
+    s.silence = 30s;                            // what is lost is sent again, and the connection stays
+    const auto one = must(HrpcLinks::make(s));
+    auto t = settings(2, at);
+    t.servers.erase(3);
+    t.silence = 30s;
+    const auto two = must(HrpcLinks::make(t));
+    must(one->start(back.take(), back.hear()));
+    must(two->start(got.take(), got.hear()));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    bad = true;
+    std::vector<std::string> sent;
+    for (uint64_t n = 0; n < 4000; n++) {
+        auto m = any(dice, 20'000);
+        m.from = 1;
+        m.to = 2;
+        if (n % 3 == 0) {
+            auto e = std::make_shared<Entries>();
+            e->owned.assign(secret.begin(), secret.end());
+            e->list.push_back({});
+            e->list[0].bytes = e->owned;
+            m.kind = Kind::ENTRIES;
+            m.count = 1;
+            m.data = e;
+        }
+        sent.push_back(text(m));
+        one->send(0, std::move(m));
+        if (n % 20 == 0) std::this_thread::sleep_for(1ms);
+    }
+    CHECK(in(30s, [&] { return got.size() >= sent.size(); }));
+    std::this_thread::sleep_for(50ms);
+    {
+        const std::lock_guard guard(got.lock);
+        std::vector<std::string> came;
+        for (const auto& [shard, m]: got.all) came.push_back(text(m));
+        CHECK(came == sent);
+    }
+    CHECK(one->stats().lost == 0);
+    CHECK(one->stats().refused == 0);
+    CHECK(changed > 10);
+    CHECK(read == 0);
+    one->stop();
+    two->stop();
+}
+
+// GL3. Another server that went without a word and is there again says that it does not know the connection, and is believed.
+TEST_CASE("a server that was killed and is there again", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    const auto at = ports(3);
+    Between between(at[2], at[1]);
+    Got got, back;
+    auto s = settings(1, at);
+    s.servers.erase(3);
+    s.servers[2].port = at[2];
+    s.silence = 20s;
+    const auto one = must(HrpcLinks::make(s));
+    must(one->start(back.take(), back.hear()));
+    auto t = settings(2, at);
+    t.servers.erase(3);
+    t.silence = 20s;
+    auto two = must(HrpcLinks::make(t));
+    must(two->start(got.take(), got.hear()));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    const auto killed = [&] {
+        between.holds = true;                   // it says nothing
+        two->stop();
+        CHECK(one->connected(2));
+        two = must(HrpcLinks::make(t));
+        must(two->start(got.take(), got.hear()));
+        between.holds = false;
+    };
+    // As the leader's messages, one each 20 ms.
+    const auto hears = [&](std::chrono::milliseconds time) {
+        const size_t had = got.size();
+        const auto began = std::chrono::steady_clock::now();
+        const bool good = in(time, [&] {
+            one->send(0, a_vote(1, 2));
+            std::this_thread::sleep_for(20ms);
+            return got.size() > had;
+        });
+        UNSCOPED_INFO("after " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count() << " ms");
+        return good;
+    };
+    CHECK(hears(1s));
+    for (int i = 0; i < 3; i++) {
+        killed();
+        CHECK(hears(5s));
+    }
+    // With another key it can't say so, and the silence has to tell.
+    one->stop();
+    s.silence = 1500ms;
+    const auto again = must(HrpcLinks::make(s));
+    must(again->start(back.take(), back.hear()));
+    REQUIRE(in(10s, [&] { return again->connected(2); }));
+    between.holds = true;
+    two->stop();
+    const auto c = keys().group->sign("node-2-new", {.names = "DNS:node-2"});
+    t.certificate = c.chain;
+    t.key = c.key;
+    two = must(HrpcLinks::make(t));
+    must(two->start(got.take(), got.hear()));
+    between.holds = false;
+    const size_t had = got.size();
+    CHECK(in(8s, [&] {
+        again->send(0, a_vote(1, 2));
+        std::this_thread::sleep_for(20ms);
+        return got.size() > had;
+    }));
+    two->stop();
+    again->stop();
+}
+
+// GL3. The network goes, for longer than the silence, and comes back.
+TEST_CASE("a network that goes and comes back", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    const auto at = ports(3);
+    Between between(at[2], at[1]);
+    Got got, back;
+    auto s = settings(1, at);
+    s.servers.erase(3);
+    s.servers[2].port = at[2];
+    s.silence = 1000ms;
+    s.longest = 2000ms;
+    const auto one = must(HrpcLinks::make(s));
+    auto t = settings(2, at);
+    t.servers.erase(3);
+    const auto two = must(HrpcLinks::make(t));
+    must(one->start(back.take(), back.hear()));
+    must(two->start(got.take(), got.hear()));
+    REQUIRE(in(10s, [&] { return one->connected(2); }));
+    std::this_thread::sleep_for(2500ms);        // nobody says anything for longer than the silence, and it stays
+    CHECK(one->connected(2));
+    CHECK(one->stats().batches == 0);
+    between.holds = true;
+    const auto began = std::chrono::steady_clock::now();
+    CHECK(in(4s, [&] { return !one->connected(2); }));
+    CHECK(std::chrono::steady_clock::now() - began > 300ms);
+    std::this_thread::sleep_for(3500ms);
+    between.holds = false;
+    CHECK(in(5s, [&] { return one->connected(2); }));
+    one->send(0, a_vote(1, 2));
+    CHECK(in(5s, [&] { return got.size() == 1; }));
+    // A stop does not wait for a server that is not there.
+    between.holds = true;
+    CHECK(in(4s, [&] { return !one->connected(2); }));
+    std::this_thread::sleep_for(300ms);
+    const auto stops = std::chrono::steady_clock::now();
+    one->stop();
+    CHECK(std::chrono::steady_clock::now() - stops < 1s);
+    two->stop();
+}
+
+#endif
+
 // ---- Servers that are processes
 
 namespace {
@@ -920,6 +1491,7 @@ struct Echo final: Body {
 TEST_CASE("another server over connections", "[links][copies]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(4);
     const fs::path path = fs::temp_directory_path() / std::format("memoria-links-comes-{}", ::getpid());
     fs::remove_all(path);
@@ -930,7 +1502,7 @@ TEST_CASE("another server over connections", "[links][copies]")
     std::array<std::unique_ptr<Shards>, 4> all;
     const auto addresses = [&](std::initializer_list<uint64_t> ids) {
         std::map<uint64_t, HrpcLinks::Address> servers;
-        for (const uint64_t id: ids) servers[id] = {"127.0.0.1", at[id - 1]};
+        for (const uint64_t id: ids) servers[id] = at_port(id, at[id - 1]);
         return servers;
     };
     const auto open = [&](size_t i, std::map<uint64_t, HrpcLinks::Address> servers) {
@@ -1017,6 +1589,7 @@ struct Measured final: Links {
 TEST_CASE("large calls to a shard with copies", "[links][copies]")
 {
     reactor_runs();
+    BOTH_KINDS();
     const auto at = ports(3);
     const fs::path path = fs::temp_directory_path() / std::format("memoria-links-large-{}", ::getpid());
     fs::remove_all(path);
@@ -1113,6 +1686,7 @@ namespace {
 // "done ATTEMPT", "refused ATTEMPT", "unknown ATTEMPT", "out SHARD NUMBER ATTEMPT N", "leads SHARD LEADER", "stopped".
 int serve(uint64_t self, const std::string& dir, const std::vector<uint16_t>& at, int from, int to)
 {
+    certified = std::getenv("MEMORIA_LINKS_KEYS");
     reactor_runs();
     std::mutex lock;
     const auto say = [&](std::string line) {
@@ -1213,6 +1787,7 @@ TEST_CASE("a server of the next test", "[.server]")
 TEST_CASE("three servers that are killed and stopped (SC1, SC5)", "[links][copies]")
 {
     const char* const given = std::getenv("MEMORIA_TEST_SEED");
+    BOTH_KINDS();
     const uint64_t seed = given ? std::strtoull(given, nullptr, 10) : std::random_device{}();
     INFO("seed " << seed);
     std::signal(SIGPIPE, SIG_IGN);
@@ -1257,6 +1832,10 @@ TEST_CASE("three servers that are killed and stopped (SC1, SC5)", "[links][copie
         p.ready = false;
         const auto env = std::format("MEMORIA_LINKS_SERVER={} {} {} {} 3 4 {}", i + 1, at[0], at[1], at[2], (path / std::to_string(i + 1)).string());
         std::vector<char*> all{const_cast<char*>(env.c_str())};
+#ifdef MEMORIA_LINKS_QUIC
+        const auto with = std::format("MEMORIA_LINKS_KEYS={}", keys().dir.string());
+        if (certified) all.push_back(const_cast<char*>(with.c_str()));
+#endif
         for (char** e = environ; *e; e++) all.push_back(*e);
         all.push_back(nullptr);
         const char* const args[] = {"/proc/self/exe", "a server of the next test", nullptr};

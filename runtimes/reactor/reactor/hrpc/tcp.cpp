@@ -19,6 +19,8 @@
 
 #include <memoria/reactor/timer.hpp>
 
+#include "../linux/linux_fd.hpp"
+
 #include <memoria/fibers/fiber.hpp>
 
 #include <algorithm>
@@ -62,6 +64,9 @@ Expected<PoolSharedPtr<st::MessageProvider>> ReactorTCPClientMessageProvider::
     U8String peer = tcp_peer(addr, config.port());
     MEMORIA_TRY_CONTEXT(auto socket, reactor::ClientSocket::create(addr, config.port(), config.connect_timeout()),
         "HRPC: connecting to {}", peer);
+    if (config.peer_timeout().count() > 0) {
+        MEMORIA_TRY_VOID_CONTEXT(reactor::set_tcp_peer_timeout(socket.fd(), config.peer_timeout()), "HRPC: connecting to {}", peer);
+    }
 
     return PoolSharedPtr<st::MessageProvider>(pool->allocate_shared(std::move(socket), std::move(peer), TCPLimits::of(config)));
 }
@@ -146,6 +151,9 @@ Expected<PoolSharedPtr<st::MessageProvider>> ReactorTCPServerMessageProvider::
     U8String peer = tcp_peer(conn_data.ip_address(), conn_data.ip_port());
     MEMORIA_TRY_CONTEXT(auto connection, reactor::ServerSocketConnection::create(std::move(conn_data)),
         "HRPC: the connection from {}", peer);
+    if (const auto limit = socket->cfg().peer_timeout(); limit.count() > 0) {
+        MEMORIA_TRY_VOID_CONTEXT(reactor::set_tcp_peer_timeout(connection.fd(), limit), "HRPC: the connection from {}", peer);
+    }
 
     return PoolSharedPtr<st::MessageProvider>(pool->allocate_shared(socket, std::move(connection), std::move(peer)));
 }

@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -71,6 +72,10 @@ struct QuicClientConfig {
     // completes before the server has checked its certificate. One round
     // trip more before the first stream.
     bool wait_confirmed{false};
+    // Asked while wait_connected() waits, every 20 ms: true when the caller
+    // does not want the connection any more, which ends the wait with
+    // ErrorCode::CLOSED. None: the handshake's timeout alone ends it.
+    std::function<bool()> gives_up;
     // Tests: the datagrams of the connection pass this (faults.hpp).
     std::shared_ptr<FaultInjector> faults;
     // Resumption (docs/hrpc-quic.md, step 12): the connection resumes TLS

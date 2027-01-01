@@ -49,6 +49,22 @@ Expected<void> set_tcp_nodelay(int fd)
     return {};
 }
 
+Expected<void> set_tcp_peer_timeout(int fd, std::chrono::milliseconds timeout)
+{
+    const int on = 1, second = 1;
+    const unsigned limit = static_cast<unsigned>(timeout.count());
+    // With both, the limit also replaces the number of keepalive probes (tcp(7)).
+    if (::setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &limit, sizeof(limit)) < 0 ||
+        ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &second, sizeof(second)) < 0 ||
+        ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &second, sizeof(second)) < 0 ||
+        ::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) < 0)
+    {
+        int err = errno;
+        return make_io_error(err, "can't set the peer's timeout on fd {}", fd);
+    }
+    return {};
+}
+
 Expected<void> epoll_add(int fd, std::uint32_t events, void* message)
 {
     epoll_event event = tools::make_zeroed<epoll_event>();

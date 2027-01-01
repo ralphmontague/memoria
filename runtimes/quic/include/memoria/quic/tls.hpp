@@ -119,6 +119,10 @@ public:
     // inside its own (ngtcp2's crypto callbacks). Empties the queue.
     std::string errors();
 
+    // The same, and why the peer's certificate was refused if it was: OpenSSL
+    // says "certificate verify failed" for all reasons alike.
+    std::string errors(SSL* ssl);
+
     // Terminates if the fiber was switched since the guard was made.
     void assert_no_switch() const noexcept;
 };
