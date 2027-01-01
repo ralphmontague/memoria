@@ -43,6 +43,7 @@
 
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -88,6 +89,14 @@ double memory_mb()
     double pages = 0, resident = 0;
     in >> pages >> resident;
     return resident * double(::sysconf(_SC_PAGESIZE)) / 1e6;
+}
+
+// Written by the process to a disk. Nothing in memory (/dev/shm) counts.
+double written()
+{
+    rusage u{};
+    ::getrusage(RUSAGE_SELF, &u);
+    return double(u.ru_oublock) * 512;
 }
 
 const char* const CLERK = R"(
@@ -180,11 +189,13 @@ int one(uint64_t actors, uint64_t messages, uint64_t a_turn, uint64_t keep, uint
     };
     run(messages / 4);
     const auto s0 = shard->stats();
+    const double w0 = written();
     const auto of = took(counter, messages, [&] { run(messages); });
     const auto s1 = shard->stats();
-    std::printf("  a message, %llu a turn: %.0f instructions, %.2f us; %.3f states written and %.3f bodies loaded for each; memory %.0f MB, the file %.1f MB\n",
+    const double bytes = (written() - w0) / double(messages);
+    std::printf("  a message, %llu a turn: %.0f instructions, %.2f us; %.3f states written and %.3f bodies loaded for each; memory %.0f MB, the file %.1f MB; %.0f bytes written\n",
                 (unsigned long long)a_turn, of.instructions, of.us, double(s1.states - s0.states) / double(messages), double(s1.loads - s0.loads) / double(messages), memory_mb(),
-                double(fs::file_size(file)) / 1e6);
+                double(fs::file_size(file)) / 1e6, bytes);
     shard.reset();
     uint64_t again = 0;
     const auto open = took(counter, 1, [&] {
