@@ -74,7 +74,8 @@ by its values. It is the index nested loop that the other order in FROM had alre
 
 The inner plan of a hash join is read and hashed at each run of the join. When it reads the same rows each time (nothing of
 the queries around it, nothing volatile: `same_each_run`), the table is kept from the second run on (`Plan::keep_build`,
-`Ctx::builds`), within `work_mem`. The first run keeps nothing: most joins run once.
+`Ctx::builds`), within `work_mem`. The first run keeps nothing: most joins run once. The keys of that side must be the same
+too: one that reads the query around makes the table anew (`same_build`, 2027-01-01; it was kept, and gave wrong rows).
 
 The step of `WITH RECURSIVE` is such a join, one run for each level. It gains when the kept side is the edges' and not the
 level's rows, so in a block that reads the recursion the recursion's rows are the first unit (`reads_recursion`).

@@ -130,6 +130,12 @@ bool same_each_run(const Plan& p)
     return (!p.in || same_each_run(*p.in)) && (!p.in2 || same_each_run(*p.in2));
 }
 
+// Whether a join's hash table is the same: of the same rows, by the same keys.
+bool same_build(const Plan& join)
+{
+    return same_each_run(*join.in2) && std::ranges::none_of(join.exprs2, [](const BExprP& e) { return reads_frame(e) || !steady_expr(e); });
+}
+
 bool reads_recursion(const Plan& p)
 {
     return p.kind == PK::worktable || (p.in && reads_recursion(*p.in)) || (p.in2 && reads_recursion(*p.in2));
@@ -1261,7 +1267,6 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         j->join = JoinKind::inner;
         j->in = plan;
         j->in2 = un.plan;
-        j->keep_build = same_each_run(*un.plan);
         j->types = plan->types;
         j->types.insert(j->types.end(), un.plan->types.begin(), un.plan->types.end());
         j->names = plan->names;
@@ -1279,6 +1284,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             j->exprs2.push_back(remap(re, local));
             c.used = true;
         }
+        j->keep_build = same_build(*j);
         place(next);
         // The rest that the join makes ready: its residual.
         std::vector<BExprP> ready;
@@ -1320,7 +1326,6 @@ Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP 
     p->join = kind;
     p->in = lp;
     p->in2 = rp;
-    p->keep_build = same_each_run(*rp);
     p->types = lp->types;
     p->types.insert(p->types.end(), rp->types.begin(), rp->types.end());
     p->names = lp->names;
@@ -1356,6 +1361,7 @@ Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP 
         }
         if (!key) rest.push_back(c);
     }
+    p->keep_build = same_build(*p);
     if (!rest.empty()) {
         std::vector<int> map(size_t(width), 0);
         for (int i = 0; i < width; i++) map[size_t(i)] = i - lo;
@@ -1456,7 +1462,7 @@ Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP 
         if (!own.empty()) {
             const int w = width - mid;
             LOGOS_TRY(p->in2, plan_block(st, {Unit{{rp, 0, w}, {}}}, std::move(own), w));
-            p->keep_build = same_each_run(*p->in2);
+            p->keep_build = same_build(*p);
             p->pred = joined.empty() ? BExprP{} : and_all(joined);
         }
     }

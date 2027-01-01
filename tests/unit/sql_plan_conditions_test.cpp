@@ -272,6 +272,20 @@ TEST_CASE("sql plan conditions: P5 a hash table kept from run to run", "[sql][pl
     CHECK(one(db, "WITH RECURSIVE r(b, n) AS (SELECT 1, 0::bigint UNION ALL SELECT r.b + 1, x.n FROM r JOIN (SELECT nextval('q') AS n) x ON true WHERE r.b < 6) SELECT count(DISTINCT n) FROM r") == "6");
     CHECK(rows(db, "SELECT o.a, (SELECT count(*) FROM f JOIN (SELECT b FROM e WHERE e.a < o.a) x ON x.b = f.b) FROM e o WHERE o.a IN (1, 5, 9) ") == std::vector<std::string>{"1|0", "5|4", "9|8"});
     CHECK(rows(db, "SELECT o.a, (SELECT count(*) FROM f JOIN e ON e.b = f.b WHERE f.b < o.a) FROM e o WHERE o.a IN (1, 5, 9)") == std::vector<std::string>{"1|0", "5|3", "9|7"});
+    // An index by both columns is read by both.
+    exec(db, "CREATE INDEX ON e(a, b)");
+    CHECK(has(plan(db, "SELECT o.a, z.n FROM e o, LATERAL (SELECT count(*) AS n FROM e WHERE e.a = o.a AND e.b < o.b) z"), "Index Scan e (a; range of b)"));
+    // Of the same rows, by a key that differs: the frame's, or one that no run has twice.
+    exec(db, "CREATE TABLE x(i int); CREATE TABLE y(i int); INSERT INTO x VALUES (1), (2), (3); INSERT INTO y VALUES (0), (1), (2)");
+    for (const char* from: {"x JOIN y ON y.i + o.a = x.i", "y JOIN x ON y.i + o.a = x.i", "x LEFT JOIN y ON y.i + o.a = x.i", "x LEFT JOIN y ON y.i + o.a = x.i AND y.i < 5",
+                            "y RIGHT JOIN x ON y.i + o.a = x.i", "x JOIN y ON y.i = x.i - o.a", "x JOIN (SELECT i FROM y OFFSET 0) y ON y.i + o.a = x.i"}) {
+        CHECK(rows(db, std::string("SELECT o.a, (SELECT string_agg(y.i || '=' || x.i, ' ' ORDER BY x.i) FROM ") + from + ") FROM e o WHERE o.a < 4 ORDER BY 1") ==
+              std::vector<std::string>{"1|0=1 1=2 2=3", "2|0=2 1=3", "3|0=3"});
+    }
+    CHECK(one(db, "SELECT sum((SELECT count(*) FROM x JOIN y ON y.i + nextval('q') * 0 + o.a = x.i)) FROM e o WHERE o.a < 4") == "6");
+    const std::string before = one(db, "SELECT nextval('q')");
+    CHECK(one(db, "SELECT sum((SELECT count(*) + o.a * 0 FROM x JOIN y ON y.i + nextval('q') * 0 = x.i)) FROM e o WHERE o.a < 4") == "6");
+    CHECK(std::stoll(one(db, "SELECT nextval('q')")) == std::stoll(before) + 1 + 3 * 3);
 }
 
 TEST_CASE("sql plan conditions: the law", "[sql][plan_conditions][law]")
