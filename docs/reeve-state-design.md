@@ -1,6 +1,6 @@
 # An actor's state, once
 
-**Status:** draft 2026-12-31. Its steps come after QC2 of [query-core-design.md](query-core-design.md). Asked for by the user: an actor is a fragment of state, and SQL and rules are to work on the same rows. It changes sections 2 and 3 of [reeve-actors-design.md](reeve-actors-design.md).
+**Status:** draft 2026-12-31, looked over against the code 2027-01-01, after QC3 of [query-core-design.md](query-core-design.md). Its steps are next. Asked for by the user: an actor is a fragment of state, and SQL and rules are to work on the same rows. It changes sections 2 and 3 of [reeve-actors-design.md](reeve-actors-design.md).
 
 ## 1. What there is
 
@@ -19,20 +19,37 @@ A state of an actor is in four places:
 
 ## 2. A table that somebody else keeps
 
-The batch engine reads rows by five functions of `StoreAccess`: `stream`, `fetch`, `lookup` by a key, `lookup` by a range, `index_page`. Statements that write go through `insert`, `update` and `remove` of `Storage`. Nothing above them knows where rows are. So a table gets a **keeper**:
+Whatever runs a statement reads and writes rows through `Storage`. So a table gets a **keeper**, and `Storage` asks it where it would have gone to the table's containers:
 
 ```
 class RowKeeper {                                   // lib/storage/row_keeper.hpp
-    stream(table, columns used, fn(rid, row))
+    keeps(table)                                    // of its OID
+    index(ctr) -> table, columns                    // of an index of such a table
+    stream(table, columns used, from, fn(rid, row))
     fetch(table, rids, columns used, fn(rid, row))
     find(table, values of the first columns) -> rids
+    count(table)
     insert(table, row) -> rid      update(table, rid, row) -> rid      remove(table, rid)
+    ended()                                         // a statement has
+    mark() -> place      back(place)      finish(committed)
 };
 ```
 
-- A kept table is in the catalog as any other, with its columns, its types and its index. It has no containers. `Storage` asks the keeper where it would have gone to them. The planner, the executor, views, `RETURNING` and `ON CONFLICT` do not change.
+| `Storage` | What becomes of it |
+|---|---|
+| `scan`, under `stream`, `fetch` and `read` | the keeper's `stream` and `fetch` |
+| `put_row`, under `insert` and `update`; `remove` | the keeper's; no undo log, no index, no large values |
+| `lookup` by a key and by a range | `find` by the equal values, and the range computed on what was found |
+| `index_page`, rows in an index's order | `find`, sorted by the values; `at` is the place of the last one given |
+| `row_count`, `relation_size` | `count`; 0 |
+| savepoints | `mark` and `back`, where those of the listener are |
+
+- A kept table is in the catalog as any other, with its columns, its types and its index, and its containers are empty. It is the keeper that says which tables it keeps, so the catalog's format does not change. The planner, the executor, views, `RETURNING` and `ON CONFLICT` do not either. A recursion, a question to one and rows kept for a statement (QC2, QC3) read by the same functions.
+- For other tables the price is a test of one pointer for a call, and none for a row that is read.
+- A kept table cannot be changed by DDL, have a GIN index, be partitioned or be read by a bulk load. These are errors XX000: a bench has no such statement.
 - `External`, by which the engine reads relations of the table model (`Database::attach`), is not enough: it cannot be written to, and its cells are made one by one as Writ values.
-- Who the keeper is, the session says for each run: the bench stays one for a kind and a thread, and the actor that runs is the keeper. The column `reeve_actor`, the views over it and the actors' numbers on the bench go.
+- Who the keeper is, the session says for each run: the bench stays one for a kind and a thread, and the actor that runs is the keeper. The columns `reeve_actor` and `reeve_row`, the views over them and the actors' numbers on the bench go.
+- A keeper is told of everything, so it stands for the listener of section 3 of [reeve-actors-design.md](reeve-actors-design.md) too, and `ChangeListener::keys` goes.
 
 ## 3. The machine as a keeper
 
@@ -40,8 +57,9 @@ class RowKeeper {                                   // lib/storage/row_keeper.hp
 - **A value asked for that is no symbol** of the machine is in no row. The question must not make one: symbols would grow by what is asked.
 - **A RID** has to hold within an entry only. The keeper numbers the rows that it gives out, and keeps their words by the number.
 - **The order of rows** without `ORDER BY` has to be the same in a replay (law S1). The order of words is not: a symbol's number depends on when it came. So what a read has found is sorted by the hash of what is in the row, as the bench's keys do it now. A search finds few rows; a scan pays for the sort.
-- **A state is a set.** An insert of a row that is there changes nothing. A numeric loses its zeros on the way in. Both are done by the keeper, and the corrections after a statement (`wrote`) go. `INSERT .. RETURNING` and the number of rows are to be as now.
-- **An open state** is two kept tables over one relation. The rule that an INSERT into the one takes the row out of the other is in `Machine::change` already.
+- **A state is a set at a statement's end.** Within a statement it is not: of the rows 1 and 2, `update t set n = n + 1` makes 2 and 3, and while it runs there are two rows 2. So the keeper has a list of the rows that were written since the last end, each with its own number, and a row may be there twice. `ended()` leaves one of them, and takes a row of an open state out of the other table. It is what `wrote` does now, without a write to the bench. `INSERT .. RETURNING` and the number of rows are as now.
+- **A numeric** loses its zeros at `ended()` too, since `RETURNING` shows them.
+- **An open state** is two kept tables over one relation.
 - **Going back.** A savepoint (`error_of`, a `try` in a handler) marks a place in the list of what was written, and what came after it is undone in the machine's waiting changes. An entry that fails is `drop()` of the supposition, as now.
 - **A timer** that a handler sets for a time already past waits for the next step; the keeper shows it, and the machine gets it later, as `late_` does now.
 - **The number of rows** that plans reckon with stays 10,000, so that a plan does not depend on the state.
@@ -60,7 +78,7 @@ In `handled` the larger part is the statement itself: reading, binding and plann
 
 ## 5. Steps
 
-1. **KT1.** `RowKeeper` in the storage and a keeper of a plain vector for the tests: N1.
+1. **KT1.** `RowKeeper` in the storage and a keeper of a plain vector for the tests: N1, and what a statement over ordinary tables costs, which is not to change.
 2. **KT2.** `Machine::rows` by the first columns, without a symbol made; the machine as a keeper; the bench without rows. N2, N3, costs.
 3. **KT3.** What is left over goes: `sets_`, `put`, `wrote`, `differs`, the slots. [reeve-actors-design.md](reeve-actors-design.md) tells it so.
 
