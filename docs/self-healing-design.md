@@ -140,7 +140,7 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 - **SH-b** (built). Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
 - **SH-c** (built). `damaged()` of the store, and a leader that gives up the lead for it (section 6).
 - **SH-d** (built). Starts with damaged files (section 7).
-- **SH-e.** Another server in place of one (section 8), by its own document.
+- **SH-e.** Another server in place of one (section 8), by its own document: [group-servers-design.md](group-servers-design.md) (draft).
 
 ## 13. SH-a, as it is built
 

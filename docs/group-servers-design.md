@@ -1,0 +1,182 @@
+# Servers that come to a group of msqld and go
+
+Status: 2027-01-01, draft. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there). Nothing is built.
+
+A machine of a group is lost, or what its server promised to the others is. Another one has to take its place while the group works. This says who asks for it, where the list of servers is kept, and what the command line means after that.
+
+## 1. In short
+
+- **Another server takes the place, with a new number and an empty directory.** It gets the databases over the network. The old number is never used again.
+- **The group itself keeps the list of its servers**, with their addresses, as an entry of its log. All servers take it at once, and nobody is restarted.
+- **An administrator says it once, in SQL, on the server that leads**: `SELECT msql_group_replace(3, 'db4.lab@10.0.0.8:6000')`. The group does the rest, also if its leader changes meanwhile.
+- **The command line counts for the first start only.** After that a server knows its group from its directory.
+- The same makes a group larger or smaller, and a server alone to a group.
+
+## 2. What happens today
+
+*Tried on 2027-01-01 with three servers, and read in the code.*
+
+| | |
+|---|---|
+| server 3 comes back with an empty directory | it does not start: "is no group's" |
+| it comes back with a copy of the directory that `--make-group` made, and its old number | **it starts, gets all rows, and nobody says a word.** See below |
+| it comes back with a copy of another server's directory | it does not start: the directory says whose it is |
+| a server 4 is to take its place | all three lists of `--copies` would have to be changed and the servers restarted. By the code that is not enough: the voters are in the group's state, from the first start on, and nothing in msqld changes them |
+| two of three are lost | `--make-group` in the directory of the one that is left begins a new group with what it has. 20,000 of 20,000 rows were there |
+
+**The second row can lose commits** (by the code; the loss itself was not tried). A commit is confirmed by servers 1 and 3, while 2 is slow. Server 3 loses its directory and begins again with the old copy. It believes that it has never confirmed or voted for anything. Now 1 fails. Servers 2 and 3 are a majority, 2 leads, and the commit is gone. This is what section 8 of [self-healing-design.md](self-healing-design.md) is against, and today only the administrator's care prevents it.
+
+**What is there already:**
+
+- The group's core changes its members one at a time and takes learners, which get the entries and have no vote ([raft-core-design.md](raft-core-design.md), 4).
+- Shards of actors have the whole way from a list to a changed group ([shard-copies-design.md](shard-copies-design.md), SC-e2), and a server that begins without members (`Group::Settings::joins`).
+- `HrpcLinks::set_servers()` changes the addresses while it runs.
+- A server of msqld that lacks databases gets them from the leader, the system database too (MC-d, and SH-d).
+
+So what is missing is msqld's part: the list, the command, and the start of a server that has nothing.
+
+## 3. The list
+
+**An entry of a kind of its own**, `KIND_SERVERS`, beside that of the statements on databases. It has all of the list:
+
+- each server's number, address and certificate's name;
+- of each whether it stays or goes;
+- the highest number that the group ever gave.
+
+It counts on a server when it is confirmed. It is in `group.state`, and in the state that a server gets from another one.
+
+**Whoever has a number up to the highest one and is not in the list was removed.** So no list of the dead is needed.
+
+**The links follow the list.** When it changes, each server gives `HrpcLinks::set_servers()` the servers that stay and those that go and are still members. A server that has not heard of the new one yet refuses it, and the new one tries again within 2 s, as today.
+
+**The list is the goal, and the group's members are what is.** Whoever leads compares the two and makes the next change. So nobody has to ask again when a leader is lost, and no second place says how far it is. When a server that goes is no member any more, the leader gives the group the list without it.
+
+*Not taken: the list of `--copies`, changed on all servers, which are restarted one after another.* While that lasts the servers have different lists, and it is not said which one counts. Each replaced machine costs two restarts of servers that are well.
+
+*Not taken: that the administrator calls each server.* Who forgets one has a group whose servers disagree about who is in it.
+
+## 4. The command
+
+Three functions, for superusers, on the server that leads (25006 elsewhere, with the leader's name as for any write):
+
+| | |
+|---|---|
+| `msql_group_add(address)` | a new server comes |
+| `msql_group_remove(number)` | a server goes |
+| `msql_group_replace(number, address)` | both, in one list |
+
+`address` is as in `--copies`, without the number: `HOST:PORT` or `NAME@HOST:PORT`.
+
+- **They return when the list is confirmed**, not when everything is done: that may take an hour. `msql_group` shows how far it is (section 8).
+- **The group gives the number**, one above the highest. An administrator can't use an old one by mistake.
+- **The two that bring a server return what it is to be started with**: `--join 3f2a...-... --copy 4 --copies "1=...,2=...,4=..."`. `--join` has the group's UUID, so it can't come into another group.
+- **One list at a time.** While servers come or go another call is refused (55000), but `msql_group_remove()` of a server that is coming is taken: that is how one takes it back.
+- **Refused at once** are: an address or a name that a server that stays has; the last server; a removal after which no majority of the servers that answer would be left (section 6).
+- A group of one server needs the ways of a group too, `--copies-cert` and the others or `--copies-plain`. Without them `msql_group_add()` says so.
+
+*Not taken: `ALTER SYSTEM` or statements of our own.* PostgreSQL has none for this, and a function needs no grammar.
+
+## 5. A server that comes
+
+`msqld --data NEW --join GROUP --copy 4 --copies LIST` and the three files of the certificates.
+
+1. The directory is new or empty. It gets `global/group.id` with the group, the number and the word `joins`, before anything else. A directory with databases is refused.
+2. Its part of the group opens with `joins`: no members, so it never asks for votes. The links use the addresses of the command line until it has the group's list.
+3. The leader makes it a learner. It asks for a state, since it has nothing, and gets the list, all databases and the system database, by the way of MC-d. They are put in their places and opened as in SH-d, where the system database comes later than the server starts.
+4. It gets the entries after the state. When it lacks no more than 1024 of them and could lead, the leader makes it a voter. The word `joins` goes from `group.id` when its state's file is there.
+5. Until the databases are there nobody logs in: 57P03, "this server gets its databases from another one of the group", as today.
+
+**A crash on the way** is no matter: it starts with the same command, or without `--join`, and goes on.
+
+**It begins with nothing only while it has no vote.** If a directory is lost before that, the same command in an empty one is right: a learner's word was never counted. After that the leader does not take it. It gives a server that says "I begin" nothing if its number is a voter's, and both logs say: "server 4 has had a vote, so an empty directory can't take its place: `SELECT msql_group_replace(4, ...)`". For that the message with which a server asks for a state says that it begins.
+
+**The room**: the leader makes a copy of each database before it sends it, as for any state. So it needs the room for the largest ones for that time.
+
+## 6. A server that goes
+
+**In which order.** The leader looks who answers.
+
+- **One that does not answer goes first**, before the new one comes. It is of no use to a majority, and without it the majority is not larger than before. So the group stands no failure less than it did: of 1, 2 and a lost 3 both must be there before and after.
+- **One that answers goes last**, when the new one has a vote. Until then it counts.
+- If one that answers has the address or the certificate's name of the new one, the call is refused: it is to be stopped first. One machine that lost its disk has its old address and its old certificate, and only the number is new.
+- **The leader itself** hands the lead over first, as at a stop, and the next one removes it.
+
+**What keeps a majority**: `Group::change()` makes a change of votes only if a majority of those who vote after it answers now. The leader waits otherwise, and `msql_group` says for whom.
+
+**The one that was removed** must not go on as if nothing had happened: its sessions would read old data for ever.
+
+- If it is there it gets the entry with its removal. It ends its sessions (57P01), lets nobody in (57P03, "this server was removed from its group"), and writes `removed` into `group.id`. It does not start from that directory again. The files stay: they are the administrator's.
+- If it was away and comes back, the others refuse its connection. Their answer says more than today: "server 3 was removed". It takes the word of a server that has a certificate of the group, and does as above. With `--copies-plain` whoever reaches the port is believed, as in everything else.
+- If it reaches nobody, it is as any server that is cut off: no lead, no writes, reads of what it has. `SET follower_reads = fresh` is there for who can't bear that.
+
+## 7. The command line
+
+| Start | `--copies`, `--copy`, `--join` |
+|---|---|
+| the first one in a directory of `--make-group` | `--copies "1=ADDRESS" --copy 1`: the group's first list |
+| the first one of a server that joins | as the function said |
+| any later one | not needed. If they are given, the group's list counts, and the log has a line for each address that differs. Another number or another group is refused |
+
+So what a service file says goes on working after servers were replaced, without a change. The files of the certificates and `--copies-listen` are of the machine and not of the group: they are given at each start.
+
+**A group of older servers** has no list in `group.state`. It takes that of `--copies` at the next start, as until now.
+
+**An address that changes** while its server stays. With names of hosts nothing has to be done (GL-c). Else `msql_group_move(number, address)` on the leader gives the group the new list, and the server is stopped and started at its new place.
+
+**All addresses change at once**, or a majority of them, so that nobody can lead: `msqld --data DIR --move "1=...,2=..."` in each directory, while the servers are stopped. It changes the addresses only, no number, and ends.
+
+**A group begins with one server.** Today its directory is copied to the others before the first start, and that is the hole of section 2. *Proposed: no copies any more.* `--make-group`, the first server starts, and the others come by `msql_group_add()`. Then there is one way to become a server of a group, and none to become one twice. It costs the first copy over the network, 1.2 GB/s at most ([group-links-design.md](group-links-design.md)). A group that was made before goes on.
+
+## 8. What one sees
+
+`msql_group` gets two columns:
+
+- `role`: `votes`, `comes`, `goes`;
+- `waits`: what the next step waits for, on the server that leads. "it has not been started yet", "it gets the databases, 3 of 7", "it lacks 120000 entries", "no majority would answer without it".
+
+Servers that were removed are not in it. The log of each server has a line for each change of the list, and the leader's one for each change of the votes.
+
+## 9. Two of three are lost
+
+The group has no majority, so nobody can confirm a new list. The way out stays what it is: `--make-group` in the directory of the server that is left, then new servers come to it.
+
+What it has may lack the last commits, and may have some that nobody was told of. That is a decision of an administrator and not of msqld, and so it remains a command on a stopped server. The message of `--make-group` in a directory that is of a group should say this: up to which entry this one knew everything to be confirmed.
+
+## 10. Laws and tests
+
+- **SE1. No confirmed commit is lost by a change of servers**, whoever fails meanwhile, if a majority of the members is there.
+- **SE2. Nobody has two memories.** A number that had a vote never begins with an empty directory.
+- **SE3. All servers go by one list**, that of the last confirmed entry, and never by a command line once there is one.
+- **SE4. A list that was confirmed is carried out**, whoever leads, without being said again, as soon as the servers that it needs are there.
+- **SE5. A server that was removed serves nobody** from the moment on that it can know it.
+- **SE6. While servers come and go clients write**, without an error that they would not see at any change of the lead.
+
+Tests:
+
+- **In one process** the random test `copies: whatever happens to servers and messages` gets lists among its troubles: servers that come, go and are replaced, leaders lost at each step, directories lost before and after the vote. It counts SE1 to SE4.
+- **With three servers and a fourth** `tests/msqld/copies_test.py servers`: a machine that is lost and replaced at a new address and at the old one, while clients write; the leader itself replaced; a new server killed while it gets its files; a removed one that comes back; a group from one server to five and back to one; each refusal.
+- **The hole of section 2** as a test that fails today.
+
+**Costs.** A COMMIT does nothing new. Instructions before and after, by `perf` as in the steps before, are to show it.
+
+## 11. Steps
+
+- **SE-a.** The list: the entry, `group.state`, the state for others, the links that follow, "was removed" in the answer to a hello. In one process.
+- **SE-b.** The leader's part: who comes and goes, in which order, and the server that begins with nothing. The random test.
+- **SE-c.** msqld: the functions, `--join`, `group.id`, `msql_group`, a server that was removed. The test with servers.
+- **SE-d.** One beginning: no copied directories, `msql_group_move()` and `--move`, what `--make-group` says of a group that is given up.
+
+## 12. Questions
+
+- **EQ1. Who says it: functions in SQL on the leader?** *Proposed: yes, `msql_group_add`, `_remove`, `_replace`, `_move`, for superusers.*
+- **EQ2. Does the group give the numbers?** *Proposed: yes, each one once.* The number is then no name of a machine; the address is.
+- **EQ3. Does the group's list count, and not `--copies`, after the first start?** *Proposed: yes, with a line in the log if they differ.* The other way, that the command line wins, would bring back an old address with each old service file.
+- **EQ4. Should a group begin with one server only, and copied directories go?** *Proposed: yes.* It closes the hole of section 2. Who has a very large database waits for the network once.
+- **EQ5. Should msqld replace a lost server by itself**, from a list of spare ones? *Proposed: no.* It can't know whether a machine is lost or only cut off, and a whole copy is dear. An administrator says it with one call.
+
+## 13. Not in it
+
+- A group whose servers are of different versions of msqld.
+- Servers that only read and never vote. A learner that stays one would be that, and the list has room for it.
+- Databases with actors in a group.
+- Who tells the clients of a new server: their lists of hosts are their own.
