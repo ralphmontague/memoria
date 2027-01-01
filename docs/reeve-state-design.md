@@ -1,6 +1,6 @@
 # An actor's state, once
 
-**Status:** draft 2026-12-31, step KT1 is next. Asked for by the user: an actor is a fragment of state, and SQL and rules are to work on the same rows. It changes sections 2 and 3 of [reeve-actors-design.md](reeve-actors-design.md).
+**Status:** draft 2026-12-31. Its steps come after QC2 of [query-core-design.md](query-core-design.md). Asked for by the user: an actor is a fragment of state, and SQL and rules are to work on the same rows. It changes sections 2 and 3 of [reeve-actors-design.md](reeve-actors-design.md).
 
 ## 1. What there is
 
@@ -67,4 +67,4 @@ In `handled` the larger part is the statement itself: reading, binding and plann
 ## 6. Left open
 
 - **Relations that rules derive**, readable by handlers. With a keeper they cost nothing until they are read. They are of the last step, and a handler would have to know that.
-- **Incremental views** have their output twice as well, in the circuit and in the view's table. There the table is the truth, in a store on the disk, and the saving would go the other way: a circuit that reads tables. See [datalog-tables-design.md](datalog-tables-design.md), 4.
+- **Incremental views** have their output twice as well, in the circuit and in the view's table. There the table is the truth, in a store on the disk, and the saving would go the other way: a circuit that reads tables. See [query-core-design.md](query-core-design.md), 4.

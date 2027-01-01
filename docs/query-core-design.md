@@ -1,0 +1,113 @@
+# One query engine
+
+**Status:** draft 2026-12-31, step QC1 is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+
+## 1. What is one today, and what is two
+
+| | SQL | Datalog |
+|---|---|---|
+| names of relations | the catalog, the search path | `.table t(a, b)` for each table, in the program |
+| columns | by name, those that are needed | by place, those that are declared |
+| logical form | L4 | a rule is L4 too (`lib/datalog/dl_l4`), but **a program in a query is one node, `Program`, with its text in it** |
+| planner, operators | `row_planner`, `exec` | the same, for each rule by itself |
+| a base table in a plan | `Get`, by an index or a scan | a copy of the whole table in memory (`exec/relation.hpp`) |
+| recursion | `LetRec` of one binding, `PK::recursive`, with spills | rounds driven by `DatalogEngine`, without `work_mem` |
+| values | SQL's types and NULL | five kinds; SQL's others as domains; no NULL |
+| the incremental mode | a query's L4 to the rules of the circuit (`lib/views`) | the program's rules to the circuit |
+
+So the operators are shared, and what is around them is not. The `Program` node is where it parts: the planner cannot look into it, and it cannot look out.
+
+What that costs, `t` of 200,000 rows with a primary key `a`, `u` of two (`build/dev`, a memory store, the second of two runs):
+
+| | |
+|---|---|
+| SQL: `select t.a, t.b from u join t on t.a = u.a` | 0.15 ms, `Bind Join`, `Index Scan t (a)` |
+| `r(a, b) :- u(a), t(a, b).` | 159 ms, `Scan t` |
+| the same with `where a = 5` from outside | 0.7 ms: magic sets (`asked.cpp`) read the tables by their indexes |
+
+### Who reads what today
+
+- **A program in SQL** (a view, FROM, a module's rules in the batch engine): all rows of each `.table`, into memory.
+- **An incremental view**: the storage tells the circuit of each changed row. The circuit keeps the columns it reads.
+- **A module's rules in a machine**: all rows are given for the call.
+- **An actor**: no tables of the database. It has messages and its state ([reeve-state-design.md](reeve-state-design.md)).
+- **Other containers**: `tables::ctr_relation` makes a relation of a Map, a Set, a Multimap or a Vector, `Database::attach` gives it a name in SQL, with a search by key and by range. Only C++ can do that. A `.table` is bound like any FROM, so it should do there too, but no test says so.
+
+## 2. Tables without declarations
+
+```
+create view late as datalog $$
+    late(o, city) :- orders(id: o, customer: c, due: d), customers(id: c, city: city), d < date '2026-12-31'.
+$$;
+```
+
+- **A name in a body** is looked for among what the program has: its heads, its parameters, its instances' relations. Then it is a relation of the catalog: a table, a view, a partitioned table, an attached relation, by the search path, or `crm.orders(..)`. A name that is neither is an error that says where it was looked for.
+- **What the program has comes first.** A table that is made later cannot change a program by its name: names are bound when the view or the module is defined, to the table's RID, as in SQL.
+- **Columns by name**, `orders(customer: c)`, in any order and as many as are wanted. By place too, `t(a, b)`, and then all columns have to be there: a table that gets a column would change the program without a word. A relation that rules derive can be read by names as well.
+- **`.decl` is not needed** for what is derived. The types follow from the rules, as they do in a module's rules now. It stays for what says more: `key`, `open`, `least`, `demand`, a type that is to be held.
+- **`.output`** is not needed where there is one head that no other rule reads, or one of the view's own name.
+- **`.table` stays** as a word, for a name of its own and for programs that have it.
+- What is stored names tables and columns by RID and number, so renames are followed and what depends on a table is found, as today for `.table`.
+
+**NULL.** A variable stands for a value. So `orders(customer: c)` is true of the rows that have a customer, which is what `c = c` does in SQL's WHERE. `orders(id: o, customer: null)` asks for those without one, and `_`, or a column that is not named, for either. Today a column that may be NULL is refused until the program says `not null` or `or 0`. The reason was that rows vanish without a word. With columns by name a row is a set of facts about it, and a fact that is not there is no row that vanished. `.table` keeps its rule.
+
+**Types** are SQL's. `number` and `symbol` are names for `bigint` and `text`. What the circuit keeps words of is its own matter, as it is for SQL's views today.
+
+## 3. A program is L4
+
+The binder takes a program as it takes a query, and gives L4. There is no `Program` node, and no text at the run.
+
+| Datalog | L4 |
+|---|---|
+| an atom over a table | `Get` with its columns, in the rule's conjunctive block |
+| a rule | the block, `Map` for computed values; `Reduce` and an anti `Apply` as `dl_l4` makes them now |
+| a relation with several rules | `Union`, then a set |
+| one that is not recursive and is read once | its plan in the place where it is read |
+| one that is read more than once | a binding that is computed once, as a `WITH` |
+| a recursive stratum | **a `LetRec` with a binding for each of its relations**, merge `set` |
+
+What follows from that, with what SQL has already:
+
+- Indexes, hash joins, statistics and conditions passed down work across the border, since there is none.
+- `EXPLAIN` shows one plan.
+- Rights, row level security, snapshots and partitions come with `Get`.
+- The same table in the query and in the program is one table.
+
+**The executor** has to learn a `LetRec` of many bindings with the rounds of Datalog: in each round a rule runs once for each of its recursive atoms, over what is new in that one. This is what `DatalogEngine` drives now, and it becomes an operator. `Relation`, a set with indexes that are made on first use, is the memory of a binding. It gets `work_mem` and the spills that `PK::recursive` has. SQL's `WITH RECURSIVE` runs by the same operator then, and can have several bindings.
+
+**A condition from outside** is passed into a recursion by magic sets. That is a rewrite of Datalog's trees today, and becomes one of L4. Until then a program that is asked keeps its way by `asked.cpp`.
+
+**`DatalogEngine`** stays as an interface for `deem` and the corpus: it parses, makes the L4, runs it. Facts and input files are the rows of bindings.
+
+## 4. The incremental mode
+
+- **One way into the circuit**: L4 to its rules, for both languages. Datalog's rules go in by their trees now.
+- **Deem's words** (`key` with `.over`, `least`, `open`, `may`, `gap`) are turned into plain rules by `circuit::Machine`. That belongs in front of the circuit, as a rewrite of the program. Then views and modules have them, and a module's rules need no machine of their own for them (RD5 makes one for each call).
+- **The machine** keeps what makes an actor: events, states, timers, phases, actions, going back. Its states are tables of SQL that it keeps.
+- **Tables that the circuit keeps a copy of.** A join of an incremental view keeps its columns of both tables. Where a table has an index by the join's key, the circuit could search the table as it was before the statement.
+
+## 5. Laws
+
+- **Q1. One answer**: a program in today's way and by section 3 gives the same rows, over the corpus (`tests/datalog/as_views.py`) and random programs.
+- **Q2. Two syntaxes**: a query written in SQL and as rules gives the same rows, for random conjunctive queries with negation and aggregates; and for joins over base tables the same plan, which `EXPLAIN` shows.
+- **Q3. Two modes**: V1 of the views, as now, for programs without declarations.
+- **Q4. Names**: tables made, renamed and dropped after the definition, and a search path that changes, do what they do to a view in SQL.
+- **Costs**: the first two lines of the table in section 1 are to be about the same. What the corpus costs is not to grow. The queries of SQL cost what they do.
+
+## 6. Steps
+
+1. **QC1. Names and columns.** Relations of the catalog in rules, `t(col: x)`, NULL, inferred types and output; in views, FROM and a module's rules. The program becomes the one of today with a `.table` for each name that was found, so this step is the front end's and the binder's alone. Q4.
+2. **QC2. Rules read tables.** `Program` goes for programs without recursion: they are L4 through and through. Q1, Q2, the costs of section 1.
+3. **QC3. Recursion.** `LetRec` of many bindings and its operator, `work_mem`; the `Program` node and its interface go. Magic sets over L4.
+4. **KT1 to KT3**, an actor's state once ([reeve-state-design.md](reeve-state-design.md)). It does not wait for QC3. The state is then a table for both syntaxes.
+5. **QC4. The circuit from L4** for both languages, Deem's words as a rewrite.
+6. **QC5. The circuit over the tables' indexes.**
+
+An actor's rules read no tables of the database at any of these steps: a replay would see others.
+
+## 7. To be settled on the way
+
+- **`:` for a column** is free in an atom today (a syntax error). Whether a program of Soufflé's has it anywhere in a body is to be looked at with QC1.
+- **Equal rows.** A table without a key can have a row twice. What a rule derives is a set, so it does not matter there. Inside `count` and `sum` it does, and Datalog says that a relation is a set: the atom is made distinct, unless a key of the table is among its columns.
+- **Floats and numerics**: a program knows no -0 and no zeros behind a numeric. Comparisons are by value in SQL as well, so an index gives the same rows; what comes out has to be looked at.
+- **Which containers of a store** SQL should be able to name, beside tables. A question for the user, after QC2.
