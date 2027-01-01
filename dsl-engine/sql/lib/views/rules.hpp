@@ -65,7 +65,8 @@ struct Taken {
     size_t column{};
     std::function<Word()> instead;
     std::string key;                             // of the word
-    bool null{};
+    bool null{};                                // only the rows without a value, and `true` for it
+    bool asked{};                               // whether there is none
 };
 ee::Rule taking(const RowsAt& from, std::span<const Taken> columns, size_t to, Scalars& scalars);
 

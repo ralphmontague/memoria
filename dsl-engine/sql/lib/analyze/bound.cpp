@@ -1113,13 +1113,18 @@ RExpr limit(RExpr in, SExpr limit, SExpr offset, bool with_ties, std::vector<SEx
     return m.done();
 }
 
-RExpr lateral(RExpr body, std::vector<SExpr> corr)
+RExpr lateral(RExpr body, std::vector<SExpr> corr, const std::optional<Groups>& groups)
 {
     Made<l4ir::Apply> m(doc());
     m.columns_of(body);
     must(m.n.set_inner(typed(body)));
     must(m.n.set_kind(uint8_t(JoinKind::inner)));
     must(m.n.set_corr(opt_seq(m.d, corr)));
+    if (groups) {
+        must(m.n.set_groups(typed(groups->rows)));
+        must(m.n.set_vals(opt_seq(m.d, groups->vals)));
+        must(m.n.set_none(opt_seq(m.d, groups->none)));
+    }
     return m.done();
 }
 

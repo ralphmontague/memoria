@@ -1310,6 +1310,11 @@ ee::Rule taking(const RowsAt& from, std::span<const Taken> columns, size_t to, S
             r.head.args.push_back(constant(Kind::number, "1"));
             continue;
         }
+        if (t.asked) {
+            r.head.args.push_back(!c.null ? constant(Kind::number, "0") : functor("band", Kind::unsigned_, {functor("bshru", Kind::unsigned_, {cell(c.null->cell),
+                                  constant(Kind::unsigned_, std::to_string(c.null->bit))}), constant(Kind::unsigned_, "1")}));
+            continue;
+        }
         auto x = cell(c.cell);
         if (c.type.id == TypeId::numeric) {
             x = c.null ? outside(scalars.trimmed(c.null->bit), x->kind, {x, cell(c.null->cell)}) : outside(scalars.trimmed({}), x->kind, {x});

@@ -65,6 +65,7 @@ SELECT b FROM reach WHERE a = 1;
 - Every name of an SQL object is in these lines. A rename is written into the line, and `DROP` finds its dependents.
 
 - `customer null` (QC1) is for the rows that have no value there. The column is then `true` in the program.
+- `customer as none is null` (QC2c) is for all rows, and says of each whether it has no value there.
 
 **A program without `.table`** (QC1, [query-core-design.md](query-core-design.md), 2): `late(o) :- orders(id: o, customer: c).` names the table and its
 columns in the rule. The binder writes the `.table`, the `.decl` and the `.output` that are not there, so what follows is true of it too, and
@@ -816,7 +817,7 @@ conjunct that gets stuck on its way costs nothing but time.
 
 | Node | A condition on its column |
 |---|---|
-| a projection | goes on if the column is a column of its input, one cast to a wider integer, or `trim_scale` of one (section 15) |
+| a projection | goes on if the column is a column of its input, one cast to a wider integer, a `varchar` cast to `text`, or `trim_scale` of one (section 15) |
 | a filter, a sort without LIMIT | goes on |
 | DISTINCT, UNION, INTERSECT, EXCEPT | goes on, to both sides, but not on a column of a nondeterministic collation: there one of several equal texts is shown, and the condition may tell them apart |
 | GROUP BY | the same, if it is on a key that is a column |
@@ -824,7 +825,8 @@ conjunct that gets stuck on its way costs nothing but time.
 | LEFT, RIGHT JOIN | goes to the side that keeps its rows; what `ON` says of the other side goes there |
 | a table outside of a join's block | is read by an index, if there is one |
 | a Datalog program | is asked of it |
-| LIMIT, window functions, WITH RECURSIVE, DISTINCT ON, functions that give rows | stops |
+| DISTINCT ON | goes on for its own columns (2027-01-01; it went on for the others too, and gave wrong rows) |
+| LIMIT, window functions, WITH RECURSIVE, functions that give rows | stops |
 
 **A join asks too.** `FROM t JOIN reach r ON r.a = t.x` with few rows of `t` reads the view for each of them by its key, as an index nested loop reads a table, if the view can be read by the key all the way
 down. The rule of choice is the one for tables: the rows on the left, eight times, are fewer than those that the view's tables have.

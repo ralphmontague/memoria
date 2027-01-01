@@ -1806,7 +1806,7 @@ private:
     }
 
     // .table s.t(a as x, b or 0, c not null): SELECT a AS x, coalesce(b, 0) AS b, c FROM s.t
-    // WHERE c IS NOT NULL.
+    // WHERE c IS NOT NULL. `c null` is c IS NULL there and among the columns, `c is null` among the columns alone.
     template <typename Place> ast::Program::Input datalog_table(const DatalogTable& t, Place&& place)
     {
         ast::Program::Input in;
@@ -1827,7 +1827,7 @@ private:
                 is->args.push_back(column(c));
                 return is;
             };
-            ExprH x = c.null == Null::only ? ExprH(is_null(false)) : ExprH(column(c));
+            ExprH x = c.tells() ? ExprH(is_null(false)) : ExprH(column(c));
             if (c.null == Null::value) {
                 const Pos at = place(c.value_at);
                 const ee::Expr& k = *c.value;

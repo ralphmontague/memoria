@@ -17,6 +17,7 @@
 #include "l4_row.hpp"
 
 #include "../analyze/internal.hpp"
+#include "compile.hpp"
 #include "row_planner.hpp"
 #include "../core/core.hpp"
 
@@ -101,7 +102,7 @@ private:
         return std::shared_ptr<const JsonTableSpec>(r);
     }
 
-    // ---- V-f: `column = value` on its way down (docs/sql-datalog-views-design.md, 16)
+    // ---- V-f: `column = value` on its way down (docs/sql-datalog-views-design.md, 16), and its ranges
 
     std::vector<Want> wants_;           // of the relation lowered next
 
@@ -110,10 +111,38 @@ private:
     struct Let {
         l4ir::Binding::Ref binding;
         PlanP plan;                     // for the readers that ask for nothing that an index finds
-        const void* reader{};           // the first of them
         int own{};                      // the plans made for what the others ask
     };
     std::map<int32_t, Let> lets_;
+    // Who reads the plan of which, in the order they were lowered: a plan that is given up reads nothing. Those within the plan
+    // of another stay with it.
+    struct Reading {
+        Let* of;
+        const void* reader;
+        bool within{};
+    };
+    std::vector<Reading> readings_;
+
+    void several(Let& x)
+    {
+        const void* first = nullptr;
+        x.plan->all = false;
+        for (const Reading& r: readings_) {
+            if (r.of != &x) continue;
+            if (first && r.reader != first) x.plan->all = true;
+            first = r.reader;
+        }
+    }
+    void give_up(size_t from, size_t to)
+    {
+        for (size_t i = from; i < to; i++) {
+            Reading& r = readings_[i];
+            if (r.within || !r.of) continue;
+            Let* const of = std::exchange(r.of, nullptr);
+            several(*of);
+        }
+    }
+
     // Of a relation that is made of others, these of others: as many plans each, not as many as there are ways.
     static constexpr int MaxOwn = 16;
 
@@ -127,16 +156,20 @@ private:
 
     Expected<PlanP> let(Let& x, const void* reader, std::vector<Want> wants)
     {
+        std::erase_if(wants, [](const Want& w) { return !w.equal(); });        // a range may be most of the rows, which are computed for others too
         if (!wants.empty() && x.own < MaxOwn) {
             x.own++;
             LOGOS_TRY(auto own, rel(x.binding.init(), wants));
             if (found_by(*own, wants)) return own;
         }
         if (x.plan) {
-            x.plan->all |= x.reader != reader;
+            readings_.push_back({&x, reader});
+            several(x);
             return x.plan;
         }
+        const size_t from = readings_.size();
         LOGOS_TRY(auto all, rel(x.binding.init()));
+        for (size_t i = from; i < readings_.size(); i++) readings_[i].within = true;
         auto p = std::make_shared<Plan>();
         p->kind = PK::kept;
         p->types = all->types;
@@ -144,7 +177,7 @@ private:
         p->program = std::string(x.binding.name().value_or(""));
         if (env_.st) p->reads = plan_rows(*env_.st, *all);
         p->inputs = {std::move(all)};
-        x.reader = reader;
+        readings_.push_back({&x, reader});
         return x.plan = std::move(p);
     }
 
@@ -176,7 +209,7 @@ private:
         std::vector<Want> r;
         for (const Want& w: wants) {
             if (w.col >= exprs.size()) continue;
-            if (const BExpr* c = same_as(exprs[w.col]); c && key_compatible(c->type, w.val->type)) r.push_back(want_at(w, uint32_t(c->index), c->type));
+            if (const BExpr* c = same_as(exprs[w.col])) r.push_back(want_at(w, uint32_t(c->index), c->type));
         }
         return r;
     }
@@ -185,7 +218,7 @@ private:
     {
         std::vector<Want> r;
         for (const Want& w: wants) {
-            if (w.col >= lo && w.col < hi) r.push_back(want_at(w, uint32_t(w.col - lo), w.eq->args[w.side]->type));
+            if (w.col >= lo && w.col < hi) r.push_back(want_at(w, uint32_t(w.col - lo), w.cond->args[w.side]->type));
         }
         return r;
     }
@@ -288,7 +321,7 @@ private:
         }
         const int w = int(l4::width(r));
         if (auto g = r.get_if<l4ir::Get::Ref>(); g && !g->dl()) {
-            for (const Want& x: wants) conds.push_back(x.eq);
+            for (const Want& x: wants) conds.push_back(x.cond);
             LOGOS_TRY(auto p, rel(r));
             return plan_block(*env_.st, {Unit{{std::move(p), 0, w}, {}}}, std::move(conds), w);
         }
@@ -306,7 +339,7 @@ private:
                     // Rows that are dear to compute are kept over the runs of a frame, unless an index finds them (`wants`).
                     const bool framed = reads_frame(c);
                     if (framed && !dear) dear = computed(body);
-                    const bool below = !(framed && *dear) && harmless(c) && std::ranges::all_of(slots, [&](int i) { return exprs[size_t(i)]->kind == BK::column; });
+                    const bool below = !(framed && *dear) && harmless(c) && std::ranges::all_of(slots, [&](int i) { return plain_column(exprs[size_t(i)]) != nullptr; });
                     (below ? under_ : here).push_back(std::move(c));
                 }
                 LOGOS_TRY(auto p, rel(r, std::move(wants)));
@@ -322,7 +355,7 @@ private:
         for (size_t i = 0; i < n.bindings().size(); i++) {
             const auto b = n.bindings()[i];
             if (b.step()) return lower_error("a LetRec with a body and a step (Datalog's: P6)");
-            lets_.try_emplace(b.work(), Let{b, {}, {}, 0});
+            lets_.try_emplace(b.work(), Let{b, {}, 0});
         }
         return {};
     }
@@ -345,7 +378,7 @@ private:
         std::vector<BExprP> on;
         if (cond) conjuncts_of(cond, on);
         std::vector<BExprP> all = under;
-        for (const Want& w: wants) all.push_back(w.eq);
+        for (const Want& w: wants) all.push_back(w.cond);
         const JoinKind k = reduced(kind, all, 0, lw, width);
         const bool lateral = is_apply(ins[0]) || is_apply(ins[1]);
         if (k == JoinKind::inner && !lateral) {
@@ -388,7 +421,7 @@ private:
     // An inner join of `ins`, its conjuncts `cs` over their columns side by side.
     Expected<PlanP> block(std::vector<l4ir::Rel::Ref> ins, std::vector<BExprP> cs, const std::vector<Want>& wants)
     {
-        for (const Want& w: wants) cs.push_back(w.eq);
+        for (const Want& w: wants) cs.push_back(w.cond);
         // An input that is an inner join itself, or an outer one that need not be: its inputs are this one's.
         int width = 0;
         for (const auto& x: ins) width += int(l4::width(x));
@@ -427,8 +460,19 @@ private:
         for (const auto& x: ins) {
             const int w = int(l4::width(x));
             if ((x.get_if<l4ir::Get::Ref>() && !let_of(x)) || x.get_if<l4ir::Apply::Ref>()) {
+                const size_t from = readings_.size();
                 LOGOS_TRY(auto u, rel(x));
-                units.push_back(Unit{{std::move(u), at, at + w}, {}});
+                units.push_back(Unit{{std::move(u), at, at + w}, {}, {}});
+                if (const auto a = x.get_if<l4ir::Apply::Ref>(); a && a->groups()) {
+                    units.back().groups = [this, a = *a, from, to = readings_.size()]() -> Expected<Groups> {
+                        give_up(from, to);
+                        Groups g;
+                        LOGOS_TRY(g.rows, rel(*a.groups()));
+                        LOGOS_TRY(g.vals, list(a.vals()));
+                        LOGOS_TRY(g.none, list(a.none()));
+                        return g;
+                    };
+                }
                 at += w;
                 continue;
             }
@@ -447,10 +491,10 @@ private:
             std::function<Expected<PlanP>(const std::vector<std::pair<uint32_t, SqlType>>&)> by;
             // Run in a frame of the join's, it cannot read the one around.
             if (!reads_frame(*u)) {
-                std::erase_if(asked, [&](const Want& a) { return reads_frame(a.val); });
+                std::erase_if(asked, [&](const Want& a) { return reads_frame(a.cond); });
                 by = [this, x, types = u->types, own, asked](const std::vector<std::pair<uint32_t, SqlType>>& cols) { return by_values(x, types, cols, own, asked); };
             }
-            units.push_back(Unit{{std::move(u), at, at + w}, std::move(by)});
+            units.push_back(Unit{{std::move(u), at, at + w}, std::move(by), {}});
             at += w;
         }
         return plan_block(*env_.st, std::move(units), std::move(cs), at);
@@ -739,7 +783,7 @@ private:
                 if (auto pr = n.part()) { LOGOS_TRY(q.part, object(env_.parts, *pr, "partitioned read")); }
                 if (!wants.empty() && env_.st && q.kind == PK::scan && !q.index && !q.part) {
                     std::vector<BExprP> cs;
-                    for (const Want& w: wants) cs.push_back(w.eq);
+                    for (const Want& w: wants) cs.push_back(w.cond);
                     LOGOS_TRY(auto by, plan_block(*env_.st, {Unit{{p, 0, int(q.types.size())}, {}}}, std::move(cs), int(q.types.size())));
                     const Plan& read = by->kind == PK::filter ? *by->in : *by;
                     if (read.kind == PK::scan && (read.index || read.part || read.keyed)) p = std::move(by);
@@ -772,9 +816,7 @@ private:
                     LOGOS_TRY(q.in, rel(n.input(), through(wants, q.exprs)));
                     return {};
                 }
-                std::vector<int> from(q.exprs.size(), 0);   // (lower_under's: all of plain columns)
-                for (size_t i = 0; i < from.size(); i++) from[i] = q.exprs[i]->kind == BK::column ? q.exprs[i]->index : 0;
-                for (auto& c: under) c = remap(c, from);
+                for (auto& c: under) c = over_columns(c, q.exprs);      // (lower_under's: all of plain columns)
                 LOGOS_TRY(q.in, lower_under(n.input(), std::move(under), through(wants, q.exprs)));
                 return {};
             },
@@ -913,7 +955,7 @@ private:
                     }
                     // Rows of actors: of the one that is asked for (docs/reeve-actors-design.md, 8).
                     if (q.srfs[0].kind == SrfCall::Kind::json_record && (q.srfs[0].jrec & 32)) {
-                        const auto w = std::ranges::find_if(wants, [](const Want& x) { return x.col == 0 && x.val->type.id == TypeId::uuid; });
+                        const auto w = std::ranges::find_if(wants, [](const Want& x) { return x.col == 0 && x.equal() && x.val->type.id == TypeId::uuid; });
                         if (w != wants.end()) for (auto& c: q.srfs) c.args.push_back(w->val);
                     }
                     return {};
@@ -962,8 +1004,10 @@ private:
                     q.inputs.push_back(std::move(x));
                 }
                 const ProgramEngine* const engine = program_engine();
-                if (wants.empty() || !engine) return {};
+                if (!engine) return {};
                 auto asked = wants;
+                std::erase_if(asked, [](const Want& w) { return !w.equal(); });
+                if (asked.empty()) return {};
                 std::ranges::stable_sort(asked, {}, &Want::col);
                 for (const Want& w: asked) {
                     if (!q.bind_cols.empty() && q.bind_cols.back() == w.col) continue;

@@ -364,10 +364,9 @@ struct SubCache {
 // A keyed scan's index: the pairs (hash of the key, row id), sorted. Made when its runs have read as many rows as the
 // table has.
 struct KeyedIndex {
-    enum class State: uint8_t { reading, made, too_large } state{};
     int64_t rows{-1};                     // the table's
     int64_t read{};
-    std::vector<std::pair<uint64_t, int64_t>> at;
+    std::shared_ptr<class Places> at;     // lib/exec/places.hpp; null: not yet
 };
 
 // A scan while the sort above it asks for its rows in an index's order. They come so until too many were read in vain; the

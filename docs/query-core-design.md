@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b built 2027-01-01, QC2c is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3 is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -228,3 +228,68 @@ Milliseconds on `build/dev`, 4000 rows of `t` and 12 000 of `e`, for each row of
   `WHERE n = 3`. The same in the circuit, for relations on demand (`lib/demand.cpp`, `chosen_in`).
 - SQL's own: the hash table that a correlated subquery's join keeps over its runs (P5) was kept also when the key of its side reads the outer row,
   `(SELECT .. FROM c JOIN b ON b.y + a.x = c.z) FROM a`. Wrong rows from the third outer row on.
+
+### QC2c: the costs, and what QC1 left
+
+1. **A range from outside.** `WHERE x < 7` over a program, `x` an `int` column given out as a `bigint`, reads all rows today; `x = 7` is found by the
+   index. Two ways down are there already, and both learn of `<`, `<=`, `>`, `>=` and `IN`:
+   - a condition that moves into a view's block is written over what the column is there, a wider integer of a column as well, and a `varchar` as a `text`;
+   - a wish (`Want`) goes through `DISTINCT`, `UNION` and the keys of a group. The condition stays where it is too: a wish only says which rows are
+     needed. One whose value is the frame's does not go as a wish, for rows that are kept over the runs of a frame must not depend on it.
+   A relation that several rules read is not planned anew for a range. A range may be most of the rows, and they are computed for the others anyway.
+   All of it is the planner's, so SQL's views gain the same.
+2. **Counting a table without a key.** Rows are told apart by all columns, and one that may be NULL has no value to give. Such a column is read as two:
+   its value or a constant, and whether it has none. `.table t(a, b or 0, b as x is null)` says it, a word that programs may use themselves. The engine, the
+   circuit and the planner then see columns without NULL, and equal rows are made one as before.
+3. **`DROP NOT NULL`** stays refused for a column that a program reads. The view could say `not null` of each column from the start. But atoms that read
+   other columns of a table would then be relations of their own, and the circuit would keep the table's rows once for each. QC4 can take it up, when the
+   circuit has L4.
+4. **An index that a statement makes for itself goes to a spill** past `work_mem` (`lib/exec/places.hpp`), sorted runs merged to one, and the hash of
+   each 128th pair stays in memory. It was given up there, and each run read the whole input: 262,144 rows fit in 4 MB, and with 300,000 rows
+   `n = count : { k(g: x) }` for 100,000 values of `x` did not end in a minute. The programs' engine, which has no `work_mem`, takes 0.3 s.
+5. **An aggregate for all rows outside at once.** One run for each row outside costs a search and the reading of its rows by their numbers, 10 µs
+   for three rows of a table, where the programs' engine takes 3. Where the aggregate's own atoms give the values that it is asked for, it is also one
+   aggregate with a group for each of them, joined to the rows outside by these values:
+
+   | | |
+   |---|---|
+   | for each row | `Apply`, as now |
+   | at once | rows outside `LEFT JOIN` (the body `GROUP BY` the values), and for no group 0 (`count`, `sum`) or no value |
+
+   A program's `Apply` in L4 has both (`groups`, `vals`, `none`), and the planner takes the second when the rows outside times eight are more than the rows
+   of the aggregate's tables, as it does where it chooses between an index and a hash join. An aggregate before it is one row for each of those outside and does not change their
+   number. A few rows outside keep the index. What is compared other
+   than by `=`, `c < a`, stays with the first way. A relation that an aggregate reads is a binding then, since it is written in both.
+   SQL's own correlated subqueries have one way still: the binder would have to find the equalities in a query that is bound already.
+
+**How it is built.** `Want` (`lib/exec/row_planner.hpp`) is a condition on a column with or without one value. `Places` (`lib/exec/places.hpp`) is the
+index, for a table's scan and for rows kept. `ProgramQuery::groups` writes the second form of an aggregate, no deeper than three aggregates within one
+another: each level would double the text. The plan that is not taken reads nothing, so a relation that only it reads is not kept (`readings_` in
+`lib/exec/l4_row.cpp`). A `pick` keeps the first way, for it draws by a number that is made outside. EXPLAIN shows the second as `Hash Left Join` over
+`Aggregate (1 keys ..)`.
+
+Millions of instructions, `build/release`, `scripts/perf-probe.sh build/release/benchmarks/sql_bench PROBE`, 100,000 rows of `a`, 30,000 of `k` without
+an index, 10,000 values asked for:
+
+| probe | | a query | the programs' engine |
+|---|---|---|---|
+| `rule-join` | `r(x, s) :- c(k: x), a(id: x, s: s)` | 19 | 478 |
+| `rule-count` | `n = count : { k(g: x) }` | 284 | 518 |
+| `rule-count-kept` | the same over a relation | 243 | 459 |
+| `rule-sum` | `n = sum y : { q(x, y) }` | 244 | 473 |
+| `rule-max` | `n = max y : { k(g: x, id: y) }` | 233 | 429 |
+| `rule-not` | `!q(x)` | 224 | 314 |
+| `rule-range` | `WHERE x < 1000` from outside | 12 | 403 |
+| `sql-count` | SQL's `(SELECT count(*) FROM k WHERE k.g = a.id)` | 640 | |
+
+**Found on the way:**
+
+- SQL's own: a condition above `DISTINCT ON` went below it, `SELECT * FROM (SELECT DISTINCT ON (b) b, a FROM t ORDER BY b, a DESC) q WHERE a = 300`, and
+  gave a row that is not the first of its class. It goes down for the columns of ON only.
+- Texts of columns with a collation were compared by it in a program that is a query, and by their bytes in the engine and in the circuit. They are
+  compared by their bytes everywhere (`by_bytes`): a program's text is what it is made of. An index of a collation that tells all texts apart serves
+  an equality still.
+- The kinds of what rules derive were found in time that tripled with each aggregate within another (`Infer`): ten of them took 0.7 s, fourteen about a minute.
+
+**Left.** `!q(x)` over an input whose index is in a spill is four times slower than the engine: it could be a join. A hash table that is larger than
+`work_mem` is made anew in each run of a frame. `c < a` in an aggregate has one way.

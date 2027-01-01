@@ -64,7 +64,9 @@ struct DatalogTable {
     struct Column {
         std::string name;
         std::string as;            // the program's name for it; empty: the column's
-        enum class Null: uint8_t { unsaid, value, out, only } null{};   // `or x`; `not null`: such rows are left out; `null`: the others are, and the column is `true`
+        // `or x`; `not null`: such rows are left out; `null`: the others are, and the column is `true`; `is null`: whether it is.
+        enum class Null: uint8_t { unsaid, value, out, only, asked } null{};
+        bool tells() const noexcept { return null == Null::only || null == Null::asked; }   // a boolean, and not the value
         ee::ExprPtr value;         // or's: a constant
         size_t at{};               // its name's place in the source
         size_t end{};

@@ -71,13 +71,14 @@ private:
     std::vector<std::vector<const ee::Rule*>> rules_;     // of each relation
     std::vector<make::Let> lets_;                         // the relations that are read twice, each after those that it reads
     std::map<int, int> works_;                            // their numbers
+    int within_{};                                        // so many aggregates
 
     static SqlType type_of(ee::Kind k) noexcept;
     static SqlType column_type(const ee::Attr& a);
     static SExpr dl(DlFn f, SqlType t, std::vector<SExpr> args);
     static SExpr has_value(SExpr e);
     static SExpr column(const Body& b, int at);
-    static int beside(Body& b, RExpr plan, std::vector<SExpr> corr);
+    static int beside(Body& b, RExpr plan, std::vector<SExpr> corr, const std::optional<make::Groups>& groups = {});
     static std::vector<SExpr> from_outside(const std::set<int>& vars, const Body& out, Body& in);
 
     const Input* input(int rel) const;
@@ -87,6 +88,8 @@ private:
     Expected<Written> literal(const ee::Expr& e);
     Expected<Written> value(const ee::ExprPtr& e, Body& b);
     Expected<int> aggregate(const ee::Expr& e, Body& b);
+    Expected<SAgg> aggregation(const ee::Expr& e, Body& in, std::vector<int>& shown);
+    Expected<std::optional<make::Groups>> groups(const ee::Expr& e, const std::set<int>& vars, const Body& b);
     Expected<SExpr> range(const ee::Expr& e, Body& b);
     Expected<void> assign(int var, const ee::ExprPtr& e, Body& b);
     Expected<void> body(const std::vector<ee::Literal>& ls, Body& b);

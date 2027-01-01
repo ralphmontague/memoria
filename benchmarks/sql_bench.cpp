@@ -63,6 +63,16 @@ const std::vector<std::pair<std::string, std::string>> queries = {
     {"regex-alt", "SELECT count(*) FROM a WHERE s ~ 'row(12|345|9999)'"},
     {"join", "SELECT count(*) FROM a JOIN b ON a.id = b.id WHERE b.w = 3"},
     {"group", "SELECT g, count(*), sum(v), max(s) FROM a GROUP BY g"},
+    // Datalog's programs as queries (docs/query-core-design.md, QC2c): a join, what runs for each row outside over a table and
+    // over what another rule gives, a condition from outside. With MEMORIA_SQL_PROGRAMS=engine: by the engine of programs.
+    {"rule-join", "SELECT count(*) FROM (DATALOG $$r(x, s) :- c(k: x), a(id: x, s: s).$$) p"},
+    {"rule-count", "SELECT sum(n) FROM (DATALOG $$r(x, n) :- a(id: x), x <= 10000, n = count : { k(g: x) }.$$) p"},
+    {"rule-count-kept", "SELECT sum(n) FROM (DATALOG $$q(x + 1, y) :- k(g: x, id: y). r(x, n) :- a(id: x), x <= 10000, n = count : { q(x, _) }.$$) p"},
+    {"rule-sum", "SELECT sum(n) FROM (DATALOG $$q(x + 1, y) :- k(g: x, id: y). r(x, n) :- a(id: x), x <= 10000, n = sum y : { q(x, y) }.$$) p"},
+    {"rule-max", "SELECT sum(n) FROM (DATALOG $$r(x, n) :- a(id: x), x <= 10000, n = max y : { k(g: x, id: y) }.$$) p"},
+    {"rule-not", "SELECT count(*) FROM (DATALOG $$q(x + 1) :- k(g: x). r(x) :- a(id: x), x <= 10000, !q(x).$$) p"},
+    {"rule-range", "SELECT count(*) FROM (DATALOG $$r(g, x) :- a(g: g, id: x).$$) p WHERE x < 1000"},
+    {"sql-count", "SELECT sum(n) FROM (SELECT (SELECT count(*) FROM k WHERE k.g = a.id) AS n FROM a WHERE id <= 10000) p"},
     // H-R6: window aggregates: a sliding frame re-summed, a running one, RANGE's
     // offsets, an exclusion.
     {"window-rows", "SELECT sum(x) FROM (SELECT sum(v) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) x FROM a) t"},
@@ -337,6 +347,8 @@ int main(int argc, char** argv)
     check(db->exec("INSERT INTO b " + gen + "SELECT n, n % 7 FROM r"));
     check(db->exec("CREATE TABLE c(k int); CREATE TABLE d(id int PRIMARY KEY, g int); CREATE INDEX d_g ON d(g)"));
     check(db->exec("CREATE TABLE k(id int, g int, v float8, s text)"));
+    // rule-*: three rows of k for each of the first 10000 of a's.
+    if (only.starts_with("rule-") || only == "sql-count") check(db->exec("INSERT INTO k SELECT x, x % 10000, x, 'k' FROM generate_series(1, 30000) x"));
     check(db->exec("CREATE VIEW av AS SELECT g AS gg, id AS k FROM a WHERE g >= 0"));
     check(db->exec("CREATE VIEW dv AS SELECT g AS gg, id AS k FROM d WHERE g >= 0"));
     // (Before P1a a view took no CHECK OPTION: the probes' baseline ran without.)
@@ -564,6 +576,7 @@ int main(int argc, char** argv)
         const bool load = name.ends_with("insert") || name.ends_with("update") || name.starts_with("copy-from") || name == "insert-select" || name.starts_with("nextval");
         if ((!only.empty() && name != only) || (only.empty() && load)) continue;
         if (!jsonb && (name.starts_with("gin") || name.starts_with("jsonb"))) continue;
+        if (only.empty() && (name.starts_with("rule-") || name == "sql-count")) continue;       // k's rows are theirs
         if (only.empty() && name.starts_with("part-")) continue;   // P1b: by name only (the tables made for it)
         auto st = db->prepare(sql);
         if (!st) {

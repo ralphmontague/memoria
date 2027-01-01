@@ -38,5 +38,6 @@ template bool immutable_in(const BExprP&, StoreAccess*, int);
 
 bool immutable_expr(const BExprP& e) { return binder_impl::immutable_in(e, nullptr, 0); }
 bool steady_expr(const BExprP& e) { return binder_impl::steady_in(e); }
+BExprP over_columns(const BExprP& e, const std::vector<BExprP>& is) { return with_columns<BExprP>(e, [&](const BExprP& c) { return is.at(size_t(c->index)); }); }
 
 }   // namespace memoria::sql

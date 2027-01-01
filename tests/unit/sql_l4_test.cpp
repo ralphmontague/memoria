@@ -315,6 +315,43 @@ TEST_CASE("sql l4: the verifier's rules, each with its message", "[sql][l4]")
         CHECK(error_of(l4::verify(d.apply(t, bad).idl_borrow())) == "L4: Outer(2) of a frame of 2 columns (at Apply.inner:Filter.pred.args[1])");
         CHECK(error_of(l4::verify(bad.idl_borrow())) == "L4: Outer at depth 1 with 0 correlation frames (at Filter.pred.args[1])");
     }
+    SECTION("an Apply by groups: the values of each, and the inner's columns")
+    {
+        Doc d;
+        const auto one = [&](std::vector<l4ir::Scalar> vals, l4ir::Rel groups, std::vector<l4ir::Scalar> none, uint8_t kind = 0) {
+            auto a = ok(l4ir::Apply::make(d.doc));
+            if (kind != 5) ok(a.set_types(d.types({I4})));
+            else ok(a.set_types(d.types({})));
+            ok(a.set_inner(d.filter(d.table(1, {I4}), d.call(8, {d.col(0), d.outer(0)}))));
+            ok(a.set_corr(d.scalars({d.col(1)})));
+            ok(a.set_kind(kind));
+            ok(a.set_groups(groups));
+            if (!vals.empty()) ok(a.set_vals(d.scalars(std::move(vals))));
+            if (!none.empty()) ok(a.set_none(d.scalars(std::move(none))));
+            auto j = ok(l4ir::Join::make(d.doc));
+            ok(j.set_types(d.types(kind == 5 ? std::vector<int64_t>{I4, I4} : std::vector<int64_t>{I4, I4, I4})));
+            ok(j.set_inputs(d.rels({d.table(0, {I4, I4}), a})));
+            ok(j.set_kind(0));
+            ok(j.set_unplanned(1));
+            return l4ir::Rel(j);
+        };
+        const auto good = one({d.col(1)}, d.table(2, {I4, I4}), {d.param(1)});
+        REQUIRE(l4::verify(good.idl_borrow()));
+        CHECK(l4::print(good.idl_borrow()).find("or groups by #1") != std::string::npos);
+        const auto refused = [&](const l4ir::Rel& r, std::string_view why) {
+            const std::string e = error_of(l4::verify(r.idl_borrow()));
+            INFO(e);
+            CHECK(e.find(why) != std::string::npos);
+        };
+        refused(one({d.col(1)}, d.table(2, {I4}), {d.param(1)}), "groups of 1 columns by 1 values, and 1 without a group, for 1 columns");
+        refused(one({d.col(1)}, d.table(2, {I4, I4}), {d.param(1), d.param(1)}), "groups of 2 columns by 1 values, and 2 without a group, for 1 columns");
+        refused(one({}, d.table(2, {I4, I4}), {d.param(1)}), "without their values");
+        refused(one({d.col(1)}, d.table(2, {I4, I4}), {}), "without their values");
+        refused(one({d.col(1)}, d.table(2, {I4, I4}), {d.param(1)}, 5), "groups of an Apply that is no LATERAL input");
+        refused(one({d.col(3)}, d.table(2, {I4, I4}), {d.param(1)}), ".vals");
+        refused(one({d.col(1)}, d.table(2, {I4, I4}), {d.col(0)}), ".none");
+        refused(one({d.col(1)}, d.filter(d.table(2, {I4, I4}), d.call(8, {d.col(0), d.outer(0)})), {d.param(1)}), "groups");
+    }
     SECTION("a Sub's relation in its own frame")
     {
         Doc d;

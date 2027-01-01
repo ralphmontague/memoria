@@ -31,26 +31,39 @@
 namespace memoria::sql {
 
 // V-f (docs/sql-datalog-views-design.md, 16): `column = value` as a plan's reader asks it: the
-// column's number in its rows, the conjunct over them, the value (over no row).
+// column's number in its rows, the conjunct over them, the value (over no row). Or a range of the
+// column's values, `column < value` or `column IN (values)` (docs/query-core-design.md, QC2c).
 struct Want {
     uint32_t col{};
-    BExprP eq;
-    BExprP val;
-    size_t side{};              // the column's, in `eq`
+    BExprP cond;
+    BExprP val;                 // null: a range
+    size_t side{};              // the column's, in `cond`
+
+    bool equal() const noexcept { return bool(val); }
+};
+
+// A LATERAL unit for all frames at once (L4's Apply.groups): a row at most with the values that `vals`, over the block's row,
+// have in it: these, then the unit's columns; `none`: the unit's row where there is no such.
+struct Groups {
+    PlanP rows;
+    std::vector<BExprP> vals, none;
 };
 
 struct Unit: UnitT<PlanP> {
     // A view's or a subquery's: its rows by the values of some of its columns (the column, the
     // value's type), the plan's frame; null when it cannot be read so for less than all of it.
     std::function<Expected<PlanP>(const std::vector<std::pair<uint32_t, SqlType>>&)> by_values;
+    // A LATERAL's second way, planned when it is the one to take: the plan of the first is not read then.
+    std::function<Expected<Groups>()> groups;
 };
 
 BExprP column_at(int slot, SqlType t);
 
-// The column that `e` is, or whose integers `e` has in a wider type; null: another expression.
+// The column that `e` is, or whose integers `e` has in a wider type, or whose varchars as texts; null: another expression.
 const BExpr* plain_column(const BExprP& e) noexcept;
 
-// The conjuncts of `pred` that ask for a value of one of the columns [lo, hi): numbered from lo.
+// The conjuncts of `pred` that ask for values of one of the columns [lo, hi): numbered from lo. Of the ranges those alone that
+// read no frame: rows that are kept over its runs must be the same in each.
 void wants_of(const BExprP& pred, int lo, int hi, std::vector<Want>& out);
 // `w` as asked of another column, that has the same values.
 Want want_at(const Want& w, uint32_t col, SqlType type);

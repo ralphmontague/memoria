@@ -1372,7 +1372,7 @@ private:
                 if (c.null == Null::out) {
                     return false;
                 }
-                if (c.null == Null::only) {
+                if (c.null == Null::only || c.null == Null::asked) {
                     out.push_back(flow::word_of_int(1));
                     continue;
                 }
@@ -1384,6 +1384,10 @@ private:
             }
             if (c.null == Null::only) {
                 return false;
+            }
+            if (c.null == Null::asked) {
+                out.push_back(flow::word_of_int(0));
+                continue;
             }
             if (!c.own) {
                 out.push_back(word_of(c.kind, v));
@@ -1461,13 +1465,13 @@ private:
         for (size_t i = 0; i < t.columns.size(); i++) {
             const auto& c = t.columns[i];
             const int at = column_at(*table, int16_t(read.attnums[i]));
-            const TypeId type = at < 0 ? TypeId::unknown : c.null == Null::only ? TypeId::boolean : table->cols[size_t(at)].type.id;
+            const TypeId type = at < 0 ? TypeId::unknown : c.tells() ? TypeId::boolean : table->cols[size_t(at)].type.id;
             const auto kind = datalog_kind(type);
             if (!kind) {
                 return sql_error("XX000", std::format("the incremental view \"{}\": column {} of \"{}\"", w.name, c.name, table->name));
             }
             Base::Column x{type, !datalog_domain(type).empty(), *kind, c.null, {}};
-            key += std::format(",{}{}", read.attnums[i], c.null == Null::out ? "n" : c.null == Null::only ? "z" : "");
+            key += std::format(",{}{}", read.attnums[i], c.null == Null::out ? "n" : c.null == Null::only ? "z" : c.null == Null::asked ? "q" : "");
             if (c.null == Null::value) {
                 const std::string& text = c.value->text;
                 if (*kind == Kind::symbol) {
@@ -1658,7 +1662,7 @@ private:
         for (size_t i = 0; i < w.is->reads.size(); i++) {
             const auto& r = w.is->reads[i];
             auto& of = types.emplace_back();
-            const auto add = [&](TypeId t) { of.push_back(v->tables[i].columns.at(of.size()).null == Null::only ? TypeId::boolean : t); };
+            const auto add = [&](TypeId t) { of.push_back(v->tables[i].columns.at(of.size()).tells() ? TypeId::boolean : t); };
             if (shape_.wanted.contains(r.rid)) {
                 LOGOS_TRY_VOID(load(st, r.rid));
                 const Loaded& view = programs_.at(r.rid);
@@ -1688,11 +1692,12 @@ private:
                 }
                 p.programs.push_back(r.rid);
                 // A column asked for its NULLs that has none: there are no rows.
-                bool never = false;
+                bool never = false, asked = false;
                 for (size_t c = 0; c < r.attnums.size(); c++) {
+                    asked = asked || v->tables[i].columns[c].null == Null::asked;
                     never = never || (v->tables[i].columns[c].null == Null::only && !of.layout.columns.at(size_t(r.attnums[c] - 1)).null);
                 }
-                if (of.is.is->plain && !never) {
+                if (of.is.is->plain && !never && !asked) {
                     f.relation = of.output;
                     f.kinds = of.layout.kinds;
                     for (const int32_t a: r.attnums) {
@@ -1704,7 +1709,7 @@ private:
                     std::vector<views::Taken> columns;
                     for (size_t c = 0; c < r.attnums.size(); c++) {
                         const auto& x = v->tables[i].columns[c];
-                        columns.push_back({size_t(r.attnums[c] - 1), {}, {}, x.null == Null::only});
+                        columns.push_back({size_t(r.attnums[c] - 1), {}, {}, x.null == Null::only, x.null == Null::asked});
                         if (x.null == Null::value) {
                             columns.back().key = std::format("{}:{}", int(kinds[c]), x.value->text);
                             if (kinds[c] == Kind::symbol) {
@@ -2268,7 +2273,7 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
     for (size_t i = 0; i < v->tables.size() && i < q.reads.size(); i++) {
         const auto& r = q.reads[i];
         auto& of_columns = types.emplace_back();
-        const auto add = [&](TypeId t) { of_columns.push_back(v->tables[i].columns.at(of_columns.size()).null == Null::only ? TypeId::boolean : t); };
+        const auto add = [&](TypeId t) { of_columns.push_back(v->tables[i].columns.at(of_columns.size()).tells() ? TypeId::boolean : t); };
         if (const auto t = st.catalog().table_of_rid(r.rid)) {
             for (const int32_t a: r.attnums) {
                 const int at = column_at(*t, int16_t(a));

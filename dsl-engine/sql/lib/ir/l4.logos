@@ -270,12 +270,16 @@ pub schema LetRec : code(0x000400000000004b) {
 // over the row; absent: the row), its rows appended (`kind` JoinKind's inner or left: no rows,
 // NULLs; 5: anti, the row kept when there are none, no columns appended); `pred` over the
 // joined row. LATERAL. No input: a LATERAL input of an unplanned `Join` block, `corr` over
-// the block's row, its columns `inner`'s (anti: none).
+// the block's row, its columns `inner`'s (anti: none). Such an input may be written in a second
+// way, for all frames at once: `groups`, a column for each of `vals` and then `inner`'s, has one
+// row at most with the values that `vals` have in the block's row; where it has none, `none` are
+// inner's columns. The planner takes one of the two.
 pub schema Apply : code(0x000400000000004c) {
     types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
     used: Option<&[u8]> = 5, pos: Option<u32> = 40,
     input: Option<WRef<Rel>> = 10, inner: WRef<Rel> = 11, kind: u8 = 12, corr: Option<WSeq<WRef<Scalar>>> = 13,
-    pred: Option<WRef<Scalar>> = 14
+    pred: Option<WRef<Scalar>> = 14, groups: Option<WRef<Rel>> = 15, vals: Option<WSeq<WRef<Scalar>>> = 16,
+    none: Option<WSeq<WRef<Scalar>>> = 17
 }
 
 // V-a (docs/sql-datalog-views-design.md): the rows a Datalog program puts out: its text, a

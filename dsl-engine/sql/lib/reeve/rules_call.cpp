@@ -38,15 +38,16 @@ Expected<Value> rules_value(const circuit::Machine& m, ee::Kind kind, TypeId t, 
                            : kind == ee::Kind::float_ ? Value::of_float(TypeId::float8, flow::real_of_word(w)) : Value::of_int(TypeId::int8, flow::int_of_word(w)));
 }
 
-// A .table that was added, as a query.
+// A .table that was added, as a query: an `or` of it has a constant of complete_program's, without a quote in it.
 static std::string table_query(const DatalogTable& t)
 {
     using Null = DatalogTable::Column::Null;
     std::string columns, where;
     for (const auto& c: t.columns) {
         const std::string name = quote_ident_text(c.name);
-        columns += (columns.empty() ? "" : ", ") + name + (c.null == Null::only ? " is null" : "");
-        if (c.null != Null::unsaid) where += (where.empty() ? " where " : " and ") + name + (c.null == Null::only ? " is null" : " is not null");
+        columns += (columns.empty() ? "" : ", ") + (c.null == Null::value ? std::format("coalesce({}, {}{}{})", name, c.value->literal_string ? "'" : "", c.value->text, c.value->literal_string ? "'" : "")
+                                                                            : name + (c.tells() ? " is null" : ""));
+        if (c.null == Null::out || c.null == Null::only) where += (where.empty() ? " where " : " and ") + name + (c.null == Null::only ? " is null" : " is not null");
     }
     return "select " + columns + " from " + (t.schema.empty() ? "" : quote_ident_text(t.schema) + ".") + quote_ident_text(t.name) + where;
 }

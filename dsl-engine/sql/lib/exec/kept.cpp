@@ -70,10 +70,10 @@ Expected<bool> KeptRows::each(Ctx& ctx, const Each& f)
     }
 }
 
-Expected<bool> KeptRows::give_at(std::span<const std::pair<uint64_t, uint64_t>> at, Ctx& ctx, const Sink& sink)
+Expected<bool> KeptRows::give_at(std::span<const uint64_t> places, Ctx& ctx, const Sink& sink)
 {
     Row out(codec_.layout().arity());
-    for (const auto& [hash, place]: at) {
+    for (const uint64_t place: places) {
         if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
         std::optional<SpillReader> rd;              // its bytes live while the row is given
         if (spill_) {
@@ -114,25 +114,21 @@ Expected<void> keep(const Plan& p, KeptRead& k, Ctx& ctx)
     return {};
 }
 
-// 16 bytes a row; past work_mem none.
 Expected<void> make_index(const Plan& p, KeptRead& k, Ctx& ctx)
 {
     const auto& keys = p.keyed->keys;
-    const size_t most = ctx.work_mem > 0 ? size_t(ctx.work_mem) / sizeof(k.at[0]) : SIZE_MAX;
+    Places at;
     Row key(keys.size());
-    LOGOS_TRY(const bool whole, k.rows->each(ctx, [&](uint64_t place, RowRef row) -> Expected<bool> {
+    LOGOS_TRY_VOID(k.rows->each(ctx, [&](uint64_t place, RowRef row) -> Expected<bool> {
         for (size_t i = 0; i < keys.size(); i++) {
             LOGOS_TRY(key[i], eval(*keys[i], row, ctx));
             if (key[i].null) return true;           // = NULL holds for no row
         }
-        if (k.at.size() == most) return false;
-        k.at.emplace_back(hash_values(key), place);
+        LOGOS_TRY_VOID(at.add(hash_values(key), place, ctx));
         return true;
     }));
-    k.indexed = true;
-    k.too_large = !whole;
-    if (k.too_large) k.at = {};
-    std::ranges::sort(k.at);
+    LOGOS_TRY_VOID(at.made(ctx));
+    k.at = std::move(at);
     return {};
 }
 
@@ -147,15 +143,16 @@ Expected<bool> run_kept(const Plan& p, Ctx& ctx, const Sink& sink)
     if (p.keyed && !std::exchange(k->run_before, true)) return run(*p.inputs[0], ctx, sink);
     LOGOS_TRY_VOID(keep(p, *k, ctx));
     const bool by_key = p.keyed && !p.keyed->keys.empty();
-    if (by_key && !k->indexed) { LOGOS_TRY_VOID(make_index(p, *k, ctx)); }
-    if (!by_key || k->too_large) return k->rows->each(ctx, [&](uint64_t, RowRef r) { return give(sink, r, ctx); });
+    if (by_key && !k->at) { LOGOS_TRY_VOID(make_index(p, *k, ctx)); }
+    if (!by_key) return k->rows->each(ctx, [&](uint64_t, RowRef r) { return give(sink, r, ctx); });
     const auto& vals = p.keyed->vals;
     Row key(vals.size());
     for (size_t i = 0; i < vals.size(); i++) {
         LOGOS_TRY(key[i], eval(*vals[i], RowRef{}, ctx));
     }
-    const auto found = std::ranges::equal_range(k->at, hash_values(key), {}, &std::pair<uint64_t, uint64_t>::first);
-    return k->rows->give_at(found, ctx, sink);
+    std::vector<uint64_t> places;
+    LOGOS_TRY_VOID(k->at->find(hash_values(key), places));
+    return k->rows->give_at(places, ctx, sink);
 }
 
 }

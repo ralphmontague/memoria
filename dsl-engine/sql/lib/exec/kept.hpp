@@ -17,8 +17,7 @@
 // Rows that a statement keeps to read them again (docs/query-core-design.md, 8): of a relation that several places read, and of
 // an input of a subquery that is run for each row outside, found there by the values of some of its columns.
 
-#include "exec.hpp"
-#include "spill.hpp"
+#include "places.hpp"
 
 #include <functional>
 #include <optional>
@@ -40,7 +39,7 @@ public:
     using Each = std::function<Expected<bool>(uint64_t, RowRef)>;
     // All of them, till `f` wants no more; false then.
     Expected<bool> each(Ctx& ctx, const Each& f);
-    Expected<bool> give_at(std::span<const std::pair<uint64_t, uint64_t>> at, Ctx& ctx, const Sink& sink);
+    Expected<bool> give_at(std::span<const uint64_t> places, Ctx& ctx, const Sink& sink);
 
     Ctx::WorkTable work_table() noexcept
     {
@@ -61,8 +60,7 @@ private:
 struct KeptRead {
     bool run_before{};                                       // by a key: a run went by, and its rows were not kept
     std::shared_ptr<KeptRows> rows;
-    bool indexed{}, too_large{};
-    std::vector<std::pair<uint64_t, uint64_t>> at;           // (hash of the key, a row's place), sorted
+    std::optional<Places> at;
 };
 
 Expected<bool> run_kept(const Plan& p, Ctx& ctx, const Sink& sink);

@@ -1767,6 +1767,10 @@ private:
                 k.null = DatalogTable::Column::Null::out;
                 i += 2;
             }
+            else if (i + 1 < ws.size() && is_word(ws[i], "is") && is_word(ws[i + 1], "null")) {
+                k.null = DatalogTable::Column::Null::asked;
+                i += 2;
+            }
             else if (i < ws.size() && is_word(ws[i], "null")) {
                 k.null = DatalogTable::Column::Null::only;
                 i++;
@@ -1778,7 +1782,7 @@ private:
                 i += 2;
             }
             if (i < ws.size()) {
-                return st_.add_error(at(c), std::format("column '{}': after its name come 'as' and a name, then 'or' and a constant, 'not null' or 'null'", k.name));
+                return st_.add_error(at(c), std::format("column '{}': after its name come 'as' and a name, then 'or' and a constant, 'not null', 'null' or 'is null'", k.name));
             }
             Attr a;
             a.name = k.as.empty() ? k.name : k.as;

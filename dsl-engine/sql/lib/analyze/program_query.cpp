@@ -71,25 +71,34 @@ bool total(DlFn f) noexcept
 
 // ---- which programs
 
-void each_atom(const ExprPtr& e, const std::function<void(const Atom&)>& f);
+// An aggregate that may be written twice, for each row outside and for all of them. Those within it are then written four times,
+// and so on: no further than this.
+constexpr int TwiceWithin = 3;
 
-void each_atom(const std::vector<Literal>& body, const std::function<void(const Atom&)>& f)
+// `within`: so many aggregates.
+void each_atom(const ExprPtr& e, const std::function<void(const Atom&)>& f, int within);
+
+void each_atom(const std::vector<Literal>& body, const std::function<void(const Atom&)>& f, int within = 0)
 {
     for (const Literal& l: body) {
         if (l.kind == LitKind::constraint) {
-            each_atom(l.cond, f);
+            each_atom(l.cond, f, within);
             continue;
         }
         f(l.atom);
-        for (const auto& a: l.atom.args) each_atom(a, f);
+        for (const auto& a: l.atom.args) each_atom(a, f, within);
     }
 }
 
-void each_atom(const ExprPtr& e, const std::function<void(const Atom&)>& f)
+bool is_grouped(const ee::Expr& e);
+
+void each_atom(const ExprPtr& e, const std::function<void(const Atom&)>& f, int within)
 {
     if (!e) return;
-    for (const auto& a: e->args) each_atom(a, f);
-    each_atom(e->body, f);
+    for (const auto& a: e->args) each_atom(a, f, within);
+    if (e->op != ExprOp::aggregate) return;
+    each_atom(e->body, f, within + 1);
+    if (within < TwiceWithin && is_grouped(*e)) each_atom(e->body, f, within + 1);
 }
 
 bool is_range(const ExprPtr& e) { return e->op == ExprOp::functor && e->name == "range"; }
@@ -156,6 +165,28 @@ void needed(const ee::Expr& e, std::set<int>& r)
 
 }
 
+namespace {
+
+// Whether an atom of the body gives the variable a value.
+bool gives(const std::vector<Literal>& body, int var)
+{
+    return std::ranges::any_of(body, [&](const Literal& l) {
+        return l.kind == LitKind::atom && std::ranges::any_of(l.atom.args, [&](const ExprPtr& a) { return a->op == ExprOp::var && a->var == var; });
+    });
+}
+
+// An aggregate that is asked for values of variables from outside, all of which its own atoms give: it has a value for a group
+// of their rows.
+bool is_grouped(const ee::Expr& e)
+{
+    if (e.op != ExprOp::aggregate) return false;
+    std::set<int> vars;
+    needed(e, vars);
+    return !vars.empty() && std::ranges::all_of(vars, [&](int v) { return gives(e.body, v); });
+}
+
+}
+
 // A value being written: its node, how large it is, and whether it may have none (NULL), which drops the row.
 struct ProgramQuery::Written {
     SExpr e;
@@ -211,7 +242,7 @@ std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int outpu
                     depth[size_t(x.rel_id)] = std::max(depth[size_t(x.rel_id)], depth[size_t(rel)] + 1);
                 };
                 each_atom(r->body, read);
-                for (const auto& x: r->head.args) each_atom(x, read);
+                for (const auto& x: r->head.args) each_atom(x, read, 0);
             }
         }
     }
@@ -240,6 +271,18 @@ SExpr ProgramQuery::dl(DlFn f, SqlType t, std::vector<SExpr> args)
     return e;
 }
 
+// A text that is compared by its bytes, whatever collation its column has: a program's strings are what they are made of.
+static SExpr by_bytes(SExpr e)
+{
+    if (!is_string(e->get_type().id) || e->get_type().coll == 0) return e;
+    auto c = clone(e);
+    c->set_type_coll(0);
+    c->set_coll_how(CollExplicit);
+    c->set_coll_set(true);
+    set_key(*c);
+    return c;
+}
+
 // The value as functors have it: an int8, a ubigint, a float8 that is no -0, or a text.
 Expected<SExpr> ProgramQuery::word(SExpr e)
 {
@@ -251,7 +294,7 @@ Expected<SExpr> ProgramQuery::word(SExpr e)
     if (is_integer(t) && t != TypeId::int8) return ops_.coerce(std::move(e), SqlType{TypeId::int8});
     if (is_float(t)) return e->get_kind() == BK::dl || e->get_kind() == BK::constant ? e : dl(DlFn::word, SqlType{TypeId::float8}, {std::move(e)});
     if (t == TypeId::varchar) return ops_.coerce(std::move(e), SqlType{TypeId::text});
-    return e;
+    return by_bytes(std::move(e));
 }
 
 // A word, or a value of the type already, as a value of it.
@@ -293,9 +336,7 @@ Expected<SExpr> ProgramQuery::compared(Fn f, SExpr a, SExpr b)
         LOGOS_TRY(a, ops_.coerce(std::move(a), common));
         LOGOS_TRY(b, ops_.coerce(std::move(b), common));
     }
-    auto e = call(f, SqlType{TypeId::boolean}, {std::move(a), std::move(b)});
-    set_key(*e);                // without a collation: texts by their bytes, whatever the columns have
-    return e;
+    return call(f, SqlType{TypeId::boolean}, {by_bytes(std::move(a)), by_bytes(std::move(b))});
 }
 
 SExpr ProgramQuery::has_value(SExpr e)
@@ -366,10 +407,10 @@ SExpr ProgramQuery::column(const Body& b, int at)
 // ---- a body
 
 // `plan`, whose frame `corr` is over the columns of the units before it.
-int ProgramQuery::beside(Body& b, RExpr plan, std::vector<SExpr> corr)
+int ProgramQuery::beside(Body& b, RExpr plan, std::vector<SExpr> corr, const std::optional<make::Groups>& groups)
 {
     const int n = int(plan->get_types().size());
-    return b.add(corr.empty() ? std::move(plan) : make::lateral(std::move(plan), std::move(corr)), n);
+    return b.add(corr.empty() ? std::move(plan) : make::lateral(std::move(plan), std::move(corr), groups), n);
 }
 
 // A body inside another: the values that it takes from there are its frame's.
@@ -392,15 +433,9 @@ std::vector<SExpr> ProgramQuery::from_outside(const std::set<int>& vars, const B
     return corr;
 }
 
-Expected<int> ProgramQuery::aggregate(const ee::Expr& e, Body& b)
+// Over the rows of `in`. `shown`: the witnesses' variables, in the order of its columns.
+Expected<SAgg> ProgramQuery::aggregation(const ee::Expr& e, Body& in, std::vector<int>& shown)
 {
-    Body in;
-    in.distinct = true;
-    std::set<int> vars;
-    needed(e, vars);
-    auto corr = from_outside(vars, b, in);
-    LOGOS_TRY_VOID(body(e.body, in));
-
     SAgg agg;
     agg.fn = e.name == "count" ? AggFn::dl_count : e.name == "sum" ? AggFn::dl_sum : e.name == "min" ? AggFn::dl_min
            : e.name == "max" ? AggFn::dl_max : e.name == "pick" ? AggFn::dl_pick : AggFn::dl_mean;
@@ -417,7 +452,6 @@ Expected<int> ProgramQuery::aggregate(const ee::Expr& e, Body& b)
         LOGOS_TRY(auto x, value(e.args[1], in));
         LOGOS_TRY(agg.arg2, word(std::move(x.e)));
     }
-    std::vector<int> shown;
     for (const int w: e.witnesses) {
         const auto at = in.home.find(w);
         if (at == in.home.end()) continue;
@@ -425,8 +459,58 @@ Expected<int> ProgramQuery::aggregate(const ee::Expr& e, Body& b)
         agg.witnesses.push_back(std::move(x));
         shown.push_back(w);
     }
+    return agg;
+}
+
+// The aggregate for all values of `vars` at once, those that it takes from `b`; none: its body does not give them.
+Expected<std::optional<make::Groups>> ProgramQuery::groups(const ee::Expr& e, const std::set<int>& vars, const Body& b)
+{
+    Body in;
+    in.distinct = true;
+    std::vector<int> by;
+    for (const int v: vars) {
+        const auto at = b.home.find(v);
+        if (at == b.home.end()) continue;
+        if (at->second.e->get_kind() == BK::constant) in.home.emplace(v, at->second);
+        else if (!gives(e.body, v)) return std::nullopt;
+        else by.push_back(v);
+    }
+    if (by.empty()) return std::nullopt;
+    LOGOS_TRY_VOID(body(e.body, in));
+    make::Groups g;
+    std::vector<SExpr> keys;
+    for (const int v: by) {
+        LOGOS_TRY(auto key, word(in.home.at(v).e));
+        LOGOS_TRY(auto val, word(b.home.at(v).e));
+        keys.push_back(std::move(key));
+        g.vals.push_back(std::move(val));
+    }
+    std::vector<int> shown;
+    LOGOS_TRY(auto agg, aggregation(e, in, shown));
+    // Of no rows a count and a sum are 0, and another has no value.
+    const SqlType t = agg.type;
+    g.none.push_back(e.name != "count" && e.name != "sum" ? constant(Value::null_of(t.id), t) : constant(t.id == TypeId::float8 ? Value::of_float(t.id, 0) : Value::of_int(t.id, 0), t));
+    for (const auto& w: agg.witnesses) g.none.push_back(constant(Value::null_of(w->get_type().id), w->get_type()));
+    g.rows = make::aggregate(rows(std::move(in)), std::move(keys), {std::move(agg)});
+    return g;
+}
+
+Expected<int> ProgramQuery::aggregate(const ee::Expr& e, Body& b)
+{
+    Body in;
+    in.distinct = true;
+    std::set<int> vars;
+    needed(e, vars);
+    auto corr = from_outside(vars, b, in);
+    std::optional<make::Groups> all;
+    within_++;
+    LOGOS_TRY_VOID(body(e.body, in));
+    std::vector<int> shown;
+    LOGOS_TRY(auto agg, aggregation(e, in, shown));
+    if (within_ <= TwiceWithin) { LOGOS_TRY(all, groups(e, vars, b)); }
+    within_--;
     const bool none = agg.fn == AggFn::dl_min || agg.fn == AggFn::dl_max || agg.fn == AggFn::dl_mean || agg.fn == AggFn::dl_pick;
-    const int at = beside(b, make::aggregate(rows(std::move(in)), {}, {std::move(agg)}), std::move(corr));
+    const int at = beside(b, make::aggregate(rows(std::move(in)), {}, {std::move(agg)}), std::move(corr), all);
     if (none) b.conds.push_back(has_value(column(b, at)));          // of no rows there is none
     for (size_t i = 0; i < shown.size(); i++) b.home.try_emplace(shown[i], Written{column(b, at + 1 + int(i))});
     return at;
@@ -593,7 +677,9 @@ Expected<std::vector<SExpr>> ProgramQuery::atom(const Atom& a, Body& b, bool dis
     if (!in) {
         if (reads_[size_t(rel)] > 1) {
             if (!works_.contains(rel)) {
+                const int within = std::exchange(within_, 0);           // it stands by itself
                 LOGOS_TRY(auto r, relation(rel));
+                within_ = within;
                 works_[rel] = ops_.work();
                 lets_.push_back({works_[rel], a_.program.rels[size_t(rel)].name, std::move(r)});
             }

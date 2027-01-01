@@ -52,7 +52,8 @@ nondeterministic collation).
   sort.
 - **Where.** The statement's (`Ctx`), as the results of subqueries are; a table kept as it was at the index's making is what the
   statement should see anyway.
-- **How large.** `work_mem`; past it the pairs are given back, and the runs read the table as before.
+- **How large.** `work_mem`; past it the pairs go to a spill, sorted (2027-01-01, [query-core-design.md](query-core-design.md), QC2c; they were given
+  back before, and each run read the table).
 - It is a property of a scan (`Plan::keyed` with `bind_cols` and `exprs`), not a kind of node: what walks plans knows it as an
   index scan.
 

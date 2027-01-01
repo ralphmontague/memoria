@@ -1358,6 +1358,15 @@ struct Apply {
     /// `pred: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Scalar>>` (key 14).
     std::optional<::memoria::sql::ir::l4::Scalar> pred() const noexcept;
     ::logos::expected<void> set_pred(const std::optional<::memoria::sql::ir::l4::Scalar>& v) noexcept;
+    /// `groups: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>>` (key 15).
+    std::optional<::memoria::sql::ir::l4::Rel> groups() const noexcept;
+    ::logos::expected<void> set_groups(const std::optional<::memoria::sql::ir::l4::Rel>& v) noexcept;
+    /// `vals: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Scalar>>>` (key 16).
+    std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>> vals() const noexcept;
+    ::logos::expected<void> set_vals(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>& v) noexcept;
+    /// `none: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Scalar>>>` (key 17).
+    std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>> none() const noexcept;
+    ::logos::expected<void> set_none(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -2851,6 +2860,12 @@ struct Apply::Ref {
     ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::type corr() const noexcept;
     /// `pred: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Scalar>>` (key 14), borrowed.
     ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Scalar>>::type pred() const noexcept;
+    /// `groups: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>>` (key 15), borrowed.
+    ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::type groups() const noexcept;
+    /// `vals: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Scalar>>>` (key 16), borrowed.
+    ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::type vals() const noexcept;
+    /// `none: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Scalar>>>` (key 17), borrowed.
+    ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::type none() const noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -6208,7 +6223,7 @@ inline auto ::memoria::sql::ir::l4::Binding::set_name(const std::optional<std::s
     return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 5, v);
 }
 inline auto ::memoria::sql::ir::l4::Apply::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Apply> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(11));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(14));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l4::Apply{std::move(m)};
 }
@@ -6323,6 +6338,33 @@ inline auto ::memoria::sql::ir::l4::Apply::Ref::pred() const noexcept -> ::logos
 }
 inline auto ::memoria::sql::ir::l4::Apply::set_pred(const std::optional<::memoria::sql::ir::l4::Scalar>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l4::Scalar>>(idl_map_, 14, v);
+}
+inline auto ::memoria::sql::ir::l4::Apply::groups() const noexcept -> std::optional<::memoria::sql::ir::l4::Rel> {
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::l4::Rel>>::read(idl_map_.at(15), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Apply::Ref::groups() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::type {
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::read(idl_map_.at(15), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Apply::set_groups(const std::optional<::memoria::sql::ir::l4::Rel>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l4::Rel>>(idl_map_, 15, v);
+}
+inline auto ::memoria::sql::ir::l4::Apply::vals() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>> {
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::read(idl_map_.at(16), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Apply::Ref::vals() const noexcept -> ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::type {
+    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::read(idl_map_.at(16), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Apply::set_vals(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>(idl_map_, 16, v);
+}
+inline auto ::memoria::sql::ir::l4::Apply::none() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>> {
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::read(idl_map_.at(17), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Apply::Ref::none() const noexcept -> ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::type {
+    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>::read(idl_map_.at(17), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Apply::set_none(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::logos::idl::Seq<::memoria::sql::ir::l4::Scalar>>>(idl_map_, 17, v);
 }
 inline auto ::memoria::sql::ir::l4::Program::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Program> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(8));

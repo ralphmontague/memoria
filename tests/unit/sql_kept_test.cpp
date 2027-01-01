@@ -22,6 +22,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <chrono>
+#include <map>
+#include <random>
+#include <vector>
+
 using namespace memoria;
 using namespace memoria::sql;
 
@@ -126,7 +132,7 @@ TEST_CASE("kept rows: in memory, in a spill, and no further than they are wanted
         int n = 0;
         const auto some = rows.each(s.ctx, [&](uint64_t, RowRef) -> Expected<bool> { return ++n < 7; });
         CHECK((some && !*some && n == 7));
-        const std::pair<uint64_t, uint64_t> at[] = {{0, places[4999]}, {0, places[3]}, {0, places[300]}};
+        const uint64_t at[] = {places[4999], places[3], places[300]};
         std::vector<int64_t> got;
         const auto given = rows.give_at(at, s.ctx, [&](RowRef r) -> Expected<bool> {
             got.push_back(r[0].i);
@@ -169,7 +175,7 @@ TEST_CASE("kept rows: for whom and from when", "[sql][kept]")
         CHECK(found.size() == 100);
         CHECK((found.front() == 4 && found[1] == 14 && found.back() == 994));
         CHECK((of(keyed)->rows == rows) == over);
-        CHECK((of(keyed)->indexed && !of(keyed)->too_large && of(keyed)->at.size() == 900));
+        CHECK((of(keyed)->at && !of(keyed)->at->spilled()));
         s.outer = none();
         CHECK(s.run(*keyed).empty());
         s.outer = number(77);
@@ -183,9 +189,9 @@ TEST_CASE("kept rows: for whom and from when", "[sql][kept]")
     CHECK(s.run(*again).size() == 1000);
     CHECK_FALSE(of(again)->rows);
     CHECK(s.run(*again).size() == 1000);
-    CHECK((of(again)->rows && !of(again)->indexed));
+    CHECK((of(again)->rows && !of(again)->at));
 
-    // An index larger than work_mem is none: all rows, and the filter above chooses.
+    // An index larger than work_mem is in a spill, and finds the same.
     s.ctx.work_mem = 899 * 16;
     s.outer = number(4);
     for (const int64_t more: {0, 16}) {
@@ -193,10 +199,75 @@ TEST_CASE("kept rows: for whom and from when", "[sql][kept]")
         const auto keyed = kept(in, false, by_outer());
         plans.push_back(keyed);
         s.run(*keyed);
-        CHECK(s.run(*keyed).size() == (more ? 100 : 1000));
-        CHECK(of(keyed)->too_large == !more);
-        CHECK(of(keyed)->at.size() == (more ? 900 : 0));
+        const auto found = s.run(*keyed);
+        CHECK(found.size() == 100);
+        CHECK((found.front() == 4 && found[1] == 14 && found.back() == 994));
+        CHECK(of(keyed)->at->spilled() == !more);
+        // It is made once: what stands there is what the next run asks.
+        of(keyed)->at = Places{};
+        CHECK(s.run(*keyed).empty());
     }
+}
+
+TEST_CASE("kept rows: places by their hashes, past memory too", "[sql][kept]")
+{
+    Statement_ s;
+    std::mt19937_64 rnd(20270101);
+    for (const int n: {0, 1, 2, 127, 128, 129, 255, 1000, 5000}) {
+        for (const int64_t most: {0, 16, 48, 128 * 16, 1000 * 16}) {
+            if (most && n * 16 / most > 400) continue;
+            for (const uint64_t hashes: {uint64_t(1), uint64_t(7), uint64_t(900), UINT64_MAX}) {
+                INFO(n << " " << most << " " << hashes);
+                s.ctx.work_mem = most;
+                Places at;
+                at.expect(uint64_t(n / 2), s.ctx);
+                std::multimap<uint64_t, uint64_t> is;
+                for (int i = 0; i < n; i++) {
+                    const uint64_t h = rnd() % hashes * (UINT64_MAX / hashes);
+                    REQUIRE(at.add(h, uint64_t(i), s.ctx));
+                    is.emplace(h, uint64_t(i));
+                }
+                REQUIRE(at.made(s.ctx));
+                CHECK(at.spilled() == (most && n * 16 > most));
+                bool same = true;
+                const auto check = [&](uint64_t h) {
+                    std::vector<uint64_t> found{77}, want{77};
+                    REQUIRE(at.find(h, found));
+                    for (auto [i, end] = is.equal_range(h); i != end; ++i) want.push_back(i->second);
+                    same = same && found == want;
+                };
+                for (int i = 0; i < 300; i++) check(rnd() % hashes * (UINT64_MAX / hashes));
+                size_t k = 0;
+                for (const auto& x: is) {
+                    if (k++ % 7 == 0) check(x.first);
+                }
+                for (const uint64_t h: {uint64_t(0), uint64_t(5), UINT64_MAX}) check(h);
+                CHECK(same);
+            }
+        }
+    }
+}
+
+// A search reads to the last of its hash, not to the end.
+TEST_CASE("kept rows: a place is found by few reads", "[sql][kept]")
+{
+    Statement_ s;
+    s.ctx.work_mem = 64 * 1024;
+    Places at;
+    const uint64_t n = 400000;
+    for (uint64_t i = 0; i < n; i++) REQUIRE(at.add(i * 2654435761 % n, i, s.ctx));
+    REQUIRE(at.made(s.ctx));
+    REQUIRE(at.spilled());
+    const auto time = [&](uint64_t from) {
+        const auto start = std::chrono::steady_clock::now();
+        std::vector<uint64_t> found;
+        for (uint64_t h = from; h < from + 400; h++) REQUIRE(at.find(h, found));
+        CHECK(found.size() == 400);
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
+    const double first = std::min(time(0), time(500)), last = std::min(time(n - 400), time(n - 900));
+    INFO(first << " " << last);
+    CHECK(first < last * 30);
 }
 
 // Each node read by two others: as many ways as no walk could go.
@@ -240,7 +311,10 @@ TEST_CASE("kept rows: the hash table above them is kept too", "[sql][kept]")
         walk(DatabaseAccess::plan(*st));
         return r;
     };
-    CHECK(builds("SELECT * FROM (DATALOG $$r(a, n) :- t(a: a), n = sum y : { q(a, y), y < 100 }. q(x, y) :- e(a: x, b: z), e(a: z, b: y), y < 2000.$$) p") == std::vector{true});
+    CHECK(builds("SELECT * FROM (DATALOG $$r(a, n) :- t(a: a), n = sum y : { q(x, y), x < a, y < 100 }. q(x, y) :- e(a: x, b: z), e(a: z, b: y), y < 2000.$$) p") == std::vector{true});
     CHECK(builds("SELECT t.a, z.n FROM t, LATERAL (SELECT count(*) AS n FROM e, (SELECT DISTINCT a, b FROM e) d WHERE e.a = t.b AND d.a = e.b) z") == std::vector{true});
+    // Of an aggregate's groups too.
+    REQUIRE(db.exec("CREATE VIEW counts AS DATALOG $$r(a, n) :- t(a: a), n = count : { e(a: a) }.$$; CREATE VIEW twice AS SELECT DISTINCT * FROM e"));
+    CHECK(builds("SELECT t.a, z.n FROM t, LATERAL (SELECT sum(c.n) AS n FROM counts c, (SELECT * FROM twice OFFSET 0) w WHERE w.b < t.b AND c.a < 9) z") == std::vector{true, true});
     CHECK(builds("SELECT t.a, z.n FROM t, LATERAL (SELECT count(*) AS n FROM e, (SELECT DISTINCT a, b FROM e) d WHERE e.a = t.b AND d.a + t.a = e.b) z") == std::vector{false});
 }

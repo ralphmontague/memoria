@@ -17,6 +17,8 @@
 //  - Q4: tables made, renamed and dropped after the definition do what they do to a view in SQL;
 //  - an error has its place in the text as it was written.
 
+#include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
+
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/value.hpp>
@@ -237,11 +239,8 @@ TEST_CASE("names: rows are counted as rows", "[sql][names]")
     // A table without a key: its rows are those that differ.
     CHECK(asked(*db, "r(n) :- n = count : visits(customer: 1).") == "2");
     exec(*db, "CREATE VIEW cities AS SELECT id, city FROM customers");
-    const auto r = refused(*db, "SELECT * FROM (DATALOG $$ r(n) :- n = count : cities(city: \"Oslo\"). $$) x");
-    CHECK(r.state == "0A000");
-    CHECK(r.message == "the rows of 'cities' cannot be counted: it has no key, and its column 'id' may be NULL");
-    CHECK(r.at == "cities(city:");
-    CHECK(refused(*db, "SELECT * FROM (DATALOG $$ r(1) :- cities(id: _). $$) x").message == "'cities' asks for any row of 'cities', whose columns may all be NULL");
+    CHECK(asked(*db, "r(n) :- n = count : cities(city: \"Oslo\").") == rows(*db, "SELECT count(DISTINCT id) FROM cities WHERE city = 'Oslo'"));
+    CHECK(asked(*db, "r(1) :- cities(id: _).") == "1");
     exec(*db, "CREATE TABLE long(d interval PRIMARY KEY, n int NOT NULL)");
     const auto l = refused(*db, "SELECT * FROM (DATALOG $$ r(n) :- n = count : long(n: 1). $$) x");
     CHECK(l.message == "column \"d\" of \"long\" is interval, which a Datalog program cannot read yet");
@@ -252,6 +251,90 @@ TEST_CASE("names: rows are counted as rows", "[sql][names]")
     CHECK(asked(*db, "c(i, t) :- cities(id: i, city: t). r(n) :- n = count : c(t: \"Oslo\").") == "1");
 }
 
+// Rows with NULLs and without a key: those that differ, as a query of SQL counts them; in the planner's query, in the engine of
+// programs, in the circuit of views and in the one of a module's rules.
+TEST_CASE("names: rows without a key are told apart by their NULLs too", "[sql][names]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE z(i int, x text, f boolean, d date, m numeric, u uuid, r real, h time, s timestamptz)");
+    exec(*db, "CREATE VIEW over_z AS SELECT i, x, m FROM z");
+    const std::vector<std::string> programs{
+        "r(n) :- n = count : z(i: _).", "r(n) :- n = count : z(i: 1).", "r(x, n) :- z(x: x), n = count : z(x: x).", "r(x, n) :- z(x: x), n = sum i : z(x: x, i: i).",
+        "r(n) :- n = count : z(i: null).", "r(n) :- n = count : over_z(m: _).", "r(x, n) :- over_z(x: x), n = count : over_z(x: x).", "r(1) :- z(i: _). r(2) :- over_z(x: _)."};
+    const std::vector<std::string> queries{
+        "SELECT count(*) FROM (SELECT DISTINCT * FROM z) q", "SELECT count(*) FROM (SELECT DISTINCT * FROM z WHERE i = 1) q",
+        "SELECT x, count(*) FROM (SELECT DISTINCT * FROM z) q WHERE x IS NOT NULL GROUP BY x ORDER BY 1",
+        "SELECT x, sum(coalesce(i, 0)) FROM (SELECT DISTINCT * FROM z) q WHERE x IS NOT NULL GROUP BY x ORDER BY 1",
+        "SELECT count(*) FROM (SELECT DISTINCT * FROM z WHERE i IS NULL) q", "SELECT count(*) FROM (SELECT DISTINCT * FROM over_z) q",
+        "SELECT x, count(*) FROM (SELECT DISTINCT * FROM over_z) q WHERE x IS NOT NULL GROUP BY x ORDER BY 1",
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM z) UNION ALL SELECT 2 WHERE EXISTS (SELECT 1 FROM z) ORDER BY 1"};
+    for (size_t i = 0; i < programs.size(); i++) {
+        exec(*db, std::format("CREATE MATERIALIZED VIEW v{} WITH (incremental = true) AS DATALOG $$ {} $$", i, programs[i]));
+        // The second in a machine: for its key.
+        for (const char* more: {"", ".decl one(a: int, b: int) key a one(x, 1) :- x = 1. "}) {
+            exec(*db, std::format("create module as $m$module {}{};\npub rules w() {{ {}{} }}$m$", *more ? "k" : "p", i, more, programs[i]));
+        }
+    }
+    int counted = 0;
+    const auto check = [&] {
+        for (size_t i = 0; i < programs.size(); i++) {
+            INFO(programs[i]);
+            const std::string is = rows(*db, queries[i]);
+            CHECK(asked(*db, programs[i]) == is);
+            CHECK(rows(*db, std::format("SELECT * FROM v{} ORDER BY 1", i)) == is);
+            Binder::programs_by_engine = true;
+            CHECK(asked(*db, programs[i], "ORDER BY 1 -- by the engine") == is);
+            Binder::programs_by_engine = false;
+            const auto given = [&](const char* m) { return rows(*db, std::format("select r -> 'value' from reeve_try($r$return rows(sql select * from ${{{}{}.w().r}} s order by 1);$r$) r", m, i)); };
+            CHECK(given("k") == given("p"));
+            CHECK(given("k").starts_with("["));
+            counted += given("k").contains("2");
+        }
+    };
+    check();
+    // A value that is the constant of those without one is another row.
+    exec(*db, "INSERT INTO z VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
+    exec(*db, "INSERT INTO z(i, x) VALUES (0, NULL), (1, 'a'), (1, 'a'), (1, ''), (1, NULL), (NULL, 'a'), (0, 'a')");
+    check();
+    exec(*db, "INSERT INTO z(i, x, f) VALUES (1, 'a', false), (1, 'a', true)");
+    exec(*db, "INSERT INTO z(i, x, d) VALUES (1, 'a', 'epoch'), (1, 'b', NULL)");
+    exec(*db, "INSERT INTO z(i, x, m) VALUES (1, 'a', 0), (1, 'a', 0.0), (1, 'a', 1.50), (1, 'b', 1.5)");
+    exec(*db, "INSERT INTO z(i, x, u) VALUES (1, 'a', '00000000-0000-0000-0000-000000000000')");
+    exec(*db, "INSERT INTO z(i, x, r) VALUES (1, 'a', 0), (1, 'a', 2.5)");
+    exec(*db, "INSERT INTO z(i, x, h) VALUES (1, 'a', '00:00'), (1, 'a', '12:00')");
+    exec(*db, "INSERT INTO z(i, x, s) VALUES (1, 'a', 'epoch')");
+    check();
+    exec(*db, "UPDATE z SET i = NULL WHERE x = 'b'");
+    exec(*db, "DELETE FROM z WHERE x IS NULL");
+    check();
+    CHECK(counted > 5);
+    // A program may ask so itself. A column that is never NULL says false.
+    exec(*db, "CREATE TABLE k(id int PRIMARY KEY, v int)");
+    exec(*db, "INSERT INTO k VALUES (1, 5), (2, NULL), (3, 0)");
+    const std::string says = ".table k(id, v or 0, v as none is null, id as never is null) .decl r(i: number, v: number, n: boolean, e: boolean) r(i, v, n, e) :- k(i, v, n, e).";
+    CHECK(asked(*db, says) == "1,5,f,f 2,0,t,f 3,0,f,f");
+    exec(*db, "CREATE MATERIALIZED VIEW told WITH (incremental = true) AS DATALOG $$ " + says + " $$");
+    exec(*db, "UPDATE k SET v = NULL WHERE id = 1");
+    CHECK(rows(*db, "SELECT * FROM told ORDER BY 1") == "1,0,t,f 2,0,t,f 3,0,f,f");
+    exec(*db, "CREATE MATERIALIZED VIEW over_told WITH (incremental = true) AS DATALOG $$ .table told(i, n as x is null) .decl r(i: number, x: boolean) r(i, x) :- told(i, x). $$");
+    CHECK(rows(*db, "SELECT * FROM over_told ORDER BY 1") == "1,f 2,f 3,f");
+    // The same column as its value and as what it says, each in the circuit by itself.
+    exec(*db, "CREATE MATERIALIZED VIEW as_value WITH (incremental = true) AS DATALOG $$ .table k(id) .decl r(i: number) r(i) :- k(i). $$");
+    exec(*db, "CREATE MATERIALIZED VIEW as_asked WITH (incremental = true) AS DATALOG $$ .table k(id as x is null) .decl r(x: boolean) r(x) :- k(x). $$");
+    CHECK(rows(*db, "SELECT * FROM as_value ORDER BY 1") == "1 2 3");
+    CHECK(rows(*db, "SELECT * FROM as_asked") == "f");
+    // A table that has the name which the program would give to the answer.
+    exec(*db, "CREATE TABLE named(a int, null_1 int, null_2 int)");
+    exec(*db, "INSERT INTO named VALUES (1, NULL, NULL), (NULL, 1, NULL), (NULL, NULL, 1), (1, NULL, NULL)");
+    CHECK(asked(*db, "r(n) :- n = count : named(a: _).") == "3");
+    CHECK(asked(*db, "r(x) :- named(a: _), x = 1.") == "1");
+    exec(*db, "CREATE VIEW of_named AS DATALOG $$ r(n) :- n = count : named(a: _). $$");
+    const std::string text = rows(*db, "SELECT pg_get_viewdef('of_named'::regclass)");
+    INFO(text);
+    for (const char* name: {"a as null_1_ is null", "null_1 as null_2_ is null", "null_2 as null_3 is null"}) CHECK(text.contains(name));
+}
+
 TEST_CASE("names: types are SQL's, and follow from the rules", "[sql][names]")
 {
     auto db = Database::open();
@@ -259,6 +342,9 @@ TEST_CASE("names: types are SQL's, and follow from the rules", "[sql][names]")
     shop(*db);
     CHECK(shape(*db, "SELECT * FROM (DATALOG $$ r(d, a, d2, 1.5) :- orders(due: d, amount: a), d2 = d + 1. $$) x") == "d date, a numeric, d2 date, c4 double precision");
     CHECK(asked(*db, "r(i, d2) :- orders(id: i, due: d), d2 = d + 1, i < 11.") == "10,2026-01-02");
+    // In whatever order the body says it, and through aggregates.
+    CHECK(shape(*db, "SELECT * FROM (DATALOG $$ r(w, d) :- w = z, z = y, y = x, x = d, orders(due: d). $$) x") == "w date, d date");
+    CHECK(shape(*db, "SELECT * FROM (DATALOG $$ r(i, w) :- w = z, z = y, y = max d : { orders(customer: i, due: d) }, customers(id: i). $$) x") == "i bigint, w date");
     CHECK(asked(*db, "r(i) :- orders(id: i, amount: \"7.5\").") == "11");
     // A program may say some of it by .table and .decl.
     CHECK(asked(*db, ".table orders as o(id, due as d) r(i) :- o(i, d), customers(id: i2), i2 = i - 9, d < \"2026-02-01\".") == "10 12");

@@ -52,6 +52,8 @@ Expected<void> add_checks(RowChecks& out, Expected<std::vector<std::pair<std::st
 bool immutable_expr(const BExprP& e);
 // Whether a statement may compute it more than once (V-f).
 bool steady_expr(const BExprP& e);
+// `e` with each of its columns the expression of that number.
+BExprP over_columns(const BExprP& e, const std::vector<BExprP>& is);
 
 // The node (Binder::origin_pos's) each expression compiled of `b`'s document was made of.
 std::unordered_map<const BExpr*, const void*> origins(const Binder& b);

@@ -25,6 +25,7 @@
 #include "external_sort.hpp"
 #include "gin.hpp"
 #include "kept.hpp"
+#include "places.hpp"
 #include "pg_regex.hpp"
 #include "pg_trgm.hpp"
 #include "pg_tsearch.hpp"
@@ -1371,8 +1372,7 @@ Expected<bool> run_index_scan(const Plan& p, RowRef outer, Ctx& ctx, const Sink&
 
 namespace {
 
-// A keyed scan (docs/sql-plan-conditions-design.md, P3): its index made of the whole table, 16 bytes a row; past
-// work_mem none.
+// A keyed scan (docs/sql-plan-conditions-design.md, P3): its index made of the whole table, 16 bytes a row.
 Expected<void> make_keyed(const Plan& p, KeyedIndex& ix, Ctx& ctx)
 {
     const auto& keys = p.keyed->keys;
@@ -1381,33 +1381,26 @@ Expected<void> make_keyed(const Plan& p, KeyedIndex& ix, Ctx& ctx)
     std::vector<uint8_t> used(p.types.size(), 0);
     for (int i: slots) used[size_t(i)] = 1;
     Row key(keys.size());
-    const size_t most = ctx.work_mem > 0 ? size_t(ctx.work_mem) / sizeof(ix.at[0]) : SIZE_MAX;
-    if (size_t(ix.rows) <= most) ix.at.reserve(size_t(ix.rows));
-    bool fits = true;
+    auto at = std::make_shared<Places>();
+    at->expect(uint64_t(ix.rows), ctx);
     LOGOS_TRY_VOID(ctx.st->stream(*p.table, [&](int64_t id, RowRef row) -> Expected<bool> {
         if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
         for (size_t i = 0; i < keys.size(); i++) {
             LOGOS_TRY(key[i], eval(*keys[i], row, ctx));
             if (key[i].null) return true;   // = NULL holds for no row
         }
-        fits = ix.at.size() < most;
-        if (fits) ix.at.emplace_back(hash_values(key), id);
-        return fits;
+        LOGOS_TRY_VOID(at->add(hash_values(key), uint64_t(id), ctx));
+        return true;
     }, &used));
-    if (!fits) {
-        ix.at = {};
-        ix.state = KeyedIndex::State::too_large;
-        return {};
-    }
-    std::ranges::sort(ix.at);
-    ix.state = KeyedIndex::State::made;
+    LOGOS_TRY_VOID(at->made(ctx));
+    ix.at = std::move(at);
     return {};
 }
 
 Expected<bool> run_keyed_scan(const Plan& p, Ctx& ctx, const Sink& sink)
 {
     KeyedIndex& ix = ctx.keyed[&p];
-    if (ix.state == KeyedIndex::State::reading) {
+    if (!ix.at) {
         if (ix.rows < 0) { LOGOS_TRY(ix.rows, ctx.st->row_count(*p.table)); }
         if (ix.read >= ix.rows && ix.read > 0) { LOGOS_TRY_VOID(make_keyed(p, ix, ctx)); }
     }
@@ -1418,7 +1411,7 @@ Expected<bool> run_keyed_scan(const Plan& p, Ctx& ctx, const Sink& sink)
         stopped = !more;
         return more;
     };
-    if (ix.state != KeyedIndex::State::made) {
+    if (!ix.at) {
         LOGOS_TRY_VOID(ctx.st->stream(*p.table, [&](int64_t id, RowRef row) -> Expected<bool> {
             ix.read++;
             return give_row(id, row);
@@ -1431,11 +1424,10 @@ Expected<bool> run_keyed_scan(const Plan& p, Ctx& ctx, const Sink& sink)
         LOGOS_TRY(key[i], eval(*vals[i], RowRef{}, ctx));
         if (key[i].null) return true;
     }
-    const auto found = std::ranges::equal_range(ix.at, hash_values(key), {}, &std::pair<uint64_t, int64_t>::first);
+    std::vector<uint64_t> found;
+    LOGOS_TRY_VOID(ix.at->find(hash_values(key), found));
     if (found.empty()) return true;
-    std::vector<int64_t> ids;
-    ids.reserve(found.size());
-    for (const auto& [h, id]: found) ids.push_back(id);
+    const std::vector<int64_t> ids(found.begin(), found.end());
     LOGOS_TRY_VOID(ctx.st->fetch(*p.table, ids, give_row, p.cols_used.get()));
     return !stopped;
 }

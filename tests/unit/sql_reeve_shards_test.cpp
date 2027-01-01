@@ -221,6 +221,8 @@ TEST_CASE("reeve shards: an actor from SQL", "[reeve]")
     p.exec("select m.clerk_placed('" + c + "', 1, 10.50, 'x')");
     p.exec("insert into m.clerk_placed (actor, id, amount, who) values ('" + c + "', 2, 20, 'y'), ('" + c + "', 3, 30, 'z')");
     CHECK(p.rows("select id, amount, who from m.clerk_open where actor = '" + c + "' order by id") == "1|10.5|x\n2|20|y\n3|30|z");
+    CHECK(p.rows("select count(*) from m.clerk_open where actor >= '" + c + "' and actor <= '" + c + "'") == "3");
+    CHECK(p.rows("select count(*) from m.clerk_open where actor < '" + c + "'") == "0");
     CHECK(p.rows("select m.clerk_debt('" + c + "')") == "60.5");
 
     // Two more, in other shards.

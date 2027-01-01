@@ -288,6 +288,99 @@ TEST_CASE("sql plan conditions: P5 a hash table kept from run to run", "[sql][pl
     CHECK(std::stoll(one(db, "SELECT nextval('q')")) == std::stoll(before) + 1 + 3 * 3);
 }
 
+// A range from outside, or a list, on its way to an index (docs/query-core-design.md, QC2c).
+TEST_CASE("sql plan conditions: ranges through what makes rows of classes", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE t(a int PRIMARY KEY, b int, c text, n numeric); CREATE INDEX ON t(c); CREATE INDEX ON t(n)");
+    exec(db, "INSERT INTO t SELECT i, i % 9, 'c' || i, i / 10.0 FROM generate_series(1, 600) i");
+    exec(db, "CREATE VIEW wide AS SELECT a::bigint AS a, b::bigint AS b, c FROM t");
+    exec(db, "CREATE VIEW sums AS SELECT a::bigint AS a, c, sum(b) AS s FROM t GROUP BY a, c");
+    const auto by = [&](const std::string& from, const std::string& cond, std::string_view part, bool is = true) {
+        const std::string q = "SELECT * FROM " + from + " WHERE " + cond;
+        const std::string p = plan(db, q);
+        INFO(q + ": " + p);
+        CHECK(has(p, part) == is);
+        CHECK(rows(db, q) == rows(db, "SELECT * FROM " + from + " WHERE " + held(cond)));
+    };
+    const std::string range = "Index Scan t (range of a)";
+    for (const char* cond: {"a < 7", "a <= 7", "a > 590", "a >= 590", "7 > a", "a < 7 AND a > 2", "a < 7::bigint", "a < 3000000000 AND a > 595", "a > 3000000000"}) {
+        by("t", cond, range);
+        by("wide", cond, range);
+        by("(SELECT DISTINCT a, c FROM t) q", cond, range);
+        by("(SELECT DISTINCT a::bigint AS a, c FROM t) q", cond, range);
+        by("sums", cond, range);
+        by("(SELECT a, c FROM t UNION SELECT a, c FROM wide) q", cond, range);
+        by("(SELECT a FROM t UNION ALL SELECT max(a) FROM t GROUP BY b) q", cond, range);
+        by("(SELECT DISTINCT a, c FROM t WHERE b IS NOT NULL ORDER BY c) q", cond, range);
+        by("(SELECT w.a, sum(t.a) FROM wide w JOIN t ON t.a = w.a GROUP BY w.a) q", cond, "range of a");
+    }
+    by("sums", "a IN (3, 5, 900)", "Index Scan t (a of 3 values)");
+    by("wide", "a IN (3, 5, 900)", "Index Scan t (a of 3 values)");
+    by("(SELECT DISTINCT c FROM t) q", "c < 'c2'", "range of c");
+    by("(SELECT DISTINCT n FROM t) q", "n < 1.50", "range of n");
+    // Not what is no column's range, and not through what a condition would change.
+    by("sums", "s < 3", "Index", false);
+    by("sums", "a + 0 < 7", "Index", false);
+    by("(SELECT a, c FROM t ORDER BY b, a LIMIT 50) q", "a < 30", range, false);
+    by("(SELECT DISTINCT ON (b) b, a FROM t ORDER BY b, a DESC) q", "a < 598", range, false);
+    by("(SELECT DISTINCT ON (b) b, a FROM t ORDER BY b, a DESC) q", "a = 300", "Index Scan t", false);
+    by("(SELECT DISTINCT ON (b) b, a FROM t ORDER BY b, a DESC) q", "b = 3 AND a = 300", "Index Scan t", false);
+    by("(SELECT DISTINCT ON (a) b, a FROM t ORDER BY a, b) q", "a < 20 AND b > 1", range);
+    by("(SELECT a, row_number() OVER (ORDER BY a DESC) AS r FROM t) q", "a < 7", range, false);
+    by("(SELECT DISTINCT a FROM t) q", "a < (random() * 0)::int + 7", range, false);
+    // Equal by a collation that is not the column's: asked where the rows are, and found by no index of other equalities.
+    exec(db, "CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false); INSERT INTO t VALUES (1001, 1, 'C7', 1)");
+    for (const char* cond: {"c COLLATE ci = 'C7'", "c COLLATE ci IN ('C7', 'x')", "c COLLATE ci <= 'C1'"}) {
+        for (const char* from: {"t", "(SELECT DISTINCT c FROM t) q", "(SELECT c, count(*) AS n FROM t GROUP BY c) q"}) by(from, cond, "Index", false);
+    }
+    {
+        const std::string q = "SELECT * FROM (DATALOG $$.output r r(c) :- t(c: c), r0(c). r0(c) :- t(c: c). r0(c) :- r(c).$$) q";
+        INFO(plan(db, q));
+        CHECK(has(plan(db, q), "Datalog Program"));
+        CHECK(rows(db, q + " WHERE c COLLATE ci = 'C7' ORDER BY 1") == rows(db, "SELECT c FROM t WHERE c IN ('c7', 'C7') ORDER BY 1"));
+    }
+    exec(db, "DELETE FROM t WHERE a = 1001");
+    // A varchar read as a text, and compared with one.
+    exec(db, "CREATE TABLE s(a int, c varchar(9)); INSERT INTO s SELECT a, c FROM t; CREATE INDEX ON s(c); CREATE TABLE few(c text); INSERT INTO few VALUES ('c5'), ('c7'), (NULL), ('x')");
+    for (const char* cond: {"c = 'c5'", "c < 'c12'", "c = 'c5'::text", "c IN ('c5', 'c6')"}) {
+        by("s", cond, "Index Scan s");
+        by("(SELECT a, c::text AS c FROM s) q", cond, "Index Scan s");
+        by("(SELECT DISTINCT c::text AS c FROM s) q", cond, "Index Scan s");
+    }
+    by("(SELECT c::varchar(2) AS c FROM s) q", "c = 'c5'", "Index", false);
+    CHECK(has(plan(db, "SELECT s.a FROM few JOIN s ON s.c = few.c"), "Index Scan s (c)"));
+    CHECK(rows(db, "SELECT s.a FROM few JOIN s ON s.c = few.c ORDER BY 1") == std::vector<std::string>{"5", "7"});
+    // A unit that is found by the rows before it, with a condition on the frame around.
+    exec(db, "CREATE VIEW pairs AS SELECT a % 50 AS a, b, count(*) AS n FROM t GROUP BY a % 50, b; CREATE TABLE f(i int); INSERT INTO f VALUES (1), (2), (9)");
+    exec(db, "CREATE VIEW keys AS SELECT a, b, count(*) AS n FROM t GROUP BY a, b");
+    exec(db, "CREATE TABLE parts(a int NOT NULL, b int NOT NULL) PARTITION BY HASH (a); CREATE TABLE p0 PARTITION OF parts FOR VALUES WITH (MODULUS 2, REMAINDER 0); "
+             "CREATE TABLE p1 PARTITION OF parts FOR VALUES WITH (MODULUS 2, REMAINDER 1); CREATE INDEX ON parts(a, b); INSERT INTO parts SELECT i % 50, i % 9 FROM generate_series(1, 600) i");
+    exec(db, "CREATE VIEW of_parts AS SELECT a, b, count(*) AS n FROM parts GROUP BY a, b");
+    exec(db, "CREATE VIEW some_parts AS SELECT DISTINCT a, b, a + b AS n FROM parts; CREATE VIEW more_parts AS SELECT a, b, 1 AS n FROM parts UNION ALL SELECT a, b, 2 FROM parts");
+    for (const char* v: {"pairs", "keys", "of_parts", "some_parts", "more_parts"}) {
+        for (const char* op: {"=", "<", ">="}) {
+            const std::string q = std::format("SELECT o.a, z.* FROM t o, LATERAL (SELECT count(*), sum(v.n) FROM f JOIN {} v ON v.a = f.i WHERE v.b {} o.b) z WHERE o.a < 20 ORDER BY 1", v, op);
+            INFO(plan(db, q));
+            CHECK(rows(db, q) == rows(db, std::format("SELECT o.a, z.* FROM t o, LATERAL (SELECT count(*), sum(v.n) FROM f, {} v WHERE (v.a = f.i AND v.b {} o.b) OR random() < 0) z WHERE o.a < 20 ORDER BY 1", v, op)));
+        }
+    }
+    // A frame's range is not one of the rows that are kept over its runs.
+    const std::string q = "SELECT o.a, (SELECT count(*) FROM sums s WHERE s.a < o.a AND s.a > 590) FROM t o WHERE o.a > 580";
+    INFO(plan(db, q));
+    CHECK(has(plan(db, q), range));
+    CHECK(rows(db, q) == rows(db, "SELECT a, greatest(a - 591, 0) FROM t WHERE a > 580"));
+    // By a parameter, which is another in the next run.
+    auto st = db.prepare("SELECT count(*) FROM sums WHERE a < $1");
+    REQUIRE(st);
+    for (const int64_t k: {5, 50, 0}) {
+        REQUIRE(st->bind(1, Value::of_int(TypeId::int8, k)));
+        REQUIRE(st->step());
+        CHECK(*format(st->column(0)) == std::to_string(std::max<int64_t>(0, k - 1)));
+        st->reset();
+    }
+}
+
 TEST_CASE("sql plan conditions: the law", "[sql][plan_conditions][law]")
 {
     auto db = three_tables();
@@ -304,7 +397,9 @@ TEST_CASE("sql plan conditions: the law", "[sql][plan_conditions][law]")
         {"(SELECT k, max(id) AS m FROM t GROUP BY k) {}", "", {"k", "m"}, {}},
         {"(SELECT t.id, u.s FROM t FULL JOIN u ON t.k = u.k WHERE t.id > 3) {}", "", {"id"}, {"s"}},
         {"(SELECT id, k, row_number() OVER (ORDER BY id, k) AS r FROM v) {}", "", {"id", "k", "r"}, {}},
-        {"(SELECT id, s FROM u ORDER BY id LIMIT 7) {}", "", {"id"}, {"s"}}};
+        {"(SELECT id, s FROM u ORDER BY id LIMIT 7) {}", "", {"id"}, {"s"}},
+        {"(SELECT DISTINCT id::bigint AS id, k::bigint AS k, s FROM t) {}", "", {"id", "k"}, {"s"}}, {"(SELECT id::bigint AS id, k, s FROM u) {}", "", {"id", "k"}, {"s"}},
+        {"(SELECT id, k FROM t UNION SELECT id, k FROM v) {}", "", {"id", "k"}, {}}, {"(SELECT id::bigint AS id, s, count(*) AS n FROM u GROUP BY id, s) {}", "", {"id", "n"}, {"s"}}};
     std::function<std::string(const std::vector<Rel>&, int)> cond = [&](const std::vector<Rel>& in, int depth) -> std::string {
         auto number = [&]() {
             const Rel& r = in[rng() % in.size()];

@@ -473,6 +473,7 @@ private:
             [&](const ir::Apply::Ref& a) -> Expected<void> {
                 if (a.kind() != 0 && a.kind() != 2 && a.kind() != 5) return fail(std::format("an Apply of kind {}", a.kind()), at);
                 const bool anti = a.kind() == 5;   // no columns of its inner
+                if (a.groups() && (a.input() || a.kind() != 0 || !a.vals() || !a.none())) return fail("groups of an Apply that is no LATERAL input, or without their values", at);
                 if (!a.input()) {
                     // A LATERAL input of an unplanned block: its frame over the block's row.
                     if (!outer.block) return fail("an Apply without input outside an unplanned block", at);
@@ -484,6 +485,14 @@ private:
                     if (ni != w) return fail(std::format("{} columns of an inner of {}", w, ni), at);
                     if (!anti) { LOGOS_TRY_VOID(same_types(a.inner(), 0, ni)); }
                     if (a.pred()) return fail("a predicate of an Apply without input", at);
+                    if (const auto g = a.groups()) {
+                        LOGOS_TRY_VOID(opt_scalars(a.vals(), over(*outer.block), at + ".vals"));
+                        LOGOS_TRY_VOID(opt_scalars(a.none(), over(0), at + ".none"));
+                        LOGOS_TRY(const size_t ng, input(*g, "groups"));
+                        if (ng != a.vals()->size() + w || a.none()->size() != w) {
+                            return fail(std::format("groups of {} columns by {} values, and {} without a group, for {} columns", ng, a.vals()->size(), a.none()->size(), w), at);
+                        }
+                    }
                     return {};
                 }
                 LOGOS_TRY(const size_t n, input(*a.input(), "input"));
@@ -597,6 +606,7 @@ private:
             [&](const ir::Apply::Ref& x) {
                 if (auto in = x.input()) f(*in);
                 f(x.inner());
+                if (auto g = x.groups()) f(*g);
             },
             [&](const ir::Program::Ref& x) {
                 for (size_t i = 0; i < x.inputs().size(); i++) f(x.inputs()[i]);
@@ -808,6 +818,7 @@ private:
                 if (!a.input()) s += " lateral";
                 if (auto c = a.corr()) s += " corr " + scalars(*c);
                 if (auto p = a.pred()) s += " on " + scalar(*p);
+                if (auto v = a.vals()) s += " or groups by " + scalars(*v);
                 return s;
             }});
         return h;

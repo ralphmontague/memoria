@@ -42,11 +42,16 @@ struct Infer {
         }
         return {};
     }
-    void put(Env& env, const std::string& v, const ColumnKind& t)
+    static bool known(const Env& env, const std::string& v)
     {
-        if (!t.known) return;
-        auto& e = env[v];
-        if (!e.known) e = t, changed = true;
+        const auto at = env.find(v);
+        return at != env.end() && at->second.known;
+    }
+    static bool put(Env& env, const std::string& v, ColumnKind t)
+    {
+        if (!t.known || known(env, v)) return false;
+        env[v] = std::move(t);
+        return true;
     }
     ColumnKind type(const ee::Expr& e, Env& env)
     {
@@ -63,7 +68,7 @@ struct Infer {
                 if (e.name == "count") return is(K::number);
                 if (e.name == "mean") return is(K::float_);
                 Env in = env;
-                for (int i = 0; i < 4; i++) body(e.body, in);
+                body(e.body, in);
                 return e.args.empty() || !e.args[0] ? ColumnKind{} : type(*e.args[0], in);
             }
             case ee::ExprOp::functor: {
@@ -87,22 +92,36 @@ struct Infer {
             default: return {};
         }
     }
+    static bool aggregates(const ee::Expr& e)
+    {
+        return e.op == ee::ExprOp::aggregate || std::ranges::any_of(e.args, [](const ee::ExprPtr& a) { return a && aggregates(*a); });
+    }
+    // What the body says of its variables, until it says nothing new. An aggregate has a body of its own: after all else, and no
+    // more once its variable is known, for each of those within it would be walked as many times more.
     void body(const std::vector<ee::Literal>& ls, Env& env)
     {
-        for (const auto& l: ls) {
-            if (l.kind == ee::LitKind::atom) {
-                auto it = rels.find(l.atom.rel);
-                if (it == rels.end()) continue;
-                for (size_t i = 0; i < l.atom.args.size() && i < it->second.size(); i++) {
-                    if (l.atom.args[i]->op == ee::ExprOp::var) put(env, l.atom.args[i]->name, it->second[i]);
+        const auto said = [&](bool of_aggregates) {
+            bool more = false;
+            for (const auto& l: ls) {
+                if (l.kind == ee::LitKind::atom && !of_aggregates) {
+                    auto it = rels.find(l.atom.rel);
+                    if (it == rels.end()) continue;
+                    for (size_t i = 0; i < l.atom.args.size() && i < it->second.size(); i++) {
+                        if (l.atom.args[i]->op == ee::ExprOp::var) more |= put(env, l.atom.args[i]->name, it->second[i]);
+                    }
+                }
+                else if (l.kind == ee::LitKind::constraint && l.cond && l.cond->op == ee::ExprOp::functor && l.cond->name == "=" && l.cond->args.size() == 2) {
+                    for (const size_t i: {0u, 1u}) {
+                        const auto &v = *l.cond->args[i], &is = *l.cond->args[1 - i];
+                        if (v.op == ee::ExprOp::var && aggregates(is) == of_aggregates && !known(env, v.name)) more |= put(env, v.name, type(is, env));
+                    }
                 }
             }
-            else if (l.kind == ee::LitKind::constraint && l.cond && l.cond->op == ee::ExprOp::functor && l.cond->name == "=" && l.cond->args.size() == 2) {
-                const auto &a = *l.cond->args[0], &b = *l.cond->args[1];
-                if (a.op == ee::ExprOp::var) put(env, a.name, type(b, env));
-                if (b.op == ee::ExprOp::var) put(env, b.name, type(a, env));
-            }
-        }
+            return more;
+        };
+        do {
+            while (said(false)) {}
+        } while (said(true));
     }
     void run()
     {
@@ -112,9 +131,7 @@ struct Infer {
                 auto it = rels.find(rule.head.rel);
                 if (it == rels.end()) continue;
                 Env env;
-                const bool was = changed;
-                for (int i = 0; i < 4; i++) body(rule.body, env);
-                changed = was;
+                body(rule.body, env);
                 for (size_t i = 0; i < rule.head.args.size() && i < it->second.size(); i++) {
                     if (it->second[i].known) continue;
                     ColumnKind t = type(*rule.head.args[i], env);
@@ -268,6 +285,9 @@ private:
     struct Reads {
         std::string rel;
         std::set<size_t> columns, not_null, null;
+        std::set<size_t> asked;             // whether they are NULL, in columns of their own after the others; the value is a constant then
+
+        bool alike(const Reads& x) const { return not_null == x.not_null && null == x.null && asked == x.asked; }
     };
     struct Table {
         std::string schema, name;
@@ -299,7 +319,7 @@ private:
             auto& ks = written_[t.rel];
             for (const auto& c: t.columns) {
                 auto& k = ks.emplace_back();
-                if (c.null == DatalogTable::Column::Null::only) k = kind_of(TypeId::boolean);
+                if (c.tells()) k = kind_of(TypeId::boolean);
                 else if (const auto is = has ? std::ranges::find(has->columns, c.name, &FoundRelation::Column::name) : std::vector<FoundRelation::Column>::const_iterator(); has && is != has->columns.end()) k = kind_of(is->type);
             }
         }
@@ -383,11 +403,8 @@ private:
             for (size_t c = 0; t.has.key.empty() && c < has.size(); c++) all.push_back(c);
             for (const size_t c: all) {
                 if (want.columns.contains(c)) continue;
-                if (!has[c].not_null) {
-                    return refuse(a.loc, std::format("the rows of '{}' cannot be counted: it has no key, and its column '{}' may be NULL", a.rel, has[c].name), "0A000",
-                                  std::format("Derive a relation of the columns that tell its rows apart, and count that: r(x) :- {}({}: x).", a.rel, table_word_text(has[c].name)));
-                }
                 if (!readable(a, has[c], a.loc)) return;
+                if (!has[c].not_null) want.asked.insert(c);
                 want.columns.insert(c);
             }
         }
@@ -395,12 +412,10 @@ private:
         if (want.columns.empty()) {
             size_t c = has.size();
             for (size_t k = 0; c == has.size() && k < has.size(); k++) c = has[k].not_null && datalog_kind(has[k].type) ? k : c;
-            if (c == has.size()) {
-                return refuse(a.loc, std::format("'{}' asks for any row of '{}', whose columns may all be NULL", a.rel, t.name), "0A000", "Ask for a column's value: " + a.rel + "(" + table_word_text(has.empty() ? "c" : has[0].name) + ": x).");
-            }
-            want.columns.insert(c);
+            if (c == has.size()) want.asked.insert(0);
+            else want.columns.insert(c);
         }
-        auto r = std::ranges::find_if(t.reads, [&](const Reads& x) { return x.not_null == want.not_null && x.null == want.null; });
+        auto r = std::ranges::find_if(t.reads, [&](const Reads& x) { return x.alike(want); });
         if (r == t.reads.end()) {
             want.rel = name_of(a.rel);
             r = t.reads.insert(t.reads.end(), std::move(want));
@@ -436,6 +451,36 @@ private:
         return at;
     }
 
+    // The name of the column that says whether the table's column `c` is NULL: no other column's.
+    static std::string asked_name(const Table& t, size_t c)
+    {
+        std::string n = std::format("null_{}", c + 1);
+        while (std::ranges::contains(t.has.columns, n, &FoundRelation::Column::name)) n += '_';
+        return n;
+    }
+
+    // A constant of the type, as `or` takes it: which one does not matter.
+    static std::string_view any_value(TypeId t)
+    {
+        switch (t) {
+            case TypeId::boolean: return "\"false\"";
+            case TypeId::date: case TypeId::timestamp: case TypeId::timestamptz: return "\"epoch\"";
+            case TypeId::time: return "\"00:00\"";
+            case TypeId::uuid: return "\"00000000-0000-0000-0000-000000000000\"";
+            case TypeId::numeric: return "\"0\"";
+            default: return datalog_kind(t) == ee::Kind::symbol ? "\"\"" : "0";
+        }
+    }
+
+    // The types of the relation's columns.
+    static std::vector<TypeId> types_of(const Table& t, const Reads& r)
+    {
+        std::vector<TypeId> ts;
+        for (const size_t c: r.columns) ts.push_back(r.null.contains(c) ? TypeId::boolean : t.has.columns[c].type);
+        ts.resize(ts.size() + r.asked.size(), TypeId::boolean);
+        return ts;
+    }
+
     // The atom by its columns' names: what it does not ask for goes.
     void edit(const OpenProgram::Atom& a, const Table& t, const Reads& r, const std::vector<size_t>& columns)
     {
@@ -445,7 +490,7 @@ private:
         size_t first = 0;
         while (first < a.args.size() && !stays(first)) first++;
         if (first == a.args.size()) {
-            out_.edits.push_back({a.args[0].at, a.args.back().end - a.args[0].at, table_word_text(t.has.columns[*r.columns.begin()].name) + ": _"});
+            out_.edits.push_back({a.args[0].at, a.args.back().end - a.args[0].at, (r.columns.empty() ? asked_name(t, *r.asked.begin()) : table_word_text(t.has.columns[*r.columns.begin()].name)) + ": _"});
             return;
         }
         if (first) out_.edits.push_back({a.args[0].at, a.args[first].at - a.args[0].at, ""});
@@ -473,12 +518,17 @@ private:
         for (const Table* t: order_) {
             for (const Reads& r: t->reads) {
                 out_.text += ".table " + (t->schema.empty() ? "" : table_word_text(t->schema) + ".") + table_word_text(t->name) + (r.rel == t->name ? "" : " as " + r.rel) + "(";
-                bool first = true;
-                auto& types = out_.types.emplace_back();
+                out_.types.push_back(types_of(*t, r));
+                std::string_view sep;
                 for (const size_t c: r.columns) {
-                    types.push_back(r.null.contains(c) ? TypeId::boolean : t->has.columns[c].type);
-                    out_.text += (first ? "" : ", ") + table_word_text(t->has.columns[c].name) + (r.null.contains(c) ? " null" : r.not_null.contains(c) ? " not null" : "");
-                    first = false;
+                    const auto& is = t->has.columns[c];
+                    out_.text += std::format("{}{}{}", sep, table_word_text(is.name), r.null.contains(c) ? " null" : r.not_null.contains(c) ? " not null" : "");
+                    if (r.asked.contains(c)) out_.text += std::format(" or {}", any_value(is.type));
+                    sep = ", ";
+                }
+                for (const size_t c: r.asked) {
+                    out_.text += std::format("{}{} as {} is null", sep, table_word_text(t->has.columns[c].name), asked_name(*t, c));
+                    sep = ", ";
                 }
                 out_.text += ")\n";
             }
@@ -510,7 +560,7 @@ private:
         for (const Table* t: order_) {
             for (const Reads& r: t->reads) {
                 size_t i = 0;
-                for (const size_t c: r.columns) kinds[r.rel][i++] = kind_of(r.null.contains(c) ? TypeId::boolean : t->has.columns[c].type);
+                for (const TypeId x: types_of(*t, r)) kinds[r.rel][i++] = kind_of(x);
             }
         }
         for (auto& [rel, ks]: written_) kinds[rel] = ks;

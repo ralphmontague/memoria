@@ -95,7 +95,13 @@ RExpr limit(RExpr in, SExpr limit, SExpr offset, bool with_ties = false, std::ve
 RExpr program(std::string_view text, const std::vector<RExpr>& tables, std::vector<SqlType> types, const std::vector<std::string>& names);
 
 // The unit of a LATERAL subquery: joined per row of what `corr`, its frame, reads.
-RExpr lateral(RExpr body, std::vector<SExpr> corr);
+// `groups`: the same for all values of the frame at once, a row at most for each of them (the columns that `vals`, over the
+// block's row, are equal to, then the body's), and the body's row for values that have none.
+struct Groups {
+    RExpr rows;
+    std::vector<SExpr> vals, none;
+};
+RExpr lateral(RExpr body, std::vector<SExpr> corr, const std::optional<Groups>& groups = {});
 
 // Such a unit joined to `in` (null: alone), its frame's values remapped to in's row.
 RExpr lateral_join(const RExpr& unit, RExpr in, const std::vector<int>& map, JoinKind join);
