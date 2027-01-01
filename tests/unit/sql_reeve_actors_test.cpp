@@ -1373,6 +1373,278 @@ DatalogLibrary library_with(std::map<std::string, std::string> texts)
     return r;
 }
 
+constexpr std::string_view Watched = R"reeve(
+module m;
+pub actor house {
+    pub event told(room: text, v: bool);
+    pub event left(room: text);
+    pub event day(d: date, cost: numeric);
+    event inner(n: int);
+    state hot(room: text) open;
+    state spent(d: date, cost: numeric);
+    state calls(n: int);
+    timer again(at: timestamptz, room: text);
+    rules {
+        +hot(r) :- told(r, "true").
+        +!hot(r) :- told(r, "false").
+        .decl warm(r: text)
+        warm(r) :- hot(r), !cold(r).
+        .decl cold(r: text)
+        cold(r) :- hot(r), r = "cellar".
+        warn(r, "it is hot") :- +hot(r).
+        -warn(r, _) :- left(r).
+        +again(t + 60000000, r) :- told(r, "true"), now(t).
+        +spent(d, c) :- day(d, c).
+        .decl dear(d: date)
+        dear(d) :- spent(d, c), c != "1".
+    }
+    on told(room, v) { sql insert into calls select count(*) + 1 from calls; if room == "" { reject("which room?"); } }
+    do warn(room: text, why: text) retry 5 { fail("later", "not now"); }
+    pub fn known() { return rows(sql select room from hot order by 1); }
+    pub fn called() { return value(sql select count(*) from calls); }
+}
+)reeve";
+
+TEST_CASE("reeve actors: why, and what if, of an actor", "[reeve][deem][looks]")
+{
+    auto db = memory();
+    module(db, std::string(Watched) + R"reeve(
+fn why(h, f) { return value(sql select reeve_actor_why($h, $f)); }
+fn would(h, f) { return value(sql select reeve_actor_would($h, $f)); }
+test "why" {
+    let h = house.new();
+    call h.told("kitchen", true);
+    call h.told("cellar", true);
+    call h.told("hall", false);
+    call h.day("2026-12-31" as date, 100.50);
+    let w = why(h, "warm(\"kitchen\")");
+    assert(w == "warm(\"kitchen\")  by line 16: warm(r) :- hot(r), !cold(r).\n  hot(\"kitchen\")  given\n  no may cold(\"kitchen\")\n", w);
+    let n = why(h, " warm(\"cellar\"). ");
+    assert(starts_with(n, "no warm(\"cellar\")\n  by line 16: warm(r) :- hot(r), !cold(r).  lacks one condition:\n"), n);
+    assert(strpos(n, "IN THE WAY  may cold(\"cellar\")") > 0, n);
+    assert(starts_with(why(h, "!hot(\"hall\")"), "!hot(\"hall\")  given"), why(h, "!hot(\"hall\")"));
+    assert(why(h, "hot(\"hall\")") == "!hot(\"hall\")  given\n", why(h, "hot(\"hall\")"));
+    let d = why(h, "dear(\"2026-12-31\")");
+    assert(strpos(d, "spent(\"2026-12-31\", \"100.5\")  given") > 0, d);
+    assert(starts_with(why(h, "dear(_)"), "dear(\"2026-12-31\")"), why(h, "dear(_)"));
+}
+test "would" {
+    let h = house.new();
+    call h.told("hall", false);
+    let was = ask h.called();
+    let w = would(h, "told(\"hall\", \"true\")");
+    assert(w.does == @[@{action: "warn", args: @["hall", "it is hot"]}], w);
+    assert(len(w.sends) == 0 and len(w.cancels) == 0, w);
+    assert(@[x for x in w.came if x == "hot(\"hall\")" or x == "warm(\"hall\")" or x == "calls(2)"] == @["calls(2)", "hot(\"hall\")", "warm(\"hall\")"], w);
+    assert(@[x for x in w.went if x == "!hot(\"hall\")"] == @["!hot(\"hall\")"], w);
+    assert(would(h, "told(\"\", \"true\")") == @{refused: "which room?"}, would(h, "told(\"\", \"true\")"));
+    // Rows of states, more facts than one, and one that goes.
+    let s = would(h, "hot(\"attic\"). spent(\"2026-12-30\", \"200\").");
+    assert(s.came == @["dear(\"2026-12-30\")", "hot(\"attic\")", "spent(\"2026-12-30\", \"200\")", "warm(\"attic\")"], s);
+    let t = would(h, "-calls(1)");
+    assert(t.came == @[] and t.went == @["calls(1)"], t);
+    // Nothing of it is left.
+    assert(ask h.known() == @[], ask h.known());
+    assert(ask h.called() == was, ask h.called());
+    call h.told("hall", true);
+    let c = would(h, "left(\"hall\")");
+    assert(c.cancels == @[@{action: "warn", args: @["hall", "it is hot"]}], c);
+    call h.told("barn", true);
+    let g = would(h, "-hot(\"hall\"). -hot(\"barn\").");
+    assert(g.went == @["hot(\"barn\")", "hot(\"hall\")", "warm(\"barn\")", "warm(\"hall\")"], g);
+}
+)reeve");
+    CHECK(failed(db) == "");
+    const auto said = [&](std::string_view fn, std::string_view fact) {
+        module(db, std::string(Watched) + "test \"t\" { let h = house.new(); let x = value(sql select " + std::string(fn) + "($h, '" + std::string(fact) + "')); }");
+        return rows(db, "select coalesce(error->>'message' || coalesce(' (' || (error->>'hint') || ')', ''), 'none') from m.test()");
+    };
+    const std::string as = " (a fact is as rules write it: `hot(\"kitchen\").`)";
+    CHECK(said("reeve_actor_why", "warm(_)") == "none");
+    CHECK(said("reeve_actor_would", ".decl z(n: int) hot(\"a\")") == ".decl z(n: int) hot(\"a\"): this is no fact" + as);
+    CHECK(said("reeve_actor_why", "nothing(1)").starts_with("nothing(1): "));
+    CHECK(said("reeve_actor_why", "reeve_memo(_, _)").contains("there is no relation `reeve_memo`"));
+    CHECK(said("reeve_actor_why", "hot(").starts_with("hot(: syntax error"));
+    CHECK(said("reeve_actor_why", "warm(r) :- hot(r)") == "warm(r) :- hot(r): this is no fact" + as);
+    CHECK(said("reeve_actor_why", "hot(\"a\"). hot(\"b\")").contains("one fact is asked about"));
+    CHECK(said("reeve_actor_why", "spent(\"soon\", _)").starts_with("spent(\"soon\", _): "));
+    CHECK(said("reeve_actor_would", "warm(\"a\")").starts_with("`warm` is no event, state or timer of the actor's"));
+    CHECK(said("reeve_actor_would", "told(\"a\", _)").starts_with("a value of `told` is left open"));
+    CHECK(said("reeve_actor_would", "-told(\"a\", \"true\")").starts_with("`told` is an event, and an event does not go"));
+    CHECK(said("reeve_actor_would", "inner(1)") == "none");
+    {
+        const auto r = db.exec("select reeve_actor_why('no', 'hot(_)')");
+        REQUIRE_FALSE(r);
+        CHECK(sql_message(r.error()).starts_with("this database has no actors"));
+    }
+}
+
+// What the answers have to name: facts as values, dates, timers, what another actor is sent, a rule of the library.
+TEST_CASE("reeve actors: a look at all kinds of rows", "[reeve][deem][looks]")
+{
+    auto db = memory();
+    db.set_library(library_with({{"words", "// Which.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T)\n    say(x) :- on(x).\n}\n"}}));
+    module(db, R"reeve(
+module m;
+pub actor ear { pub event heard(n: int, what: text); }
+pub actor a {
+    pub event go(n: int);
+    pub event tell_it(to: uuid);
+    pub event busy(n: int);
+    pub event closed(d: date, doc: any);
+    state had(n: int) dated;
+    state off(d: date) open;
+    state docs(doc: any);
+    state count(n: bigint);
+    state costs(c: numeric);
+    event paid(c: numeric);
+    state seen(n: int) open;
+    state ends(at: timestamptz, n: int);
+    timer due(at: timestamptz, n: int);
+    rules {
+        .use words
+        +had(n) :- go(n).
+        may seen(n) :- n = range(0, 9).
+        +!seen(n) :- go(n).
+        +ends(t, n) :- due(t, n).
+        .init w = words.Say<int>(had)
+        .decl why(f: fact, n: int)
+        why(fact !seen(n), n) :- !seen(n), n = range(0, 9).
+        .decl since(n: int, t: instant)
+        since(n, t) :- dated had(n, t, "self").
+        +!off(d) :- closed(d, _).
+        +docs(j) :- closed(_, j).
+        .decl same(c: numeric)
+        same(c) :- costs(c).
+        +costs(c) :- paid(c).
+        .decl of(f: fact) state
+        +of(fact !off(d)) :- closed(d, _).
+        .type P = [x: number, y: number]
+        .decl at(p: P)
+        at([n, 1]) :- had(n).
+        note(n) :- busy(n).
+        +sys_budget("r", 5) :- busy(_).
+        .decl r(n: int)
+        r(n) :- had(n).
+        r(n + 1) :- r(n), n < 1.
+        .decl part(x: float)
+        part(0.5) :- had(_).  
+    }
+    do note(n: int) retry 3 { }
+    on busy(n) { let x = next_id(); sql insert into count select count(*) from not_seen; }
+    on tell_it(to) { send to.heard(1, "x"); }
+}
+fn why(h, f) { return value(sql select reeve_actor_why($h, $f)); }
+fn would(h, f) { return value(sql select reeve_actor_would($h, $f)); }
+test "why" {
+    let x = a.new();
+    call x.go(1);
+    assert(why(x, "w.say(1)") == "w.say(1)  by line 24: .init w = words.Say<int>(had) (library/words.dl, line 4)\n  had(1)  given\n", why(x, "w.say(1)"));
+    assert(starts_with(why(x, "why(_, 1)"), "why(!seen(1), 1)  by line 26: "), why(x, "why(_, 1)"));
+    assert(starts_with(why(x, "why(fact !seen(1), 1)"), "why(!seen(1), 1)  by line 26: "), why(x, "why(fact !seen(1), 1)"));
+    let n = why(x, "since(1, _)");
+    assert(strpos(n, "\n  dated had(1, \"20") > 0 and strpos(n, "+00\", \"self\")") > 0, n);
+    assert(starts_with(why(x, "now(_)"), "now(\"20") and strpos(why(x, "now(_)"), "+00\")") > 0, why(x, "now(_)"));
+    assert(starts_with(why(x, "now(\"2020-01-01 00:00:00+00\")"), "no now(\"2020-01-01 00:00:00+00\")"), why(x, "now(\"2020-01-01 00:00:00+00\")"));
+    assert(why(x, "part(_)") == "part(0.5)  by line 45: part(0.5) :- had(_).\n  had(1)  given\n", why(x, "part(_)"));
+    assert(starts_with(why(x, "at(_)"), "at([..])  by "), why(x, "at(_)"));
+    send x.closed("2026-12-31" as date, @{a: 1});
+    send x.paid(2.50);
+    assert(why(x, "docs(_)") == "docs(\"{\\\"a\\\": 1}\")  given\n", why(x, "docs(_)"));
+    assert(starts_with(why(x, "same(_)"), "same(\"2.5\")  by "), why(x, "same(_)"));
+    assert(why(x, "of(_)") == "of(!off(\"2026-12-31\"))  given\n", why(x, "of(_)"));
+}
+test "would" {
+    let x = a.new();
+    call x.go(1);
+    // One that is known not to be so is so now, and the other way.
+    let s = would(x, "seen(1)");
+    assert(s.came == @["seen(1)"] and s.went == @["!seen(1)", "why(!seen(1), 1)"], s);
+    let n = would(x, "!seen(2).");
+    assert(n.came == @["!seen(2)", "why(!seen(2), 2)"] and n.went == @[], n);
+    // A timer that is due fires, and one that is not is set.
+    let d = would(x, "due(\"2020-01-01 00:00:00+00\", 5)");
+    assert(d.came == @["ends(\"2020-01-01 00:00:00+00\", 5)"], d);
+    let l = would(x, "due(\"2920-01-01 00:00:00+00\", 5)");
+    assert(l.came == @["due(\"2920-01-01 00:00:00+00\", 5)"], l);
+    // A handler sees one side; what the actor has for itself is not told of, and what the rules say to the machine is.
+    let b = would(x, "seen(1). busy(4).");
+    assert(b.came == @["count(0)", "seen(1)", "sys_budget(\"r\", 5)"] and b.does == @[@{action: "note", args: @[4]}], b);
+    call x.go(7);
+    call x.go(3);
+    let g = would(x, "-had(7). -had(3).");
+    assert(@[w for w in g.went if starts_with(w, "had") or starts_with(w, "w.")] == @["had(3)", "had(7)", "w.say(3)", "w.say(7)"], g);
+    // What it would send, and to whom.
+    let e = ear.new();
+    let t = would(x, "tell_it(\"${e}\")");
+    assert(t.sends == @[@{to: "${e}", event: "heard", args: @[1, "x"]}] and t.does == @[], t);
+}
+)reeve");
+    CHECK(failed(db) == "");
+    // In a test too the answer is for whoever may define the actor's module.
+    module(db, "module k; actor a { event go(n: int); state had(n: int); rules { +had(n) :- go(n). } } test \"t\" { let h = a.new(); let x = value(sql select reeve_actor_why($h, 'had(_)')); }");
+    CHECK(rows(db, "select ok, error->>'message' from k.test()") == "t|null");
+    exec(db, "create role r login; grant usage on schema k to r; grant execute on all functions in schema k to r");
+    {
+        auto other = db.session();
+        exec(other, "set session authorization r");
+        CHECK(rows(other, "select ok, error->>'message' from k.test()") == "f|must be owner of module k");
+    }
+    // One that is stopped has no answer.
+    exec(db, "set statement_timeout = '200ms'");
+    module(db, "module n; actor a { event long(); on long() { while true { } } } test \"t\" { let h = a.new(); let x = value(sql select reeve_actor_would($h, 'long()')); fail(\"x\", \"${x}\"); }");
+    const auto r = db.exec("select error->>'message' from n.test()");
+    CHECK((r ? rows(db, "select error->>'message' from n.test()") : std::string(sqlstate(r.error()))) == "57014");
+}
+
+// Who looks changes nothing: of two actors with the same story one is asked all the time.
+TEST_CASE("reeve actors: a look leaves no trace", "[reeve][deem][looks]")
+{
+    Bodies one(Watched), two(Watched);
+    size_t whys = 0, woulds = 0;
+    for (uint64_t seed = 1; seed <= 25; seed++) {
+        INFO("seed " << seed);
+        std::mt19937_64 random(seed);
+        const auto dice = [&](uint64_t n) { return random() % n; };
+        reeve::ActorBody a(one.bench, std::string(Id)), b(two.bench, std::string(Id));
+        must(a.begin());
+        must(b.begin());
+        const auto room = [&] { return std::string(1, char('a' + dice(3))); };
+        const auto truth = [](bool v) { return reeve::Val::of(v); };
+        for (int step = 0; step < 12; step++) {
+            const std::string r = room();
+            const bool v = dice(2);
+            const uint64_t what = dice(3);
+            const auto tell = [&](Bodies& on, reeve::ActorBody& x) {
+                return what == 2 ? on.take(x, "left", {reeve::Val::of_text(r)}) : on.take(x, "told", {reeve::Val::of_text(r), truth(v)});
+            };
+            const auto x = must(tell(one, a)), y = must(tell(two, b));
+            REQUIRE(x.size() == y.size());
+            for (size_t i = 0; i < x.size(); i++) CHECK(x[i].bytes == y[i].bytes);
+            for (size_t n = dice(3); n > 0; n--) {
+                const std::string q = room();
+                if (dice(2)) {
+                    for (const auto* of: {"warm", "cold", "hot", "!hot", "warn", "told"}) {
+                        auto t = a.why(std::format("{}(\"{}\"{})", of, q, std::string_view(of) == "warn" || std::string_view(of) == "told" ? ", _" : ""));
+                        if (!t) FAIL(sql_message(t.error()));
+                        whys += !t->empty();
+                    }
+                }
+                else {
+                    auto t = a.would(std::format("told(\"{}\", \"{}\"). left(\"new {}\").", q, dice(2) ? "true" : "false", dice(1000)), one.now + int64_t(dice(3)) * 60'000'000);
+                    if (!t) FAIL(sql_message(t.error()));
+                    woulds++;
+                }
+            }
+            CHECK(all(a) == all(b));
+            CHECK(must(a.differs()) == "");
+            CHECK(a.wake() == b.wake());
+        }
+    }
+    CHECK(whys > 500);
+    CHECK(woulds > 80);
+}
+
 TEST_CASE("reeve actors: the library in an actor's rules", "[reeve][deem][kept]")
 {
     auto db = memory();

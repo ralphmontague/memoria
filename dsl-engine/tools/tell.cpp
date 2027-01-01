@@ -16,7 +16,6 @@
 
 #include <memoria/sql/datalog.hpp>
 
-#include <cctype>
 #include <sstream>
 #include <vector>
 
@@ -57,85 +56,16 @@ std::string Teller::place(uint64_t rule)
     return machine_.place_of(rule).value_or("a rule that is gone");
 }
 
-std::string Teller::cells(const circuit::Reason& r, size_t from, size_t to)
+circuit::Telling Teller::words()
 {
-    std::string s;
-    for (size_t i = from; i < to; i++) {
-        const auto* a = r.relation ? &machine_.declared().rels[*r.relation].attrs[i] : nullptr;
-        std::string open = "_";
-        for (const auto& [x, y]: r.equal) {
-            if (x == i || y == i) open = "_" + std::to_string(x);      // equal ones have one name
-        }
-        s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(machine_, machine_.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true, MOST) : open);
-    }
-    return s;
+    return {.declared = machine_.declared(),
+            .value = [this](std::optional<size_t> relation, size_t column, ee::Kind kind, circuit::Word w) {
+                return circuit_text(machine_, machine_.declared(), relation ? machine_.declared().rels[*relation].attrs[column].record : "", kind, w, true, MOST);
+            },
+            .rule = [this](uint64_t rule) { return place(rule); }};
 }
-
-std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_depth, bool* cut)
-{
-    using circuit::Reason;
-    std::ostringstream out;
-    std::vector<std::vector<size_t>> kids(e.nodes.size());
-    for (size_t i = 1; i < e.nodes.size(); i++) kids[e.nodes[i].parent].push_back(i);
-    std::vector<bool> told(e.nodes.size());
-    const auto tell = [&](auto& self, size_t i, size_t depth) -> void {
-        // A row met more than once is told in full where the text has it first.
-        const char change = e.nodes[i].change;
-        if (e.nodes[i].kind == Reason::again) i = e.nodes[i].same;
-        const Reason& r = e.nodes[i];
-        const bool above = told[i] && r.kind == Reason::derived;
-        told[i] = true;
-        std::string s;
-        if (r.relation) s = std::string(ee::sign_text(change)) + machine_.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
-        if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
-            const size_t group = r.cells.size() - 1 - r.witnesses, by = r.what == "pick";
-            s = r.what + " = " + cells(r, group, r.cells.size()) + (group > by ? " for " + cells(r, 0, group - by) : "") + (by ? ", by " + cells(r, group - 1, group) : "");
-        }
-        const std::string label = r.what.empty() ? "" : "'" + r.what + "', ";       // of a rule for a relation with a key
-        switch (r.kind) {
-            case Reason::given: s += change == '-' ? "" : "  given"; break;
-            case Reason::derived: s += above ? "  as above" : "  by " + label + place(r.rule) + (r.more ? ", more rows exclude it than these" : ""); break;
-            case Reason::again: break;
-            case Reason::absent: s = "no " + s; break;
-            case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
-            case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
-            case Reason::deeper: s += "  not looked at further"; break;
-            case Reason::left: s += "  no rule gives it any more: its recursion has not ended yet, and it may go"; break;
-            case Reason::missing: {
-                s = "no " + s;
-                if (r.what == "no rules") s += "  no rule gives one";
-                if (r.what == "unfinished") s += "  its recursion has not ended yet";
-                if (e.unfit) s += "  rules with other heads: " + std::to_string(e.unfit);
-                if (r.more) s += "  more rules than these";
-                break;
-            }
-            case Reason::nearly: s = "by " + label + place(r.rule) + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
-            case Reason::holds: break;
-            case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
-            case Reason::against: s = "IN THE WAY  " + s + (r.what.empty() ? "" : ", which is " + r.what); break;
-            case Reason::fails: {
-                const auto at = [&](size_t c) { return cells(r, c, c + 1); };
-                s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)
-                                 : r.cells.size() == 2 && !std::isalpha(uint8_t(r.what[0])) ? at(0) + " " + r.what + " " + at(1)
-                                 : r.what + "(" + cells(r, 0, r.cells.size()) + ")");
-                break;
-            }
-            case Reason::near: s = "there is " + s; break;
-            case Reason::candidate: s += "  by " + label + place(r.rule) + ", does not win:"; break;
-            case Reason::rival: s = (r.more ? "IN THE WAY  " : "wins over ") + s + "  by " + place(r.rule) + ": " + r.what; break;
-            case Reason::cut: s = std::string(r.more ? "IN THE WAY  " : "") + "'" + machine_.declared().rels[*r.relation].name + "' is not finished"; break;
-        }
-        out << std::string(2 * depth, ' ') << s << "\n";
-        if (above || kids[i].empty()) return;
-        if (depth == to_depth || size_t(out.tellp()) > TREE) {
-            if (cut) *cut = true;
-            return;
-        }
-        for (const size_t k: kids[i]) self(self, k, depth + 1);
-    };
-    tell(tell, 0, depth);
-    return out.str();
-}
+std::string Teller::cells(const circuit::Reason& r, size_t from, size_t to) { return words().cells(r, from, to); }
+std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_depth, bool* cut) { return words().tree(e, depth, to_depth, cut); }
 
 std::string Teller::diagnosis(const circuit::Diagnosis& d)
 {

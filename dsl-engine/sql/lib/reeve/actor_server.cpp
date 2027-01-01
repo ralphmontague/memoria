@@ -806,6 +806,20 @@ public:
         return unpack(r);
     }
 
+    Expected<std::string> examine(Ctx& ctx, const std::string& id, bool would, const std::string& facts, const Actors::May& may) override
+    {
+        const auto n = number_of(id);
+        if (!n) return nobody();
+        const auto of = [&](std::function<Expected<std::string>(ActorBody&)> fn) -> Expected<std::string> {
+            auto a = std::make_shared<Answer<std::string>>();
+            shards_->look(*n, [a, fn = std::move(fn)](actors::Body& b) { a->set(fn(static_cast<InShard&>(b).body)); }, [a](Expected<void> r) { if (!r) a->set(of_shards(r.error())); });
+            return wait_for(ctx, a);
+        };
+        LOGOS_TRY(const auto module, of([](ActorBody& b) -> Expected<std::string> { return b.kind().module(); }));
+        LOGOS_TRY_VOID(may(module));
+        return of([this, would, facts](ActorBody& b) { return would ? b.would(facts, time_of(now())) : b.why(facts); });
+    }
+
     Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::vector<WantedColumn>& columns, const std::optional<std::string>& id) override
     {
         struct Part {
@@ -1474,6 +1488,12 @@ public:
             columns.push_back(std::move(w));
         }
         return host->rows(ctx, module, actor, state, columns, id);
+    }
+    Expected<std::string> examine(Ctx& ctx, const std::string& id, bool would, const std::string& facts, const May& may) override
+    {
+        LOGOS_TRY(const auto host, host_of(*ctx.session, false));
+        if (!host) return nobody();
+        return host->examine(ctx, id, would, facts, may);
     }
     // They are the session's (Session::at_commit), with its savepoints.
     uint64_t sent() override { return 0; }

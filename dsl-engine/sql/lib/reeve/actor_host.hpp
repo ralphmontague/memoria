@@ -22,6 +22,7 @@
 
 #include "../exec/exec.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -83,6 +84,9 @@ public:
     virtual void wrong(const Error&) {}
     // The rows of a `pub state`, the actor's identifier first; `id`: of this one alone.
     virtual Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) = 0;
+    // ActorBody::why, or `would`. `may` says whether who asks may know all of the module's actors.
+    using May = std::function<Expected<void>(const std::string& module)>;
+    virtual Expected<std::string> examine(Ctx& ctx, const std::string& id, bool would, const std::string& facts, const May& may) = 0;
 };
 
 }

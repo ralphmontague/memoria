@@ -85,6 +85,10 @@ public:
     // `kind`: "shop.clerk", of which it has to be; empty: of any.
     Expected<Val> ask(const std::string& from, const std::string& kind, const std::string& fn, std::vector<Val> args, int64_t now);
     Expected<void> rows(size_t relation, const std::function<Expected<void>(std::span<const Value>)>& fn) const;
+    // Why a fact is so, or is not (docs/deem-reeve-design.md, 5): text, a line for each reason.
+    Expected<std::string> why(const std::string& fact);
+    // What these facts would come to if they were told now: JSON. All is as it was then.
+    Expected<std::string> would(const std::string& facts, int64_t now);
     // S4: what the bench has and the machine has not, or the reverse; empty if they agree.
     Expected<std::string> differs();
     const ActorKind& kind() const noexcept { return *kind_; }
@@ -201,6 +205,9 @@ private:
     Expected<void> give_late();
     Expected<void> rest(Run& run, std::vector<Event> given);     // steps, till there is nothing more to do now
     Expected<void> on_bench(int64_t now, const std::function<Expected<void>(Ctx&)>& fn);
+    Expected<void> attempt(int64_t now, std::vector<actors::Message>& out, const std::function<Expected<void>(Ctx&)>& fn);
+    Expected<std::vector<Event>> suppose(const std::vector<ee::Rule>& facts);
+    Expected<std::string> came_to(const std::vector<actors::Message>& out) const;
     void limit(bool again);           // what runs there from here on is a step of a program
     Expected<void> poll(size_t rows); // the machine's
     Expected<void> entry(Ctx& ctx, const std::optional<ToBody>& m);

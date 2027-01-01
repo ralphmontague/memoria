@@ -214,6 +214,16 @@ Expected<Val> ActorWorld::ask(Run& by, const std::string& actor, const std::stri
     return a->body->ask(from, kind, fn, std::move(args), clock(by));
 }
 
+Expected<std::string> ActorWorld::examine(Ctx& ctx, const std::string& id, bool would, const std::string& facts, const May& may)
+{
+    Run by(ctx);
+    LOGOS_TRY_VOID(deliver(by));
+    One* a = find(id);
+    if (!a) return nobody();
+    LOGOS_TRY_VOID(may(a->body->kind().module()));
+    return would ? a->body->would(facts, clock(by)) : a->body->why(facts);
+}
+
 // One try of an action, by the test's own session.
 Expected<void> ActorWorld::act(Run& by, Try t)
 {

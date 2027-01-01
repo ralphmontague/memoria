@@ -368,6 +368,7 @@ All of it is in the engine, as functions, a statement and relations of SQL. The 
 | `reeve_report()` | the report of the session's last run, by `DO` too |
 | `reeve_with(module, piece)` | the module's text with one item of it put in or changed (11.5) |
 | `reeve_why(code, row)` | why a set of rules gives a row, or does not (11.8) |
+| `reeve_actor_why(actor, fact)`, `reeve_actor_would(actor, facts)` | why something is so for an actor that lives, and what if ([deem-reeve-design.md](deem-reeve-design.md), 5) |
 | `reeve_runs`, `reeve_steps` | the session's last runs and what they did, step by step (11.4) |
 | `reeve_modules`, `reeve_functions`, `reeve_calls`, `reeve_uses` | the program (11.6) |
 

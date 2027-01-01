@@ -519,7 +519,7 @@ pub actor a {
     CHECK(p.lost() == "a timer: division by zero");
 }
 
-TEST_CASE("reeve shards: a step without an end is refused, and the others go on (S10)", "[reeve]")
+TEST_CASE("reeve shards: a step without an end is refused, and the others go on (S10)", "[reeve][looks]")
 {
     Place p("spin");
     p.step_limit = std::chrono::milliseconds(200);
@@ -546,6 +546,7 @@ pub task call_rules(x: actor) { call x.rules(9); }
     CHECK(p.error("call m.call_slow('" + a + "')") == "the step took longer than 200 ms, and was ended");
     CHECK(p.error("select m.a_forever('" + a + "')") == "the step took longer than 200 ms, and was ended");
     CHECK_THAT(p.error("call m.call_rules('" + a + "')"), ContainsSubstring("the step took longer") || ContainsSubstring("have made more than"));
+    CHECK(p.error("select reeve_actor_would('" + a + "', 'spin(3)')") == "the step took longer than 200 ms, and was ended");
     p.exec("select m.a_spin('" + a + "', 5)");
     p.exec("select m.a_add('" + a + "', 2)");
     CHECK(p.rows("select m.a_count('" + a + "')") == "2");
@@ -809,6 +810,57 @@ pub actor a {
     CHECK(go(6) == "two");
     CHECK(p.rows("select string_agg(w, ',' order by n) from m.a_said") == "one,one,one,one,two,two");
     CHECK(p.lost() == "");
+}
+
+TEST_CASE("reeve shards: why, and what if, of an actor that lives", "[reeve][looks]")
+{
+    Place p("looks");
+    p.module(R"(module m;
+pub actor a {
+    pub event go(n: int);
+    state had(n: int);
+    timer due(at: timestamptz, n: int);
+    rules {
+        +had(n) :- go(n).
+        +due(t + 60000000, n) :- go(n), now(t).
+        .decl twice(n: int)
+        twice(2 * n) :- had(n).
+        tell(n) :- twice(n), +had(_).
+    }
+    do tell(n: int) once { }
+}
+)");
+    const std::string a = p.rows("select m.a_new()"), none = "00000000-0000-0000-0000-000000000000";
+    p.exec("select m.a_go('" + a + "', 4)");
+    p.settle();
+    const auto why = [&](const std::string& of) { return p.rows("select reeve_actor_why('" + a + "', '" + of + "')"); };
+    const auto would = [&](const std::string& of) { return p.rows("select reeve_actor_would('" + a + "'::uuid, '" + of + "')->'came'"); };
+    CHECK(why("twice(8)") == "twice(8)  by line 10: twice(2 * n) :- had(n).\n  had(4)  given\n");
+    CHECK(why("had(5)").starts_with("no had(5)"));
+    const std::string came = would("go(5)");
+    CHECK_THAT(came, ContainsSubstring("had(5)"));
+    CHECK_THAT(came, ContainsSubstring("twice(10)"));
+    CHECK_THAT(came, ContainsSubstring("due(\\\"20"));
+    CHECK(would("go(5)") == came);
+    CHECK(why("had(5)").starts_with("no had(5)"));
+    CHECK(p.error("select reeve_actor_why('" + none + "', 'had(5)')") == "there is no such actor");
+    CHECK(p.error("select reeve_actor_would('no', 'had(5)')") == "there is no such actor");
+    CHECK(p.rows("select reeve_actor_why(null, 'had(5)') is null") == "t");
+    // Only for whoever may define the module.
+    p.exec("create role r login; create role o login; grant usage on schema m to r; alter function m.module() owner to o");
+    auto s = p.db->session();
+    const std::string ask = "select reeve_actor_why('" + a + "', 'twice(8)') is not null", what = "select reeve_actor_would('" + a + "', 'go(1)') is not null";
+    Place::exec(s, "set session authorization r");
+    CHECK(Place::rows(s, ask) == "error: must be owner of module m");
+    CHECK(Place::rows(s, what) == "error: must be owner of module m");
+    Place::exec(s, "set session authorization o");
+    CHECK(Place::rows(s, ask) == "t");
+    CHECK(Place::rows(s, what) == "t");
+    // It is so after a start too, and in a transaction that only reads.
+    p.close();
+    p.exec("begin read only");
+    CHECK(p.rows(ask) == "t");
+    p.exec("commit");
 }
 
 TEST_CASE("reeve shards: versions that the shards were not told come with the next start", "[reeve][versions]")

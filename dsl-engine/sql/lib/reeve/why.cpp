@@ -17,10 +17,12 @@
 // (docs/datalog-why-design.md).
 
 #include "changes.hpp"
+#include "rules.hpp"
 #include "trace.hpp"
 #include "vm_impl.hpp"
 
 #include <memoria/circuit/program.hpp>
+#include <memoria/circuit/tell.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 
@@ -33,116 +35,9 @@ namespace memoria::sql::reeve {
 
 namespace {
 
-using circuit::Reason;
 using flow::Word;
 
 constexpr size_t MostText = size_t(1) << 20, MostDepth = 100;
-
-// What a circuit says, in the module's words.
-struct Teller {
-    const Program& program;
-    const RulesRead& read;
-    const ee::Program& declared;
-    flow::Symbols& symbols;
-    size_t skip;                                   // reeve_args
-    size_t before;                                 // the bytes of the program before the module's text
-    const std::string& text;                       // the program's
-    std::map<uint64_t, ee::Loc> places;            // of the rules, by the circuit's numbers
-    std::vector<std::vector<size_t>> kids;
-    std::vector<bool> told;
-    std::string out;
-
-    std::string cell(const ee::Attr* a, ee::Kind kind, Word w) const
-    {
-        if (a && !a->record.empty()) return "[..]";
-        const TypeId t = a ? datalog_column(*a) : kind == ee::Kind::symbol ? TypeId::text : kind == ee::Kind::float_ ? TypeId::float8 : TypeId::int8;
-        const Value v = kind == ee::Kind::symbol ? Value::of_text(TypeId::text, symbols.text(w)) : kind == ee::Kind::float_ ? Value::of_float(TypeId::float8, flow::real_of_word(w)) : Value::of_int(TypeId::int8, flow::int_of_word(w));
-        auto x = from_datalog(t, v);
-        if (!x) return "?";
-        auto y = from_sql(*x, SqlType{t});
-        return y ? brief(*y) : "?";
-    }
-    std::string name(size_t relation) const
-    {
-        const auto& n = declared.rels[relation].name;
-        for (const auto& d: read.derived) if (d.rel == n) return d.name;
-        return n.ends_with('_') && (n == "contains_" || n == "match_") ? n.substr(0, n.size() - 1) : n;
-    }
-    std::string cells(const Reason& r, size_t from, size_t to) const
-    {
-        std::string s;
-        for (size_t i = from; i < to; i++) {
-            const ee::Attr* a = r.relation ? &declared.rels[*r.relation].attrs[i] : nullptr;
-            std::string open = "_";
-            for (const auto& [x, y]: r.equal) if (x == i || y == i) open = "_" + std::to_string(x);   // equal ones have one name
-            s += (i > from ? ", " : "") + (r.cells[i] ? cell(a, a ? a->kind : r.kinds[i], *r.cells[i]) : open);
-        }
-        return s;
-    }
-    std::string rule(uint64_t number) const
-    {
-        const auto it = places.find(number);
-        if (it == places.end()) return "a rule";
-        const size_t at = datalog_offset(text, it->second);
-        const Pos pos = at < before ? 0 : read.text.place(at - before);
-        const auto [line, column] = line_column(program.text, pos);
-        const size_t b = program.text.rfind('\n', pos ? pos - 1 : 0), e = program.text.find('\n', pos);
-        std::string_view l = std::string_view(program.text).substr(b == std::string::npos ? 0 : b + 1);
-        l = l.substr(0, e == std::string::npos ? l.size() : e - (b == std::string::npos ? 0 : b + 1));
-        while (!l.empty() && std::isspace(uint8_t(l[0]))) l.remove_prefix(1);
-        while (!l.empty() && std::isspace(uint8_t(l.back()))) l.remove_suffix(1);
-        return std::format("line {}: {}", line, l);
-    }
-    void tell(const circuit::Explanation& e, size_t i, size_t depth)
-    {
-        if (e.nodes[i].kind == Reason::again) i = e.nodes[i].same;
-        const Reason& r = e.nodes[i];
-        if (r.relation && *r.relation == skip) return;
-        const bool above = told[i] && r.kind == Reason::derived;
-        told[i] = true;
-        std::string s;
-        if (r.relation) s = name(*r.relation) + "(" + cells(r, 0, r.cells.size()) + ")";
-        if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
-            const size_t group = r.cells.size() - 1 - r.witnesses, by = r.what == "pick";
-            s = r.what + " = " + cells(r, group, r.cells.size()) + (group > by ? " for " + cells(r, 0, group - by) : "") + (by ? ", by " + cells(r, group - 1, group) : "");
-        }
-        switch (r.kind) {
-            case Reason::given: s += "  given"; break;
-            case Reason::derived: s += above ? "  as above" : "  by " + rule(r.rule); break;
-            case Reason::again: break;
-            case Reason::left: s += "  no rule gives it any more"; break;
-            case Reason::absent: s = "no " + s; break;
-            case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
-            case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
-            case Reason::deeper: s += "  not looked at further"; break;
-            case Reason::missing:
-                s = "no " + s;
-                if (r.what == "no rules") s += "  no rule gives one";
-                if (e.unfit) s += "  rules with other heads: " + std::to_string(e.unfit);
-                if (r.more) s += "  more rules than these";
-                break;
-            case Reason::nearly: s = "by " + rule(r.rule) + (r.more ? "  LACKS more than one condition, the first:" : "  LACKS one condition:"); break;
-            case Reason::holds: break;
-            case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
-            case Reason::against: s = "IN THE WAY  " + s; break;
-            case Reason::fails: {
-                const auto at = [&](size_t c) { return cells(r, c, c + 1); };
-                s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)
-                                 : r.cells.size() == 2 && !std::isalpha(uint8_t(r.what[0])) ? at(0) + " " + r.what + " " + at(1)
-                                 : r.what + "(" + cells(r, 0, r.cells.size()) + ")");
-                break;
-            }
-            case Reason::near: s = "there is " + s; break;
-        }
-        out += std::string(2 * depth, ' ') + s + "\n";
-        if (above || kids[i].empty()) return;
-        if (depth == MostDepth || out.size() > MostText) {
-            out += std::string(2 * depth + 2, ' ') + "...\n";
-            return;
-        }
-        for (const size_t k: kids[i]) tell(e, k, depth + 1);
-    }
-};
 
 Unexpected of_circuit(const Error& e)
 {
@@ -150,6 +45,15 @@ Unexpected of_circuit(const Error& e)
     return fail(d.code.empty() ? "0A000" : d.code, "rules: " + d.what, d.hint);
 }
 
+}
+
+std::string line_told(std::string_view program, Pos pos)
+{
+    const size_t b = pos ? program.rfind('\n', pos - 1) : std::string_view::npos, from = b == std::string_view::npos ? 0 : b + 1;
+    std::string_view l = program.substr(from, std::min(program.find('\n', pos), program.size()) - from);
+    while (!l.empty() && std::isspace(uint8_t(l[0]))) l.remove_prefix(1);
+    while (!l.empty() && std::isspace(uint8_t(l.back()))) l.remove_suffix(1);
+    return std::format("line {}: {}", line_column(program, pos).first, l);
 }
 
 Expected<std::string> Run::why(const Val& relation, const Val& row)
@@ -263,10 +167,33 @@ Expected<std::string> Run::why(const Val& relation, const Val& row)
     }
     auto e = c.why_not(size_t(rel), cells);
     if (!e) return of_circuit(e.error());
-    Teller t{*r.program, read, declared, c.symbols(), args_at, text->size() - read.text.text.size(), *text, std::move(places), std::vector<std::vector<size_t>>(e->nodes.size()), std::vector<bool>(e->nodes.size()), {}};
-    for (size_t i = 1; i < e->nodes.size(); i++) t.kids[e->nodes[i].parent].push_back(i);
-    t.tell(*e, 0, 0);
-    return std::move(t.out);
+    const size_t before = text->size() - read.text.text.size();           // of the program, before the module's text
+    circuit::Telling t{.declared = declared,
+                       .value = [&](std::optional<size_t> relation, size_t column, ee::Kind kind, Word w) -> std::string {
+                           const ee::Attr* const a = relation ? &declared.rels[*relation].attrs[column] : nullptr;
+                           if (a && !a->record.empty()) return "[..]";
+                           const TypeId t = a ? datalog_column(*a) : kind == ee::Kind::symbol ? TypeId::text : kind == ee::Kind::float_ ? TypeId::float8 : TypeId::int8;
+                           const Value v = kind == ee::Kind::symbol ? Value::of_text(TypeId::text, c.symbols().text(w)) : kind == ee::Kind::float_ ? Value::of_float(TypeId::float8, flow::real_of_word(w)) : Value::of_int(TypeId::int8, flow::int_of_word(w));
+                           auto x = from_datalog(t, v);
+                           if (!x) return "?";
+                           auto y = from_sql(*x, SqlType{t});
+                           return y ? brief(*y) : "?";
+                       },
+                       .rule = [&](uint64_t number) -> std::string {
+                           const auto it = places.find(number);
+                           if (it == places.end()) return "a rule";
+                           const size_t at = datalog_offset(*text, it->second);
+                           return line_told(r.program->text, at < before ? 0 : read.text.place(at - before));
+                       },
+                       .name = [&](size_t relation) -> std::string {
+                           const auto& n = declared.rels[relation].name;
+                           for (const auto& d: read.derived) if (d.rel == n) return d.name;
+                           return n.ends_with('_') && (n == "contains_" || n == "match_") ? n.substr(0, n.size() - 1) : n;
+                       },
+                       .hidden = [&](size_t relation) { return relation == args_at; }};
+    bool cut = false;
+    auto out = t.tree(*e, 0, MostDepth, &cut, MostText);
+    return cut ? out + "...\n" : out;
 }
 
 }

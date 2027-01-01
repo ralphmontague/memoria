@@ -445,6 +445,22 @@ Expected<void> drop_module(const std::string& name, bool cascade, Ctx& ctx)
     return {};
 }
 
+namespace {
+
+Actors& actors_of(Ctx& ctx)
+{
+    auto& of = state_of(*ctx.session);
+    if (!of.actors && !of.own_actors) of.own_actors = session_actors();
+    return of.actors ? *of.actors : *of.own_actors;
+}
+
+}
+
+Expected<std::string> examine_actor(const std::string& id, bool would, const std::string& facts, const std::function<Expected<void>(const std::string& module)>& may, Ctx& ctx)
+{
+    return actors_of(ctx).examine(ctx, id, would, facts, may);
+}
+
 Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx)
 {
     const size_t s = state.rfind('.'), a = s == std::string_view::npos ? s : state.rfind('.', s - 1);
@@ -455,9 +471,7 @@ Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::st
     if (!schema || !cat.view(rel_key(*schema, std::format("{}_{}", state.substr(a + 1, s - a - 1), state.substr(s + 1))))) {
         return fail("42P01", std::format("there is no view of the state `{}`", state), "CREATE MODULE makes the views of a module's open states, `pub state`");
     }
-    auto& of = state_of(*ctx.session);
-    if (!of.actors && !of.own_actors) of.own_actors = session_actors();
-    return (of.actors ? of.actors : of.own_actors.get())->rows(ctx, state.substr(0, a), state.substr(a + 1, s - a - 1), state.substr(s + 1), actor);
+    return actors_of(ctx).rows(ctx, state.substr(0, a), state.substr(a + 1, s - a - 1), state.substr(s + 1), actor);
 }
 
 // ---- Calls

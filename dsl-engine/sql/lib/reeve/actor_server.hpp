@@ -81,6 +81,7 @@ public:
     // The answer to the message with this number, sent by `go`.
     virtual Expected<Val> answer(Ctx& ctx, const std::function<Expected<void>(uint64_t call)>& go) = 0;
     virtual Expected<Val> ask(Ctx& ctx, const std::string& id, const std::string& from, const std::string& kind, const std::string& fn, std::span<const Val> args) = 0;
+    virtual Expected<std::string> examine(Ctx& ctx, const std::string& id, bool would, const std::string& facts, const Actors::May& may) = 0;
     // `id`: of this one alone; none: of all of `module.actor`.
     virtual Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::vector<WantedColumn>& columns, const std::optional<std::string>& id) = 0;
 

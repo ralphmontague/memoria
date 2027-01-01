@@ -139,7 +139,7 @@ struct AdvisoryLock {
 
 // What Reeve has for models (docs/reeve-design.md, 11): the functions' and the relations'
 // numbers, a relation's cell.
-enum class ReeveFn : uint8_t { try_, report, with, why, service, interface };
+enum class ReeveFn : uint8_t { try_, report, with, why, service, interface, actor_why, actor_would };
 enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses, refused, methods };
 struct SqlRows {
     std::shared_ptr<const std::vector<std::vector<Value>>> rows;   // null: none
@@ -189,7 +189,7 @@ public:
         return sql_error("0A000", "a session is needed here");
     }
     // `reeve_try(code)`, `reeve_report()`, `reeve_with(module, piece)`,
-    // `reeve_why(code, row)`; none: a NULL.
+    // `reeve_why(code, row)`, `reeve_actor_why(actor, fact)`, `reeve_actor_would(actor, facts)`; none: a NULL.
     virtual Expected<std::optional<std::string>> reeve(ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx)
     {
         (void)f; (void)a; (void)b; (void)ctx;

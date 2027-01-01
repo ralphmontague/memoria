@@ -84,6 +84,12 @@ std::string quoted_name(std::string_view n)
     return r + "\"";
 }
 
+void timed(ee::Attr& a)
+{
+    a.domain = std::string(datalog_domain(TypeId::timestamptz));
+    a.type_name = a.domain;
+}
+
 class Maker {
 public:
     Maker(Run& run, std::shared_ptr<const Program> p, int actor): run_(run), p_(*p), a_(p->module->actors[size_t(actor)]), k_(std::make_shared<ActorKind>())
@@ -313,13 +319,8 @@ private:
         auto type = circuit::MachineType::make(std::move(machine));
         if (!type) return Unexpected(std::move(type.error()));
         k_->type = std::move(*type);
+        if (read) k_->text = std::move(read->text);
         return {};
-    }
-
-    static void timed(ee::Attr& a)
-    {
-        a.domain = std::string(datalog_domain(TypeId::timestamptz));
-        a.type_name = a.domain;
     }
 
     // What a rule's head does to what the actor has.
@@ -534,41 +535,84 @@ int ActorKind::action_of(int fn) const noexcept
 
 Expected<std::shared_ptr<const ActorKind>> make_kind(Run& run, std::shared_ptr<const Program> p, int actor) { return Maker(run, std::move(p), actor).make(); }
 
+std::string cell_text(const ActorKind& kind, const circuit::Machine& m, std::optional<size_t> relation, size_t i, ee::Kind is, Word w)
+{
+    ActorKind::Column c;
+    c.kind = is;
+    c.type = SqlType{is == ee::Kind::symbol ? TypeId::text : is == ee::Kind::float_ ? TypeId::float8 : TypeId::int8};
+    if (relation) {
+        const auto& d = m.declared().rels[*relation];
+        ee::Attr a = d.attrs[i];
+        if (d.name == "now" || (ee::is_dates(d.name) && i + 2 == d.attrs.size())) timed(a);
+        if (a.record == ee::Program::FACT) return fact_text(kind, m, w);
+        if (const auto own = std::ranges::find(kind.relations, *relation, &ActorKind::Relation::at); own != kind.relations.end()) c = own->columns[i];
+        else {
+            c.domain = a.domain;
+            if (!a.record.empty()) return "[..]";
+            c.type = SqlType{datalog_column(a)};
+        }
+    }
+    TextPool pool;
+    const auto v = value_of(c, w, m.circuit().symbols(), pool);
+    if (!v || v->null) return "null";
+    const auto shown = from_sql(*v, c.type);
+    if (!c.opaque() && shown) {
+        if (auto t = literal(*shown)) return std::move(*t);
+    }
+    const auto text = format(*v);
+    return text ? in_quotes(*text) : "null";
+}
+
+std::string name_in_fact(const ee::RelDecl& d) { return d.name.starts_with("not ") ? "!" + d.name.substr(4) : d.name; }
+
+std::string row_text(const ActorKind& kind, const circuit::Machine& m, size_t relation, std::span<const Word> row)
+{
+    const auto& d = m.declared().rels[relation];
+    std::string r = name_in_fact(d) + "(";
+    for (size_t i = 0; i < row.size(); i++) r += (i ? ", " : "") + cell_text(kind, m, relation, i, d.attrs[i].kind, row[i]);
+    return r + ")";
+}
+
 std::string fact_text(const ActorKind& kind, const circuit::Machine& m, Word fact)
 {
     const auto& records = m.circuit().records();
-    const auto& symbols = m.circuit().symbols();
     const auto name = records.field(fact, 0);
     if (!name) return "nil";
-    const std::string is(symbols.text(name->word)), of = is.starts_with('!') ? is.substr(1) : is;
-    const int at = m.declared().find_rel(of), own = kind.relation(of);
+    const std::string is(m.circuit().symbols().text(name->word)), of = is.starts_with('!') ? is.substr(1) : is;
+    const int at = m.declared().find_rel(of);
     std::string r = is + "(";
     for (size_t i = 0;; i++) {
         const auto field = records.field(fact, i + 1);
         if (!field) return r + ")";
-        ActorKind::Column c;
-        const ee::Attr* const attr = at >= 0 && i < m.declared().rels[size_t(at)].attrs.size() ? &m.declared().rels[size_t(at)].attrs[i] : nullptr;
-        if (own >= 0) c = kind.relations[size_t(own)].columns[i];
-        else {
-            c.kind = field->kind;
-            if (attr) c.domain = attr->domain;
-            c.type = SqlType{attr ? datalog_column(*attr) : field->kind == ee::Kind::symbol ? TypeId::text : field->kind == ee::Kind::float_ ? TypeId::float8 : TypeId::int8};
-        }
-        r += i ? ", " : "";
-        if (attr && attr->record == ee::Program::FACT) r += fact_text(kind, m, field->word);
-        else if ((attr && !attr->record.empty()) || (own < 0 && c.opaque())) r += "[..]";
-        else {
-            TextPool pool;
-            const auto v = value_of(c, field->word, symbols, pool);
-            const auto shown = v ? from_sql(*v, c.type) : Expected<Val>(Val());
-            std::optional<std::string> t;
-            if (v && !v->null && !c.opaque() && shown) t = literal(*shown);
-            if (!t && v && !v->null) {
-                if (const auto text = format(*v)) t = in_quotes(*text);
-            }
-            r += t.value_or("null");
-        }
+        r += (i ? ", " : "") + cell_text(kind, m, at < 0 ? std::nullopt : std::optional(size_t(at)), i, field->kind, field->word);
     }
+}
+
+Expected<std::vector<ee::Rule>> facts_of(const circuit::Machine& m, const std::string& text)
+{
+    std::string s = text;
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!s.empty() && blank(s.back())) s.pop_back();
+    if (!s.ends_with('.')) s += '.';
+    const auto refused = [&](const DatalogError& e) {
+        return fail(e.code.empty() ? "42601" : e.code, std::format("{}: {}", text, e.what), e.hint.empty() ? "a fact is as rules write it: `hot(\"kitchen\").`" : e.hint);
+    };
+    const auto& known = m.declared();
+    auto p = parse_datalog(s, "fact", &known, nullptr, true);
+    if (!p) return refused(datalog_error(p.error()));
+    DatalogView v;
+    v.program.rules = std::move(p->rules);
+    if (!p->rels.empty() || std::ranges::any_of(v.program.rules, [](const ee::Rule& r) { return !r.body.empty(); })) {
+        return refused({{}, "this is no fact", "42601", {}});
+    }
+    for (const ee::RelDecl& d: known.rels) v.program.rels.push_back(d);
+    if (const int at = known.find_rel("now"); at >= 0) timed(v.program.rels.change(size_t(at)).attrs[0]);
+    for (const auto& r: v.program.rules) {
+        const int at = known.find_rel(r.head.rel);
+        if (at < 0 || known.rels[size_t(at)].hidden) return refused({{}, std::format("there is no relation `{}`", r.head.rel), "42P01", "the actor's states, events and actions have names here, and what its rules declare"});
+    }
+    if (auto e = set_table_types(v, {}, true)) return refused(*e);
+    return std::move(v.program.rules);
 }
 
 Expected<Word> word_of(const ActorKind::Column& c, const Value& v, flow::Symbols& symbols)

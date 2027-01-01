@@ -83,6 +83,8 @@ struct Found {
     std::string in;
 };
 Found found(const RulesText& t, std::string_view file, ee::Loc l, Pos otherwise);
+// "line 5: reach(a, b) :- road(a, b).", of the module's text.
+std::string line_told(std::string_view program, Pos at);
 
 // The relations that the rules derive and do not declare, with the types that follow from the
 // rules and from `known`, the relations there are.

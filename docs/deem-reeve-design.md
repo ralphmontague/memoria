@@ -1,6 +1,6 @@
 # Deem in Reeve
 
-**Status:** 2026-12-31, RD1 and RD2 built (sections 2 to 4), the rest is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
+**Status:** 2026-12-31, RD1 to RD3 built (sections 2 to 5), the rest is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
 
 ## 1. What there is
 
@@ -84,11 +84,20 @@ The answers of a machine are in the rules by section 3. Whoever stands outside a
 
 | | |
 |---|---|
-| `reeve_actor_why(a, 'hot("kitchen")')` | the tree of reasons, as `reeve_why` writes it, or what is missing if the fact does not hold; `_` stands for any value |
-| `reeve_actor_would(a, '{told("kitchen", "true")}')` | what if: the facts are supposed, and the answer is what would be handed out and what would differ |
+| `reeve_actor_why(a, 'hot("kitchen")')` | a text: the tree of reasons, as `reeve_why` writes it, or what is missing if the fact does not hold; `_` stands for any value |
+| `reeve_actor_would(a, 'told("kitchen", "true"). -hot("hall").')` | a `jsonb`, what if: the facts come with one message, rows of states and timers with them, `-` before one that goes. The answer is what would be done and what would differ |
 
+```
+{"does": [{"action": "warn", "args": ["kitchen", "it is hot"]}], "sends": [{"to": "..", "event": "heard", "args": [1]}],
+ "cancels": [], "came": ["hot(\"kitchen\")", "warm(\"kitchen\")"], "went": ["!hot(\"kitchen\")"]}
+```
+
+- Handlers run too, on the bench, and it goes back. A handler that refuses gives `{"refused": "which room?"}`. A step that is stopped, by its limit or by who asks, is an error.
+- What is known not to be so is `!hot("hall")` in both, in the question and in the answer.
+- `came` and `went` name events' consequences among states, timers and what the rules derive, a state of the machine that the rules wish (`sys_budget`) among them. They are sorted.
+- It is asked between two steps, for the present moment. What time alone would bring is not asked yet.
 - The places are lines of the module, or of the library.
-- **Who may**: whoever may define the module. The reasons show all of the actor's state, which `pub` does not give to others.
+- **Who may**: the owner of the module, as whoever may define it. The reasons show all of the actor's state, which `pub` does not give to others.
 - In a test they work on the test's actors.
 - A trace is for the program itself, and is the same in every replay. `reeve_actor_why` is for a person or a model that looks at the actor.
 
@@ -136,7 +145,7 @@ An awake actor with ten rows has 30.3 KB as before, and 355 bytes on the shelf.
 
 1. **RD1.** Built. Sections 2 and 3. R1, R2, R3 without texts: `memoria_unit_tests "[deem]"`.
 2. **RD2.** Built. Section 4. R4: `memoria_unit_tests "[kept]"`, `msqld.pg_dump`.
-3. **RD3.** Section 5.
+3. **RD3.** Built. Section 5: `memoria_unit_tests "[looks]"`. `circuit::Telling` writes the tree for `deem`, `reeve_why` and this.
 4. **RD4.** Section 6, and R3 with it.
 5. **RD5.** Section 7. R5.
 

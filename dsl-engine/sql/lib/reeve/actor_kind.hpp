@@ -76,6 +76,7 @@ struct ActorKind {
     const Fn* upgrade{};              // that handler
     std::shared_ptr<const circuit::MachineType> type;
     size_t memo{}, ledger{};          // the states of the body's own
+    RulesText text;                   // of its sets of rules, as the machine's places have it
     std::string setup;                // the bench's tables, SQL
     std::map<std::string, std::shared_ptr<const Program>, std::less<>> modules;   // it and those it uses, theirs too
 
@@ -101,6 +102,13 @@ std::optional<size_t> fit_action(const ActorKind& from, size_t action, const Act
 
 // A fact of the rules' as they write one, `hot("kitchen")`.
 std::string fact_text(const ActorKind& kind, const circuit::Machine& m, flow::Word fact);
+// A relation's name in a fact: of what is known not to be so, `not hot` of the machine's, as rules write it, `!hot`.
+std::string name_in_fact(const ee::RelDecl& d);
+std::string row_text(const ActorKind& kind, const circuit::Machine& m, size_t relation, std::span<const flow::Word> row);
+// A value of such a one: of the relation's column, or of none, by its kind.
+std::string cell_text(const ActorKind& kind, const circuit::Machine& m, std::optional<size_t> relation, size_t column, ee::Kind is, flow::Word w);
+// `hot("kitchen")`, or several, as rules write facts, against what the actor has. An error is SQL's.
+Expected<std::vector<ee::Rule>> facts_of(const circuit::Machine& m, const std::string& text);
 
 // A value of the column as a word of the machine, and back; a numeric without its trailing
 // zeros. The strings are `pool`'s.

@@ -47,6 +47,7 @@ public:
     uint64_t sent() override { return last_mail_; }
     void take_back(uint64_t mark) override;
     Expected<SqlRows> rows(Ctx& ctx, std::string_view module, std::string_view actor, std::string_view state, const std::optional<std::string>& id) override;
+    Expected<std::string> examine(Ctx& ctx, const std::string& id, bool would, const std::string& facts, const May& may) override;
 
     static constexpr size_t MostMessages = 100000;     // without the clock's going on
 

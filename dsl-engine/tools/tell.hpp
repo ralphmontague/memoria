@@ -17,6 +17,7 @@
 // What a Datalog machine says, as text: deem's --steps and --mcp.
 
 #include <memoria/circuit/machine.hpp>
+#include <memoria/circuit/tell.hpp>
 #include <memoria/sql/datalog.hpp>
 
 #include <cstdio>
@@ -152,14 +153,14 @@ public:
     std::string place(uint64_t rule);
     // The cells of a node; one that is open as `_`.
     std::string cells(const circuit::Reason& r, size_t from, size_t to);
-    // What `why` and `why_not` found, a line a node, down to a depth; `depth`: how far the first line is set in. `cut`: whether there is more, deeper
-    // or past TREE bytes.
+    // As Telling::tree has it.
     std::string tree(const circuit::Explanation& e, size_t depth, size_t to_depth, bool* cut = nullptr);
-    static constexpr size_t TREE = 4 << 20;
     // Why a step was refused.
     std::string diagnosis(const circuit::Diagnosis& d);
 
 private:
+    circuit::Telling words();
+
     circuit::Machine& machine_;
 };
 

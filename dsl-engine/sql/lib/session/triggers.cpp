@@ -1379,6 +1379,9 @@ Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, Reeve
         if (!server->interface()) return std::nullopt;
         return reeve::description_json(*server);
     }
+    if (f == ReeveFn::actor_why || f == ReeveFn::actor_would) {
+        return pl_call(e, [&] { return examine_actor(e, a, f == ReeveFn::actor_would, b, ctx); });
+    }
     if (transaction_read_only(e)) {
         return sql_error_detail_hint("25006", std::format("cannot execute {}() in a read-only transaction", f == ReeveFn::why ? "reeve_why" : "reeve_try"), {}, "what the code does is undone, and to do it the transaction has to write");
     }

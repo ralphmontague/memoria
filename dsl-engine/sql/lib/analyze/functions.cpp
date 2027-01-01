@@ -1865,6 +1865,19 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int(f)), SqlType{TypeId::int4}));
         return call(Fn::reeve, SqlType{f == ReeveFn::with || f == ReeveFn::why ? TypeId::text : TypeId::jsonb}, std::move(args));
     }
+    for (const auto& [n, f]: {std::pair{"reeve_actor_why", ReeveFn::actor_why}, {"reeve_actor_would", ReeveFn::actor_would}}) {
+        if (name != n || !arity(2, 2)) continue;
+        if (args[0]->get_type().id == TypeId::uuid) {
+            auto as = mk(BK::cast, SqlType{TypeId::text});
+            as->set_args({args[0]});
+            set_key(*as);
+            args[0] = std::move(as);
+        }
+        else { LOGOS_TRY_VOID(text_arg(0)); }
+        LOGOS_TRY_VOID(text_arg(1));
+        args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int(f)), SqlType{TypeId::int4}));
+        return call(Fn::reeve, SqlType{f == ReeveFn::actor_why ? TypeId::text : TypeId::jsonb}, std::move(args));
+    }
     // SV2 (docs/reeve-services-design.md): what a service says of itself, as it is kept; `true`: asked now.
     if (name == "reeve_service" && arity(1, 2)) {
         LOGOS_TRY_VOID(text_arg(0));

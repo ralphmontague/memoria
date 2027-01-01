@@ -339,7 +339,7 @@ TEST_CASE("reeve: what a statement uses, by the binder", "[reeve]")
     CHECK(rows(db, "select count(*) from pg_class where relname = 'copied'") == "0");
 }
 
-TEST_CASE("reeve: why a row of rules is there, and why another is not", "[reeve]")
+TEST_CASE("reeve: why a row of rules is there, and why another is not", "[reeve][looks]")
 {
     auto db = Database::open();
     REQUIRE(db);
@@ -366,10 +366,10 @@ pub rules shut(c: relation) {
           "  road(\"y\", \"z\", 4)  given\n");
     CHECK(why(of + ".reach", R"({"a": "z"})") ==
           "no reach(\"z\", _)\n"
-          "  by line 5: reach(a, c) :- reach(a, b),  LACKS one condition:\n"
+          "  by line 5: reach(a, c) :- reach(a, b),  lacks one condition:\n"
           "    road(\"x\", \"y\", 3)\n"
           "    MISSING  reach(\"z\", \"x\")\n"
-          "  by line 4: reach(a, b) :- road(a, b, k), k <= $most.  LACKS one condition:\n"
+          "  by line 4: reach(a, b) :- road(a, b, k), k <= $most.  lacks one condition:\n"
           "    road(\"z\", \"w\", 90)\n"
           "    FALSE  90 <= 10\n");
     CHECK(why(of + ".far", R"({"a": "x"})") ==

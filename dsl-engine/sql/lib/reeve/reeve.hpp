@@ -21,6 +21,7 @@
 #include "../exec/exec.hpp"
 #include "../storage/storage.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -92,6 +93,8 @@ std::vector<std::vector<SessionCell>> program_rows(const SessionCatalog& cat, st
 // The rows under a number, while the statement they were given to runs; null: none.
 SqlRows held_rows(std::unordered_map<const void*, std::shared_ptr<void>>& caches, int64_t number);
 // Those of a `pub state` of actors, where they run.
+// `reeve_actor_why`, `reeve_actor_would`, of the actors that the session sees now.
+Expected<std::string> examine_actor(const std::string& id, bool would, const std::string& facts, const std::function<Expected<void>(const std::string& module)>& may, Ctx& ctx);
 Expected<SqlRows> state_rows(std::string_view state, const std::optional<std::string>& actor, Ctx& ctx);
 std::vector<std::vector<SessionCell>> run_rows(const std::unordered_map<const void*, std::shared_ptr<void>>& caches, SessionRelation which);
 

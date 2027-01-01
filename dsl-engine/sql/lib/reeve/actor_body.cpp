@@ -689,19 +689,25 @@ Expected<void> ActorBody::take(const actors::Entry& e, std::vector<actors::Messa
 {
     std::optional<ToBody> m;
     if (!e.tick && !e.opened) { LOGOS_TRY(m, read_to_body(e.bytes)); }
-    LOGOS_TRY_VOID(machine_.suppose());
     opened_ = e.opened;
+    return attempt(e.time, out, [&](Ctx& ctx) {
+        limit(e.again);
+        return entry(ctx, m);
+    });
+}
+
+// After an error all is as it was.
+Expected<void> ActorBody::attempt(int64_t now, std::vector<actors::Message>& out, const std::function<Expected<void>(Ctx&)>& fn)
+{
+    LOGOS_TRY_VOID(machine_.suppose());
     const size_t sent = out.size();
-    now_ = e.time;
+    now_ = now;
     call_ = 0;
     replied_ = false;
     out_ = &out;
     numbers_was_ = numbers_;
     actions_was_ = actions_;
-    auto r = on_bench(now_, [&](Ctx& ctx) {
-        limit(e.again);
-        return entry(ctx, m);
-    });
+    auto r = on_bench(now_, fn);
     if (r) {
         r = machine_.keep();
         usable_ = usable_ && r;

@@ -220,6 +220,20 @@ void actors_at_end(Engine& e, bool committed)
     for (const auto& m: all) server_of(to).send({m.actor, m.message, m.type});
 }
 
+// The answer shows all that the actor has, which `pub` does not give to others: it is for whoever may define the module.
+Expected<std::string> examine_actor(const Engine& e, std::string_view id, bool would, std::string_view facts, Ctx& ctx)
+{
+    const auto may = [&](const std::string& module) -> Expected<void> {
+        const auto& cat = e.st->catalog();
+        const Who me = current_who(e);
+        if (!cat.has_roles()) return {};
+        const FunctionP of = module_function(cat, module);
+        if (of && has_privs_of(*e.st, me, cat.owner_of(of->oid))) return {};
+        return sql_error_detail_hint("42501", std::format("must be owner of module {}", module), "", "the answer shows all of an actor's state; `pub state` and `pub fn` are for others");
+    };
+    return reeve::examine_actor(std::string(id), would, std::string(facts), may, ctx);
+}
+
 // Those of modules that the user owns, all of them for a superuser.
 std::vector<std::vector<SessionCell>> refused_rows(const Engine& e)
 {

@@ -873,6 +873,8 @@ void notify_at_end(Engine& e, bool committed);
 Expected<bool> actors_before_commit(Engine& e);
 void actors_at_end(Engine& e, bool committed);
 std::vector<std::vector<SessionCell>> refused_rows(const Engine& e);
+// reeve_actor_why, reeve_actor_would.
+Expected<std::string> examine_actor(const Engine& e, std::string_view id, bool would, std::string_view facts, Ctx& ctx);
 void deliver(Engine& e, const std::vector<std::pair<char, std::string>>& listens,
              const std::vector<std::pair<std::string, std::string>>& notes);
 void notify_rollback_to(Engine& e, size_t i);
