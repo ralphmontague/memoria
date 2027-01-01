@@ -129,3 +129,36 @@ An actor's rules read no tables of the database at any of these steps: a replay 
 - **Equal rows.** A table without a key can have a row twice. What a rule derives is a set, so it does not matter there. Inside `count` and `sum` it does, and Datalog says that a relation is a set: the atom is made distinct, unless a key of the table is among its columns.
 - **Floats and numerics**: a program knows no -0 and no zeros behind a numeric. Comparisons are by value in SQL as well, so an index gives the same rows; what comes out has to be looked at.
 - **Which containers of a store** SQL should be able to name, beside tables. A question for the user, after QC2.
+
+## 8. QC2 in detail
+
+What was looked at first (2026-12-31): SQL's planner passes a condition from outside through `DISTINCT`, `UNION`, a cast and a `WITH`, and finds the
+index below them. A `WITH` is always put in the place where it is read, `MATERIALIZED` too, so one that is read twice runs twice.
+
+**The way.** The binder makes of a program without recursion an SQL query, and binds that in the program's place. Rights, snapshots, partitions, row
+security and indexes come with it, and nothing of the planner is written a second time.
+
+| Datalog | SQL's tree |
+|---|---|
+| a relation | a `WITH`: `SELECT DISTINCT` of each rule, `UNION` of them |
+| an atom over a table, over a relation | a range with the columns that it names |
+| a variable in two places | `=` of the columns, in their own types, so that an index serves |
+| `!r(x, _)` | `NOT EXISTS` |
+| `x < y` of one kind | SQL's, a text by its bytes (`COLLATE "C"`) |
+| arithmetic and the functors | Datalog's own functions, `BK::dl`: an integer wraps, a functor that has no value drops the row |
+| `n = count : { .. }` and the others | a subquery with Datalog's aggregate; a table without its key is made distinct first |
+| `x = range(a, b)` | `generate_series` as Datalog counts it, the end left out |
+
+**Values.** A variable has the type of its column. It becomes the program's (an integer a `bigint`, a date a word) where a functor takes it or a head
+gives it out. What comes out is as today: no -0, a numeric without zeros behind it.
+
+**A relation that is read more than once** is computed once, unless a reader asks it for some of its rows by a condition. Then this reader has the
+relation's plan for itself, by the condition, as `WITH` has now. L4 says it by a `LetRec` whose binding has no step, with a body. The executor keeps the
+rows of the first read, in `work_mem` and then in a spill. SQL's `WITH .. AS MATERIALIZED` gets the same.
+
+**What stays with the `Program` node** until QC3: recursion, `choice-domain`, `autoinc()`, `ord()`, which count in the order of the run, and records.
+
+**Laws.** Q1 with a switch that takes the old way: the corpus, and random programs of atoms, negations, constraints, aggregates and several rules over
+tables with indexes, equal rows, NULLs and each type. Q2 for the joins: the rule and the query give one plan.
+
+**Steps**: QC2a the rules, QC2b the relation read more than once, QC2c the costs, and the document of what came out.
