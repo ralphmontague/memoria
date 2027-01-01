@@ -1239,7 +1239,10 @@ TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
         CHECK(a.sent().empty());
     }
     SECTION("the lead is lost, and what was agreed on before that stays") {
-        Alone a(d);
+        // If the first point has both, it is of no use when the second one is taken back. Another one is due then, though no commit comes.
+        const bool point_has_both = GENERATE(false, true);
+        CAPTURE(point_has_both);
+        Alone a(d, 0ms, true, point_has_both ? 300ms : 5ms);
         a.say(Kind::LEAD, 1);
         std::string one, two;
         fibers::fiber f([&] { one = tried(*a.db, "insert into t values (1, 'one')"); });
@@ -1248,6 +1251,10 @@ TEST_CASE("copies: a database applies what the group gives it", "[sql][copies]")
         fibers::fiber g([&] { two = tried(other, "insert into t values (2, 'two')"); });
         REQUIRE(until([&] { const std::lock_guard guard(a.channel->lock); return a.channel->pieces.size() == 2; }));
         CHECK(a.channel->give({.kind = Kind::AGREED, .number = 1}));
+        if (point_has_both) {
+            CHECK(until([&] { return a.shown() == "1/1"; }));
+            pass(600ms);
+        }
         CHECK(a.channel->give({.kind = Kind::LOST}));
         a.settle();
         (void)f.join();

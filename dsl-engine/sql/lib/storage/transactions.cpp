@@ -233,7 +233,9 @@ Expected<void> Storage::checkpoint() { return impl_->checkpoint_copied(); }
 bool Storage::point_lags() const noexcept
 {
     const auto* c = impl_->copied();
-    return c && c->point_commits != impl_->sh->commits;
+    if (!c) return false;
+    // The last one may have had a commit that was taken back, and is of no use then: the file has the one before it.
+    return c->point_commits != impl_->sh->commits || (c->under.empty() && !c->point_waits && c->on_disk != c->place);
 }
 
 uint64_t Storage::bytes_since_point() const noexcept { return impl_->sh->oltp ? impl_->sh->oltp->blocks_since_point() * 4096 : 0; }

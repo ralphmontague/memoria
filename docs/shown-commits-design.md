@@ -76,7 +76,7 @@ By a fiber of the database's own (`Copy::Impl::points()`), not by a COMMIT:
 
 **Little is left to write.** Each `show()` has written what was dirty, so a point writes what came since the last one, and then flushes. Only this holds up the writer's prepare (CC1). *Not needed, as built:* a round of writes of its own before that.
 
-**The rules of confirmed-points-design.md stay.** The point has the head, so its last commits may not be confirmed yet. The next point waits for them, showing does not. After a crash the last point is in doubt as today, and `go_back()` can drop it. It never drops the shown commit, which was confirmed.
+**The rules of confirmed-points-design.md stay.** The point has the head, so its last commits may not be confirmed yet. The next point waits for them, showing does not. After a crash the last point is in doubt as today, and `go_back()` can drop it. It never drops the shown commit, which was confirmed. When the lead is lost it may drop a point that has the shown commit too, and the file then has the point before that. Another one is due then, though no commit comes (`Storage::point_lags()`; missing until 2026-12-31: the file and the log waited for the next commit).
 
 A point of a second has more new blocks than the 88 that a header lists, so it takes two flushes. At one a second that does not matter.
 
