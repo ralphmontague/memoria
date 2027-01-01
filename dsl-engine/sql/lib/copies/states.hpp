@@ -33,6 +33,9 @@ struct StateOf {
     virtual std::map<uint32_t, Feed>& feeds() = 0;
     virtual const std::string& directory() const = 0;
     virtual std::chrono::milliseconds patience() const = 0;                     // a server that has asked for a state asks again sooner
+    virtual bool may_ask(bool lacks) = 0;
+    virtual Expected<void> has_room(const Kept& state) = 0;                     // for the files of one that begins to come
+    virtual void took(const Kept& state, const Expected<void>& r) = 0;          // all of it is here, or can't be taken
 protected:
     ~StateOf() = default;
 };
@@ -43,13 +46,14 @@ public:
     ~States() override;
 
     bool in_parts() const override { return true; }
+    bool may_ask(bool lacks) override { return of_.may_ask(lacks); }
     std::vector<uint8_t> has() override;
     std::optional<uint64_t> needs() const override;
     void tidy();                                // now and then: no files stay that nobody waits for
     Expected<std::unique_ptr<Copy>> copy() override { return std::unique_ptr<Copy>(); }
     Expected<std::unique_ptr<Copy>> copy_for(uint64_t to, std::span<const uint8_t> has) override;
     Expected<void> begin(const replication::State& state) override;
-    Expected<void> add(std::span<const uint8_t> bytes) override;
+    Expected<void> add(std::span<const uint8_t> bytes) override { return noted(take(bytes)); }
     Expected<void> end() override;
 
     Kept came;                                  // after end()
@@ -64,6 +68,9 @@ private:
     struct Sends;
     bool waited_for() const;                    // the server that asked for out_ does so still
     void drop_out();
+    Expected<void> noted(Expected<void> r);     // what can't be taken goes
+    Expected<void> take(std::span<const uint8_t> bytes);
+    Expected<void> ends();
     std::string out_path(uint32_t oid) const;
     std::string in_path(uint32_t oid) const;
     Expected<void> next_file();

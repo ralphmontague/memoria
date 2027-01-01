@@ -216,8 +216,8 @@ Expected<bool> Copy::Impl::apply(Piece& p)
     }
     if (p.place.number <= had.number) {
         if ((p.flags & Piece::LAST) && p.place.number == had.number && p.place != had) {
-            return make_error(ErrorCode::CORRUPT_DATA, "transaction {} is one of term {} here, and the group has one of term {}",
-                              had.number, had.term, p.place.term);
+            return make_error(ErrorCode::CORRUPT_DATA, "{}: transaction {} is one of term {} here, and the group has one of term {}",
+                              Differs, had.number, had.term, p.place.term);
         }
         return true;
     }
@@ -230,7 +230,7 @@ Expected<bool> Copy::Impl::apply(Piece& p)
         if (begun) follower->drop();
         begun.reset();
         if (p.place.number != had.number + 1) {
-            return make_error(ErrorCode::CORRUPT_DATA, "transaction {} comes after {}", p.place.number, had.number);
+            return make_error(ErrorCode::CORRUPT_DATA, "{}: transaction {} comes after {}", Differs, p.place.number, had.number);
         }
         begun = p.place;
     }
@@ -320,6 +320,7 @@ void Copy::Impl::make_copy(const std::string& path)
 void Copy::Impl::stop(std::string_view what, const Error& why)
 {
     const auto state = sqlstate(why);
+    to->differs = to_string(why).contains(Differs);
     stop(std::string(what) + to_string(why), state == "58030" || state == "53100" || !st().writers_refused().empty());
 }
 

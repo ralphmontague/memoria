@@ -50,6 +50,10 @@ public:
     // A state that has parts, of which a server may lack some only. Then a server is given one when it asks, and says what it has: has(), in bytes that only
     // the user knows, is copy_for()'s there. copy() is not called.
     virtual bool in_parts() const { return false; }
+    // Whether one may be asked for now: each time before that is done. And if one that comes can't be taken (begin(), add(), end()) the group goes on,
+    // and asks again when this says so. `lacks`: the leader's log has not the next entries any more that this server needs, whatever else it wants a
+    // state for.
+    virtual bool may_ask(bool lacks) { (void)lacks; return true; }
     virtual std::vector<uint8_t> has() { return {}; }
     // The first entry that the state being made for another server needs after it: the log keeps those from there on. None: none is being made.
     virtual std::optional<uint64_t> needs() const { return {}; }
@@ -245,6 +249,10 @@ private:
         uint64_t index{};
         unsigned since{};                       // the last piece
     };
+    uint64_t refused_{};                        // one that could not be taken
+    std::optional<uint64_t> lacks_at_;          // the tick at which the leader said that last
+    bool lacks() const noexcept;
+    Expected<bool> taken(const Message& message, std::span<const uint8_t> bytes);
     Taking taking_;
     uint64_t begins() const noexcept { return std::max(log_->begin(), dropped_); }
     bool wants_{}, asks_{}, replaced_{};

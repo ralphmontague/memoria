@@ -221,7 +221,17 @@ Expected<void> States::begin(const replication::State& state)
     listed_ = false;
     came = {};
     state_ = state;
-    return fresh_directory(incoming(of_.directory()));
+    return noted(fresh_directory(incoming(of_.directory())));
+}
+
+Expected<void> States::noted(Expected<void> r)
+{
+    if (r) return r;
+    close_file();
+    of_.took(came, r);
+    std::error_code ec;
+    fs::remove_all(incoming(of_.directory()), ec);
+    return r;
 }
 
 // The next database that has a file, from file_ on; none: that was all.
@@ -236,7 +246,7 @@ Expected<void> States::next_file()
     return {};
 }
 
-Expected<void> States::add(std::span<const uint8_t> bytes)
+Expected<void> States::take(std::span<const uint8_t> bytes)
 {
     const auto damaged = [] { return make_error(ErrorCode::CORRUPT_DATA, "the state of another server can't be read"); };
     if (!listed_) {
@@ -251,10 +261,11 @@ Expected<void> States::add(std::span<const uint8_t> bytes)
         LOGOS_TRY(came, kept_of(std::string_view(text_).substr(0, *text_size_)));
         if (came.state.index != state_.index || came.state.term != state_.term) return damaged();
         listed_ = true;
+        LOGOS_TRY_VOID(of_.has_room(came));
         file_ = came.databases.begin();
         LOGOS_TRY_VOID(next_file());
         const std::string rest = std::exchange(text_, {}).substr(*text_size_);
-        return rest.empty() ? Expected<void>{} : add({reinterpret_cast<const uint8_t*>(rest.data()), rest.size()});
+        return rest.empty() ? Expected<void>{} : take({reinterpret_cast<const uint8_t*>(rest.data()), rest.size()});
     }
     while (!bytes.empty()) {
         if (fd_ < 0) return damaged();
@@ -272,6 +283,13 @@ Expected<void> States::add(std::span<const uint8_t> bytes)
 }
 
 Expected<void> States::end()
+{
+    LOGOS_TRY_VOID(noted(ends()));
+    of_.took(came, {});
+    return {};
+}
+
+Expected<void> States::ends()
 {
     if (!listed_ || fd_ >= 0) return make_error(ErrorCode::CORRUPT_DATA, "the state of another server ends too early");
     came.server = of_.what_is_here().server;

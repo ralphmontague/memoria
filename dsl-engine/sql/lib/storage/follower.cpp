@@ -27,7 +27,7 @@ Unexpected damaged(Command c)
 
 Unexpected differs(std::string what)
 {
-    return make_error(ErrorCode::CORRUPT_DATA, "the database differs from the one it follows: {}", what);
+    return make_error(ErrorCode::CORRUPT_DATA, "{}: {}", Differs, what);
 }
 
 // What the object is a part of in the catalog: an index, a key, a trigger or a policy is in its table (or view), a

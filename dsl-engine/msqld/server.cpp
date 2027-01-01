@@ -2432,7 +2432,12 @@ Expected<void> Server::make_group()
 
 Expected<void> Server::open_group()
 {
-    LOGOS_TRY(group_, GroupPart::open(options_.group, *group_id_, options_.data, main_));
+    LOGOS_TRY(group_, GroupPart::open(options_.group, *group_id_, options_.data, main_, [this](uint32_t oid) {
+        // It was given up, so it is closed.
+        const std::string file = closed_file(oid);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::remove(file, ec);
+    }));
     if (const auto known = group_->copies->databases()) {
         for (const auto& h: hosts()) {
             if (known->contains(h->oid)) continue;
@@ -2519,30 +2524,40 @@ void Server::take_state(const sql::Copies::Given& given)
     }
     sql::Copies::Made made;
     std::vector<std::shared_ptr<Hosted>> opened;
-    auto r = reactor::engine().run_in_thread_pool([&] {
-        return sql::Copies::put_incoming((std::filesystem::path(options_.data) / "global").string(), [this](uint32_t oid, const std::string& name) { return group_file(oid, name); });
+    // The files are here, and another copy would not be better: a disk that fails is waited for. The databases that stay are served meanwhile.
+    auto r = patiently("the files that came from another server can't be put in their places", -1, [&]() -> Expected<void> {
+        LOGOS_TRY_VOID(reactor::engine().run_in_thread_pool([&] {
+            return sql::Copies::put_incoming((std::filesystem::path(options_.data) / "global").string(), [this](uint32_t oid, const std::string& name) { return group_file(oid, name); });
+        }));
+        return names_changed();
     });
     if (r && system) {
-        r = open_cluster();
-        if (r) r = attach_cluster(Attach::given);
+        r = patiently("the system database came from another server and can't be opened", -1, [&]() -> Expected<void> {
+            LOGOS_TRY_VOID(open_cluster());
+            auto attached = attach_cluster(Attach::given);
+            if (!attached) close_cluster();
+            return attached;
+        });
         if (r) made.emplace_back(SystemDatabase, cluster_copy_);
     }
-    std::string failed = r ? "" : sql::sql_message(r.error());
+    const std::string failed = r ? "" : sql::sql_message(r.error());
     if (r) {
         for (const auto& [oid, name]: given.serves) {
             if (oid == SystemDatabase) continue;
-            auto h = host_copy(name, file_of(name), oid);
-            if (!h) {
+            std::shared_ptr<Hosted> h;
+            const auto opens = patiently(std::format("database {} came from another server and can't be opened", name), 3, [&]() -> Expected<void> {
+                LOGOS_TRY(h, host_copy(name, file_of(name), oid));
+                return {};
+            });
+            if (!opens) {
                 not_here(oid, name);
-                std::fprintf(stderr, "msqld: database %s came from another server and can't be opened: %s\n", name.c_str(), sql::sql_message(h.error()).c_str());
                 continue;
             }
-            made.emplace_back(oid, (*h)->copy);
-            opened.push_back(std::move(*h));
+            made.emplace_back(oid, h->copy);
+            opened.push_back(std::move(h));
         }
     }
-    if (r) r = names_changed();
-    if (!r) std::fprintf(stderr, "msqld: the state of another server is not in its place, start msqld again: %s\n", sql::sql_message(r.error()).c_str());
+    if (!r) std::fprintf(stderr, "msqld: the state of another server is not in its place, and the next start goes on with it: %s\n", failed.c_str());
     group_->copies->done(given, std::move(made), failed);
     if (!failed.empty()) return;            // nobody logs in
     if (system) run_copy(nullptr);
@@ -2862,7 +2877,7 @@ Expected<std::shared_ptr<Hosted>> Server::do_statement(const sql::DatabaseStatem
                 file = unknown->second;
                 unknown_files_.erase(unknown);
             }
-            else file = closed_file(s.oid);
+            else if (file = closed_file(s.oid); !fs::exists(file, ec) && !ec) file.clear();      // it made room for a copy
             if (!file.empty()) {
                 // It goes when the group's state says that it is dropped. A server that is killed before that needs it: it would lack a database, and
                 // if all of them did, none could lead and tell the others to drop it.
@@ -2953,7 +2968,7 @@ std::vector<sql::CopyRow> Server::copy_rows() const
     std::map<uint32_t, std::string> missing, closed;
     {
         const std::lock_guard lk(dbs_mutex_);
-        for (const auto& [oid, s]: sick_) if (s.closed) closed[oid] = s.why;
+        for (const auto& [oid, s]: sick_) if (s.closed && !s.why.empty()) closed[oid] = s.why;       // else it was given up
         if (single_) here.push_back(single_);
         for (const auto& [name, h]: dbs_) here.push_back(h);
         missing = not_here_;

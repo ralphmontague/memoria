@@ -128,6 +128,7 @@ struct Channel {
     uint64_t shows_in{}, shows{};
     std::string stopped;
     std::atomic<bool> sick{};           // it stopped, and its disk is the cause: to be opened again. The group's thread takes it back when that is no use
+    std::atomic<bool> differs{};        // it stopped, and is not as the leader's: another copy may end so too
     std::optional<SWMRPlace> doubt;     // the last commit, of which nobody knows yet whether it is confirmed
     struct Copied {
         std::string path;

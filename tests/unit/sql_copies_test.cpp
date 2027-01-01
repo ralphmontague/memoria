@@ -18,6 +18,7 @@
 #include "../../dsl-engine/sql/lib/storage/follower.hpp"
 #include "../../dsl-engine/sql/lib/session/internal.hpp"
 #include "../../dsl-engine/sql/lib/copies/copy.hpp"
+#include "../../dsl-engine/sql/lib/copies/asking.hpp"
 
 #include <iostream>
 #include <memoria/fibers/fiber.hpp>
@@ -392,6 +393,7 @@ struct Server {
         s.point_every = 2ms;
         s.disk_every = 30ms;
         s.heals = true;
+        s.copies_first = 20ms, s.copies_most = 200ms, s.copies_calm = 1s;
         if (with) with(s);
         LOGOS_TRY(copies, Copies::open(std::move(s)));
         for (const uint32_t oid: oids) {
@@ -2353,6 +2355,202 @@ TEST_CASE("copies: a database that can't be opened again is asked of the server 
     INFO("states: " << bad.states << "\n" << g.tell(A));
     REQUIRE(came);
     CHECK(tried(g.led(A).db(A), "insert into t values (100, 'after')") == "ok");
+    g.same(A);
+    g.same(B);
+}
+
+TEST_CASE("copies: how often a database is asked for", "[sql][copies]")
+{
+    using copies_impl::Asking;
+    const Asking::Settings s{10s, 10min, 1h};
+    Asking a;
+    const auto t0 = Clock::now();
+    CHECK(a.next(A, false, s, t0) <= t0);
+    CHECK(a.next(A, true, s, t0) <= t0);
+    // At once, then after 10 s, twice as long each time, 10 minutes at most.
+    auto now = t0;
+    for (const auto pause: {10s, 20s, 40s, 80s, 160s, 320s, 600s, 600s}) {
+        a.tried(A, false, s, now);
+        CHECK(a.next(A, false, s, now) == now + pause);
+        now += pause;
+    }
+    CHECK(a.tries(A, s, now) == 8);
+    CHECK(a.next(B, false, s, now) <= now);                 // another one has its own
+    // It differs, and none ever came: as any other.
+    CHECK(a.next(A, true, s, now) == now);
+    a.tried(A, true, s, now);
+    CHECK(a.next(A, false, s, now) == now + 600s);
+    CHECK(a.next(A, true, s, now) == now + 1h);
+    // After an hour without a copy all begins anew.
+    CHECK(a.next(A, true, s, now + 1h) <= now + 1h);
+    CHECK(a.tries(A, s, now + 1h) == 0);
+    a.tried(A, true, s, now + 1h);
+    CHECK(a.next(A, false, s, now + 1h) == now + 1h + 10s);
+    for (int i = 0; i < 100; i++) a.tried(B, false, s, now);
+    CHECK(a.next(B, false, s, now) == now + 600s);
+}
+
+TEST_CASE("copies: no copy is asked for while the disk does not take it, and later after pauses", "[sql][copies]")
+{
+    struct Disk {
+        std::atomic<bool> bad{};
+        std::atomic<uint64_t> most = ~uint64_t{0};
+        std::atomic<int> asked{}, rooms{};
+        std::atomic<uint32_t> room_of{};
+        std::mutex lock;
+        std::vector<Clock::time_point> refused_at;
+        std::vector<Clock::time_point> refused()
+        {
+            const std::lock_guard guard(lock);
+            return refused_at;
+        }
+    };
+    const auto disk = std::make_shared<Disk>();
+    Group g(3, {A, B}, "", 8, [disk](Copies::Settings& s) {
+        if (s.self != 3) return;
+        s.copies_first = 200ms, s.copies_most = 400ms, s.copies_calm = 1h;
+        s.can_take = [disk](uint64_t bytes) -> Expected<void> {
+            disk->asked++;
+            if (disk->bad) return make_error(ErrorCode::IO, "the disk is gone");
+            if (bytes <= disk->most) return {};
+            const std::lock_guard guard(disk->lock);
+            disk->refused_at.push_back(Clock::now());
+            return make_error(ErrorCode::OUT_OF_SPACE, "there is no room for {} bytes", bytes);
+        };
+        s.makes_room = [disk](uint32_t oid) {
+            disk->room_of = oid;
+            disk->rooms++;
+            disk->most = ~uint64_t{0};
+        };
+    });
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    for (const uint32_t oid: {A, B}) CHECK(tried(g.led(oid).db(oid), "insert into t values (1, 'x')") == "ok");
+    g.same(A);
+    g.same(B);
+    const auto waits = [&] {
+        const auto w = bad.copies->status().waits;
+        const auto it = w.find(A);
+        return it == w.end() ? Copies::Status::Waits{} : it->second;
+    };
+    bool removed = false;
+    const auto loses = [&] {
+        bad.sicken(A);
+        bad.copies->give_up(A, "the file is damaged", removed);
+    };
+    SECTION("the disk is bad") {
+        disk->bad = true;
+        loses();
+        REQUIRE(until([&] { return waits().why.contains("the disk is gone"); }));
+        pass(500ms);
+        CHECK(disk->asked > 1);
+        CHECK(waits().copies == 0);
+        CHECK_FALSE(fs::exists(bad.dir.path / "incoming"));
+        CHECK_FALSE(fs::exists(g.servers[0]->dir.path / "outgoing"));       // nobody made one
+        CHECK(bad.sound(B));
+        disk->bad = false;
+    }
+    SECTION("there is no room, which is known when the first one begins to come") {
+        disk->most = 0;
+        loses();
+        REQUIRE(until([&] { return waits().copies == 1; }));
+        CHECK(disk->refused().size() == 1);
+        CHECK(waits().next > Clock::now());
+        // Its size is known now: no other one begins.
+        REQUIRE(until([&] { return disk->refused().size() > 2; }));
+        CHECK(disk->refused()[1] - disk->refused()[0] >= 200ms);
+        CHECK(waits().copies == 1);
+        CHECK(waits().why.contains("there is no room for"));
+        CHECK_FALSE(fs::exists(bad.dir.path / "incoming"));
+        CHECK(bad.states == 0);
+        disk->most = ~uint64_t{0};
+    }
+    SECTION("the damaged file makes room") {
+        disk->most = 0;
+        removed = true;
+        loses();
+        REQUIRE(until([&] { return bad.states == 1; }));
+        CHECK(disk->rooms == 1);
+        CHECK(disk->room_of == A);
+    }
+    took(g, bad, 0);
+    CHECK(bad.stayed == std::set<uint32_t>{B});
+    REQUIRE(until([&] { return bad.sound(A); }));
+    CHECK(waits().why.empty());
+    CHECK(tried(g.led(A).db(A), "insert into t values (2, 'x')") == "ok");
+    g.same(A);
+    g.same(B);
+    CHECK(bad.states == 1);
+}
+
+TEST_CASE("copies: a database that differs again after a copy stays out for a while", "[sql][copies]")
+{
+    static constexpr auto calm = 1500ms;
+    Group g(3, {A, B}, "create table u (a int)", 9, [](Copies::Settings& s) { s.copies_calm = calm; });
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    int next = 1;
+    std::vector<Clock::time_point> came;
+    // It gives another RID to the next row.
+    const auto differs = [&] {
+        g.same(A);
+        bad.sicken(A);
+        REQUIRE(bad.heal(A, [&] {
+            Database db = must(Database::open(bad.dir.file(A), StoreKind::oltp));
+            must(db.exec("insert into u values (100)"));
+        }));
+        CHECK(tried(g.led(A).db(A), std::format("insert into u values ({})", next++)) == "ok");
+        REQUIRE(until([&] { return bad.dbs.at(A).stopped.contains("differs from the one it follows") || bad.states > int(came.size()); }));
+    };
+    const auto comes = [&] {
+        took(g, bad, int(came.size()));
+        came.push_back(Clock::now());
+        REQUIRE(until([&] { return bad.sound(A); }));
+    };
+    differs();
+    comes();
+    differs();
+    REQUIRE(until([&] { return bad.copies->status().waits.contains(A); }));
+    CHECK(bad.copies->status().waits.at(A).next > Clock::now() + calm / 4);
+    pass(calm / 4);
+    CHECK(bad.states == 1);
+    // The other one goes on, and so does the group.
+    CHECK(tried(g.led(B).db(B), "insert into t values (1, 'x')") == "ok");
+    g.same(B);
+    comes();
+    CHECK(came[1] - came[0] >= calm - 200ms);
+    CHECK(tried(g.led(A).db(A), std::format("insert into u values ({})", next++)) == "ok");
+    g.same(A);
+    CHECK(ask(bad.db(A), "select count(*) from u") == std::to_string(next - 1));
+}
+
+TEST_CASE("copies: a database that waits for its copy does not keep the others from theirs", "[sql][copies]")
+{
+    Group g(3, {A, B}, "create table u (a int)", 10, [](Copies::Settings& s) { s.keep = 5, s.copies_calm = 1h, s.copies_first = 1ms; });
+    Server& bad = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    for (int i = 1; i < 3; i++) {
+        g.same(A);
+        bad.sicken(A);
+        REQUIRE(bad.heal(A, [&] {
+            Database db = must(Database::open(bad.dir.file(A), StoreKind::oltp));
+            must(db.exec("insert into u values (100)"));
+        }));
+        CHECK(tried(g.led(A).db(A), std::format("insert into u values ({})", i)) == "ok");
+        if (i == 1) took(g, bad, 0);
+    }
+    REQUIRE(until([&] { return bad.copies->status().waits.contains(A); }));
+    CHECK(bad.copies->status().waits.at(A).next > Clock::now() + 30min);
+    // The log of the others goes on without this server, past what it has.
+    g.net.cut(bad.id);
+    int next = 1;
+    REQUIRE(until([&] {
+        CHECK(tried(g.led(B).db(B), std::format("insert into t values ({}, repeat('r', 1000))", next++)) == "ok");
+        return g.led(B).copies->status().kept > bad.copies->status().last + 5;
+    }));
+    CHECK(bad.states == 1);
+    g.net.heal();
+    took(g, bad, 1);
     g.same(A);
     g.same(B);
 }

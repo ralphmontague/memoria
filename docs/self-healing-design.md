@@ -1,6 +1,6 @@
 # msqld that heals itself
 
-Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a is built: section 13.
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a and SH-b are built: sections 13 and 14.
 
 What msqld does when a disk fails for a while, when it is full, and when a file is damaged: today, and what it could do without somebody who starts it again. It is for a server alone and for one of a group ([msqld-copies-design.md](msqld-copies-design.md)). Shards of actors do most of this already ([shard-copies-design.md](shard-copies-design.md)) and are the model.
 
@@ -131,7 +131,7 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 ## 12. Steps
 
 - **SH-a** (built). Opening again, alone and in a group (section 4); the tests' disk; `msql_health`.
-- **SH-b.** Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
+- **SH-b** (built). Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
 - **SH-c.** `damaged()` of the store, and a leader that gives up the lead for it (section 6).
 - **SH-d.** Starts with damaged files (section 7).
 - **SH-e.** Another server in place of one (section 8), by its own document.
@@ -152,3 +152,19 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 `MEMORIA_SWMR_RING=0` has the stores write by calls, for the tests' disk (`tests/msqld/disk_shim.cpp`).
 
 **Measured and tried (2027-01-01).** A server alone, and three in a group, whose disks fail for 1.5 s or more while clients write and others make and drop databases: well 2 to 3 s after the error, within the pause that was running when the disk worked again. In the group the files stay the same ones, so nobody sent a copy (SH4). Nobody lost what was told to be committed (SH1), and sessions of other databases went on (SH5). A COMMIT of one row by a server alone takes 1.28 million instructions of the program before and after; the runs differ by 1.5%. Tests: `ctest -R msqld.healing` (`alone`, `swmr`, `group`), and in one process `copies: a database whose disk failed is opened again, and no server sends it`, `copies: a database that can't be opened again is asked of the server that leads`, and a disk that fails in `copies: whatever happens to servers and messages`; the same under ThreadSanitizer.
+
+## 14. SH-b, as it is built
+
+`dsl-engine/sql/lib/copies/asking.hpp` has the pauses, `Copies::Impl::may_ask()` decides, and the group's replication asks it each time before it asks another server (`replication::States::may_ask()`).
+
+- **The pauses are a database's own**: at once, then 10 s, 20 s and so on up to 10 minutes, from the end of the last copy, whether it was taken or not. After an hour without one they begin anew. A copy whose sending broke off counts for nothing. They are in memory: a server that is started again asks at once.
+- **The disk is asked before another server is**: a block beside the group's files, and room for as many bytes as the files had when a copy last began to come. The first time the sizes are not known. They are in the list with which a copy begins, and if there is no room for them it ends there. The log tells once why nobody is asked, and once when it goes on.
+- **A damaged file makes room**: the file of a database that was given up because it can't be read is removed if there is no room for the copy beside it. Not that of the system database: it is small, and a directory without it would begin without roles.
+- **A copy that can't be taken** (a write fails, no room) ends, and its files are removed. The group goes on with its log and its vote. Before this it was closed and opened again each time.
+- **A database that differs** is known by its error, which begins with "the database differs from the one it follows". It had a copy and differs again: it stays out till an hour after that copy, and the log says that somebody should look at it. If the others' logs lose entries meanwhile that this server lacks, a copy comes all the same (`may_ask(lacks)`): no database would go on without.
+- **Files that are here and can't be put in their places** are tried again after 1 s, 2 s and so on up to a minute, as long as the disk is the cause. The same for the system database that came and can't be opened. Any other database gets three tries, and then another copy. The databases that got no file are served meanwhile, but what this server shows is as old as the copy: it is not in its group till the files are in place. A stop does not wait for it, and the next start goes on.
+- **What one sees**: a database that waits for a copy is `stopped` in `msql_health`, with the number of copies that were tried, when the next one may be asked for, and what keeps it: the disk, the room, or files without a place. `msql_copies` said `sick` of a closed one that was given up, and says `stopped` now.
+
+An error was found on the way: the list of a copy whose files were all in their places was removed without a look at the result. If that failed the next start would have gone back to the group's state of that copy.
+
+**Tried (2027-01-01).** `ctest -R msqld.healing.files`: three servers; a copy that meets a full disk, the next one after 10 s whose files find no places at the first step and then at the last one, the same with the system database, and a stop in the middle. In one process: `copies: how often a database is asked for`, `copies: no copy is asked for while the disk does not take it, and later after pauses`, `copies: a database that differs again after a copy stays out for a while`, `copies: a database that waits for its copy does not keep the others from theirs`; all of these under ThreadSanitizer too.

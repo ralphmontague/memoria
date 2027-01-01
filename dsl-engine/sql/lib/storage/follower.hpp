@@ -22,6 +22,9 @@
 
 namespace memoria::sql {
 
+// How an error of a database begins that is not as the one of the leader: no disk is the cause, and a copy may differ again.
+inline constexpr std::string_view Differs = "the database differs from the one it follows";
+
 // The database is the one the commands came from, as it was before them: a copy of its
 // file, then every transaction in turn. Nobody else writes to it. Its sessions read, and
 // see a transaction once it is committed.

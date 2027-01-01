@@ -69,7 +69,8 @@ struct GroupPart {
     std::unique_ptr<sql::Copies> copies;
 
     // `cpu`: the reactor's thread that has the connections.
-    static Expected<std::unique_ptr<GroupPart>> open(const GroupSettings& settings, const GroupID& id, const std::string& data, int cpu);
+    static Expected<std::unique_ptr<GroupPart>> open(const GroupSettings& settings, const GroupID& id, const std::string& data, int cpu,
+                                                     std::function<void (uint32_t)> makes_room);
     std::vector<sql::GroupRow> rows() const;
     // The certificates' files are read again. What is wrong with them is said in the log, and the old ones stay. Any reactor's thread.
     void new_certificates();

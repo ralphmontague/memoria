@@ -205,11 +205,15 @@ void Group::answer_piece(ServerID to, uint64_t copy, uint64_t had, bool all)
 Expected<void> Group::piece_came(const Message& m)
 {
     const auto* const data = static_cast<const Entries*>(m.data.get());
+    if (m.opening && m.opening == refused_) {
+        return {};
+    }
     if (!m.opening) {
         // That server has a state, which is given to who asks.
+        if (m.index > confirmed_) lacks_at_ = ticks_;
         if (settings_.states && (wants_ ? asks_ : m.index > confirmed_) && taking_.silent >= AGAIN) {
             taking_.silent = 0;
-            answer_piece(m.from, 0, 0, false);
+            if (settings_.states->may_ask(lacks())) answer_piece(m.from, 0, 0, false);
         }
         return {};
     }
@@ -232,12 +236,28 @@ Expected<void> Group::piece_came(const Message& m)
         if (m.term < taking_.term) {
             return {};
         }
-        LOGOS_TRY_VOID(settings_.states->begin({m.index, m.index_term, m.members[0]}));
-        taking_ = {m.opening, 0, m.term, 0, m.index, 0};
     }
-    taking_.silent = taking_.since = 0;
-    if (m.round == taking_.had + 1) {
-        const auto& bytes = data->list[0].bytes;
+    LOGOS_TRY(const bool taken, this->taken(m, data->list[0].bytes));
+    if (!taken) {
+        return {};
+    }
+    answer_piece(m.from, m.opening, taking_.had, replaced_);
+    return {};
+}
+
+// It says so again with its heartbeats.
+bool Group::lacks() const noexcept { return lacks_at_ && ticks_ - *lacks_at_ <= 2 * AGAIN; }
+
+// False: it can't be taken, and the rest of it is not either.
+Expected<bool> Group::taken(const Message& m, std::span<const uint8_t> bytes)
+{
+    auto r = [&]() -> Expected<void> {
+        if (m.opening != taking_.number) {
+            LOGOS_TRY_VOID(settings_.states->begin({m.index, m.index_term, m.members[0]}));
+            taking_ = {m.opening, 0, m.term, 0, m.index, 0};
+        }
+        taking_.silent = taking_.since = 0;
+        if (m.round != taking_.had + 1) return {};
         if (!bytes.empty()) {
             LOGOS_TRY_VOID(settings_.states->add(bytes));
         }
@@ -247,9 +267,13 @@ Expected<void> Group::piece_came(const Message& m)
             replaced_ = true;
             prove();
         }
-    }
-    answer_piece(m.from, m.opening, taking_.had, replaced_);
-    return {};
+        return {};
+    }();
+    if (r) return true;
+    if (!settings_.states->in_parts()) return std::unexpected(std::move(r.error()));
+    refused_ = m.opening;
+    taking_ = {};
+    return false;
 }
 
 void Group::tick_states()
@@ -258,7 +282,7 @@ void Group::tick_states()
     taking_.since++;
     if (wants_ && taking_.silent >= AGAIN && asks_ && leader()) {
         taking_.silent = 0;
-        answer_piece(leader(), 0, 0, false);
+        if (settings_.states->may_ask(lacks())) answer_piece(leader(), 0, 0, false);
     }
     if (core_->role() != Role::LEADER) {
         giving_.clear();

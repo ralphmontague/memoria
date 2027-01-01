@@ -14,15 +14,18 @@
 
 #include "copy.hpp"
 #include "fresh.hpp"
+#include "asking.hpp"
 #include "states.hpp"
 
 #include <memoria/replication/group.hpp>
 #include <memoria/store/device/block_device.hpp>
+#include <memoria/store/device/disk_probe.hpp>
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <future>
+#include <set>
 #include <thread>
 
 namespace memoria::sql {
@@ -91,6 +94,10 @@ struct Copies::Impl final: Confirmed, StateOf {
     std::string leader;                 // that the databases were told
     std::string trouble;
     bool yields{}, asks_state{};
+    Asking asking;
+    bool for_entries{};                 // the last one that was asked for was wanted for them too
+    std::string not_asked;              // why no copy is asked for though it is time, last
+    std::set<uint32_t> held;            // databases that differ again, as the log has it
     std::optional<Clock::time_point> broken_from;
     std::string said;                   // the last trouble that the log has, and when
     Clock::time_point said_at{};
@@ -116,6 +123,7 @@ struct Copies::Impl final: Confirmed, StateOf {
         std::shared_ptr<Copy> part;     // none: why not
         std::string why;
         Answer answer;
+        bool useless{};
     };
     std::deque<Again> again;            // with statements_lock
 
@@ -164,6 +172,13 @@ struct Copies::Impl final: Confirmed, StateOf {
     std::map<uint32_t, Feed>& feeds() override { return databases; }
     const std::string& directory() const override { return set.directory; }
     std::chrono::milliseconds patience() const override { return 50 * set.tick; }
+    bool may_ask(bool lacks) override;
+    Expected<void> has_room(const Kept& state) override;
+    void took(const Kept& state, const Expected<void>& r) override;
+    Asking::Settings pauses() const { return {set.copies_first, set.copies_most, set.copies_calm}; }
+    std::vector<uint32_t> lost() const;
+    Expected<void> disk_takes(const std::vector<uint32_t>& these);
+    std::string called(uint32_t oid) const;
     void no_answers();
     void unknown(std::string_view why);
     std::shared_ptr<Channel> channel_for() const;
@@ -406,7 +421,8 @@ void Copies::Impl::take_again()
             Feed& f = d->second;
             f.stopped = a.why;
             f.to->sick = false;
-            say(set.self, std::format("database {} is asked of the server that leads: {}", names[a.oid], a.why));
+            asking.of(a.oid).useless = a.useless;
+            say(set.self, std::format("{} is asked of the server that leads: {}", called(a.oid), a.why));
         }
         a.answer.set_value(Expected<void>{});
     }
@@ -513,6 +529,102 @@ Expected<std::optional<Kept>> Copies::Impl::state_after(uint64_t index)
     k.last_oid = last_oid;
     for (const auto& [oid, d]: databases) k.databases[oid] = {d.on_disk, {}, names[oid]};
     return k;
+}
+
+// ---- How often one is asked for (docs/self-healing-design.md, 5)
+
+std::string Copies::Impl::called(uint32_t oid) const
+{
+    const auto it = names.find(oid);
+    return oid == SystemDatabase ? "the system database" : std::format("database {}", it == names.end() || it->second.empty() ? std::to_string(oid) : it->second);
+}
+
+// None: the entries that this server lacks are in no log any more.
+std::vector<uint32_t> Copies::Impl::lost() const
+{
+    std::vector<uint32_t> r;
+    for (const auto& [oid, d]: databases) if (!d.stopped.empty() && !d.sick()) r.push_back(oid);
+    return r;
+}
+
+bool Copies::Impl::may_ask(bool lacks)
+{
+    const auto now = Clock::now();
+    auto these = lost();
+    bool due = false;
+    for (const uint32_t oid: these) {
+        const bool differs = databases.at(oid).to->differs, now_due = asking.next(oid, differs, pauses(), now) <= now;
+        due |= now_due;
+        if (!now_due && differs && asking.of(oid).came && held.insert(oid).second) {
+            say(set.self, std::format("{} differs from the others' again after a copy: no other one is asked for within {} minutes of that. This is to be looked at: {}",
+                                      called(oid), std::chrono::duration_cast<std::chrono::minutes>(set.copies_calm).count(), databases.at(oid).stopped));
+        }
+    }
+    // No database goes on without them, whichever of the others waits.
+    lacks |= these.empty();
+    if (lacks) due |= asking.next(Asking::Entries, false, pauses(), now) <= now;
+    if (!due) return false;
+    auto r = disk_takes(these);
+    std::string why = r ? "" : to_string(r.error());
+    if (why != not_asked) say(set.self, r ? "a copy is asked for, since the disk takes it now" : std::format("no copy is asked for now: {}", why));
+    not_asked = std::move(why);
+    for_entries = lacks;
+    return bool(r);
+}
+
+// Files as large as they were when one came last. What is not known is found out when the next one begins to come.
+Expected<void> Copies::Impl::disk_takes(const std::vector<uint32_t>& these)
+{
+    uint64_t bytes = 0;
+    for (const uint32_t oid: these) bytes += asking.of(oid).size;
+    const auto takes = [&]() -> Expected<void> {
+        if (set.can_take) return set.can_take(bytes);
+        LOGOS_TRY_VOID(store::probe_disk(state_path));
+        std::error_code ec;
+        const auto room = fs::space(set.directory, ec);
+        if (ec) return make_error(ErrorCode::IO, "{}: {}", set.directory, ec.message());
+        if (room.available < bytes + (uint64_t(16) << 20)) {
+            return make_error(ErrorCode::OUT_OF_SPACE, "there is no room for it: {} MB are wanted, and {} MB are free", (bytes >> 20) + 16, room.available >> 20);
+        }
+        return {};
+    };
+    auto r = takes();
+    if (r || !set.makes_room || sqlstate(r.error()) != "53100") return r;
+    bool more = false;
+    for (const uint32_t oid: these) {
+        if (!std::exchange(asking.of(oid).useless, false)) continue;
+        say(set.self, std::format("the damaged file of {} makes room for a copy", called(oid)));
+        set.makes_room(oid);
+        more = true;
+    }
+    if (more) return takes();
+    return r;
+}
+
+Expected<void> Copies::Impl::has_room(const Kept& state)
+{
+    std::vector<uint32_t> these;
+    for (const auto& [oid, d]: state.databases) {
+        if (!d.file) continue;
+        asking.of(oid).size = *d.file;
+        these.push_back(oid);
+    }
+    return disk_takes(these);
+}
+
+void Copies::Impl::took(const Kept& state, const Expected<void>& r)
+{
+    const auto now = Clock::now();
+    auto these = lost();
+    if (for_entries) these.push_back(Asking::Entries);
+    if (r) {
+        for (const auto& [oid, d]: state.databases) if (d.file && !std::ranges::contains(these, oid)) these.push_back(oid);
+    }
+    for (const uint32_t oid: these) {
+        asking.tried(oid, bool(r), pauses(), now);
+        if (r) held.erase(oid);
+    }
+    if (!r) say(set.self, std::format("the state of another server can't be taken: {}", to_string(r.error())));
 }
 
 // Of a server that asks: the databases that are sound, and from which entry on they need them.
@@ -657,7 +769,7 @@ Expected<void> Copies::Impl::keep(bool now)
     uint64_t index = std::min(group->confirmed(), looked - given);     // a statement that is not done comes again
     for (const auto& [oid, d]: databases) {
         if (d.sick() && !group->only_voter() && d.needs() + 1 < group->keeps_from()) {
-            say(set.self, std::format("database {} lacks more than the log is to keep, and is asked of the server that leads: {}", names[oid], d.stopped));
+            say(set.self, std::format("{} lacks more than the log is to keep, and is asked of the server that leads: {}", called(oid), d.stopped));
             d.to->sick = false;
         }
         // The next start opens a sick one as any other.
@@ -796,8 +908,12 @@ void Copies::Impl::show_status()
     const std::lock_guard guard(status_lock);
     status = group ? Status{group->leader(), group->term(), group->confirmed(), group->end() - 1, group->begin(),
                             group->whole() ? "" : "entries of the log were lost here: this server has no vote until it has them again",
-                            led() && !given && under.empty() && looked == group->confirmed()}
-                   : Status{0, status.term, status.confirmed, status.last, status.kept, trouble};
+                            {}, led() && !given && under.empty() && looked == group->confirmed()}
+                   : Status{0, status.term, status.confirmed, status.last, status.kept, trouble, {}};
+    const auto now = Clock::now();
+    for (const uint32_t oid: lost()) {
+        status.waits[oid] = {asking.tries(oid, pauses(), now), asking.next(oid, databases.at(oid).to->differs, pauses(), now), not_asked};
+    }
 }
 
 void Copies::Impl::tell_fresh(bool tick)
@@ -1004,7 +1120,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach_again(uint32_t oid, const memoria
 Expected<void> Copies::opened_again(uint32_t oid, const std::shared_ptr<Copy>& part)
 {
     Impl& m = *impl_;
-    Impl::Again a{oid, part, {}, {}};
+    Impl::Again a{oid, part, {}, {}, false};
     auto later = a.answer.get_future();
     {
         const std::lock_guard guard(m.statements_lock);
@@ -1015,13 +1131,13 @@ Expected<void> Copies::opened_again(uint32_t oid, const std::shared_ptr<Copy>& p
     return answer_of(std::move(later));
 }
 
-void Copies::give_up(uint32_t oid, const std::string& why)
+void Copies::give_up(uint32_t oid, const std::string& why, bool useless)
 {
     Impl& m = *impl_;
     {
         const std::lock_guard guard(m.statements_lock);
         if (m.nobody) return;
-        m.again.push_back({oid, nullptr, why.empty() ? "unknown" : why, {}});
+        m.again.push_back({oid, nullptr, why.empty() ? "unknown" : why, {}, useless});
     }
     m.bell->ring();
 }
@@ -1120,8 +1236,9 @@ Expected<void> Copies::put_incoming(const std::string& directory, const std::fun
     LOGOS_TRY(auto list, read_kept((from / "list").string()));
     if (!list) {
         // One that did not come as a whole.
+        if (!fs::exists(from, ec) && !ec) return {};
         fs::remove_all(from, ec);
-        return {};
+        return sync_directory(directory);           // the list may have been removed by a try before this one
     }
     std::set<std::string> directories{directory};
     const auto flushed = [&]() -> Expected<void> {
@@ -1167,7 +1284,7 @@ Expected<void> Copies::put_incoming(const std::string& directory, const std::fun
         d.same = false;
     }
     LOGOS_TRY_VOID(write_kept(state, *list));
-    fs::remove(from / "list", ec);
+    LOGOS_TRY_VOID(removed((from / "list").string()));         // else the next start would go back to this state
     LOGOS_TRY_VOID(sync_directory(from.string()));
     fs::remove_all(from, ec);
     return {};

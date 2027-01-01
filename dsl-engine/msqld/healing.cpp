@@ -18,20 +18,12 @@
 
 #include <memoria/reactor/reactor.hpp>
 #include <memoria/sql/types.hpp>
-#include <memoria/store/device/block_device.hpp>
+#include <memoria/store/device/disk_probe.hpp>
 
 #include <algorithm>
-#include <cerrno>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <format>
-#include <linux/magic.h>
-#include <memory>
-#include <sys/vfs.h>
-#include <unistd.h>
 
 namespace memoria::msqld {
 
@@ -58,57 +50,15 @@ bool of_disk(const Error& e)
     return state == "58030" || state == "53100";
 }
 
-// A file beside the database's, as its store writes it.
-struct Probe {
-    std::string path;
-    int fd = -1;
-    bool direct{};                      // not by the kernel's memory
-    explicit Probe(const std::string& of): path(of + ".probe")
-    {
-        const int flags = O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC;
-        fd = ::open(path.c_str(), flags | O_DIRECT, 0600);
-        direct = fd >= 0;
-        if (fd < 0 && errno == EINVAL) fd = ::open(path.c_str(), flags, 0600);
-    }
-    ~Probe()
-    {
-        if (fd < 0) return;
-        ::close(fd);
-        ::unlink(path.c_str());
-    }
-    Error failed(const char* what) const { return make_error(ErrorCode::IO, "can't {} {}: {}", what, path, std::strerror(errno)).error(); }
-};
-
 std::optional<int64_t> micros(std::chrono::system_clock::time_point t)
 {
     constexpr int64_t since_1970 = 946'684'800'000'000;
     return std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count() - since_1970;
 }
 
-struct alignas(4096) Block { char bytes[4096]; };
-
-// Whether the disk takes a block and has it then. On a thread that may wait.
-Expected<void> disk_works(const std::string& of)
+std::optional<int64_t> in_time(Steady::time_point t)
 {
-    std::error_code ec;
-    if (std::filesystem::exists(of, ec) && !std::filesystem::is_regular_file(of, ec)) return {};         // a partition has nothing beside it
-    const Probe p(of);
-    if (p.fd < 0) return std::unexpected(p.failed("make"));
-    auto block = std::make_unique<Block>();
-    std::memset(block->bytes, 'm', sizeof block->bytes);
-    if (::pwrite(p.fd, block->bytes, sizeof block->bytes, 0) != ssize_t(sizeof block->bytes)) return std::unexpected(p.failed("write"));
-    if (::fdatasync(p.fd) != 0) return std::unexpected(p.failed("flush"));
-    return {};
-}
-
-// A store that is opened reads the disk. Else it may read blocks that the kernel has in its memory after a flush that failed, and that are not on the disk.
-bool reads_the_disk(const std::string& of)
-{
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(of, ec)) return true;
-    const Probe p(of);
-    struct statfs fs;
-    return p.fd < 0 || p.direct || (::fstatfs(p.fd, &fs) == 0 && (fs.f_type == TMPFS_MAGIC || fs.f_type == RAMFS_MAGIC));
+    return micros(std::chrono::system_clock::now() + std::chrono::duration_cast<std::chrono::system_clock::duration>(t - Steady::now()));
 }
 
 // A copy would not fit either.
@@ -200,6 +150,30 @@ std::vector<uint32_t> Server::whose_time_has_come() const
     return r;
 }
 
+Expected<void> Server::patiently(const std::string& what, int tries, const std::function<Expected<void> ()>& fn)
+{
+    const auto told = [&](std::string why) {
+        std::lock_guard lk(dbs_mutex_);
+        placing_ = std::move(why);
+    };
+    seconds pause(1);
+    for (int n = 1;; n++) {
+        auto r = fn();
+        if (r) {
+            if (n > 1) std::fprintf(stderr, "msqld: done at the try %d, what failed before: %s\n", n, what.c_str());
+            told({});
+            return r;
+        }
+        const std::string why = sql::sql_message(r.error());
+        const bool again = of_disk(r.error()) && n != tries && !stopping_;
+        if (n == 1 || !again) std::fprintf(stderr, "msqld: %s%s: %s\n", what.c_str(), again ? ", and it is tried again" : "", why.c_str());
+        told(again ? what + ": " + why : std::string());
+        if (!again) return r;
+        for (const auto till = Steady::now() + pause; !stopping_ && Steady::now() < till;) fibers::this_fiber::sleep_for(std::chrono::milliseconds(50));
+        pause = std::min(pause * 2, LongestPause);
+    }
+}
+
 void Server::end_healing()
 {
     if (healer_.joinable()) (void)healer_.join();
@@ -266,7 +240,7 @@ void Server::is_well(uint32_t oid)
 }
 
 // Another server gives it. False: there is none, or it may still be opened here.
-bool Server::gives_up(uint32_t oid, const std::string& why, bool anyhow)
+bool Server::gives_up(uint32_t oid, const std::string& why, bool anyhow, bool useless)
 {
     if (!group_ || options_.group.servers.size() < 2) return false;
     {
@@ -277,7 +251,7 @@ bool Server::gives_up(uint32_t oid, const std::string& why, bool anyhow)
         s.opens = s.again = 0;
         // Of a closed one the file stays its own until another comes: a DROP needs it (closed_file()).
     }
-    group_->copies->give_up(oid, why);
+    group_->copies->give_up(oid, why, useless);
     return true;
 }
 
@@ -316,9 +290,9 @@ void Server::heal(uint32_t oid)
         s.tries++;
         name = s.name, path = s.path, why = s.why;
     }
-    if (auto r = aside([&] { return disk_works(path); }); !r) return later(oid, to_string(r.error()));
+    if (auto r = aside([&] { return store::probe_disk(path); }); !r) return later(oid, to_string(r.error()));
     if (gives_up(oid, why, false)) return;
-    if (!aside([&] { return reads_the_disk(path); })) {
+    if (!aside([&] { return store::reads_the_disk(path); })) {
         if (!gives_up(oid, why, true)) later(oid, why + "; what the kernel has of the file may not be on the disk: msqld is to be started again");
         return;
     }
@@ -338,7 +312,7 @@ void Server::heal(uint32_t oid)
             std::lock_guard lk(dbs_mutex_);
             sick_[oid].opens++;
         }
-        if (group_ && gives_up(oid, text, !of_disk(again.error()))) return;
+        if (group_ && gives_up(oid, text, !of_disk(again.error()), error_code(again.error()) == ErrorCode::CORRUPT_DATA)) return;
         std::fprintf(stderr, "msqld: %s can't be opened again: %s\n", called(oid, name).c_str(), text.c_str());
         return later(oid, text);
     }
@@ -395,9 +369,9 @@ void Server::heal_system()
         s.tries++;
         why = s.why;
     }
-    if (auto r = aside([&] { return disk_works(path); }); !r) return later(SystemDatabase, to_string(r.error()));
+    if (auto r = aside([&] { return store::probe_disk(path); }); !r) return later(SystemDatabase, to_string(r.error()));
     if (gives_up(SystemDatabase, why, false)) return;
-    if (!aside([&] { return reads_the_disk(path); })) {
+    if (!aside([&] { return store::reads_the_disk(path); })) {
         if (!gives_up(SystemDatabase, why, true)) later(SystemDatabase, why + "; what the kernel has of the file may not be on the disk: msqld is to be started again");
         return;
     }
@@ -430,7 +404,7 @@ void Server::heal_system()
             }
             const std::string text = sql::sql_message(h.error());
             std::fprintf(stderr, "msqld: %s can't be opened again: %s\n", called(c.oid, c.name).c_str(), text.c_str());
-            if (!group_ || !gives_up(c.oid, text, !of_disk(h.error()))) later(c.oid, text);
+            if (!group_ || !gives_up(c.oid, text, !of_disk(h.error()), error_code(h.error()) == ErrorCode::CORRUPT_DATA)) later(c.oid, text);
         }
     };
     std::error_code ec;
@@ -536,6 +510,8 @@ std::vector<sql::HealthRow> Server::health_rows() const
 {
     std::vector<sql::HealthRow> r;
     std::map<std::string, std::string> stopped;
+    std::map<uint32_t, sql::Copies::Status::Waits> waits;
+    if (group_) waits = group_->copies->status().waits;
     if (group_) for (auto& c: copy_rows()) if (c.state == "stopped") stopped[c.name] = std::move(c.stopped);
     std::lock_guard lk(dbs_mutex_);
     const auto add = [&](uint32_t oid, const std::string& name) {
@@ -549,10 +525,18 @@ std::vector<sql::HealthRow> Server::health_rows() const
                 h.why = s.why;
                 h.since = micros(s.since);
                 h.tries = s.tries;
-                h.next_try = micros(std::chrono::system_clock::now() + std::chrono::duration_cast<std::chrono::system_clock::duration>(s.next - Steady::now()));
+                h.next_try = in_time(s.next);
             }
         }
         if (const auto s = stopped.find(name); h.state == "well" && s != stopped.end()) h.state = "stopped", h.why = s->second;
+        if (h.state == "stopped") {
+            if (!placing_.empty()) h.why = placing_;
+            if (const auto w = waits.find(oid); w != waits.end()) {
+                h.tries = w->second.copies;
+                if (!w->second.why.empty()) h.why = w->second.why;
+                if (w->second.next > Steady::now()) h.next_try = in_time(w->second.next);
+            }
+        }
         r.push_back(std::move(h));
     };
     if (many()) add(SystemDatabase, {});

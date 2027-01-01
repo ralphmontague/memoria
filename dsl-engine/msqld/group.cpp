@@ -150,7 +150,8 @@ Expected<void> leave_group(const std::string& data)
     return {};
 }
 
-Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settings, const GroupID& id, const std::string& data, int cpu)
+Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settings, const GroupID& id, const std::string& data, int cpu,
+                                                    std::function<void (uint32_t)> makes_room)
 {
     if (id.server && id.server != settings.self) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} is of server {} of its group, and --copy says {}", data, id.server, settings.self);
@@ -183,6 +184,7 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
     c.links = p->links;
     c.keep_bytes = settings.log_mb << 20;
     c.heals = true;
+    c.makes_room = std::move(makes_room);
     LOGOS_TRY(p->copies, sql::Copies::open(std::move(c)));
     return p;
 }

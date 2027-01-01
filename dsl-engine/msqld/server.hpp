@@ -386,6 +386,9 @@ private:
     std::atomic<bool> heals_{};
     fibers::fiber healer_;                              // on the main thread, one at a time
     std::map<std::string, std::chrono::steady_clock::time_point> told_;     // errors of disks in the log, under dbs_mutex_
+    std::string placing_;                               // why the files of a state are not in their places yet, under dbs_mutex_
+    // Until it is done, or something else than the disk is the cause, or the server stops. `tries`: so often at most; -1: without an end.
+    Expected<void> patiently(const std::string& what, int tries, const std::function<Expected<void> ()>& fn);
     void look_after_disks();
     std::vector<uint32_t> whose_time_has_come() const;
     std::string called(uint32_t oid, const std::string& name) const;
@@ -393,14 +396,14 @@ private:
     void later(uint32_t oid, const std::string& why);
     void is_well(uint32_t oid);
     void has_come(uint32_t oid);                        // from another server, or it is dropped
-    bool gives_up(uint32_t oid, const std::string& why, bool anyhow);
+    bool gives_up(uint32_t oid, const std::string& why, bool anyhow, bool useless = false);
     Expected<std::shared_ptr<Hosted>> open_again(const std::string& name, std::string path, uint32_t oid);
     void heal(uint32_t oid);
     void heal_system();
     void close_sick(const std::shared_ptr<Hosted>& h);
     void serve_again(const std::shared_ptr<Hosted>& h);
     void close_cluster();
-    std::string closed_file(uint32_t oid) const;        // of one that is not hosted till its disk works; else empty
+    std::string closed_file(uint32_t oid) const;        // of one that is not hosted till its disk works, or another server gives it; else empty
     bool is_closed(std::string_view name) const;        // for a login: it is, or will be there again
     Expected<void> not_closed(const std::string& name) const;       // for a statement on a database
     std::vector<sql::HealthRow> health_rows() const;

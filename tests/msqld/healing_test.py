@@ -17,7 +17,7 @@
 # what it was told. SH1: what it was told is committed is there. SH3: when the disk is well, so is the database, without a restart. SH4: in a group nobody
 # sends a copy for that (the file is the same one). SH5: sessions of other databases notice nothing, unless it is the system database.
 #
-#   healing_test.py MSQLD WORKDIR SHIM [alone | swmr | group]
+#   healing_test.py MSQLD WORKDIR SHIM [alone | swmr | group | files]
 #
 # swmr: alone, with stores of that kind.
 
@@ -450,11 +450,115 @@ def group():
     g.stop()
 
 
+
+# Another server gives a database, and the disk of this one does not take the files (docs/self-healing-design.md, 5).
+def files():
+    disks = {n: Disk("files%d" % n) for n in (1, 2, 3)}
+    g = Group("f", databases=("app", "other"))
+
+    def start(n):
+        _ns["ENV"] = disks[n].env()
+        g.start(n)
+    for n in (1, 2, 3):
+        start(n)
+    for db in ("app", "other"):
+        ask(g.servers[g.leader(db)], "CREATE TABLE t (a int)", db)
+    g.whole()
+    marks = []
+
+    def inode(n, name):
+        return os.stat(os.path.join(g.dirs[n], "global" if name == "catalog.mdb" else "", name)).st_ino
+
+    # `name` is sick at server n, and its file is damaged meanwhile.
+    def damaged(n, name):
+        disks[n].fails([WRITE], name)
+        said = len(g.servers[n].said())
+        marks.append(len(marks))
+        ask(g.servers[g.leader("app")], "INSERT INTO t VALUES (%d)" % -len(marks), "app")
+        if name == "catalog.mdb":
+            # If it is this server that leads, it says that the others have it.
+            c = connect(g.servers[g.leader("postgres")])
+            e = error_of(c, "CREATE ROLE r%d" % len(marks))
+            check(not e or e.get("C") == "40003", "a role is made: %s" % e)
+            c.terminate()
+        soon("%s is sick" % name, lambda: "takes no writers, and is opened again" in g.servers[n].said()[said:])
+        with open(os.path.join(g.dirs[n], "global" if name == "catalog.mdb" else "", name), "r+b") as f:
+            f.write(os.urandom(1 << 20))
+
+    def whole(n, name, ino):
+        soon("another file of %s is there" % name, lambda: inode(n, name) != ino)
+        g.shows(n, "SELECT count(*) FROM t WHERE a < 0", [[str(len(marks))]], "app")
+        soon("well", lambda: health(g.servers[n], "app")[0] == "well")
+        g.whole()
+        check(not os.path.exists(os.path.join(g.dirs[n], "global", "incoming")), "nothing of the copy is left")
+
+    # There is no room for the copy. Another one is asked for after a pause, and its files can't be put in their places for a while.
+    n = [m for m in (1, 2, 3) if m != g.leader("app")][0]
+    s, disk, ino = g.servers[n], disks[n], inode(n, "app.mdb")
+    w = Writer(list(g.servers.values()), "other", group=True)
+    damaged(n, "app.mdb")
+    disk.works()
+    disk.fails([WRITE], "global/incoming/", errno.ENOSPC)
+    soon("the first copy is not taken", lambda: "the state of another server can't be taken: " in s.said())
+    at = time.time()
+    disk.works()
+    disk.fails([NAME], "global/incoming/aside")
+    h = soon("it is told when the next one is asked for", lambda: (lambda h: h[0] == "stopped" and h[5] == "t" and h)(health(s, "app")))
+    check(h[2] == "1", "one was tried: %s" % h)
+    check(inode(n, "app.mdb") == ino, "its own file is there")
+    time.sleep(4)
+    check("the state of another server came" not in s.said(), "none came within the pause")
+    soon("the files are here, and not in their places", lambda: "can't be put in their places, and it is tried again" in s.said())
+    check(time.time() - at > 8, "a pause between them: %.1f s" % (time.time() - at))
+    soon("it is told why", lambda: "can't be put in their places" in (health(s, "app")[3] or ""))
+    c = connect(s, "other")
+    there = int(q(c, "SELECT count(*) FROM t")[0][0])
+    check(there > 0, "the other database is served")
+    c.terminate()
+    try:
+        connect(s, "app")
+        check(False, "app is not served")
+    except PgError as e:
+        check(e.fields.get("C") == "57P03", "app is not served: %s" % e.fields)
+    # The last step fails, after the files were moved.
+    disk.fails([NAME], "global/group.state.new")
+    time.sleep(3)
+    check("well" != health(s, "app")[0], "it is not done yet")
+    disk.works()
+    whole(n, "app.mdb", ino)
+    check(s.said().count("the state of another server came") == 1, "one copy came: " + s.said())
+    w.end()
+    for x in g.live().values():
+        w.all_there(x)
+        w.verify(x, "after a copy that had to wait")
+
+    # With the system database too. And a server that is stopped while the files wait goes on with them at its next start.
+    for stops in (False, True):
+        n = n % 3 + 1
+        s, disk, ino, said = g.servers[n], disks[n], inode(n, "catalog.mdb"), len(g.servers[n].said())
+        damaged(n, "catalog.mdb")
+        disk.works()
+        disk.fails([NAME], "global/incoming/aside")
+        soon("the files are here, and not in their places", lambda: "can't be put in their places, and it is tried again" in s.said()[said:])
+        if stops:
+            at = time.time()
+            s.stop()
+            check(time.time() - at < 10, "it stops at once: %.1f s" % (time.time() - at))
+            disk.works()
+            start(n)
+        else:
+            time.sleep(2)
+            disk.works()
+        whole(n, "catalog.mdb", ino)
+        g.shows(n, "SELECT count(*) FROM pg_roles WHERE rolname = 'r%d'" % len(marks), [["1"]])
+    g.stop()
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        {"alone": alone, "swmr": alone, "group": group}[KIND]()
+        {"alone": alone, "swmr": alone, "group": group, "files": files}[KIND]()
     finally:
         for s in _ns["running"]:
             if s.there():

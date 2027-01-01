@@ -115,6 +115,13 @@ public:
         // Whoever runs this opens a database again that is Copy::Status::sick, by opened_again(), or says that it can't be, by give_up(). Nobody is asked
         // for one meanwhile, and the log keeps what it lacks, up to keep_bytes. Else a sick one is as any other that stopped.
         bool heals{};
+        // A database whose copy came is asked for again after these pauses, each twice the one before; after `copies_calm` without one they begin anew.
+        // One that differs from the others' again within that time is not asked for before it is over: then no disk is the cause.
+        std::chrono::milliseconds copies_first{std::chrono::seconds(10)}, copies_most{std::chrono::minutes(10)}, copies_calm{std::chrono::hours(1)};
+        // On the group's thread, if there is no room for the copy of one that give_up() said is useless: removes its file.
+        std::function<void (uint32_t oid)> makes_room;
+        // Tests': whether the disk takes files of so many bytes. None: it is asked.
+        std::function<Expected<void> (uint64_t bytes)> can_take;
         uint64_t chance{};                          // replication::Group's
         // Tests': where the log is, instead of a file.
         std::function<Expected<store::BlockDevicePtr> (const std::string& path, bool make)> device;
@@ -125,6 +132,13 @@ public:
         uint64_t confirmed{}, last{};   // entries
         uint64_t kept{};                // the first entry in the log
         std::string trouble;            // why the group is to be opened again, or this server has no vote; empty: it is well
+        // The databases that it is to get from another server.
+        struct Waits {
+            unsigned copies{};                                  // that were tried, since there was none for `copies_calm`
+            std::chrono::steady_clock::time_point next{};       // when the next one may be asked for
+            std::string why;                                    // it is not asked for now: the disk, or the room
+        };
+        std::map<uint32_t, Waits> waits;
         bool settled{};                 // it leads, and all statements on databases that were ever confirmed are done here
     };
 
@@ -185,8 +199,8 @@ public:
     // returns when the group gives it what it lacks, then run(). Not while a Given is done. An error: it is of no use, and another server gives it.
     Expected<std::shared_ptr<Copy>> attach_again(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
     Expected<void> opened_again(uint32_t oid, const std::shared_ptr<Copy>& part);
-    // It can't be opened again, or is sick again and again.
-    void give_up(uint32_t oid, const std::string& why);
+    // It can't be opened again, or is sick again and again. `useless`: its file is damaged, and may go if the copy needs its room.
+    void give_up(uint32_t oid, const std::string& why, bool useless = false);
     // Before the databases' parts are stopped.
     void end_statements();
     Expected<void> start();
