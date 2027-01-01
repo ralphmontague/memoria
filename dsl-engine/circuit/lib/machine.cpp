@@ -450,7 +450,8 @@ Expected<void> Machine::declare(const ee::Program& more)
     for (const auto& [name, text]: more.uses) {
         user_.uses.emplace(name, text);
     }
-    for (const auto& r: rels) {
+    for (auto& r: rels) {
+        r.loc.text = 0;                             // the texts are not kept
         Known k;
         k.base = size_t(program_.declared().find_rel(r.name));
         k.given = r.is == RelKind::plain && r.input;
@@ -2930,6 +2931,12 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
     return notes;
 }
 
+// Whether it comes with the declaration of another. The reader declares a state's dates.
+bool Machine::is_beside(const std::string& name)
+{
+    return (name.contains(' ') ? !ee::is_dates(name) : name.starts_with("sys_")) && ee::relations_with(name).empty();
+}
+
 // Another machine with what is declared here, and no rule.
 Expected<std::unique_ptr<Machine>> Machine::blank() const
 {
@@ -2942,12 +2949,8 @@ Expected<std::unique_ptr<Machine>> Machine::blank() const
     is.types = user_.types;
     for (size_t r = OWN; r < user_.rels.size(); r++) {
         const ee::RelDecl& d = user_.rels[r];
-        // The reader declares a state's dates, and all others that stand beside a relation come with it.
-        const bool beside = d.name.contains(' ') ? !ee::is_dates(d.name) : d.name.starts_with("sys_");
-        if (!beside || !ee::relations_with(d.name).empty()) {
-            ee::RelDecl declared = d;
-            declared.loc.text = 0;                  // the texts are not here
-            is.add_rel(std::move(declared));
+        if (!is_beside(d.name)) {
+            is.add_rel(d);
         }
     }
     LOGOS_TRY_VOID(m->declare(is));

@@ -863,6 +863,56 @@ pub actor a {
     p.exec("commit");
 }
 
+TEST_CASE("reeve shards: rules that an actor has learnt", "[reeve][versions][texts]")
+{
+    Place p("learnt");
+    p.db->set_library({[](std::string_view name) { return name == "words" ? std::optional<std::string>("// Which.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T, w: symbol) key x\n    say(x, \"it\") :- on(x).\n}\n") : std::nullopt; }, {"words"}});
+    const std::string head = R"(module m;
+pub actor house {
+    pub event told(room: text); pub event learn(name: text, rules: text);
+    pub state hot(room: text); pub state log(what: text);
+    rules {
+        .use words
+        +hot(r) :- told(r).
+        +sys_program(n, t) :- learn(n, t).
+        -sys_program(n, t) :- learn(n, u), sys_program(n, t), t != u.
+    }
+    do warn(room: text) once { log(room); }
+    )";
+    p.module(head + "}");
+    const std::string h = p.rows("select m.house_new()");
+    p.exec("select m.house_learn('" + h + "', 'w', '.decl seen(r: text) state +seen(r) :- told(r). +log(r) :- +seen(r), hot(r).')");
+    p.exec("select m.house_told('" + h + "', 'hall')");
+    p.settle();
+    const auto log = [&] { return p.rows("select what from m.house_log order by what"); };
+    CHECK(log() == "hall");
+    p.exec("select m.house_learn('" + h + "', 'w', 'warn(r) :- told(r), seen(r). +log(cat(r, \" again\")) :- told(r), hot(r).')");
+    // `seen` stays declared, without its rule.
+    p.exec("select m.house_told('" + h + "', 'hall')");
+    CHECK(p.settle() == 1);
+    CHECK(log() == "hall\nhall again");
+    p.exec("select m.house_learn('" + h + "', 's', '.use words .init s = words.Say<text>(hot) +log(w) :- told(r), s.say(r, w).')");
+    p.exec("select m.house_learn('" + h + "', 'w', 'warn(r) :- tolt(r).')");
+    p.settle();
+    const std::string no = "m|" + h + R"(|sys_program|["w", "warn(r) :- tolt(r)."]|{w}:1:12: there is no relation `tolt` (is `told` meant?))";
+    const auto refused = [&] { return p.rows("select module, actor, event, arguments, why from reeve_refused"); };
+    CHECK(refused() == no);
+    // The old text is there still, in another version of the module, after a crash, and after a start.
+    p.module(head + "pub event more(); }");
+    p.settle();
+    CHECK(refused() == no);
+    p.exec("select m.house_told('" + h + "', 'hall')");
+    CHECK(p.settle() == 1);
+    p.crash();
+    p.exec("select m.house_told('" + h + "', 'hall')");
+    CHECK(p.settle() == 1);
+    p.close();
+    p.exec("select m.house_told('" + h + "', 'hall')");
+    CHECK(p.settle() == 1);
+    CHECK(refused() == no);
+    CHECK(p.rows("select reeve_actor_why('" + h + "', 'log(\"hall again\")')") == "log(\"hall again\")  given\n");
+}
+
 TEST_CASE("reeve shards: versions that the shards were not told come with the next start", "[reeve][versions]")
 {
     Place p("late-versions");

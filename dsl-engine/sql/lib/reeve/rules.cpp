@@ -351,11 +351,11 @@ Found found(const RulesText& t, std::string_view file, ee::Loc l, Pos otherwise)
     return r;
 }
 
-std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known, const DatalogLibrary* library)
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known, const DatalogLibrary* library, const std::string& file)
 {
     RulesRead out;
     out.text = std::move(text);
-    auto p = parse_datalog(out.text.text, "rules", known, library, true);
+    auto p = parse_datalog(out.text.text, file, known, library, true);
     auto place = [&](ee::Loc l) { return found(out.text, out.program.file_of(l), l, where).at; };
     if (!p) {
         const DatalogError e = datalog_error(p.error());
@@ -477,25 +477,30 @@ void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Di
         return;
     }
     for (const auto& [name, text]: read->program.uses) used.emplace(name, text);
-    auto place = [&](ee::Loc l) { return found(read->text, read->program.file_of(l), l, r.pos).at; };
+    check_relations(*read, r.params, r.pos, machine.declared(), m, a, errors);
+}
+
+void check_relations(const RulesRead& read, std::span<const Param> params, Pos pos, const ee::Program& declared, const Module& m, const Actor* a, std::vector<Diag>& errors)
+{
+    const auto place = [&](ee::Loc l) { return found(read.text, read.program.file_of(l), l, pos).at; };
     std::map<std::string, size_t, std::less<>> known;
     std::vector<std::string> names;
     auto add = [&](const std::string& n, size_t arity) {
         known.emplace(free_name(n), arity);
         names.push_back(n);
     };
-    for (const auto& p: r.params) {
+    for (const auto& p: params) {
         if (p.type.name == "relation" || !p.type.given()) add(p.name, SIZE_MAX);
     }
     if (a) {
-        for (const auto& d: machine.declared().rels) known.emplace(d.name, d.attrs.size());
+        for (const auto& d: declared.rels) if (!d.hidden) known.emplace(d.name, d.attrs.size());
         known.emplace(Over, 2);       // it comes with a key
         for (const auto& x: a->rels) if (!x.denies) names.push_back(x.name);
         for (const int i: a->fns) if (m.fns[size_t(i)]->kind == FnKind::action) names.push_back(m.fns[size_t(i)]->name);
         names.push_back("now");
     }
-    for (const auto& d: read->derived) {
-        if (std::ranges::find(r.params, d.name, &Param::name) != r.params.end() && !d.declared) {
+    for (const auto& d: read.derived) {
+        if (std::ranges::find(params, d.name, &Param::name) != params.end() && !d.declared) {
             errors.push_back({d.at, std::format("`{}` is given to the rules and cannot be derived by them", d.name), "derive a relation of another name"});
         }
         const bool denies = a && std::ranges::any_of(a->rels, [&](const Rel& x) { return x.denies && x.name == d.name; });
@@ -541,8 +546,8 @@ void check_rules(const Rules& r, const Module& m, const Actor* a, std::vector<Di
             else atom(l.atom, false);
         }
     };
-    if (!a && !read->program.phases.empty()) errors.push_back({r.pos, "rules: `.phase` belongs to an actor", {}});
-    for (const auto& rule: read->program.rules) {
+    if (!a && !read.program.phases.empty()) errors.push_back({pos, "rules: `.phase` belongs to an actor", {}});
+    for (const auto& rule: read.program.rules) {
         if (a) {
             // The head: a wish for a state or a timer, an action, or a relation of the rules' own.
             const auto& h = rule.head;

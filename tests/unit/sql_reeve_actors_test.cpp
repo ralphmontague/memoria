@@ -2046,6 +2046,303 @@ TEST_CASE("reeve actors: words for states and events that are refused, and how",
     CHECK(rules("+sys_trace(fact e(\"x\"), 5) :- e(_).").starts_with("line 5:"));
 }
 
+namespace {
+
+// A house whose rules learn others.
+constexpr std::string_view Learns = R"reeve(module m; pub actor house {
+    pub event told(room: text); pub event left(room: text); pub event learn(name: text, rules: text); pub event forget(name: text); pub event spare(name: text, n: int);
+    pub event wake(n: int);
+    state hot(room: text); state cold(room: text) open; state log(what: text); timer bell(at: timestamptz, n: int);
+    rules {
+        +hot(r) :- told(r).
+        -hot(r) :- left(r).
+        +sys_program(n, t) :- learn(n, t).
+        -sys_program(n, t) :- learn(n, u), sys_program(n, t), t != u.
+        -sys_program(n, t) :- forget(n), sys_program(n, t).
+        +sys_budget(r, n) :- spare(r, n).
+        +log(cat(n, ": ", why)) :- sys_refused(fact sys_program(n, _), why).
+        +log(cat("noted ", what)) :- sys_noted(_, what).
+    }
+    do warn(room: text, n: int) once { }
+)reeve";
+
+reeve::Val txt(std::string s) { return reeve::Val::of_text(std::move(s)); }
+// What its actions come to: "warn hall 1", "cancel 1".
+std::string acts_of(const Bodies::Out& out)
+{
+    std::string r;
+    for (const auto& m: out) {
+        const auto f = must(reeve::read_from_body(m.bytes));
+        if (const auto* t = std::get_if<reeve::TryMessage>(&f)) {
+            r += t->action;
+            for (const auto& a: t->args) r += " " + must(reeve::show(a));
+            r += "\n";
+        }
+        if (const auto* c = std::get_if<reeve::CancelMessage>(&f)) r += std::format("cancel {}\n", c->id);
+    }
+    return r;
+}
+
+}
+
+TEST_CASE("reeve actors: rules that come as texts", "[reeve][deem][texts]")
+{
+    Bodies on(std::string(Learns) + "}");
+    MapShelf shelf;
+    auto b = std::make_unique<reeve::ActorBody>(on.bench, std::string(Id));
+    must(b->open(shelf));
+    // After each entry it is closed and opened: what came as a text is read again.
+    const auto take = [&](const std::string& event, std::vector<reeve::Val> args) {
+        auto out = must(on.take(*b, event, std::move(args)));
+        must(b->write(shelf));
+        b->done(true);
+        b = std::make_unique<reeve::ActorBody>(on.bench, std::string(Id));
+        must(b->open(shelf));
+        CHECK(must(b->differs()) == "");
+        return out;
+    };
+    const auto learn = [&](const std::string& name, const std::string& text) { return take("learn", {txt(name), txt(text)}); };
+    const auto learnt = [&](const std::string& name, const std::string& text) {
+        const auto out = learn(name, text);
+        CHECK(lost_of(out) == "");
+        return acts_of(out);
+    };
+    CHECK(acts_of(take("told", {txt("hall")})) == "");
+    // It acts on what was there before it, wishes changes of the actor's states, and its timers and gaps are the actor's.
+    CHECK(learnt("w", "warn(r, 1) :- +known(r).\nknown(r) :- hot(r).\n+bell(t + 1000, 7) :- told(_), now(t).\n+log(\"rang\") :- bell(_, _).\n+!cold(r) :- told(r).") == "warn hall 1\n");
+    CHECK(acts_of(take("told", {txt("barn")})) == "warn barn 1\n");
+    CHECK(all(*b).contains("not_cold: barn\n"));
+    CHECK(b->wake() == on.now + 1000);
+    on.now += 1000;
+    must(on.give(*b, {}, true));
+    CHECK(all(*b).contains("log: rang\n"));
+    // An order is taken back by what no rule of the module names.
+    CHECK(learnt("c", "-warn(r, _) :- left(r).") == "");
+    CHECK(acts_of(take("left", {txt("hall")})) == "cancel 1\n");
+    CHECK(learnt("c", "-warn(_, _) :- left(_).\n-warn(_, _) :- forget(\"all\").\n.decl old(n: text, t: instant)\nold(n, t + 60000) :- dated sys_program(n, _, t, _).\n+log(cat(n, \" is old\")) :- old(n, t), now(t).") == "");
+    CHECK(acts_of(take("left", {txt("barn")})) == "cancel 2\n");
+    CHECK(learnt("d", "-warn(_, _) :- left(_).") == "");
+    // Another text under the name, and none.
+    take("told", {txt("hall")});
+    CHECK(learnt("w", "warn(r, 2) :- +aware(r).\naware(r) :- hot(r).") == "warn hall 2\n");
+    take("forget", {txt("w")});
+    CHECK(acts_of(take("told", {txt("attic")})) == "");
+    // A refused one changes nothing. The rules hear of it, and whoever looks after the actors.
+    const auto no = [&](const std::string& text, const std::string& why) {
+        INFO(text);
+        const auto out = learn("bad", text);
+        CHECK(lost_of(out) == "sys_program(bad): {bad}:" + why + "\n");
+        CHECK(all(*b).contains("log: bad: {bad}:" + why + "\n"));
+        CHECK(acts_of(out) == "");
+    };
+    no("warn(r, 1) :- hott(r).", "1:15: there is no relation `hott` (is `hot` meant?)");
+    no("warn(r, 1) :-\n  hot(r, 2).", "2:3: `hot` has 1 columns, 2 given");
+    no("warn(r, 1) :- reeve_memo(r, _).", "1:15: there is no relation `reeve_memo` (a relation is a parameter of the rules, or stands at a rule's beginning)");
+    no("hot(r) :- told(r).", "1:1: `hot` is a state: write `+hot(..)`");
+    no(".comp C(on(r: text)) { .decl y(r: text) y(z) :- on(r). }\n.init c = C(hot)", "1:43: variable z in the head is not grounded");
+    no(".decl act(r: text) action\nact(r) :- told(r).", "1:7: `act` is declared as an action, and an actor's are its functions (`do act(..) once { .. }`)");
+    no("+warn(r, 1) :- told(r).", "1:1: `warn` is an action: it is ordered by `warn(..) :- ..`");
+    no("-warn(r) :- told(r).", "1:1: `warn` has 2 columns, 1 given");
+    no("reply(r) :- told(r).", "1:1: `reply` belongs to a handler (`on event(..) { .. }` gives the answer, and may refuse the message)");
+    no("+not_cold(r) :- told(r).", "1:1: `not_cold` is a table of the handlers (a rule asks by `!cold(..)` and says it by `+!cold(..)`)");
+    no(".use time\nwarn(r, 1) :- +hot(r).", "1:1: the library has no text 'time'; it has none");
+    CHECK(lost_of(learn("bad", "warn(r, 1) :- hot(r).")).contains("nothing in the rule says when"));
+    CHECK(lost_of(learn("bad", "warn(r, 1) :- +hot(r")).starts_with("sys_program(bad): {bad}:1:"));
+    CHECK(lost_of(learn("bad", "warn(r, \"x\") :- +hot(r).")).starts_with("sys_program(bad): {bad}:1:"));
+    CHECK(lost_of(learn("bad", "warn(r, n) :- +hot(r).")).starts_with("sys_program(bad): {bad}:1:"));
+    CHECK(lost_of(learn("bad", "")).contains("there is no rule in it"));
+    // Budgets, of what a text declares too.
+    learn("far", ".decl far(a: text, b: text)\nfar(a, b) :- hot(a), hot(b).\nfar(a, c) :- far(a, b), far(b, c).\n+log(cat(\"cut \", r)) :- sys_unfinished(_, r, _).");
+    CHECK(lost_of(take("spare", {txt("far"), whole(1)})) == "");
+    CHECK(lost_of(take("spare", {txt("far"), whole(0)})) == "sys_budget(far): a budget is a number of levels, 1 or more, not 0\n");
+    CHECK(lost_of(take("spare", {txt("nowhere"), whole(1)})) == "sys_budget(nowhere): a budget is for a relation that rules derive, and 'nowhere' is not declared\n");
+}
+
+TEST_CASE("reeve actors: a budget that is refused is told of, whatever the rules name", "[reeve][deem][texts]")
+{
+    Bodies on("module m; pub actor a { event go(n: int); rules { .decl d(n: int) d(n) :- go(n). +sys_budget(\"d\", n) :- go(n). } }");
+    reeve::ActorBody b(on.bench, std::string(Id));
+    must(b.begin());
+    CHECK(lost_of(must(on.take(b, "go", {whole(1)}))) == "");
+    const auto out = must(on.take(b, "go", {whole(-1)}));
+    CHECK(lost_of(out) == "sys_budget(d): a budget is a number of levels, 1 or more, not -1\n");
+    const auto m = must(reeve::read_from_body(out[0].bytes));
+    CHECK(must(reeve::show(std::get<reeve::LostMessage>(m).args[1])) == "-1");
+}
+
+TEST_CASE("reeve actors: a machine does not point into texts that it has not", "[reeve][deem][texts]")
+{
+    const auto library = library_with({{"words", "// Which.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T, n: number) key x\n    say(x, 1) :- on(x).\n}\n"}});
+    const auto p = must(parse_datalog(".use words\n.decl e(n: symbol) event\n.init w = words.Say<symbol>(e)", "p.dl", nullptr, &library));
+    size_t of_library = 0;
+    for (const auto& r: p.rels) of_library += r.loc.text != 0;
+    CHECK(of_library > 0);
+    circuit::Machine m;
+    must(m.declare(p));
+    for (const auto& r: m.declared().rels) CHECK(r.loc.text == 0);
+}
+
+TEST_CASE("reeve actors: refusals come in one order", "[reeve][deem][texts]")
+{
+    Bodies on("module m; pub actor a { event go(t: text); event one(t: text); rules { +sys_program(\"z\", t) :- one(t). +sys_program(\"z\", t) :- go(t). +sys_program(\"m\", t) :- go(t). +sys_program(\"a\", t) :- go(t). } }");
+    reeve::ActorBody b(on.bench, std::string(Id));
+    must(b.begin());
+    must(on.take(b, "one", {txt("")}));                    // so that one of them is there before
+    CHECK(lost_of(must(on.take(b, "go", {txt("")}))) == "sys_program(a): {a}: there is no rule in it\nsys_program(m): {m}: there is no rule in it\nsys_program(z): {z}: there is no rule in it\n");
+}
+
+TEST_CASE("reeve actors: texts and a new version", "[reeve][deem][texts][versions]")
+{
+    Bodies from(std::string(Learns) + "}");
+    reeve::ActorBody b(from.bench, std::string(Id));
+    must(b.begin());
+    const auto learn = [&](const std::string& name, const std::string& text) { CHECK(lost_of(must(from.take(b, "learn", {txt(name), txt(text)}))) == ""); };
+    // `a` reads what `b` declares, and is before it by its name.
+    learn("b", ".decl seen(r: text) state\n.decl soon(t: instant, r: text) timer\n+seen(r) :- told(r).\n+soon(t + 1000, r) :- told(r), now(t).\n.decl was(f: fact) state\n+was(fact told(r)) :- told(r).\n-warn(r, _) :- left(r).");
+    learn("a", ".decl both(f: fact) state\n+both(fact seen(r)) :- +seen(r).\nwarn(r, 3) :- soon(_, r), both(fact seen(r)).\n.decl far(a: text, b: text)\nfar(a, b) :- seen(a), seen(b).\nfar(a, c) :- far(a, b), far(b, c).");
+    must(from.take(b, "told", {txt("hall")}));
+    must(from.take(b, "spare", {txt("far"), whole(5)}));
+    const auto has = [](const reeve::ActorBody& of, const std::string& name) {
+        size_t n = 0;
+        const int at = of.machine().declared().find_rel(name);
+        if (at >= 0) of.machine().rows(size_t(at), [&](auto) { n++; });
+        return at < 0 ? -1 : int(n);
+    };
+    const auto goes = [&](const std::string& text, int64_t now, const auto& then) {
+        INFO(text);
+        Bodies to(text);
+        auto r = over(to, b, now);
+        REQUIRE(r.error == "none");
+        then(to, *r.body, r.out);
+    };
+    goes(std::string(Learns) + "pub event more(); }", from.now, [&](Bodies& to, reeve::ActorBody& is, const Bodies::Out& out) {
+        CHECK(lost_of(out) == "");
+        CHECK(acts_of(out) == "");
+        for (const auto& [name, n]: std::map<std::string, int>{{"sys_program", 2}, {"sys_budget", 1}, {"seen", 1}, {"both", 1}, {"soon", 1}, {"far", 1}}) {
+            INFO(name);
+            CHECK(has(is, name) == n);
+        }
+        CHECK(is.wake() == from.now + 1000);
+        to.now = from.now + 1000;
+        CHECK(acts_of(must(to.give(is, {}, true))) == "warn hall 3\n");
+        must(to.take(is, "forget", {txt("b")}));
+        must(to.take(is, "told", {txt("barn")}));
+        CHECK(has(is, "seen") == 1);
+    });
+    // One whose text does not fit any more goes. What it declared stays, and the other one with it.
+    std::string other(Learns);
+    other.replace(other.find("event told(room: text)"), 22, "event told(n: int, room: text)");
+    other.replace(other.find("told(r)."), 8, "told(_, r).");
+    goes(other + "}", from.now, [&](Bodies&, reeve::ActorBody& is, const Bodies::Out& out) {
+        const auto lost = lost_of(out);
+        INFO(lost);
+        CHECK(lost == "upgrade(): `was`, which the rules declare for themselves, is another one in the new version or is not in it: 1 of its rows is gone\nsys_program(b): {b}:6:6: fact told(..): 'told' has 2 columns, given 1\n");
+        for (const auto& [name, n]: std::map<std::string, int>{{"sys_program", 1}, {"sys_budget", 1}, {"seen", 1}, {"both", 1}, {"soon", 1}, {"far", 1}}) {
+            INFO(name);
+            CHECK(has(is, name) == n);
+        }
+        CHECK(all(is).contains("hot: hall\n"));
+    });
+    // The order is taken back by another type.
+    std::string rooms(Learns);
+    for (const std::string_view of: {"left(room: text)", "warn(room: text"}) rooms.replace(rooms.find(of) + 11, 4, "int");
+    rooms.replace(rooms.find("-hot(r)"), 7, "-hot(to_string(r))");
+    must(from.take(b, "forget", {txt("a")}));
+    must(from.take(b, "told", {txt("hall")}));
+    goes(rooms + "}", from.now, [&](Bodies&, reeve::ActorBody&, const Bodies::Out& out) { CHECK(lost_of(out) == ""); });
+    // A version whose rules take no texts.
+    goes("module m; pub actor house { event told(room: text); state hot(room: text); state cold(room: text) open; state log(what: text); timer bell(at: timestamptz, n: int); }", from.now,
+         [&](Bodies&, reeve::ActorBody& is, const Bodies::Out& out) {
+             CHECK(lost_of(out).contains("upgrade(): `sys_program`, which the rules declare for themselves, is another one in the new version or is not in it: 1 of its rows is gone\n"));
+             CHECK(has(is, "sys_program") == -1);
+         });
+}
+
+// What a text has declared stays when it goes, and others rest on it, in the next version too.
+TEST_CASE("reeve actors: what texts have declared, and a new version", "[reeve][deem][texts][versions]")
+{
+    Bodies from(std::string(Learns) + "}");
+    reeve::ActorBody b(from.bench, std::string(Id));
+    must(b.begin());
+    const auto learn = [&](const std::string& name, const std::string& text) { CHECK(lost_of(must(from.take(b, "learn", {txt(name), txt(text)}))) == ""); };
+    learn("x", ".type P = [r: text, n: int]\n.type S = One {p: P} | None {}\n.type N <: int\n.decl at(s: S, n: N) state dated\n.decl on(r: text) state open\nmay on(r) :- hot(r).\n.decl best(r: text, n: int) key r\nz: best(r, 1) :- hot(r).\n"
+               ".comp C(on(r: text)) {\n.decl y(r: text)\ny(r) :- on(r).\n}\n+at($One([r, 1]), 1) :- told(r).\n+!on(r) :- told(r).");
+    learn("y", "+at($One([r, 2]), 2) :- told(r).\n.init c = C(hot)\nwarn(r, n) :- told(r), at($One([r, n]), _), dated at(_, _, _, \"self\"), c.y(r), !on(r).\nk: best(r, 2) :- hot(r), told(_).");
+    must(from.take(b, "told", {txt("hall")}));
+    must(from.take(b, "forget", {txt("x")}));
+    CHECK(acts_of(must(from.take(b, "told", {txt("hall")}))) == "warn hall 1\nwarn hall 2\n");
+    const auto goes = [&](const std::string& rules) {
+        INFO(rules);
+        std::string text(Learns);
+        text.replace(text.find("rules {"), 7, "rules {\n" + rules);
+        Bodies to(text + "}");
+        auto r = over(to, b, from.now);
+        REQUIRE(r.error == "none");
+        return lost_of(r.out) + acts_of(must(to.take(*r.body, "told", {txt("hall")})));
+    };
+    const std::string again = "warn hall 1\nwarn hall 2\n", gone = ", which the rules declare for themselves, is another one in the new version or is not in it: ";
+    // The dates begin anew, with a version.
+    CHECK(lost_of(must(from.take(b, "learn", {txt("y"), txt("+at($One([r, 2]), 2) :- told(r).\n.init c = C(hot)\nwarn(r, n) :- told(r), at($One([r, n]), _), dated at(_, _, _, _), c.y(r), !on(r).\n.decl z(n: N)\nz(n) :- at(_, n).")}))) == "");
+    learn("v", "+log(by) :- told(_), dated at(_, _, _, by).");
+    CHECK(goes("") == again);
+    CHECK(goes(".comp D(on(r: text)) {\n.decl y(r: text)\ny(r) :- on(r).\n}") == again);
+    CHECK(goes(".decl on(r: text) state open").ends_with(again));
+    // The module has such names now.
+    const auto p = goes(".type P = [r: text, m: int]");
+    CHECK(p.contains("upgrade(): `at`" + gone + "2 of its rows are gone\n"));
+    CHECK(p.contains("sys_program(y): {y}:"));
+    const auto at = goes(".decl at(n: int) state");
+    CHECK(at.contains("upgrade(): `at`" + gone + "2 of its rows are gone\n"));
+    CHECK(at.contains("sys_program(y): {y}:"));
+    CHECK(at.contains("sys_program(v): {v}:1:22: "));
+}
+
+TEST_CASE("reeve actors: a look at rules that came as texts", "[reeve][deem][texts][looks]")
+{
+    auto db = memory();
+    db.set_library(library_with({{"words", "// Which.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T)\n    say(x) :- on(x).\n}\n"}, {"more", "// More.\n.comp Say<T>(on(x: T)) {\n    .decl say(x: T)\n    say(x) :- on(x).\n}\n"}}));
+    std::string learns(Learns);
+    learns.replace(learns.find("rules {"), 7, "rules {\n.use words\n.decl heard(r: text)\n.decl same(r: text)\nsame(r) :- told(r).\n.init own = words.Say<text>(same)\n");
+    module(db, learns + R"reeve(}
+fn why(h, f) { return value(sql select reeve_actor_why($h, $f)); }
+fn would(h, f) { return value(sql select reeve_actor_would($h, $f)); }
+test "why" {
+    let h = house.new();
+    call h.told("hall");
+    call h.learn("w: x", "// Hot.\n  warm(r) :- hot(r).\n.decl warm(r: text)");
+    assert(why(h, "warm(\"hall\")") == "warm(\"hall\")  by \"w: x\", line 2: warm(r) :- hot(r).\n  hot(\"hall\")  given\n", why(h, "warm(\"hall\")"));
+    call h.learn("s", ".use words\n.init s = words.Say<text>(hot)");
+    let w = why(h, "s.say(\"hall\")");
+    assert(starts_with(w, "s.say(\"hall\")  by \"s\", line 2: .init s = words.Say<text>(hot) (library/words.dl, line 4)\n"), w);
+    call h.learn("w}y", "// One.\n// Two.\n// Three.\ntwo(r) :- hot(r).\n.decl two(r: text)");
+    call h.learn("w", "// One.\n// Two.\none(r) :- hot(r).\n.decl one(r: text)");
+    for of in @[@["warm", "\"w: x\", line 2"], @["s.say", "\"s\", line 2"], @["one", "\"w\", line 3"], @["two", "\"w}y\", line 4"]] {
+        let t = why(h, of[0] || "(\"hall\")");
+        assert(strpos(t, "by " || of[1] || ": ") > 0, t);
+    }
+    let n = why(h, "warm(\"barn\")");
+    assert(strpos(n, "by \"w: x\", line 2: warm(r) :- hot(r).  lacks one condition") > 0, n);
+    // The module has no other text of the library, whatever the server has.
+    let t = would(h, "learn(\"w: x\", \"warn(r, 1) :- \")");
+    assert(starts_with(t.problems[0], "{w: x}:1:") and strpos(substr(t.problems[0], 5), "{w: x}") == 0, t);
+    let m = would(h, "learn(\"m\", \".use more .init s = more.Say<text>(hot)\")");
+    assert(m.problems == @["{m}:1:1: the library has no text 'more'; it has words"], m);
+}
+test "would" {
+    let h = house.new();
+    call h.told("hall");
+    let w = would(h, "learn(\"w\", \"warn(r, 1) :- hot(r), now(_).\")");
+    assert(w.does == @[@{action: "warn", args: @["hall", 1]}] and w.problems == @[], w);
+    assert(w.came == @["sys_program(\"w\", \"warn(r, 1) :- hot(r), now(_).\")"], w);
+    let b = would(h, "learn(\"w\", \"warn(r, 1) :- hott(r).\")");
+    assert(b.problems == @["{w}:1:15: there is no relation `hott` (is `hot` meant?)"] and b.does == @[], b);
+    call h.told("barn");
+    assert(would(h, "told(\"attic\")").does == @[], "nothing was learnt");
+}
+)reeve");
+    CHECK(failed(db) == "");
+}
+
 // What the actor has for itself is not told of a step, and the rules' own names are.
 TEST_CASE("reeve actors: what the machine tells of its steps", "[reeve][deem]")
 {
@@ -2095,17 +2392,21 @@ test "steps" {
 
 // R1, R3: the same rules by chance in an actor and in a machine by itself, with the same events at the same times. The actor is closed and opened
 // again now and then.
-TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem][r1]")
+TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem][r1][texts]")
 {
-    size_t taken = 0, steps = 0, acted = 0, gaps = 0, timers = 0, rows = 0, tired = 0, opened = 0;
+    size_t taken = 0, steps = 0, acted = 0, gaps = 0, timers = 0, rows = 0, tired = 0, opened = 0, learnt = 0, refused = 0;
     for (uint64_t seed = 1; seed <= 150; seed++) {
         std::mt19937_64 rnd(seed);
         const auto dice = [&](int n) { return int(rnd() % uint64_t(n)); };
-        const bool open = dice(2), dated = dice(2), said = dice(2), budget = dice(3) == 0, circular = dice(3) == 0;
+        const bool open = dice(2), dated = dice(2), said = dice(2), budget = dice(3) == 0, circular = dice(3) == 0, learns = dice(2);
         const auto words = [](bool a, bool b) { return std::string(a ? " open" : "") + (b ? " dated" : ""); };
         std::string rules = ".phase one\n.phase two\n.phase one\n.decl d(x: number, y: number)" + std::string(circular ? " circular" : "") + "\n.decl g(x: number, y: number) least y\n.decl k(x: number, y: number) key x\n"
                             "p0: k(x, y) :- r(x, y).\np1: k(x, y) :- s(x, y), x > 0.\n.over p1 p0\n+r(x, y) :- e(x, y).\n+s(x, y) :- f(x, y), x != 1.\ng(x, 3) :- r(x, _).\ng(x, (y + 1) % 4) :- g(z, y), r(z, x).\na(x, y) :- e(x, y), g(x, _).\n";
         if (budget) rules += ".budget d 2\n";
+        // Some of the rules come as texts then, and change while it runs.
+        if (learns) rules += "+sys_program(n, t) :- learn(n, t).\n-sys_program(n, t) :- learn(n, u), sys_program(n, t), t != u.\n+sys_budget(r, n) :- spare(r, n).\n-sys_budget(r, m) :- spare(r, n), sys_budget(r, m), m != n.\n";
+        if (dice(4) == 0) rules += "+sys_trace(fact r(x, y), 40) :- e(x, y).\n+s(n % 4, 2) :- sys_step(_, _, _, _), n = count : { sys_step(_, _, _, _) }.\n";
+        if (dice(4) == 0) rules += "+sys_suppose(fact e(x, y), fact f(y, x), 200) :- e(x, y).\n+s(n % 4, 3) :- sys_supposed(_, _), n = count : { sys_would(_, _) }.\n";
         const auto term = [&](std::set<std::string>* bound) {
             if (dice(6) == 0) return std::to_string(dice(4));
             const std::string v(1, "xyz"[dice(3)]);
@@ -2135,29 +2436,35 @@ TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem
         }
         // Which of them a machine takes.
         const std::string decls = ".decl e(x: number, y: number) event" + std::string(said ? " said" : "") + "\n.decl f(x: number, y: number) event\n.decl s(x: number, y: number) state" + words(open, false) + "\n.decl r(x: number, y: number) state" +
-                                  words(false, dated) + "\n.decl t(at: number, y: number) timer\n.decl a(x: number, y: number) action\n";
+                                  words(false, dated) + "\n.decl t(at: number, y: number) timer\n.decl a(x: number, y: number) action\n.decl learn(n: symbol, t: symbol) event\n.decl spare(r: symbol, n: number) event\n";
         const auto machine_of = [&](const std::string& text) -> std::unique_ptr<circuit::Machine> {
             const auto p = parse_datalog(decls + text);
             if (!p) return nullptr;
             auto m = std::make_unique<circuit::Machine>();
+            m->set_reader([](std::string_view text, const std::string& file, const ee::Program& declared) -> Expected<ee::Program> { return parse_datalog(text, file, &declared); });
             if (!m->declare(*p)) return nullptr;
             for (const auto& r: p->rules) if (!m->add(r, "t.dl")) return nullptr;
             return m;
         };
         std::string text = rules;
         REQUIRE(machine_of(text));
+        std::vector<std::string> texts;
         for (const auto& r: made) {
-            if (machine_of(text + r)) text += r, taken++;
+            if (learns && dice(2)) {
+                if (texts.empty() || dice(2)) texts.emplace_back();
+                texts.back() += r;
+            }
+            else if (machine_of(text + r)) text += r, taken++;
         }
         INFO("seed " << seed << "\n" << decls << text);
         const auto twin = machine_of(text);
         Bodies on("module m; pub actor a { pub event e(x: bigint, y: bigint)" + std::string(said ? " said" : "") + "; pub event f(x: bigint, y: bigint); state s(x: bigint, y: bigint)" + words(open, false) + "; state r(x: bigint, y: bigint)" +
-                  words(false, dated) + "; timer t(at: timestamptz, y: bigint);\nrules {\n" + text + "}\ndo a(x: bigint, y: bigint) once { } }");
+                  words(false, dated) + "; timer t(at: timestamptz, y: bigint); pub event learn(n: text, t: text); pub event spare(r: text, n: bigint);\nrules {\n" + text + "}\ndo a(x: bigint, y: bigint) once { } }");
         const std::string id = "00000000-0000-0001-0000-000000000001";
         MapShelf shelf;
         auto own = std::make_unique<reeve::ActorBody>(on.bench, id);
         CHECK_FALSE(must(own->open(shelf)));
-        size_t orders = 0;
+        size_t orders = 0, no = 0, lost = 0;
         const auto same = [&] {
             const auto& m = own->machine();
             for (const std::string name: {"s", "r", "t", "d", "g", "k"}) {
@@ -2180,11 +2487,21 @@ TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem
             size_t n = 0;
             own->machine().rows(own->kind().ledger, [&](auto) { n++; });
             REQUIRE(n == orders);
+            REQUIRE(lost == no);
+            for (const std::string name: {"sys_program", "sys_budget"}) {
+                if (!learns) continue;
+                size_t has[2]{};
+                own->machine().rows(size_t(own->machine().declared().find_rel(name)), [&](auto) { has[0]++; });
+                twin->rows(size_t(twin->declared().find_rel(name)), [&](auto) { has[1]++; });
+                REQUIRE(has[0] == has[1]);
+                learnt += has[0];
+            }
         };
         const auto rest = [&](int64_t now) {
             do {
                 must(twin->step(now));
                 twin->actions([&](size_t, auto) { orders++; });
+                if (learns) twin->rows(size_t(twin->declared().find_rel("sys_refused")), [&](auto row) { no += twin->symbols().text(twin->circuit().records().field(row[0], 0)->word) != "g"; });     // of g: what is left out of a least
                 steps++;
             } while (twin->waiting());
         };
@@ -2193,6 +2510,7 @@ TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem
         const auto went = [&](const auto& r) {
             if (!r && !sql_message(r.error()).contains("has not come to rest")) FAIL(sql_message(r.error()));
             restless = !r;
+            if (r) for (const auto& m: *r) lost += std::holds_alternative<reeve::LostMessage>(must(reeve::read_from_body(m.bytes)));
             return bool(r);
         };
         for (int entry = 0; entry < 12 && !restless; entry++) {
@@ -2205,10 +2523,12 @@ TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem
             }
             if (restless) break;
             on.now = at;
-            const std::string event = dice(2) ? "e" : "f";
+            const bool learn = learns && !texts.empty() && dice(3) == 0, spare = learns && !learn && dice(8) == 0;
+            const std::string event = learn ? "learn" : spare ? "spare" : dice(2) ? "e" : "f", name(1, learn ? "mn"[dice(2)] : "dgk"[dice(3)]);
             const int64_t x = dice(4), y = dice(4);
-            if (!went(on.take(*own, event, {whole(x), whole(y)}))) break;
-            const flow::Word row[] = {flow::word_of_int(x), flow::word_of_int(y)};
+            const std::string& come = learn ? texts[size_t(dice(int(texts.size())))] : name;
+            if (!went(on.take(*own, event, {learn || spare ? txt(name) : whole(x), learn ? txt(come) : whole(y)}))) break;
+            const flow::Word row[] = {learn || spare ? twin->symbols().intern(name) : flow::word_of_int(x), learn ? twin->symbols().intern(come) : flow::word_of_int(y)};
             must(twin->change(size_t(twin->declared().find_rel(event)), row, 1));
             rest(at);
             same();
@@ -2224,9 +2544,12 @@ TEST_CASE("reeve actors: an actor's rules are those of a machine", "[reeve][deem
         }
         acted += orders;
         tired += restless;
+        refused += no;
     }
-    CAPTURE(taken, steps, acted, gaps, timers, rows, tired, opened);
-    CHECK(taken > 900);
+    CAPTURE(taken, steps, acted, gaps, timers, rows, tired, opened, learnt, refused);
+    CHECK(taken > 700);
+    CHECK(learnt > 300);
+    CHECK(refused > 30);
     CHECK(acted > 100);
     CHECK(gaps > 300);
     CHECK(timers > 30);

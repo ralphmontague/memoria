@@ -429,6 +429,22 @@ Expected<Machine::Former> Machine::of_former(const Machine& from, const std::fun
         }
         return true;
     };
+    // What texts have declared there stays declared, as it does when a text goes: one may rest on what another brought that is not there any more.
+    if (from.program_texts_ && program_texts_) {
+        ee::Program types, rels;
+        for (const auto& [name, fields]: was.records.own()) if (!is.records.contains(name) && !ee::Program::is_fact_type(name)) types.records.emplace(name, fields);
+        for (const auto& [name, branches]: was.adts.own()) if (!is.adts.contains(name)) types.adts.emplace(name, branches);
+        for (const auto& [name, of]: was.types.own()) if (!is.types.contains(name)) types.types.emplace(name, of);
+        for (const auto& [name, c]: was.components.own()) if (!is.components.contains(name)) types.components.emplace(name, c);
+        LOGOS_TRY_VOID(declare(types));
+        for (size_t i = was.rels.below(); i < was.rels.size(); i++) {
+            const ee::RelDecl& d = was.rels[i];
+            const std::string_view of = ee::is_dates(d.name) ? std::string_view(d.name).substr(ee::DATED.size()) : std::string_view(d.name);
+            if (is_beside(d.name) || d.hidden || is.find_rel(of) >= 0 || !same_types(d.attrs)) continue;
+            rels.add_rel(d);
+        }
+        LOGOS_TRY_VOID(declare(rels));
+    }
     ee::Program facts;                          // of relations that both have: their rows may be in others as values
     for (const auto& [name, fields]: was.records) {
         if (!ee::Program::is_fact_type(name) || is.records.contains(name)) continue;
@@ -443,7 +459,7 @@ Expected<Machine::Former> Machine::of_former(const Machine& from, const std::fun
     for (size_t i = 0; i < was.rels.size(); i++) {
         const ee::RelDecl& d = was.rels[i];
         const std::string name = d.name.starts_with("not ") ? d.name.substr(4) : d.name;     // what is known not to be so: rows of r
-        if ((d.is != ee::RelKind::state && d.is != ee::RelKind::timer) || d.hidden || name.starts_with("sys_") || but(name)) continue;
+        if ((d.is != ee::RelKind::state && d.is != ee::RelKind::timer) || d.hidden || but(name)) continue;
         std::vector<std::vector<uint8_t>> rows;
         from.rows(i, [&](std::span<const Word> row) {
             PackWriter w;

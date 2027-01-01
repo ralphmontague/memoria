@@ -53,10 +53,6 @@ struct ActorKind {
         int other{-1};                // of an open state the rows known not to be so, and the reverse: a row is in one of them at most
         const std::string& name() const noexcept { return rel->name; }
     };
-    struct Cancel {                   // `-x(a, _)` in a rule: a relation of the arguments given
-        size_t at{};
-        std::vector<bool> given;
-    };
     struct Action {
         int fn{};                     // in Module::fns and Program::codes
         const Fn* def{};
@@ -64,7 +60,6 @@ struct ActorKind {
         size_t at{};
         size_t failed{}, unknown{};   // the events' places
         int on_failed{-1}, on_unknown{-1};
-        std::vector<Cancel> cancels;
         int64_t within{};             // microseconds; 0: no end
     };
 
@@ -76,6 +71,7 @@ struct ActorKind {
     const Fn* upgrade{};              // that handler
     std::shared_ptr<const circuit::MachineType> type;
     size_t memo{}, ledger{};          // the states of the body's own
+    bool texts{};                     // its rules may bring in others as texts, `+sys_program(name, text)`
     RulesText text;                   // of its sets of rules, as the machine's places have it
     std::string setup;                // the bench's tables, SQL
     std::map<std::string, std::shared_ptr<const Program>, std::less<>> modules;   // it and those it uses, theirs too
@@ -86,6 +82,15 @@ struct ActorKind {
     int relation(std::string_view name) const noexcept;
     int action(std::string_view name) const noexcept;
     int action_of(int fn) const noexcept;
+
+    // `-x(a, _)` in a rule: a relation of the machine's of the arguments given.
+    struct Cancel {
+        size_t action{};
+        std::vector<bool> given;
+    };
+    std::optional<Cancel> cancel(std::string_view relation) const;
+    // A text that the rules bring in, read with what the machine has by then and refused as the module's own rules are (Machine::set_reader).
+    Expected<ee::Program> read(std::string_view text, const std::string& file, const ee::Program& declared) const;
 };
 
 // Its errors are the module's, with their places in its text.

@@ -1,6 +1,6 @@
 # Deem in Reeve
 
-**Status:** 2026-12-31, RD1 to RD3 built (sections 2 to 5), the rest is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
+**Status:** 2026-12-31, RD1 to RD4 built (sections 2 to 6), section 7 is design. Step 7 of [deem-language-design.md](deem-language-design.md). Reeve's rules are of [reeve-design.md](reeve-design.md), 4.6; its actors run as [reeve-actors-design.md](reeve-actors-design.md) says.
 
 ## 1. What there is
 
@@ -95,8 +95,9 @@ The answers of a machine are in the rules by section 3. Whoever stands outside a
 - Handlers run too, on the bench, and it goes back. A handler that refuses gives `{"refused": "which room?"}`. A step that is stopped, by its limit or by who asks, is an error.
 - What is known not to be so is `!hot("hall")` in both, in the question and in the answer.
 - `came` and `went` name events' consequences among states, timers and what the rules derive, a state of the machine that the rules wish (`sys_budget`) among them. They are sorted.
+- `problems` has the reasons for which texts and budgets would be refused (section 6), so a text can be tried before it is sent.
 - It is asked between two steps, for the present moment. What time alone would bring is not asked yet.
-- The places are lines of the module, or of the library.
+- The places are lines of the module, of the library, or of a text by its name: `by "house", line 2: warm(r) :- hot(r).`
 - **Who may**: the owner of the module, as whoever may define it. The reasons show all of the actor's state, which `pub` does not give to others.
 - In a test they work on the test's actors.
 - A trace is for the program itself, and is the same in every replay. `reeve_actor_why` is for a person or a model that looks at the actor.
@@ -105,19 +106,23 @@ The answers of a machine are in the rules by section 3. Whoever stands outside a
 
 `+sys_program("house", t) :- learned("house", t).` needs a reader. The body gives the machine one: it reads with the actor's relations known, looks at SQL's types as the definition does, and refuses what the definition refuses. A text may use the library's components that the module has in its version, and no others: a replay has to find what there was.
 
-- **A refusal** is `sys_refused(fact sys_program(..), why)`, for the rules, and a row of `reeve_refused` for whoever looks after the actors.
-- **A new version** gets the texts with the other states, and reads them against its own relations. One that does not fit any more is refused as above, and the actor goes on without it.
+- **What a text can do** is what the module's rules can: wish changes of the actor's states and timers, order its actions, take orders back (`-warn(r, _) :- left(r).`, whatever arguments are given), read the events, declare relations, states and timers of its own. It cannot declare an action, or name what the body keeps for itself.
+- **A refusal** is `sys_refused(fact sys_program(..), why)`, for the rules, and a row of `reeve_refused` for whoever looks after the actors: the event `sys_program`, the arguments the name and the text, and why, ``{house}:1:15: there is no relation `hott` (is `hot` meant?)``. So is a budget that a rule wishes and that cannot be. Several in one step come in the order of their facts, and a replay tells of the same.
+- **A new version** gets the texts and the budgets with the other states, and reads the texts against its own relations. One that does not fit any more is refused as above, and the actor goes on without it.
+- **What texts have declared** goes to the new version too, as it stays when a text goes: a text may rest on what another one brought that is not there any more. What the new module declares by the same name comes first. Rows that have no place then are told of, as those of the module's own rules (section 4).
 - **Work.** A text that a model writes is as good as the model. A step has its limits (reeve-actors-design, 3), and an entry that goes past them is refused whole, so a bad text does not stay.
 
 ## 7. A module's rules
 
-`rules f(q: relation)` with a word that needs a sequence of steps is refused at its run today: "'v' has a key: it needs steps, and this is a run". For some of these words the steps do not matter: `key` with `.over`, `circular`, `least` and `greatest` have a meaning over relations that are simply given. Such rules run in a machine instead, made for the call and gone after it: the relations it is given are inputs, it makes a step, and goes on while something waits at that time.
+`rules f(q: relation)` with a word that needs a sequence of steps is refused at its run today: "'v' has a key: it needs steps, and this is a run". For some of these words the steps do not matter: `key` with labels and `.over`, `circular`, `least` and `greatest`, and `may` and `gap` of what rests on them, have a meaning over relations that are simply given. Such rules run in a machine instead, made for the call and gone after it: the relations it is given are inputs, and it makes one step.
 
-- **Which engine** is decided by the text, at the definition: the batch engine takes all that it can.
+- **Which engine** is decided by the text, at the definition: the batch engine takes all that it can. One of these words, or a fact as a value, and it is the machine.
+- **Still relations.** `f(q).v` is a relation as before: it can be a part of a query, and its rows are computed when it is used, each time anew.
 - `v` gives the rows that are certain. What is in the gap is asked for by a rule: `perhaps(x) :- gap v(x).`
-- **Refused** as before: states, events, timers, actions, `now`, traces, suppositions, texts. There is nothing for them to last over.
+- **The library.** `.use` works as in an actor's rules, and the texts stay with the module (section 4).
+- **Refused, at the definition now**: states, events, timers, actions, phases, budgets, `now`, `+r` and `-r`, traces, suppositions, texts. There is nothing for them to last over.
 - `reeve_why` runs the rules in a circuit already, and does it in the same machine then.
-- **Cost.** A machine is made for each call. For large relations and rules that both could run the batch engine is some times faster, which is why it stays.
+- **Cost.** A machine is made for each use. For large relations and rules that both could run the batch engine is some times faster, which is why it stays.
 
 Views, `CREATE VIEW .. AS DATALOG`, are not touched: whether a kept view may have a key or a least column is a question for the circuit under them.
 
@@ -139,14 +144,16 @@ Measured for RD1, instructions for an entry before and after (`reeve_actor_bench
 | `handled`, one statement of SQL | 810,532 | 810,731 |
 | `both` | 2,078,356 | 2,078,478 |
 
-An awake actor with ten rows has 30.3 KB as before, and 355 bytes on the shelf.
+An awake actor with ten rows has 30.3 KB as before, and 355 bytes on the shelf. After RD4 the four are 115,160, 374,000, 810,352 and 2,078,500.
+
+With rules that came as texts (`taught`, `learnt` of the same benchmark): an entry that two rules of a text work on takes 380,708, and one that brings another text of two rules in the place of the last 1,255,350, which is 0.12 ms.
 
 ## 9. Steps
 
 1. **RD1.** Built. Sections 2 and 3. R1, R2, R3 without texts: `memoria_unit_tests "[deem]"`.
 2. **RD2.** Built. Section 4. R4: `memoria_unit_tests "[kept]"`, `msqld.pg_dump`.
 3. **RD3.** Built. Section 5: `memoria_unit_tests "[looks]"`. `circuit::Telling` writes the tree for `deem`, `reeve_why` and this.
-4. **RD4.** Section 6, and R3 with it.
+4. **RD4.** Built. Section 6: `memoria_unit_tests "[texts]"`. R1 and R3 by chance, half of the programs with rules that come, change and are refused while they run, budgets, traces and suppositions among them.
 5. **RD5.** Section 7. R5.
 
 After them [reeve-brief.md](reeve-brief.md), what a model is given to write Reeve by, gets a page on this, and `examples/reeve` a program: an actor that watches a house, with an open state, exceptions between its rules, `time.Held`, and an answer to why.

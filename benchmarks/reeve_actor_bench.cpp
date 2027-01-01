@@ -67,6 +67,20 @@ actor a {
     do letter(id: int) retry 3 { }
 }
 )";
+// The rules of `ruled` come as a text: `taught` is an entry that they do, `learnt` one that brings another text in the place of the last.
+constexpr std::string_view Learns = R"(
+module m;
+actor a {
+    event learnt(t: text);
+    event taught(n: int);
+    state seen(n: int);
+    rules {
+        +sys_program("r", t) :- learnt(t).
+        -sys_program("r", t) :- learnt(u), sys_program("r", t), t != u.
+    }
+}
+)";
+std::string rules(int n) { return std::format("-seen(m) :- taught(_), seen(m).\n+seen(n) :- taught(n), n != {}.", 1000 + n); }
 
 using Clock = std::chrono::steady_clock;
 double us(Clock::time_point from) { return std::chrono::duration<double, std::micro>(Clock::now() - from).count(); }
@@ -117,14 +131,16 @@ int main(int argc, char** argv)
 {
     const int entries = argc > 1 ? std::atoi(argv[1]) : 5000, many = argc > 2 ? std::atoi(argv[2]) : 2000;
     const std::string_view only = argc > 3 ? argv[3] : "";
+    const bool learns = only == "learnt" || only == "taught";
+    const auto Module = learns ? Learns : Text;
     auto outer = must(session_impl::make_bench(""));
     std::shared_ptr<reeve::ActorBench> bench;
     auto t = Clock::now();
     must(outer->run(1, 0, {}, [&](Ctx& ctx, Storage&) -> Expected<void> {
-        const auto parsed = reeve::parse_module(Text);
+        const auto parsed = reeve::parse_module(Module);
         if (!parsed.module) return Unexpected(sql_error("42601", parsed.errors.at(0).what));
         reeve::Run run(ctx);
-        LOGOS_TRY(auto kind, reeve::make_kind(run, reeve::compile(parsed.module, std::string(Text)), 0));
+        LOGOS_TRY(auto kind, reeve::make_kind(run, reeve::compile(parsed.module, std::string(Module)), 0));
         std::println("a kind: {:.0f} us", us(t));
         t = Clock::now();
         LOGOS_TRY(bench, reeve::make_bench(*ctx.session, std::move(kind)));
@@ -144,12 +160,13 @@ int main(int argc, char** argv)
 
     reeve::ActorBody one(bench, id(0));
     must(one.begin());
+    if (learns) give(one, "learnt", {reeve::Val::of_text(rules(0))});
     for (const bool warm: {false, true}) {
-        for (const char* event: {"nothing", "handled", "ruled", "both"}) {
-            if (!only.empty() && only != event) continue;
+        for (const char* event: {"nothing", "handled", "ruled", "both", "taught", "learnt"}) {
+            if (only.empty() ? std::string_view(event).ends_with("t") : only != event) continue;
             t = Clock::now();
             for (int i = 0; i < entries; i++) {
-                std::vector<reeve::Val> args{whole(i % 100)};
+                std::vector<reeve::Val> args{only == "learnt" ? reeve::Val::of_text(rules(i % 100 + 1)) : whole(i % 100)};
                 if (std::string_view(event) == "both") args.push_back(whole(i));
                 give(one, event, std::move(args));
             }

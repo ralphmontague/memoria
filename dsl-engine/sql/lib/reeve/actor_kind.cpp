@@ -16,6 +16,7 @@
 
 #include "vm.hpp"
 
+#include <memoria/ee/analysis.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/dense_row.hpp>
 #include <memoria/sql/errors.hpp>
@@ -34,7 +35,7 @@ Unexpected told(std::string_view text, const std::vector<Diag>& errors);
 
 namespace {
 
-constexpr std::string_view CancelName = "reeve_cancel_";
+constexpr std::string_view CancelName = "reeve_cancel_", Texts = "sys_program";
 
 std::string in_quotes(std::string_view s)
 {
@@ -90,6 +91,90 @@ void timed(ee::Attr& a)
     a.type_name = a.domain;
 }
 
+void declare(ee::Program& own, const std::string& name, ee::RelKind is, std::vector<ee::Attr> cols)
+{
+    ee::RelDecl d;
+    d.name = name;
+    d.is = is;
+    d.hidden = true;
+    d.attrs = std::move(cols);
+    own.rels.push_back(std::move(d));
+}
+
+// What a rule's head says of an action.
+void head(const ActorKind& k, ee::Atom& h, ee::Program& own, const std::function<void(std::string what, std::string hint)>& error)
+{
+    const int i = k.action(h.rel);
+    if (i < 0 && k.relation(h.rel) < 0 && (h.rel == "reply" || h.rel == "reject")) {
+        error(std::format("rules: `{}` belongs to a handler", h.rel), "`on event(..) { .. }` gives the answer, and may refuse the message");
+    }
+    if (i < 0) return;
+    const auto& x = k.actions[size_t(i)];
+    if (h.change == '+') return error(std::format("rules: `{}` is an action: it is ordered by `{}(..) :- ..`", h.rel, h.rel), {});
+    if (h.change != '-') return;
+    std::vector<ee::ExprPtr> args;
+    std::vector<ee::Attr> cols;
+    std::string mask;
+    for (size_t k = 0; k < h.args.size(); k++) {
+        const bool given = h.args[k]->op != ee::ExprOp::unnamed;
+        mask += given ? '1' : '0';
+        if (!given) continue;
+        args.push_back(h.args[k]);
+        cols.push_back(rule_attr(x.columns[k].name, x.def->params[k].type));
+    }
+    const std::string name = std::string(CancelName) + h.rel + "_" + mask;
+    if (own.find_rel(name) < 0) declare(own, name, ee::RelKind::action, std::move(cols));
+    h.rel = name;
+    h.change = 0;
+    h.args = std::move(args);
+}
+
+// The rules as the machine takes them, with what they declare and derive, SQL's types looked at; none: there are errors. `declared`: what the machine
+// has; `own`: what no rule can name.
+std::optional<ee::Program> fit_rules(const ActorKind& k, RulesRead& read, const ee::Program& declared, ee::Program& own, Pos otherwise, std::vector<Diag>& errors)
+{
+    const size_t before = errors.size();
+    const auto files = read.program.texts;
+    const auto found_at = [&](ee::Loc l) { return found(read.text, l.text ? std::string_view(files[l.text - 1]) : std::string_view(), l, otherwise); };
+    for (auto& r: read.program.rules) {
+        const ee::Loc at = r.head.loc;
+        head(k, r.head, own, [&](std::string what, std::string hint) { errors.push_back({found_at(at).at, std::move(what), std::move(hint)}); });
+    }
+    if (errors.size() > before) return std::nullopt;
+    std::vector<ee::RelDecl> known;
+    for (ee::RelDecl d: declared.rels) {
+        // The step's time and a row's are times.
+        if (d.name == "now") timed(d.attrs[0]);
+        if (ee::is_dates(d.name)) timed(d.attrs[d.attrs.size() - 2]);
+        known.push_back(std::move(d));
+    }
+    for (const auto& d: own.rels) known.push_back(d);
+    ee::RelDecl over;                 // the machine has it when a relation with a key is declared, and says what is wrong without one
+    over.name = Over;
+    over.attrs = {{"above", ee::Kind::symbol, "symbol", ""}, {"below", ee::Kind::symbol, "symbol", ""}};
+    known.push_back(std::move(over));
+    auto derived = derived_relations(read, known);
+    if (!derived) {
+        errors.push_back({derived.error().at, "rules: " + derived.error().what, derived.error().hint});
+        return std::nullopt;
+    }
+    DatalogView types;                // the program as whoever knows SQL's types looks at it
+    types.program = std::move(read.program);
+    for (size_t i = 0; i < types.program.rels.size(); i++) {
+        if (ee::is_dates(types.program.rels[i].name)) timed(types.program.rels.change(i).attrs.end()[-2]);
+    }
+    for (const auto& d: *derived) types.program.rels.push_back(d);
+    ee::Program more = types.program;
+    for (const auto& d: known) types.program.rels.push_back(d);
+    if (auto e = set_table_types(types, {}, true)) {
+        const Found at = found_at(e->loc);
+        errors.push_back({at.at, "rules: " + e->what + at.in, e->hint});
+        return std::nullopt;
+    }
+    more.rules = std::move(types.program.rules);
+    return more;
+}
+
 class Maker {
 public:
     Maker(Run& run, std::shared_ptr<const Program> p, int actor): run_(run), p_(*p), a_(p->module->actors[size_t(actor)]), k_(std::make_shared<ActorKind>())
@@ -132,15 +217,6 @@ private:
         c.kind = c.fact ? ee::Kind::symbol : a.kind;
         c.domain = a.domain;
         return c;
-    }
-    void declare(const std::string& name, ee::RelKind is, std::vector<ee::Attr> cols)
-    {
-        ee::RelDecl d;
-        d.name = name;
-        d.is = is;
-        d.hidden = true;
-        d.attrs = std::move(cols);
-        own_.rels.push_back(std::move(d));
     }
 
     Expected<void> columns()
@@ -185,8 +261,8 @@ private:
             }
             k_->actions.push_back(std::move(x));
         }
-        declare("reeve_memo", ee::RelKind::state, {{"key", ee::Kind::number, "number", ""}, {"value", ee::Kind::number, "number", ""}});
-        declare("reeve_ledger", ee::RelKind::state, {{"id", ee::Kind::number, "number", ""}, {"body", ee::Kind::symbol, "symbol", ""}});
+        declare(own_, "reeve_memo", ee::RelKind::state, {{"key", ee::Kind::number, "number", ""}, {"value", ee::Kind::number, "number", ""}});
+        declare(own_, "reeve_ledger", ee::RelKind::state, {{"id", ee::Kind::number, "number", ""}, {"body", ee::Kind::symbol, "symbol", ""}});
         return {};
     }
 
@@ -265,107 +341,43 @@ private:
         // The text is read with what the machine has: its relations and the actor's.
         LOGOS_TRY(read, this->read(machine->declared()));
         if (!errors_.empty()) return {};
-        DatalogView types;            // the program as whoever knows SQL's types looks at it
         ee::Program more;             // what the rules declare
-        more.file = "rules";
+        std::vector<ee::Rule> rules;
         if (read) {
             files = read->program.texts;
-            for (auto& r: read->program.rules) heads(r, place);
-            if (!errors_.empty()) return {};
-            std::vector<ee::RelDecl> known;
-            for (ee::RelDecl d: machine->declared().rels) {
-                // The step's time and a row's are times.
-                if (d.name == "now") timed(d.attrs[0]);
-                if (ee::is_dates(d.name)) timed(d.attrs[d.attrs.size() - 2]);
-                known.push_back(std::move(d));
+            for (const auto& r: read->program.rules) {
+                if (const int i = k_->relation(r.head.rel); i >= 0) k_->relations[size_t(i)].by_rules = true;
             }
-            for (const auto& d: own_.rels) known.push_back(d);
-            ee::RelDecl over;             // the machine has it when a relation with a key is declared, and says what is wrong without one
-            over.name = Over;
-            over.attrs = {{"above", ee::Kind::symbol, "symbol", ""}, {"below", ee::Kind::symbol, "symbol", ""}};
-            known.push_back(std::move(over));
-            auto derived = derived_relations(*read, known);
-            if (!derived) {
-                error(derived.error().at, "rules: " + derived.error().what, derived.error().hint);
-                return {};
-            }
-            types.program = std::move(read->program);
-            for (size_t i = 0; i < types.program.rels.size(); i++) {
-                if (ee::is_dates(types.program.rels[i].name)) timed(types.program.rels.change(i).attrs.end()[-2]);
-            }
-            for (const auto& d: *derived) types.program.rels.push_back(d);
-            more = types.program;
-            more.rules.clear();
-            for (const auto& d: known) types.program.rels.push_back(d);
-            if (auto e = set_table_types(types, {}, true)) {
-                const Found at = found_at(file_of(e->loc), e->loc);
-                error(at.at, "rules: " + e->what + at.in, e->hint);
-            }
-            if (!errors_.empty()) return {};
+            auto fitted = fit_rules(*k_, *read, machine->declared(), own_, a_.pos, errors_);
+            if (!fitted) return {};
+            more = std::move(*fitted);
+            rules = std::exchange(more.rules, {});
         }
         circuit::set_value_text(datalog_text);
-        for (auto& d: own_.rels) more.rels.push_back(d);
+        more.file = "rules";
+        for (const auto& d: own_.rels) more.rels.push_back(d);
         if (auto r = machine->declare(more); !r) {
             wrong(r.error());
             return {};
         }
-        const auto rules = std::move(types.program.rules);
         for (const auto& r: rules) {
             auto added = machine->add(r, r.loc.text ? files[r.loc.text - 1] : "rules");
             if (!added) wrong(added.error());
         }
         if (!errors_.empty()) return {};
+        if (machine->declared().find_rel("sys_budget") >= 0 && machine->declared().find_rel("sys_refused") < 0) {
+            ee::Program told;         // why one is refused, which the body asks for
+            for (const auto& d: ee::relations_with("sys_refused")) told.add_rel(d);
+            if (auto r = machine->declare(told); !r) return Unexpected(std::move(r.error()));
+        }
+        k_->texts = machine->declared().find_rel(Texts) >= 0;
+        if (k_->texts) for (auto& r: k_->relations) r.by_rules = true;          // a text may change any
         places(*machine);
         auto type = circuit::MachineType::make(std::move(machine));
         if (!type) return Unexpected(std::move(type.error()));
         k_->type = std::move(*type);
         if (read) k_->text = std::move(read->text);
         return {};
-    }
-
-    // What a rule's head does to what the actor has.
-    void heads(ee::Rule& r, const std::function<Pos(ee::Loc)>& place)
-    {
-        ee::Atom& h = r.head;
-        if (const int i = k_->relation(h.rel); i >= 0) {
-            k_->relations[size_t(i)].by_rules = true;
-            return;
-        }
-        const int i = k_->action(h.rel);
-        if (i < 0 && (h.rel == "reply" || h.rel == "reject")) {
-            error(place(h.loc), std::format("rules: `{}` belongs to a handler", h.rel), "`on event(..) { .. }` gives the answer, and may refuse the message");
-        }
-        if (i < 0) return;
-        auto& x = k_->actions[size_t(i)];
-        if (h.change == '+') {
-            error(place(h.loc), std::format("rules: `{}` is an action: it is ordered by `{}(..) :- ..`", h.rel, h.rel));
-            return;
-        }
-        if (h.change != '-') return;
-        if (h.args.size() != x.columns.size()) {
-            error(place(h.loc), std::format("rules: `{}` has {} columns, {} given", h.rel, x.columns.size(), h.args.size()));
-            return;
-        }
-        ActorKind::Cancel c;
-        std::vector<ee::ExprPtr> args;
-        std::vector<ee::Attr> cols;
-        std::string mask;
-        for (size_t k = 0; k < h.args.size(); k++) {
-            const bool given = h.args[k]->op != ee::ExprOp::unnamed;
-            c.given.push_back(given);
-            mask += given ? '1' : '0';
-            if (!given) continue;
-            args.push_back(h.args[k]);
-            cols.push_back(rule_attr(x.columns[k].name, x.def->params[k].type));
-        }
-        const std::string name = std::string(CancelName) + h.rel + "_" + mask;
-        if (own_.find_rel(name) < 0) {
-            declare(name, ee::RelKind::action, std::move(cols));
-            x.cancels.push_back(std::move(c));
-        }
-        h.rel = name;
-        h.change = 0;
-        h.args = std::move(args);
     }
 
     void places(const circuit::Machine& m)
@@ -378,11 +390,6 @@ private:
             x.at = at(x.def->name);
             x.failed = at(x.def->name + std::string(Failed));
             if (x.def->once) x.unknown = at(x.def->name + std::string(Unknown));
-            for (auto& c: x.cancels) {
-                std::string mask;
-                for (const bool g: c.given) mask += g ? '1' : '0';
-                c.at = at(std::string(CancelName) + x.def->name + "_" + mask);
-            }
         }
         k_->memo = at("reeve_memo");
         k_->ledger = at("reeve_ledger");
@@ -517,6 +524,39 @@ std::optional<size_t> fit_action(const ActorKind& from, size_t action, const Act
 }
 
 bool ActorKind::upgrades(std::string_view name) const noexcept { return upgrade && std::ranges::contains(upgrade->params, name, &Param::name); }
+std::optional<ActorKind::Cancel> ActorKind::cancel(std::string_view relation) const
+{
+    const size_t mask = relation.rfind('_');
+    if (!relation.starts_with(CancelName) || mask < CancelName.size()) return std::nullopt;
+    const int i = action(relation.substr(CancelName.size(), mask - CancelName.size()));
+    if (i < 0) return std::nullopt;
+    Cancel c{size_t(i), {}};
+    for (const char g: relation.substr(mask + 1)) c.given.push_back(g == '1');
+    return c;
+}
+
+Expected<ee::Program> ActorKind::read(std::string_view text, const std::string& file, const ee::Program& declared) const
+{
+    std::vector<Diag> errors;
+    const auto refused = [&](const Diag& d) {
+        const auto [line, column] = line_column(text, d.pos);
+        std::string_view what = d.what;
+        if (what.starts_with("rules: ")) what.remove_prefix(7);
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}{}", file, line, column, what, d.hint.empty() ? "" : " (" + d.hint + ")");
+    };
+    const LibraryTexts none;
+    const DatalogLibrary library = library_of(program->module->library ? *program->module->library : none);
+    auto read = read_rules(RulesText{std::string(text), {{0, 0, false}}}, 0, &declared, &library, file);
+    if (!read) return refused({read.error().at, read.error().what, read.error().hint});
+    check_relations(*read, {}, 0, declared, *program->module, &actor(), errors);
+    if (!errors.empty()) return refused(errors[0]);
+    ee::Program own;
+    auto fitted = fit_rules(*this, *read, declared, own, 0, errors);
+    if (!fitted) return refused(errors[0]);
+    for (const auto& d: own.rels) fitted->rels.push_back(d);
+    return std::move(*fitted);
+}
+
 int ActorKind::relation(std::string_view name) const noexcept
 {
     for (size_t i = 0; i < relations.size(); i++) if (relations[i].name() == name) return int(i);

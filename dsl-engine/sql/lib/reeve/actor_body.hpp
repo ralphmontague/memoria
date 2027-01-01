@@ -207,6 +207,7 @@ private:
     Expected<void> on_bench(int64_t now, const std::function<Expected<void>(Ctx&)>& fn);
     Expected<void> attempt(int64_t now, std::vector<actors::Message>& out, const std::function<Expected<void>(Ctx&)>& fn);
     Expected<std::vector<Event>> suppose(const std::vector<ee::Rule>& facts);
+    std::string in_text(const std::string& place) const;      // for why(): a rule of a text
     Expected<std::string> came_to(const std::vector<actors::Message>& out) const;
     void limit(bool again);           // what runs there from here on is a step of a program
     Expected<void> poll(size_t rows); // the machine's
@@ -221,6 +222,7 @@ private:
     Expected<void> take_due(std::vector<Event>& to);
     Expected<void> give();
     Expected<void> step();
+    Expected<void> refusals();        // of texts and budgets, in the machine's last step
     Expected<void> ordered();
     Expected<void> put(size_t relation, std::span<const Word> row, bool there);
     void add(size_t relation, const Key& key, int64_t rid, Words words, size_t told);

@@ -2410,7 +2410,7 @@ DatalogError datalog_error(const Error& analysis)
     std::string text(analysis.message());
     DatalogError r;
     const bool file = text.empty() || !std::isdigit(uint8_t(text[0]));
-    size_t at = text.find(':');
+    size_t at = text.find(':', text.starts_with('{') ? text.find('}') : 0);      // a text of sys_program has any name
     uint32_t n[2]{};
     size_t i = at == std::string::npos || !file ? 0 : at + 1;
     bool placed = at != std::string::npos;

@@ -91,6 +91,7 @@ ActorBody::ActorBody(std::shared_ptr<ActorBench> on, std::string self)
     : on_(std::move(on)), kind_(on_->kind), self_(std::move(self)), number_(on_->enter()), machine_(kind_->type), sets_(kind_->relations.size())
 {
     machine_.set_poll([this](size_t rows) { return poll(rows); });
+    if (kind_->texts) machine_.set_reader([kind = kind_.get()](std::string_view text, const std::string& file, const ee::Program& declared) { return kind->read(text, file, declared); });
 }
 
 ActorBody::~ActorBody()
@@ -661,6 +662,7 @@ Expected<void> ActorBody::begin_rules()
     std::map<std::pair<size_t, Key>, const Did*> gave;
     for (const auto& d: did_) if (d.put) gave[{d.relation, d.key}] = &d;
     LOGOS_TRY_VOID(machine_.begin(now_));
+    LOGOS_TRY_VOID(refusals());
     struct Change {
         size_t relation;
         Words row;
@@ -896,6 +898,7 @@ Expected<void> ActorBody::step()
 {
     LOGOS_TRY_VOID(machine_.suppose());
     LOGOS_TRY_VOID(machine_.step(now_));
+    LOGOS_TRY_VOID(refusals());
     struct Change {
         size_t relation;
         Words row;
@@ -911,6 +914,28 @@ Expected<void> ActorBody::step()
     for (const auto& c: changes) { LOGOS_TRY_VOID(put(c.relation, c.row, c.there)); }
     given_ = did_.size();
     return ordered();
+}
+
+// What the rules wished of the program and the machine did not take: whoever looks after the actors hears of it, and not the rules alone.
+Expected<void> ActorBody::refusals()
+{
+    const int refused = machine_.declared().find_rel("sys_refused");
+    if (refused < 0) return {};
+    const auto& symbols = machine_.circuit().symbols();
+    const auto& records = machine_.circuit().records();
+    std::vector<std::tuple<std::string, std::string, std::string, Word>> all;         // in an order that is the same whenever this is done
+    machine_.rows(size_t(refused), [&](std::span<const Word> row) {
+        std::string of(symbols.text(records.field(row[0], 0)->word));
+        if (of == "sys_program" || of == "sys_budget") all.emplace_back(std::move(of), fact_text(*kind_, machine_, row[0]), symbols.text(row[1]), row[0]);
+    });
+    std::ranges::sort(all);
+    for (auto& [of, text, why, fact]: all) {
+        const auto name = records.field(fact, 1), what = records.field(fact, 2);
+        std::vector<Val> args{Val::of_text(std::string(symbols.text(name->word)))};
+        args.push_back(what->kind == ee::Kind::symbol ? Val::of_text(std::string(symbols.text(what->word))) : Val::of_literal(flow::int_of_word(what->word)));
+        LOGOS_TRY_VOID(emit(LostMessage{self_, std::move(of), std::move(why), std::move(args)}));
+    }
+    return {};
 }
 
 // ---- Actions
@@ -948,7 +973,7 @@ Expected<void> ActorBody::ordered()
 {
     struct Wish {
         size_t action;
-        const ActorKind::Cancel* cancel;
+        bool cancels;
         std::vector<Val> args;
         std::string bytes;            // for an order that the machine's memory has no part in
         std::vector<std::optional<Word>> like;
@@ -961,34 +986,33 @@ Expected<void> ActorBody::ordered()
             for (size_t i = 0; i < kind_->actions.size(); i++) {
                 const auto& a = kind_->actions[i];
                 if (a.at == relation) {
-                    Wish w{i, nullptr, {}, {}, {}};
+                    Wish w{i, false, {}, {}, {}};
                     LOGOS_TRY(w.args, values_of(a.columns, a.def->params, row));
                     PackWriter to;
                     for (const auto& v: w.args) { LOGOS_TRY_VOID(pack(v, to)); }
                     w.bytes.assign(to.out.begin(), to.out.end());
                     all.push_back(std::move(w));
                 }
-                for (const auto& c: a.cancels) {
-                    if (c.at != relation) continue;
-                    Wish w{i, &c, {}, {}, {}};
-                    size_t n = 0;
-                    for (size_t k = 0; k < c.given.size(); k++) {
-                        if (!c.given[k]) {
-                            w.like.emplace_back();
-                            continue;
-                        }
-                        const Word x = row[n++];
-                        w.like.push_back(a.columns[k].fact ? machine_.symbols().intern(fact_text(*kind_, machine_, x)) : x);
+            }
+            if (const auto c = kind_->cancel(machine_.declared().rels[relation].name)) {
+                Wish w{c->action, true, {}, {}, {}};
+                size_t n = 0;
+                for (size_t k = 0; k < c->given.size(); k++) {
+                    if (!c->given[k]) {
+                        w.like.emplace_back();
+                        continue;
                     }
-                    all.push_back(std::move(w));
+                    const Word x = row[n++];
+                    w.like.push_back(kind_->actions[c->action].columns[k].fact ? machine_.symbols().intern(fact_text(*kind_, machine_, x)) : x);
                 }
+                all.push_back(std::move(w));
             }
             return {};
         }();
     });
     LOGOS_TRY_VOID(std::move(st));
-    for (const auto& w: all) if (w.cancel) { LOGOS_TRY_VOID(forget(w.action, w.like)); }
-    std::erase_if(all, [](const Wish& w) { return w.cancel != nullptr; });
+    for (const auto& w: all) if (w.cancels) { LOGOS_TRY_VOID(forget(w.action, w.like)); }
+    std::erase_if(all, [](const Wish& w) { return w.cancels; });
     std::ranges::sort(all, [](const Wish& a, const Wish& b) { return std::tie(a.action, a.bytes) < std::tie(b.action, b.bytes); });
     for (auto& w: all) { LOGOS_TRY_VOID(order(w.action, std::move(w.args))); }
     return {};

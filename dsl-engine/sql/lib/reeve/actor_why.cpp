@@ -58,6 +58,27 @@ Expected<std::string> list(std::span<const Val> of)
 
 }
 
+// A rule of a text that the rules brought in: `"house", line 1: warm(r) :- hot(r).`. The place is `{house}:1:5`, or `{house}/library/time.dl:3:1`.
+std::string ActorBody::in_text(const std::string& place) const
+{
+    const size_t column = place.rfind(':'), line = place.rfind(':', column - 1);
+    const std::string_view file = std::string_view(place).substr(0, line);
+    std::string r = place;
+    machine_.rows(size_t(machine_.declared().find_rel("sys_program")), [&](std::span<const Word> row) {
+        const std::string name(machine_.circuit().symbols().text(row[0]));
+        std::string_view of = file;
+        if (!of.starts_with("{" + name + "}")) return;
+        of.remove_prefix(name.size() + 2);
+        if (!of.empty() && !of.starts_with('/')) return;
+        if (!of.empty()) of.remove_prefix(1);
+        const std::string text(machine_.circuit().symbols().text(row[1]));
+        const ee::Loc at{uint32_t(std::stoul(place.substr(line + 1))), uint32_t(std::stoul(place.substr(column + 1)))};
+        const Found f = found(RulesText{text, {{0, 0, false}}}, of, at, 0);
+        r = std::format("{}, {}{}", json_text(name), line_told(text, f.at), f.in);
+    });
+    return r;
+}
+
 Expected<std::string> ActorBody::why(const std::string& fact)
 {
     LOGOS_TRY(const auto facts, facts_of(machine_, fact));
@@ -72,6 +93,7 @@ Expected<std::string> ActorBody::why(const std::string& fact)
         .rule = [&](uint64_t number) -> std::string {
             const auto place = machine_.place_of(number);
             if (!place) return "a rule that is gone";
+            if (place->starts_with('{')) return in_text(*place);
             const auto d = datalog_error(make_error(ErrorCode::INVALID_ARGUMENT, "{}: ", *place).error());
             const Found at = found(kind_->text, d.file, d.loc, kind_->actor().pos);
             return line_told(kind_->program->text, at.at) + at.in;
@@ -120,7 +142,7 @@ Expected<std::vector<ActorBody::Event>> ActorBody::suppose(const std::vector<ee:
 
 Expected<std::string> ActorBody::came_to(const std::vector<actors::Message>& out) const
 {
-    std::vector<std::string> does, sends, cancels, came, went;
+    std::vector<std::string> does, sends, cancels, came, went, problems;
     for (const auto& m: out) {
         LOGOS_TRY(const auto x, read_from_body(m.bytes));
         if (const auto* t = std::get_if<TryMessage>(&x)) {
@@ -131,6 +153,7 @@ Expected<std::string> ActorBody::came_to(const std::vector<actors::Message>& out
             LOGOS_TRY(const auto args, list(s->what.args));
             sends.push_back(std::format(R"({{"to": {}, "event": {}, "args": {}}})", json_text(s->what.to), json_text(s->what.event), args));
         }
+        else if (const auto* l = std::get_if<LostMessage>(&x)) problems.push_back(json_text(l->why));
         else if (const auto* c = std::get_if<CancelMessage>(&x)) {
             const auto was = ledger_was_.find(c->id);
             if (was == ledger_was_.end() || !was->second) continue;
@@ -144,8 +167,8 @@ Expected<std::string> ActorBody::came_to(const std::vector<actors::Message>& out
     }));
     std::ranges::sort(came);
     std::ranges::sort(went);
-    return std::format(R"({{"does": {}, "sends": {}, "cancels": {}, "came": {}, "went": {}}})", list(std::span<const std::string>(does)), list(std::span<const std::string>(sends)),
-                       list(std::span<const std::string>(cancels)), list(std::span<const std::string>(came)), list(std::span<const std::string>(went)));
+    return std::format(R"({{"does": {}, "sends": {}, "cancels": {}, "came": {}, "went": {}, "problems": {}}})", list(std::span<const std::string>(does)), list(std::span<const std::string>(sends)),
+                       list(std::span<const std::string>(cancels)), list(std::span<const std::string>(came)), list(std::span<const std::string>(went)), list(std::span<const std::string>(problems)));
 }
 
 Expected<std::string> ActorBody::would(const std::string& facts, int64_t now)

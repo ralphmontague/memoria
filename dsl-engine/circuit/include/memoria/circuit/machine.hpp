@@ -90,7 +90,8 @@ public:
     // states comes as ever. CONFLICT after a step, with a history, limits or a supposition.
     Expected<void> begin(int64_t time);
     // What another machine has in states and timers that are declared here as there, for a machine that is to go on with it: rows to be given, in an
-    // order that is the same whenever this is asked. `left`: the names of those that have rows and are declared otherwise here or not at all, with how
+    // order that is the same whenever this is asked. What the other one's texts have declared (`sys_program`) is declared here first, if this one's
+    // rules take texts too. `left`: the names of those that have rows and are declared otherwise here or not at all, with how
     // many. Those that `but` names are not looked at.
     struct Former {
         std::vector<std::pair<size_t, Row>> rows;
@@ -708,6 +709,7 @@ private:
     void enlist(uint64_t id, const Kept& rule, std::string product);
     void delist(uint64_t id, const Kept& rule);
     Expected<void> may_change() const;
+    static bool is_beside(const std::string& name);
     Expected<std::unique_ptr<Machine>> blank() const;
     Expected<std::string> circle(ee::Rule rule, const std::string& file) const;
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);

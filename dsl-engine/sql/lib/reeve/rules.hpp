@@ -73,7 +73,10 @@ ee::Program actor_relations(const Module& m, const Actor& a);
 constexpr std::string_view Failed = ".failed", Unknown = ".unknown";     // after an action's name: the events of its end
 constexpr const char* Over = "sys_over";
 // `known`: an actor's, with the relations that a machine has for it.
-std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known = nullptr, const DatalogLibrary* library = nullptr);
+std::expected<RulesRead, RulesError> read_rules(RulesText text, Pos where, const ee::Program* known = nullptr, const DatalogLibrary* library = nullptr,
+                                               const std::string& file = "rules");
+// Whether all that they name is there: for an actor what a machine has `declared`, and what no one else may name, for others `params`.
+void check_relations(const RulesRead& read, std::span<const Param> params, Pos otherwise, const ee::Program& declared, const Module& m, const Actor* a, std::vector<Diag>& errors);
 // What was kept, as a library.
 DatalogLibrary library_of(const LibraryTexts& texts);
 
