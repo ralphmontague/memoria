@@ -72,7 +72,7 @@ A recursion that a smaller budget has cut goes on when the budget grows, in the 
 
 ## 5. A budget in time
 
-`.budget r 50 ms` and `sys_budget` in time cut where the clock says. The place of the cut then belongs to what a step was given: the machine's record has to keep it, and a copy has to be told. It is a step of its own (DL5c), since it touches the record, the shards' log and the copies.
+`.budget r 50 ms` and `sys_budget` in time cut where the clock says. The place of the cut then belongs to what a step was given: the machine's record has to keep it, and a copy has to be told. It is a step of its own (DL5c), since it touches the record, the shards' log and the copies. Its design, in which the clock is an input and the cut stays one by levels: [deem-time-budget-design.md](deem-time-budget-design.md).
 
 ## 6. How it is made
 
