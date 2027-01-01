@@ -408,7 +408,7 @@ TEST_CASE("datalog views: a condition is asked of the program", "[sql][datalog-v
     exec(*db, "CREATE INDEX ON moves(a)");
     exec(*db, "CREATE VIEW stuck AS DATALOG $$ .table moves(a, b) .decl far(a: number, b: number) .decl s(a: number, b: number) .output s "
               "far(a, b) :- moves(a, b). far(a, c) :- far(a, b), moves(b, c). s(a, b) :- far(a, b), !moves(b, _). s(a, a) :- moves(a, _), !far(a, a). "
-              "s(a, n) :- moves(a, _), n = count : { far(a, _) }, n > 2. $$");
+              "s(a, n) :- moves(a, _), n = count : { far(a, _) }, n > 2. s(a, n) :- moves(a, _), n = count : { far(a, n), n > 2 }. $$");
     exec(*db, "CREATE TABLE stuck_all AS SELECT * FROM stuck");
     for (int a = 0; a < 6; a++) {
         CHECK(rows(*db, std::format("SELECT * FROM stuck WHERE a = {} ORDER BY b", a)) == rows(*db, std::format("SELECT * FROM stuck_all WHERE a = {} ORDER BY b", a)));

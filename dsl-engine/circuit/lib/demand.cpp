@@ -259,37 +259,51 @@ private:
     }
 };
 
-// The variables that the body has in aggregates alone. In the head they are taken from the row that a `min`, a `max` or a `pick` chooses, and have a
-// value by that alone: if one was asked for, the choice would be among the rows that have this value.
-Names chosen_in(const std::vector<Literal>& body)
+void names_in(const Expr& e, Names& outside, Names& inside)
 {
-    Names outside, inside;
-    const std::function<void(const Expr&, Names&)> look = [&](const Expr& e, Names& to) {
-        if (e.op == ExprOp::var) {
-            to.insert(e.name);
-        }
-        Names& of = e.op == ExprOp::aggregate ? inside : to;
-        for (const auto& a: e.args) {
-            look(*a, of);
-        }
-        for (const auto& l: e.body) {
-            if (l.cond) {
-                look(*l.cond, of);
-            }
-            for (const auto& a: l.atom.args) {
-                look(*a, of);
-            }
-        }
-    };
-    for (const auto& l: body) {
+    if (e.op == ExprOp::var) {
+        outside.insert(e.name);
+    }
+    Names& of = e.op == ExprOp::aggregate ? inside : outside;
+    for (const auto& a: e.args) {
+        names_in(*a, of, inside);
+    }
+    for (const auto& l: e.body) {
         if (l.cond) {
-            look(*l.cond, outside);
+            names_in(*l.cond, of, inside);
         }
         for (const auto& a: l.atom.args) {
-            look(*a, outside);
+            names_in(*a, of, inside);
         }
     }
-    std::erase_if(inside, [&](const auto& n) { return outside.contains(n); });
+}
+
+// The variables that the body has in aggregates alone. In the head they are taken from the row that a `min`, a `max` or a `pick` chooses, and have a
+// value by that alone: if one was asked for, the choice would be among the rows that have this value. And the result of an aggregate that has
+// another variable of this name within, `n = count : { n = range(1, x) }`: if it was known before, it would be that one.
+Names chosen_in(const std::vector<Literal>& body)
+{
+    Names outside, inside, results;
+    for (const auto& l: body) {
+        for (const auto& a: l.atom.args) {
+            names_in(*a, outside, inside);
+        }
+        if (!l.cond) {
+            continue;
+        }
+        names_in(*l.cond, outside, inside);
+        for (const size_t side: {0, 1}) {
+            if (l.cond->name != "=" || l.cond->args.size() != 2 || l.cond->args[side]->op != ExprOp::var) {
+                continue;
+            }
+            Names beside, within;
+            names_in(*l.cond->args[1 - side], beside, within);
+            if (within.contains(l.cond->args[side]->name)) {
+                results.insert(l.cond->args[side]->name);
+            }
+        }
+    }
+    std::erase_if(inside, [&](const auto& n) { return outside.contains(n) && !results.contains(n); });
     return inside;
 }
 

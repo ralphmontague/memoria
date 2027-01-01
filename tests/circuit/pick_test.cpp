@@ -360,6 +360,10 @@ TEST_CASE("a question for what an aggregate chooses does not choose", "[machine]
     Kept k(".decl s(x: number, y: number) input\n.decl lo(x: number, y: number) demand\n.decl hi(x: number, y: number) demand\n.decl by(x: number, y: number) demand\n.decl all(x: number, y: number)\n"
            "lo(x, y) :- s(x, _), _ = min v : { s(v, y), v > x - 5 }.\nhi(x, y) :- s(x, _), _ = max v : { s(v, y), v < x + 5 }.\n"
            ".decl least(v: number, y: number) demand\nleast(v, y) :- s(x, _), v = min z : { s(z, y), z >= x }.\n"
+           // Names within that are names outside: of the number itself, and one that the rule has before.
+           ".decl many(x: number, n: number) demand\nmany(x, n) :- s(x, _), n = count : { s(n, _), n >= x }.\n"
+           ".decl turned(x: number, n: number) demand\nturned(x, n) :- s(x, _), count : { s(n, _), n >= x } = n.\n"
+           ".decl two(x: number, n: number) demand\ntwo(x, n) :- s(x, _), n = count : { s(z, _), z >= x }, m = count : { s(n, _) }, m > 0.\n"
            "by(x, y) :- s(x, _), _ = pick w by x : { s(w, y) }.\nall(x, y) :- s(x, _), _ = pick w by x : { s(w, y) }.\n.output all\ns(1, 5). s(2, 6). s(3, 7).\n");
     REQUIRE(k.refused == 0);
     k.step(1);
@@ -379,6 +383,9 @@ TEST_CASE("a question for what an aggregate chooses does not choose", "[machine]
             CHECK(ask("lo", x, y) == (y == 5));
             CHECK(ask("hi", x, y) == (y == 7));
             CHECK(ask("least", x, y) == (y == x + 4));          // the least itself is asked for
+            CHECK(ask("many", x, y - 4) == (y - 4 == 4 - x));
+            CHECK(ask("turned", x, y - 4) == (y - 4 == 4 - x));
+            CHECK(ask("two", x, y - 4) == (y - 4 == 4 - x));
             CHECK(ask("by", x, y) == k.rows("all").count(std::format("{} {}", x, y)));
         }
     }
@@ -392,8 +399,9 @@ TEST_CASE("what an aggregate chooses is not passed down, and all else is", "[mac
            "made(x, y) :- s(x, _), _ = min v : { s(v, q), y = q * 2 }.\n"
            "twice(x, y) :- s(x, _), _ = min v : { s(v, y), v >= x }.\n"
            "next(z, y) :- s(x, _), z = x + 1, _ = min v : { s(v, y), v < z }.\n"
+           ".decl over(x: number, y: number) demand\nover(x, y) :- s(x, _), x > count : { s(v, _), v < x }, _ = min v : { s(v, y) }.\n"
            ".decl q(x: number, y: number) input\n.decl w(n: symbol, x: number, y: number)\n.output w\n"
-           "w(\"far\", x, y) :- q(x, y), far(x, y).\nw(\"made\", x, y) :- q(x, y), made(x, y).\nw(\"twice\", x, y) :- q(x, y), twice(x, y).\nw(\"next\", x, y) :- q(x, y), next(x, y).\n"
+           "w(\"far\", x, y) :- q(x, y), far(x, y).\nw(\"made\", x, y) :- q(x, y), made(x, y).\nw(\"twice\", x, y) :- q(x, y), twice(x, y).\nw(\"next\", x, y) :- q(x, y), next(x, y).\nw(\"over\", x, y) :- q(x, y), over(x, y).\n"
            "s(1, 5). s(2, 6). s(3, 7). s(4, 8).\n");
     INFO(k.last);
     REQUIRE(k.refused == 0);
@@ -401,11 +409,12 @@ TEST_CASE("what an aggregate chooses is not passed down, and all else is", "[mac
     for (int x = 1; x < 6; x++) for (int y = 1; y < 20; y++) all += std::format("q({}, {}). ", x, y);
     k.step(1, all);
     CHECK(k.rows("w") == std::set<std::string>{"far 1 6", "far 2 6", "far 3 6", "far 4 6", "made 1 10", "made 2 10", "made 3 10", "made 4 10",
-                                               "twice 1 5", "twice 2 6", "twice 3 7", "twice 4 8", "next 2 5", "next 3 5", "next 4 5", "next 5 5"});
+                                               "twice 1 5", "twice 2 6", "twice 3 7", "twice 4 8", "next 2 5", "next 3 5", "next 4 5", "next 5 5", "over 1 5", "over 2 5", "over 3 5", "over 4 5"});
     // Rows are made for what was asked for, and for no other `x`.
     k.step(2, "q(3, 7). ", all);
     CHECK(k.rows("twice") == std::set<std::string>{"3 7"});
     CHECK(k.rows("next") == std::set<std::string>{"3 5"});
+    CHECK(k.rows("over") == std::set<std::string>{"3 5"});
 }
 
 TEST_CASE("pick: in a later phase nothing takes its turn twice", "[machine][pick]")
