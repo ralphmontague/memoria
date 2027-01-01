@@ -478,8 +478,9 @@ private:
                     const auto& other = l.cond->args[size_t(1 - side)];
                     const bool to_var = v->op == ExprOp::var && !b.home.contains(v->var);
                     const bool to_none = v->op == ExprOp::unnamed && other->op == ExprOp::aggregate;
-                    if (!(to_var || to_none) || !homed(other, b)) continue;
-                    if (to_var && other->op == ExprOp::functor && other->name == "range") {
+                    const bool range = other->op == ExprOp::functor && other->name == "range";
+                    if (!(to_var || to_none || (range && v->op != ExprOp::unnamed && homed(v, b))) || !homed(other, b)) continue;
+                    if (range) {
                         std::vector<Ex> xs, refs;
                         for (const auto& x: other->args) {
                             xs.push_back(expr(x, b));
@@ -496,7 +497,8 @@ private:
                         const int at = int(b.types.size());
                         b.types.push_back(t);
                         add(b, at, a);
-                        b.home[v->var] = col(t, at);
+                        if (to_var) b.home[v->var] = col(t, at);
+                        else b.preds.push_back(call(DlFn::eq, SqlType{TypeId::boolean}, {col(t, at), expr(v, b)}));      // one of them
                     }
                     else if (other->op == ExprOp::aggregate) {
                         const int at = aggregate(other, b);

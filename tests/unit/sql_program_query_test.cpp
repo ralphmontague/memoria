@@ -1,0 +1,527 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Programs without recursion as queries (docs/query-core-design.md, 8). The laws:
+//  - Q1: a program gives the rows that the engine of programs gives;
+//  - Q2: a rule that is a join has the plan of the query that is this join.
+
+#include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
+
+#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/value.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <format>
+#include <random>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace memoria;
+using namespace memoria::sql;
+
+namespace {
+
+void exec(Database& db, const std::string& text)
+{
+    auto r = db.exec(text);
+    if (!r) FAIL(text + ": " + to_string(r.error()));
+}
+
+std::string rows(Database& db, const std::string& text, char between = ' ')
+{
+    auto st = db.prepare(text);
+    if (!st) return std::string(sqlstate(st.error())) + ": " + sql_message(st.error());
+    std::string r;
+    while (true) {
+        auto more = st->step();
+        if (!more) return std::string(sqlstate(more.error())) + ": " + sql_message(more.error());
+        if (!*more) return r;
+        if (!r.empty()) r += between;
+        for (int c = 0; c < int(st->column_count()); c++) r += (c ? "," : "") + format(st->column(c)).value_or("NULL");
+    }
+}
+
+// While it lives programs run in the engine of their own.
+struct ByEngine {
+    ByEngine() { Binder::programs_by_engine = true; }
+    ~ByEngine() { Binder::programs_by_engine = false; }
+};
+
+std::string plan(Database& db, const std::string& q) { return rows(db, "EXPLAIN " + q, '\n'); }
+
+bool a_query(Database& db, const std::string& q)
+{
+    const std::string p = plan(db, q);
+    if (p.starts_with("42") || p.starts_with("XX")) FAIL_CHECK(q + ": " + p);
+    return !p.contains("Datalog Program");
+}
+
+// Q1 of a statement whose FROM has programs: its rows in both ways. Whether a query came of it.
+bool same(Database& db, const std::string& q)
+{
+    const std::string now = rows(db, q);
+    std::string then;
+    {
+        ByEngine e;
+        then = rows(db, q + " -- by the engine");
+    }
+    INFO(q);
+    INFO(plan(db, q));
+    CHECK(now == then);
+    return a_query(db, q);
+}
+
+std::string of(const std::string& program, const std::string& rest = "") { return "SELECT * FROM (DATALOG $$" + program + "$$) p " + rest; }
+
+}
+
+TEST_CASE("program query: a rule is the join that it says", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int NOT NULL, c text)");
+    exec(*db, "CREATE TABLE u(a int PRIMARY KEY)");
+    exec(*db, "CREATE TABLE o(id bigint PRIMARY KEY, who int, total int)");
+    exec(*db, "CREATE INDEX ON o(who)");
+    exec(*db, "INSERT INTO t SELECT g, g % 7, 'c' || g FROM generate_series(1, 2000) g");
+    exec(*db, "INSERT INTO u VALUES (5), (77)");
+    exec(*db, "INSERT INTO o SELECT g, CASE WHEN g % 11 = 0 THEN NULL ELSE g % 500 END, g % 3 FROM generate_series(1, 3000) g");
+
+    exec(*db, "CREATE TABLE day(i int PRIMARY KEY, w int NOT NULL, d date NOT NULL)");
+    exec(*db, "CREATE INDEX ON day(d)");
+    exec(*db, "INSERT INTO day SELECT g, g % 7, date '2026-01-01' + g FROM generate_series(1, 300) g");
+
+    // Q2. What follows from a key is not made distinct.
+    const auto as = [&](const std::string& program, const std::string& query, const std::string& rest = "") {
+        INFO(program);
+        CHECK(plan(*db, of(program, rest)) == plan(*db, "SELECT * FROM (SELECT * FROM (" + query + ") q) p " + rest));
+        CHECK(rows(*db, of(program, rest + " ORDER BY 1, 2")) == rows(*db, "SELECT * FROM (" + query + ") p " + rest + " ORDER BY 1, 2"));
+    };
+    as("r(a, b) :- u(a), t(a: a, b: b).", "SELECT u.a::bigint AS a, t.b::bigint AS b FROM u, t WHERE t.a = u.a");
+    as("r(a, b) :- t(a: a, b: b).", "SELECT a::bigint AS a, b::bigint AS b FROM t", "WHERE a = 7");
+    as("r(a, b) :- t(a: a, b: b).", "SELECT a::bigint AS a, b::bigint AS b FROM t", "WHERE a < 7");
+    as("r(a, b) :- t(a: a, b: b), b = 3, a > 1990.", "SELECT a::bigint AS a, b::bigint AS b FROM t WHERE b = 3 AND a > 1990");
+    as("r(i, c) :- u(x), o(id: i, who: x), t(a: x, c: c).", "SELECT o.id AS i, t.c FROM u, o, t WHERE o.who IS NOT NULL AND t.c IS NOT NULL AND o.who = u.a AND t.a = u.a");
+    as("r(a, b) :- t(a: a, b: b), !u(a).", "SELECT a::bigint AS a, b::bigint AS b FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.a = t.a)");
+    as("r(a, b) :- t(a: a, b: b), 1990 < a, 3 = b.", "SELECT a::bigint AS a, b::bigint AS b FROM t WHERE 1990 < a AND 3 = b");
+    as("r(i, w) :- day(i: i, w: w, d: \"2026-03-01\").", "SELECT i::bigint AS i, w::bigint AS w FROM day WHERE d = DATE '2026-03-01'");
+    as("r(b, w) :- t(b: b, c: w).", "SELECT DISTINCT b::bigint AS b, c AS w FROM t WHERE c IS NOT NULL", "WHERE b = 2");
+
+    const auto has = [&](const std::string& q, std::initializer_list<std::string_view> parts) {
+        const std::string p = plan(*db, q);
+        INFO(q + "\n" + p);
+        for (const auto x: parts) CHECK((x.starts_with('!') ? !p.contains(x.substr(1)) : p.contains(x)));
+    };
+    has(of("r(a, b) :- u(a), t(a: a, b: b)."), {"Index Scan t (a)", "!Distinct", "!Program"});
+    has(of("r(b) :- t(b: b)."), {"Distinct"});
+    // Keys: one that may be NULL too, one of several columns, none of some of the rows or of a part of its columns.
+    exec(*db, "CREATE TABLE y(a int UNIQUE, b int NOT NULL, c int NOT NULL, d int NOT NULL, UNIQUE (b, c))");
+    exec(*db, "CREATE UNIQUE INDEX ON y(d) WHERE c > 0");
+    exec(*db, "INSERT INTO y VALUES (NULL, 1, 1, 1), (NULL, 1, 2, 2), (3, 2, 1, 3), (4, 2, 0, 3)");
+    has(of("r(x) :- y(a: x)."), {"!Distinct"});
+    has(of("r(x, z) :- y(b: x, c: z)."), {"!Distinct"});
+    has(of("r(x) :- y(b: x)."), {"Distinct"});
+    has(of("r(x) :- y(d: x)."), {"Distinct"});
+    has(of("r(x) :- y(b: x, c: _)."), {"Distinct"});
+    has(of("r(x) :- y(b: x, c: 1)."), {"!Distinct"});
+    has(of("r(x, z) :- y(b: x, c: y), z = y."), {"!Distinct"});
+    has(of("r(x + 1) :- t(a: x)."), {"Distinct", "!Filter"});
+    has(of("r(x / 2) :- t(a: x)."), {"Distinct", "Filter"});
+    exec(*db, "CREATE TABLE parts(a int NOT NULL) PARTITION BY LIST (a); CREATE TABLE parts1 PARTITION OF parts FOR VALUES IN (1)");
+    exec(*db, "CREATE UNIQUE INDEX ON ONLY parts(a)");           // not there yet in the partition
+    exec(*db, "INSERT INTO parts VALUES (1), (1)");
+    exec(*db, "CREATE TABLE lists(a int NOT NULL) PARTITION BY LIST (a); CREATE TABLE lists1 PARTITION OF lists FOR VALUES IN (1)");
+    exec(*db, "ALTER TABLE ONLY lists ADD UNIQUE (a)");
+    exec(*db, "INSERT INTO lists VALUES (1), (1)");
+    exec(*db, "CREATE TABLE ranges(a int NOT NULL, b int NOT NULL) PARTITION BY LIST (a); CREATE TABLE ranges1 PARTITION OF ranges FOR VALUES IN (1)");
+    exec(*db, "CREATE UNIQUE INDEX ON ranges(a, b)");
+    has(of("r(x) :- lists(a: x)."), {"Distinct"});
+    has(of("r(x, y) :- ranges(a: x, b: y)."), {"!Distinct"});
+    has(of("r(x) :- parts(a: x)."), {"Distinct"});
+    exec(*db, "CREATE VIEW some_t AS SELECT b AS m, a AS k FROM t WHERE b < 5");
+    exec(*db, "CREATE VIEW pairs AS SELECT u.a AS k, t.a AS m FROM u, t");
+    has(of("r(x) :- some_t(k: x)."), {"!Distinct"});
+    has(of("r(x) :- some_t(m: x)."), {"Distinct"});
+    has(of("r(x) :- pairs(k: x)."), {"Distinct"});
+    has(of("r(x) :- parts(a: x). r(x) :- pairs(k: x). r(x) :- some_t(m: x)."), {"Distinct"});
+    // The tables of a rule that is made distinct are so only where it makes fewer rows.
+    const auto distincts = [&](const std::string& q) {
+        const std::string p = plan(*db, q);
+        int n = 0;
+        for (size_t at = 0; (at = p.find("Distinct", at)) != p.npos; at++) n++;
+        return n;
+    };
+    CHECK(distincts(of("r(x, y) :- t(b: x), t(b: y).")) == 3);
+    CHECK(distincts(of("r(x) :- t(b: x), x > 2.")) == 1);
+    // A variable that is a constant is none of the frame's.
+    has(of("r(a, n) :- u(a), x = 5, n = count : { t(a: _, b: x) }."), {"!Lateral"});
+    has(of("r(a, n) :- u(a), n = count : { t(a: _, b: a) }."), {"Lateral"});
+    for (const char* q: {"r(x) :- parts(a: x).", "r(x) :- lists(a: x).", "r(x) :- some_t(m: x).", "r(x) :- pairs(k: x).", "r(x) :- y(a: x).", "r(x, z) :- y(b: x, c: z).", "r(x) :- y(b: x).", "r(x) :- y(d: x).", "r(x) :- y(b: x, c: 1).", "r(x) :- y(a: null, b: x)."}) {
+        CHECK(same(*db, of(q, "ORDER BY p")));
+    }
+    // Equal rows of a table that are many for one of the other atoms' are made one before they multiply.
+    has(of("r(x, y) :- t(b: x), t(b: y), x != y."), {"Distinct"});
+    CHECK(rows(*db, "SELECT count(*) FROM (" + of("r(x, y) :- t(b: x), t(b: y), x != y.") + ") c") == "42");
+    // A condition from outside goes through relations to the tables.
+    const std::string two = "late(w, n) :- spent(w, n), n > 3. spent(w, n) :- t(a: w), n = sum x, i : { o(id: i, who: w, total: x) }.";
+    const std::string chain = "far(a, c) :- near(a, b), t(a: b, c: c). near(x, b) :- t(a: x, b: b).";
+    has(of(chain, "WHERE a = 5"), {"Index Scan t (a)", "!Scan t\n"});
+    CHECK(rows(*db, of(chain, "WHERE a = 5")) == "5,c5");
+    CHECK(same(*db, of(chain, "WHERE a = 5")));
+    CHECK(same(*db, of(chain, "ORDER BY 1, 2")));
+
+    // Relations that the output does not rest on are nobody's concern.
+    has(of(".output r r(a) :- u(a). more(a) :- u(a). more(a) :- more(b), t(a: a, b: b)."), {"!Program"});
+    has(of(".output r r(a) :- q(a), p(a). q(a) :- u(a). p(a) :- t(a: a). more(a) :- q(a), p(a)."), {"!Program"});
+    // A nest of relations as deep as a program may have.
+    const auto nest = [](int n) {
+        std::string s = "r(a) :- r0(a). ";
+        for (int i = 0; i < n; i++) s += std::format("r{}(a) :- r{}(a). ", i, i + 1);
+        return s + std::format("r{}(a) :- u(a).", n);
+    };
+    has(of(nest(40)), {"!Program"});
+    CHECK(same(*db, of(nest(40), "ORDER BY a")));
+    CHECK_FALSE(same(*db, of(nest(2000), "ORDER BY a")));
+
+    // What keeps its own engine.
+    has(of("r(a, b) :- t(a: a, b: b). r(a, c) :- r(a, b), t(a: b, b: c)."), {"Datalog Program"});
+    has(of(".decl r(a: number, b: number) choice-domain b .output r r(a, b) :- t(a: a, b: b)."), {"Datalog Program"});
+    has(of("r(a, autoinc()) :- u(a)."), {"Datalog Program"});
+    has(of("r(ord(c)) :- t(c: c)."), {"Datalog Program"});
+}
+
+TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE n(i int PRIMARY KEY, s smallint NOT NULL, b bigint, r real NOT NULL, f double precision NOT NULL, x text COLLATE \"C\", v varchar(20) NOT NULL)");
+    exec(*db, "INSERT INTO n VALUES (1, 10, 100, 0.5, 1.5, 'b', 'one'), (2, 20, NULL, '-0', '-0', 'B', 'two'), (3, -5, 9223372036854775807, 'NaN', 'NaN', NULL, 'one'), "
+              "(4, 10, -9223372036854775808, 'Infinity', '-Infinity', '', ''), (5, 0, 0, 0, 0, 'a''b', 'b')");
+    exec(*db, "CREATE TABLE d(i int NOT NULL, d date NOT NULL, tm time NOT NULL, ts timestamp NOT NULL, tz timestamptz NOT NULL, yes boolean NOT NULL, m numeric NOT NULL, u uuid NOT NULL)");
+    exec(*db, "INSERT INTO d VALUES (1, '2026-01-31', '10:00', '2026-01-31 10:00', '2026-01-31 10:00+00', true, 1.50, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), "
+              "(1, '2026-01-31', '10:00', '2026-01-31 10:00', '2026-01-31 10:00+00', true, 1.5, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), "
+              "(2, '2026-02-01', '10:00:01.5', '2026-02-01', '2026-02-01 10:00+00', false, 100, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), "
+              "(3, '-infinity', '24:00', 'infinity', '-infinity', true, 0.00, '00000000-0000-0000-0000-000000000000')");
+    exec(*db, "CREATE TABLE e(a int NOT NULL, b int NOT NULL, w int NOT NULL)");       // equal rows
+    exec(*db, "INSERT INTO e SELECT g % 5, g % 7, g % 3 FROM generate_series(0, 200) g");
+    exec(*db, "CREATE INDEX ON e(a)");
+    exec(*db, "CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
+    exec(*db, "CREATE TABLE k(x text COLLATE ci NOT NULL, y text COLLATE \"en-US-x-icu\" NOT NULL)");
+    exec(*db, "INSERT INTO k VALUES ('a', 'b'), ('A', 'B'), ('b', 'a'), ('B', 'Z'), ('a', 'b')");
+
+    const auto query = [&](const std::string& program, const std::string& rest = "") {
+        INFO(program);
+        CHECK(same(*db, of(program, rest + " ORDER BY p")));
+    };
+    // A relation that is read twice is computed once, by the engine so far.
+    const auto by_engine = [&](const std::string& program) {
+        INFO(program);
+        CHECK_FALSE(same(*db, of(program, " ORDER BY p")));
+    };
+    // Atoms: equal variables, constants, expressions, `_`, every type.
+    query("r(i, s, b, rr, f, x, v) :- n(i, s, b, rr, f, x, v).");
+    query("r(i, f, r) :- n(i: i, f: f, r: r).");
+    query("r(i, r * 2.0) :- n(i: i, r: r).");
+    query("r(i, b) :- n(i: i, b: null), b = 1.");
+    query("r(i) :- n(i: i, s: 3000000000).");
+    query("r(i) :- n(i: i, s: -40000).");
+    query("r(v) :- n(i: 4294967298, v: v).");       // 2 in its lower half, which is an int's
+    query("r(i) :- n(i: i, s: s), 3000000000 > s, -3000000000 < i.");
+    query("r(a) :- e(a, a, _).");
+    query("r(a, w) :- e(a, 3, w).");
+    query("r(a, w) :- e(a, a + 1, w).");
+    query("r(i, j) :- n(i: i, s: s), n(i: j, s: s).");
+    query("r(i, j) :- n(i: i, f: f), n(i: j, r: f).");
+    query("r(i, j) :- n(i: i, x: x), n(i: j, v: x).");
+    query("r(i, j) :- n(i: i, b: b), n(i: j, s: b).");
+    query("r(i) :- n(i: i, x: \"B\").");
+    query("r(i) :- n(i: i, r: 0.5).");
+    query("r(i) :- n(i: i, s: 100000).");
+    query("r(x, y) :- k(x, y).");
+    query("r(x) :- k(x, _).");
+    query("r(y, z) :- k(x, y), k(x, z).");
+    query("r(x, y) :- k(x, _), k(_, y), x < y.");
+    query("r(n) :- n = count : { k(_, _) }.");
+    query("r(x) :- x = max y : { k(_, y) }.");
+    query("r(i, d, tm, ts, tz, y, m, u) :- d(i, d, tm, ts, tz, y, m, u).");
+    query("r(i, j) :- d(i, d, _, _, _, _, _, _), d(j, e, _, _, _, _, _, _), d < e.");
+    query("r(i, j) :- d(i, _, _, _, _, _, m, _), d(j, _, _, _, _, _, m, _).");
+    query("r(i, e) :- d(i, d, _, _, _, _, _, _), e = d + 1, d(_, e, _, _, _, _, _, _).");
+    query("r(i, z + 1000000) :- d(i, _, _, _, z, _, _, _), z > \"2026-01-01 00:00:00+00\".");
+    query("r(d, e - d) :- d(1, d, _, _, _, _, _, _), d(2, e, _, _, _, _, _, _).");
+    query("r(i) :- d(i, d, _, _, _, _, _, _), \"2026-02-01\" > d.");
+    query("r(y) :- d(_, _, _, _, _, y, _, _), y != \"false\".");
+    query("r(x, m) :- x = max a : { d(_, a, _, _, _, _, _, _) }, m = min b : { d(_, _, b, _, _, _, _, _) }.");
+    query(".decl r(w: number, m: numeric) .output r r(w, m) :- w = pick x by 3 : { d(x, _, _, _, _, _, m, _) }.");
+    query(".decl r(w: number, y: boolean, u: uuid) .output r r(w, y, u) :- w = pick 1 by 7 : { d(_, _, _, _, _, y, _, u) }.");
+    query(".decl r(d: date, y: boolean, m: numeric) .output r r(\"2026-05-01\", \"true\", \"1.50\"). r(d, y, m) :- d(_, d, _, _, _, y, m, _).");
+    // Constraints and functors, those without a value too.
+    query("r(i) :- n(i: i, f: f), f < 1.0.");
+    query("r(i) :- n(i: i, f: f), f >= 0.0.");
+    query("r(i, j) :- n(i: i, f: f), n(i: j, f: g), f = g.");
+    query("r(i, x) :- n(i: i, s: s), x = 100 / s.");
+    query("r(i, 7 % s) :- n(i: i, s: s).");
+    query("r(i, b + 1) :- n(i: i, b: b).");
+    query("r(i, b * 2 - i) :- n(i: i, b: b).");
+    query("r(i, -f, 1.0 / f) :- n(i: i, f: f).");
+    query("r(i, to_string(f), to_string(i)) :- n(i: i, f: f).");
+    query("r(i, to_number(x)) :- n(i: i, x: x).");
+    query("r(i, to_number(\"12\")) :- n(i: i).");
+    query("r(cat(x, \"-\", v), strlen(x), substr(v, 1, 2)) :- n(x: x, v: v).");
+    query("r(v) :- n(v: v), match(\"(o|t).*\", v).");
+    query("r(v) :- n(v: v), !match(\"o.*\", v), contains(\"w\", v).");
+    query("r(v) :- n(v: v), match(\"(\", v).");
+    query("r(v) :- n(v: v), !match(\"o.*\", v).");
+    query("r(v) :- n(v: v), !contains(\"w\", v).");
+    query("r(min(i, s, 7), max(x, v)) :- n(i: i, s: s, x: x, v: v).");
+    query("r(i band 1, i bxor s, i bshl 2, i land s) :- n(i: i, s: s).");
+    query("r(to_number(to_unsigned(i)), to_number(to_unsigned(i) + 1u)) :- n(i: i).");
+    query(".decl big(u: unsigned) .decl r(u: symbol) .output r big(18446744073709551615). big(to_unsigned(i)) :- n(i: i). r(to_string(u)) :- big(u), u > 3.");
+    query("r(i, lot(5, i, v, f)) :- n(i: i, v: v, f: f).");
+    query("r(i, bits(i, 16)) :- n(i: i).");
+    query("r(i, y) :- n(i: i, s: s), y = i + s + i * s - s * 3 + i * i, y > 0.");
+    query("r(z) :- n(i: i), a = i + i, b = a + a, c = b + b, d = c + c, e = d + d, f = e + e, z = f + f.");
+    query("r(z) :- n(i: i, s: s), a = i * 1 + 2 + 3 + 4 + 5 + 100 / s, z = a + 1.");
+    std::string doubled = "r(z) :- n(i: a0)";
+    for (int i = 0; i < 40; i++) doubled += std::format(", a{} = a{} + a{}", i + 1, i, i);
+    query(doubled + ", z = a40.");
+    query(".table k(x) .decl r(n: number) .output r r(n) :- n = count : { k(_) }.");
+    query("r(1). r(2). r(2). r(1 + 2). r(x) :- x = 5.");
+    query("r(x) :- x = 5, x < 4.");
+    query("r(\"a\", 1.5). r(\"b\", -0.0). r(\"b\", 0.0).");
+    // Negations.
+    query("r(i) :- n(i: i), !e(i, _, _).");
+    query("r(i, j) :- n(i: i), n(i: j), !e(i, j, _).");
+    query("r(i) :- n(i: i, s: s), !e(i, s / 10, 1).");
+    query("r(i) :- n(i: i, s: s), !e(i, 10 / s, 1).");
+    query("r(a) :- e(a, _, _), !q(a). q(b) :- e(_, b, _), b < 3.");
+    query("r(a) :- e(a, _, _), !e(a, a, _).");
+    query("r(1) :- !n(i: 9).");
+    query("r(1) :- !n(i: 1).");
+    query("r(x, y) :- d(_, _, _, _, _, x, _, y), !d(3, _, _, _, _, x, _, y).");
+    // Aggregates: of none, of equal rows, with what is outside, one in another, with witnesses, in heads and in conditions.
+    query("r(a, n) :- e(a, _, _), n = count : { e(a, _, _) }.");
+    query("r(n, s, m) :- n = count : { e(_, _, _) }, s = sum w : { e(_, _, w) }, m = mean w : { e(_, _, w) }.");
+    query("r(i, n, s) :- n(i: i), n = count : { e(i, i, _) }, s = sum b : { e(i, b, _), b > i }.");
+    query("r(i, m) :- n(i: i), m = min b : { e(i, b, _), b > 3 }.");
+    query("r(i, m) :- n(i: i), m = mean b : { e(i, b, _), b > 5 }.");
+    query(".decl r(i: number, m: number, w: number) .output r r(i, m, w) :- n(i: i), m = max b : { e(i, b, w) }.");
+    query(".decl r(i: number, w: number) .output r r(i, w) :- n(i: i), _ = max b : { e(i, b, w) }.");
+    query("r(s) :- s = sum f : { n(f: f) }.");
+    query("r(s) :- s = sum f : { n(i: i, f: f), i != 3, i != 4 }.");
+    query("r(i) :- n(i: i), count : { e(i, _, _) } > 15.");
+    query("r(i, c) :- n(i: i), c = count : { e(i, _, _) }.");
+    query("r(i, n) :- n(i: i), n = count : { e(a, _, _), a < i, a > count : { n(s: a) } }.");
+    query("r(i, n) :- n(i: i), n = sum m : { e(i, b, _), m = count : { e(b, i, _) } }.");
+    query("r(n) :- n = count : { q(_) }. q(a + b) :- e(a, b, _).");
+    query("r(n) :- n = count : { e(a, _, _), e(_, a, _) }.");
+    query("r(i, n) :- n(i: i), n = count : { !e(i, 1, 1), n(i: j), j > i }.");
+    query("r(m) :- m = max x : { n(x: x) }.");
+    query(".decl r(i: number, b: number, v: number) .output r r(i, b, v) :- n(i: i), v = pick w by i : { e(i, b, w) }.");
+    // Ranges.
+    query("r(x) :- x = range(1, 5).");
+    query("r(i, x) :- n(i: i), x = range(i, 4).");
+    query("r(i, x) :- n(i: i), x = range(0, 10, i).");
+    query("r(x) :- x = range(0.0, 1.0, 0.25).");
+    query("r(x) :- x = range(1, 5), x = range(3, 8).");
+    query("r(x) :- n(i: x), x = range(2, 4).");
+    query("r(i) :- n(i: i), i + 1 = range(2, 4).");
+    query("r(i, j) :- n(i: i), e(j, _, _), i = range(j, 7, 2).");
+    query("r(i, x) :- n(i: i), x = range(0, i).", "WHERE x = 2");
+    query("r(i, n) :- n(i: i), n = sum x : { x = range(1, i), x < 4 }.");
+    query("r(x) :- n(s: s), x = range(0, 10 / s).");
+    // Several rules, relations through relations, without columns or rows.
+    query("r(x) :- a(x). r(x) :- b(x). a(x) :- e(x, _, _), x < 3. b(x) :- e(_, x, _), x > 2. b(9).");
+    query("r(x) :- a(x). r(x) :- b(x). r(x) :- n(i: x). a(x) :- n(i: x). b(x) :- n(i: x), x != 3.");
+    query("r(x) :- n(i: x), yes(). yes().");
+    query("r(x) :- n(i: x), !yes(). yes() :- n(i: 7).");
+    query("r(x, y) :- a(x), b(y). a(x) :- e(x, _, 1). b(y) :- e(_, y, 2), y != 3.");
+    by_engine(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v). r(a, v) :- q([a, v]), match(\"o.*\", v), q([_, w]), match(\"t.*\", w).");
+    by_engine(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v), match(\"(o|t).*\", v). r(a, v) :- q([a, v]).");
+    by_engine(".decl q(x: number) .decl r(x: number) .output r r(x) :- q(x). r(x) :- n(i: x), !q(x).");
+    query(".table e(a, b, w) .decl r(a: number, b: number) .output r r(a, b) :- e(a, b, _). e(7, 7, 7).");
+    by_engine(".table e(a, b) .decl r(a: number, n: number) .output r r(a, n) :- e(a, _), n = count : { e(a, _) }. e(3, 300). e(a, 400) :- n(i: a).");
+    std::string many;
+    for (int i = 0; i < 300; i++) many += std::format("r({}, \"{}\"). r(x + {}, v) :- n(i: x, v: v), x < 3. ", i % 200, i, i);
+    query(many);
+}
+
+// The circuit takes a program's rules, not the query that is made of them elsewhere.
+TEST_CASE("program query: incremental SQL views over programs", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int NOT NULL, c text NOT NULL)");
+    exec(*db, "INSERT INTO t SELECT g, g % 4, 'c' || g FROM generate_series(1, 9) g");
+    exec(*db, "CREATE VIEW sums AS DATALOG $$r(b, n, m) :- t(b: b), n = sum a * 2 : { t(a: a, b: b) }, m = max c : { t(a: _, b: b, c: c) }.$$");
+    const std::vector<std::string> queries{
+        "SELECT b, n, m FROM sums WHERE n > 12",
+        "SELECT b, count(*) AS n FROM (DATALOG $$r(a, b) :- t(a: a, b: b), !t(a: b, b: _), match(\"c.*\", \"c1\").$$) p GROUP BY b",
+        "SELECT a, x FROM (DATALOG $$r(a, x) :- t(a: a, b: b), x = range(0, b).$$) p WHERE x < 3",
+        "SELECT b, x, w FROM (DATALOG $$.decl r(b: number, x: number, w: float) .output r r(b, x, w) :- t(b: b), _ = pick 1 by b : { t(a: x, b: b) }, w = mean a : { t(a: a, b: b), a != 3 }.$$) p WHERE x > 0",
+        "SELECT a, n FROM (DATALOG $$r(a, n) :- t(a: a), n = count : { t(a: b), b < a }. r(0, 7).$$) p WHERE n % 2 = 1",
+    };
+    for (size_t i = 0; i < queries.size(); i++) exec(*db, std::format("CREATE MATERIALIZED VIEW v{} WITH (incremental = true) AS {}", i, queries[i]));
+    const auto kept = [&] {
+        for (size_t i = 0; i < queries.size(); i++) {
+            INFO(queries[i]);
+            const std::string now = rows(*db, queries[i] + " ORDER BY 1");
+            CHECK(now != "");
+            CHECK(rows(*db, std::format("SELECT * FROM v{} ORDER BY 1", i)) == now);
+        }
+    };
+    kept();
+    exec(*db, "INSERT INTO t VALUES (20, 1, 'x')");
+    exec(*db, "DELETE FROM t WHERE a = 2");
+    kept();
+    exec(*db, "UPDATE t SET b = b + 1, c = 'd' || c");
+    kept();
+}
+
+// Q1 of random programs: tables with keys, indexes, equal rows and NULLs; relations over them, each read once at most.
+TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int, c text NOT NULL)");
+    exec(*db, "CREATE TABLE s(a int NOT NULL, b bigint NOT NULL, c varchar(9))");
+    exec(*db, "CREATE TABLE p(a int, b int NOT NULL, c text NOT NULL, PRIMARY KEY (a, c))");
+    exec(*db, "INSERT INTO t SELECT g, CASE WHEN g % 4 = 0 THEN NULL ELSE g % 6 END, chr(97 + g % 5) FROM generate_series(0, 19) g");
+    exec(*db, "INSERT INTO s SELECT g % 6, g % 4, CASE WHEN g % 5 = 1 THEN NULL ELSE chr(97 + g % 4) END FROM generate_series(0, 40) g");
+    exec(*db, "INSERT INTO p SELECT g / 3, g % 5, chr(97 + g % 3) FROM generate_series(0, 24) g");
+    exec(*db, "CREATE INDEX ON t(b)");
+    exec(*db, "CREATE INDEX ON s(a, b)");
+
+    std::mt19937 rnd(20261231);
+    const auto die = [&](int n) { return int(rnd() % unsigned(n)); };
+    const auto pick = [&](const std::vector<std::string>& v) { return v[size_t(die(int(v.size())))]; };
+    int queries = 0, rows_seen = 0;
+    const int Programs = 1200;
+    for (int k = 0; k < Programs; k++) {
+        std::vector<std::string> unread;             // the relations that no rule reads yet, all r(number, symbol)
+        std::string program;
+        const int relations = 1 + die(4);
+        for (int rel = 0; rel < relations; rel++) {
+            const std::string name = std::format("q{}", rel);
+            const int rules = 1 + (die(3) == 0) + (die(5) == 0);
+            for (int i = 0; i < rules; i++) {
+                int fresh = 0;
+                // A body's text; `ns`, `ss`: the numbers and the strings bound.
+                auto body = [&](auto& self, std::vector<std::string>& ns, std::vector<std::string>& ss, int depth) -> std::string {
+                    std::vector<std::string> ls;
+                    const int atoms = 1 + die(depth ? 2 : 3);
+                    const auto num = [&]() -> std::string {
+                        if (!ns.empty() && die(3)) return pick(ns);
+                        if (die(4) == 0) return std::to_string(die(7));
+                        return ns.emplace_back(std::format("x{}", fresh++));
+                    };
+                    const auto text = [&]() -> std::string {
+                        if (!ss.empty() && die(3) == 0) return pick(ss);
+                        if (die(5) == 0) return std::format("\"{}\"", char('a' + die(5)));
+                        return ss.emplace_back(std::format("y{}", fresh++));
+                    };
+                    for (int a = 0; a < atoms; a++) {
+                        if (!unread.empty() && die(2)) {
+                            const std::string q = unread.back();
+                            unread.pop_back();
+                            const std::string n = die(5) ? num() : "_", s = die(3) ? text() : "_";
+                            ls.push_back(std::format("{}({}, {})", q, n, s));
+                            continue;
+                        }
+                        std::string args;
+                        const auto arg = [&](const char* c, const std::string& v) { args += (args.empty() ? "" : ", ") + std::string(c) + ": " + v; };
+                        if (die(3)) arg("a", num());
+                        if (die(3) == 0) arg("b", num());
+                        if (die(2) || args.empty()) arg("c", text());
+                        ls.push_back(std::format("{}({})", pick({"t", "s", "p"}), args));
+                    }
+                    const auto bound_n = [&] { return ns.empty() || die(4) == 0 ? std::to_string(die(7)) : pick(ns); };
+                    const auto expr = [&] {
+                        switch (die(5)) {
+                            case 0: return bound_n() + " + " + bound_n();
+                            case 1: return bound_n() + " * " + bound_n() + " - " + bound_n();
+                            case 2: return std::format("({} / {})", bound_n(), bound_n());
+                            case 3: return std::format("min({}, {})", bound_n(), bound_n());
+                            default: return bound_n();
+                        }
+                    };
+                    for (int c = die(3); c > 0; c--) {
+                        switch (die(7)) {
+                            case 0: ls.push_back(expr() + " " + pick({"<", "<=", "!=", ">", "="}) + " " + expr()); break;
+                            case 1:
+                                if (!ss.empty()) ls.push_back(pick(ss) + " " + pick({"<", "!=", ">="}) + std::format(" \"{}\"", char('a' + die(5))));
+                                break;
+                            case 2: {
+                                const std::string v = std::format("x{}", fresh++);
+                                ls.push_back(v + " = " + expr());
+                                ns.push_back(v);
+                                break;
+                            }
+                            case 3:
+                            case 4: {
+                                const std::string t = pick({"t", "s", "p"});
+                                ls.push_back(std::format("!{}(a: {}{})", t, expr(), die(2) || ss.empty() ? "" : ", c: " + pick(ss)));
+                                break;
+                            }
+                            case 5: {
+                                if (depth) break;
+                                std::vector<std::string> in = ns, is = ss;
+                                const std::string inner = self(self, in, is, depth + 1);
+                                const std::string v = std::format("x{}", fresh++);
+                                const std::string fn = pick({"count", "sum", "min", "max", "mean"});
+                                // The names made within are not seen without.
+                                ls.push_back(fn == "count" ? std::format("{} = count : {{ {} }}", v, inner)
+                                             : fn == "mean" ? std::format("{} = to_number(mean to_float({}) * 1000.0 : {{ {} }})", v, in.empty() ? "1" : in.back(), inner)
+                                                            : std::format("{} = {} {} : {{ {} }}", v, fn, in.empty() ? "1" : in.back(), inner));
+                                ns.push_back(v);
+                                break;
+                            }
+                            case 6: {
+                                const std::string v = std::format("x{}", fresh++);
+                                ls.push_back(std::format("{} = range({}, {})", v, bound_n(), die(5)));
+                                ns.push_back(v);
+                                break;
+                            }
+                        }
+                    }
+                    std::shuffle(ls.begin(), ls.end(), rnd);
+                    std::string r;
+                    for (const auto& l: ls) r += (r.empty() ? "" : ", ") + l;
+                    return r;
+                };
+                std::vector<std::string> ns, ss;
+                const std::string b = body(body, ns, ss, 0);
+                program += std::format("{}({}, {}) :- {}. ", name, ns.empty() ? "1" : pick(ns), ss.empty() ? "\"z\"" : pick(ss), b);
+            }
+            unread.push_back(name);
+        }
+        program += std::format(".output q{}", relations - 1);
+        const std::string q = std::format("SELECT * FROM (DATALOG $${}$$) o(n, w) {} ORDER BY n, w", program,
+                                          die(2) ? "" : die(2) ? std::format("WHERE n = {}", die(5)) : std::format("WHERE n > {} AND w = '{}'", die(3), char('a' + die(4))));
+        const std::string r = rows(*db, q);
+        if (r.starts_with("42") || r.starts_with("22") || r.starts_with("XX")) {
+            INFO(q);
+            CHECK(r.substr(0, 5) == "");          // the programs are made right
+            continue;
+        }
+        rows_seen += !r.empty();
+        queries += same(*db, q);
+    }
+    CHECK(queries > Programs * 9 / 10);
+    CHECK(rows_seen > Programs / 3);
+}

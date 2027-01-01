@@ -394,7 +394,8 @@ std::string change(Random& r)
 }
 
 // A computed view asked by the values of some of its columns (docs/sql-datalog-views-design.md, 16) gives what the same condition
-// takes of all its rows, `coalesce(x)` being none that is passed on. How many of the questions were asked of the program.
+// takes of all its rows, `coalesce(x)` being none that is passed on. How many of the questions were asked of the program, or of a
+// plan of the program's own, which the condition goes into as into any other (docs/query-core-design.md, 8).
 size_t ask(Database& db, Random& r, const std::string& name)
 {
     const std::string view = name + "_c";
@@ -429,7 +430,8 @@ size_t ask(Database& db, Random& r, const std::string& name)
     }
     const std::string one = std::format("SELECT * FROM {} WHERE {}", view, is);
     same(one, std::format("SELECT * FROM {} WHERE {}", view, test));
-    return rows(db, "EXPLAIN " + one).contains("asked by");
+    const std::string plan = rows(db, "EXPLAIN " + one);
+    return plan.contains("asked by") || !plan.contains("Datalog");
 }
 
 }   // namespace

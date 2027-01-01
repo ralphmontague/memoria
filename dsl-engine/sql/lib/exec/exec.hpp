@@ -403,7 +403,9 @@ struct Ctx {
         const RowCodec* codec{};
     };
     std::unordered_map<int, WorkTable> worktables;
-    DlState* dl{};
+    DlState* dl{};                    // of a Datalog program's run
+    std::shared_ptr<DlState> dl_own;  // of a query that has Datalog's functors: made when one asks for it
+    DlState& dl_state();
     std::unordered_map<const Plan*, KeyedIndex> keyed;
     std::unordered_map<const Plan*, KeptBuild> builds;
     std::unordered_map<const Plan*, OrderedScan> ordered;

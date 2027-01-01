@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, QC1 built 2026-12-31, QC2 is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -135,22 +135,25 @@ An actor's rules read no tables of the database at any of these steps: a replay 
 What was looked at first (2026-12-31): SQL's planner passes a condition from outside through `DISTINCT`, `UNION`, a cast and a `WITH`, and finds the
 index below them. A `WITH` is always put in the place where it is read, `MATERIALIZED` too, so one that is read twice runs twice.
 
-**The way.** The binder makes of a program without recursion an SQL query, and binds that in the program's place. Rights, snapshots, partitions, row
-security and indexes come with it, and nothing of the planner is written a second time.
+**The way.** The binder writes the L4 of a program without recursion itself, by the makers that SQL's own queries go through (`make::block`,
+`make::aggregate`, `make::distinct`). Rights, snapshots, partitions, row security and indexes come with the tables' plans, and nothing of the planner
+is written a second time. (A text of SQL in between was the first idea. It would need names for what has none there: Datalog's functions, comparisons
+of texts by their bytes, witnesses of an aggregate.)
 
-| Datalog | SQL's tree |
+| Datalog | L4 |
 |---|---|
-| a relation | a `WITH`: `SELECT DISTINCT` of each rule, `UNION` of them |
-| an atom over a table, over a relation | a range with the columns that it names |
+| a relation | `UNION ALL` of its rules, `Distinct` over it; its constant facts one `Values` |
+| a rule | a block of its atoms, as the FROM and the WHERE of a SELECT; a projection to the head |
+| an atom over a table | the table itself: what `.table` reads is opened into the rule's block |
 | a variable in two places | `=` of the columns, in their own types, so that an index serves |
 | `!r(x, _)` | `NOT EXISTS` |
-| `x < y` of one kind | SQL's, a text by its bytes (`COLLATE "C"`) |
+| `x < y` of one kind | SQL's, a text by its bytes |
 | arithmetic and the functors | Datalog's own functions, `BK::dl`: an integer wraps, a functor that has no value drops the row |
-| `n = count : { .. }` and the others | a subquery with Datalog's aggregate; a table without its key is made distinct first |
-| `x = range(a, b)` | `generate_series` as Datalog counts it, the end left out |
+| `n = count : { .. }` and the others | a lateral unit with Datalog's aggregate; a table without its key is made distinct first |
+| `x = range(a, b)` | a lateral unit, a `FlatMap` of a range |
 
 **Values.** A variable has the type of its column. It becomes the program's (an integer a `bigint`, a date a word) where a functor takes it or a head
-gives it out. What comes out is as today: no -0, a numeric without zeros behind it.
+gives it out. What comes out is as before: no -0, a numeric without zeros behind it.
 
 **A relation that is read more than once** is computed once, unless a reader asks it for some of its rows by a condition. Then this reader has the
 relation's plan for itself, by the condition, as `WITH` has now. L4 says it by a `LetRec` whose binding has no step, with a body. The executor keeps the
@@ -162,3 +165,28 @@ rows of the first read, in `work_mem` and then in a spill. SQL's `WITH .. AS MAT
 tables with indexes, equal rows, NULLs and each type. Q2 for the joins: the rule and the query give one plan.
 
 **Steps**: QC2a the rules, QC2b the relation read more than once, QC2c the costs, and the document of what came out.
+
+### QC2a, how it is built
+
+`ProgramQuery`, `lib/analyze/program_query.cpp`. `Binder::program` reads and checks the rules as before, asks `ProgramQuery::fits`, and binds the
+program as a query or leaves the `Program` node.
+
+- **No `Distinct` where a key says so.** A rule's rows need none when all that its body binds follows from the head: an atom over a table whose key is
+  known has one row at most, a relation has one when all its columns are known, `x = e` gives one value. So `r(a, b) :- u(a), t(a: a, b: b)` over keys
+  has the plan of the join. Keys are seen through a view that is a SELECT of a table's columns. A UNIQUE key is enough, NULLs or not, since a column that is read as a value has none in the rows that are read.
+- **Equal rows of a table** without a key are made one before they are counted by an aggregate, and where they would multiply the rows of another atom.
+- **A value is written where it is used**, up to eight nodes of an expression. A larger one is computed once, in a lateral unit, so that a chain
+  `b = a + a, c = b + b, ..` stays as long as it is written.
+- **A constant narrows to its column's type** where it is a value of it, as in SQL: `t(a: 7)` over an `int` asks the index of `int`.
+- **What stays with the engine of its own** besides the list above: a relation that is read twice (QC2b), a `range` that stands elsewhere than beside
+  `=`, a nest of more than 64 relations.
+- **The keeper of incremental views** sees programs whole (`Binder::programs_whole`): the circuit takes rules, until QC4.
+- **The switch** of law Q1: `Binder::programs_by_engine`, or `MEMORIA_SQL_PROGRAMS=engine` in the environment.
+
+Law Q1 is `tests/unit/sql_program_query_test.cpp` (one of each construct over every type, 1200 random programs) and `tests/datalog/as_views.py`, which
+compares Soufflé's corpus as views with what `deem` gives, and says for each view how many of the questions to it found a query. Law Q2 is in the first
+of them.
+
+Found on the way, both wrong before: `x = range(..)` with an `x` that is bound already, by another atom or by a condition from outside, was an error of
+the program's engine ("gives several values") and is now a condition on `x`. An aggregate in a rule's head over an undeclared table was an internal
+error (QC1) and has the message that it had over a declared one.

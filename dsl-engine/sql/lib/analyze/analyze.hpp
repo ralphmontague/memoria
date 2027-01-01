@@ -25,6 +25,7 @@
 #include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 #include <memoria/sql/query_ref.hpp>
 #include <atomic>
+#include <cstdlib>
 #include <functional>
 #include <unordered_map>
 #include <memoria/ee/ir.hpp>
@@ -438,6 +439,10 @@ public:
     // needs, as the binder finds its relations and functions; a DML
     // statement's target's columns its expressions read (null: none kept).
     std::vector<PermNeed> perms;
+    // A Datalog program stays one node, its text and its tables, and is not made a query (program_query.hpp): for who has rules of it,
+    // and in the tests of the law that both give the same.
+    bool programs_whole{};
+    static inline std::atomic<bool> programs_by_engine{std::getenv("MEMORIA_SQL_PROGRAMS") && std::string_view(std::getenv("MEMORIA_SQL_PROGRAMS")) == "engine"};
     // X1: the first temporary function the statement calls (a view calling one
     // is temporary: PostgreSQL's isQueryUsingTempRelation by its dependencies).
     const Function* temp_function{};

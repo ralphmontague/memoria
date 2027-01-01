@@ -245,6 +245,7 @@ enum class DlFn: uint8_t {
     pack, rec_field,   // V7.2: a record's reference; a record's field (args: the reference, its index)
     bits, lot,         // Deem's: memoria/ee/chance.hpp
     path, steps, len, up, common,   // memoria/ee/path.hpp
+    word, value,       // the binder's: a value of an SQL type as the word that functors take (to_datalog), and back
 };
 
 // A SQL/JSON query function's clauses (BK::json_expr, J4.2), PostgreSQL's JsonExpr.

@@ -21,7 +21,7 @@
 # The others come, some go, all go and come again, and each time a kept view has a computed one's rows.
 # And a computed view that is asked (section 16): by the values of some of its columns, as constants, from a correlated query and
 # from a join, it gives what the materialized one has. "asked 3/4": of 4 sets of columns, 3 are asked of the program, by the 4th it
-# is run whole.
+# is run whole. "a query 2": of 2 sets the view is a query as any other, that the condition goes into (docs/query-core-design.md, 8).
 #
 #   as_views.py --deem PATH --msql PATH [--update] [--keep DIR] [NAME...]
 
@@ -267,7 +267,7 @@ def asked(name, work, script, shapes):
                 is_m = " AND ".join(f"coalesce({ident(c)}) = {quoted(row[c])}::{columns[c][1]}" for c in s)
                 v, m = f"SELECT * FROM v{i} WHERE {is_v}", f"SELECT * FROM m{i} WHERE {is_m}"
                 text.append(f"SELECT 'constants', '{k}', count(*) FROM (({v} EXCEPT ALL {m}) UNION ALL ({m} EXCEPT ALL {v})) d;")
-            text.append(f"EXPLAIN {v};")
+            text += ["\\echo -- question", f"EXPLAIN {v};"]
     path = os.path.join(work, name + ".asked.sql")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(text) + "\n")
@@ -276,7 +276,9 @@ def asked(name, work, script, shapes):
     lines = [l for l in r.stdout.split("\n") if re.match(r"(each|join|constants)\|", l)]
     if errors or len(lines) != 4 * questions or any(not l.endswith("|0") for l in lines):
         return "", f"asked: {errors[:1]} {[l for l in lines if not l.endswith('|0')][:3]} {len(lines)} of {4 * questions}"
-    return f"asked {len(re.findall('asked by', r.stdout))}/{questions}", None
+    plans = r.stdout.split("-- question\n")[1:]
+    queries = sum("Datalog Program" not in p for p in plans)
+    return f"asked {sum('asked by' in p for p in plans)}/{questions - queries}" + (f", a query {queries}" if queries else ""), None
 
 
 def incremental(name, work, script, outs, body, reads):

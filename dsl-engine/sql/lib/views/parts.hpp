@@ -164,7 +164,7 @@ private:
         std::vector<SExpr> xs;
     };
 
-    Query(StoreAccess& st, QueryRef q): pool(std::make_shared<TextPool>()), query_(q), binder_(st, *pool, params_) {}
+    Query(StoreAccess& st, QueryRef q): pool(std::make_shared<TextPool>()), query_(q), binder_(st, *pool, params_) { binder_.programs_whole = true; }
 
     QueryRef query_;
     std::optional<Of> of_;

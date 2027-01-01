@@ -85,6 +85,7 @@ public:
     Value get_val() const noexcept;
     int get_index() const noexcept;
     Fn get_fn() const noexcept;
+    DlFn get_dl() const noexcept;
     bool get_negated() const noexcept;
     bool get_flag() const noexcept;
     uint8_t get_coll_how() const noexcept { return uint8_t(coll_bits()); }
@@ -109,6 +110,7 @@ public:
     void set_val(const Value& x) noexcept;
     void set_index(int x) noexcept;
     void set_fn(Fn x) noexcept;
+    void set_dl(DlFn x) noexcept;
     void set_negated(bool x) noexcept;
     void set_flag(bool x) noexcept;
     void set_coll_how(uint8_t x) noexcept { set_coll_bits((coll_bits() & ~uint64_t(0xff)) | x); }

@@ -2181,6 +2181,7 @@ private:
                 std::vector<Literal> lits;
                 const bool counts = x.name() == "count" || x.name() == "sum" || x.name() == "mean" || x.name() == "pick";
                 counted_ += counts;
+                head_ = false;          // what an aggregate reads is read, wherever it stands
                 x.body().visit(overloaded{
                     [&](const dl::Atom& a) { lits.push_back(positive(atom(a))); },
                     [&](const dl::Conj& c) {

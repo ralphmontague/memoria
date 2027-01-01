@@ -424,6 +424,7 @@ TEST_CASE("names: errors have their places in the text as it is written", "[sql]
     // Those of the analysis, after an atom that was changed.
     CHECK(at("r(i) :- customers(i, _, _), orders(i, _, _, _, _), i > j.").at == "> j.$$) x");
     CHECK(at("r(i, z) :- customers(i, _, _).").message == "variable z in the head is not grounded");
+    CHECK(at("r(i, count : { orders(id: i) }) :- customers(i, _, _).").message == "an aggregate in the head; bind it in the body: x = count : { ... }");
     CHECK(at("r(i) :- customers(i, _, _), orders(id: i, due: d), d > 5.") == Refused{"42804", "5 is a number, not a date", "Write it as \"2026-12-31\".", "5.$$) x"});
     CHECK(at("has(c, i) :- orders(id: i, customer: c). r(i) :- has(who: i).").at == "i).$$) x");
     CHECK(at("has(c, i) :- orders(id: i, customer: c). r(i) :- has(who: i).").message == "relation 'has' has no column 'who'");

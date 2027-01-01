@@ -17,6 +17,7 @@
 // columns it reads, the word it needs where one may be NULL, and, at CREATE, its rules.
 
 #include "internal.hpp"
+#include "program_query.hpp"
 #include "relation.hpp"
 
 #include <memoria/ee/analysis.hpp>
@@ -38,6 +39,34 @@ SqlType program_type(TypeId t)
     if (!datalog_domain(t).empty()) return SqlType{t};
     const auto k = datalog_kind(t);
     return SqlType{k == ee::Kind::number ? TypeId::int8 : k == ee::Kind::float_ ? TypeId::float8 : TypeId::text};
+}
+
+// The sets of a table's columns that tell its rows apart, by their places among those that the program reads.
+// (A column that is read as it is has no NULL in the rows that are read, so that a UNIQUE key is enough.)
+std::vector<std::vector<size_t>> keys_of(StoreAccess& st, const RExpr& plan)
+{
+    const RExpr join = plan->get_kind() == PK::project ? plan->get_in() : RExpr();
+    if (!join || !make::is_block(join) || join->get_inputs().size() != 1) return {};
+    const RExpr from = join->get_inputs()[0];
+    std::vector<std::vector<size_t>> has;
+    if (const Table* const t = make::table_of(from)) {
+        for (const UniqueKey& u: t->uniques) {
+            const Index* const ix = u.index ? st.catalog().index(rel_key(t->schema, u.name)) : nullptr;
+            if (u.index ? ix && ix->valid : !u.invalid) has.emplace_back(u.cols.begin(), u.cols.end());     // of a partitioned table: in each partition
+        }
+    }
+    else has = keys_of(st, from);           // a view of a table's columns
+    const std::vector<SExpr> columns = plan->get_exprs();
+    std::vector<std::vector<size_t>> r;
+    for (auto& key: has) {
+        const bool whole = std::ranges::all_of(key, [&](size_t& c) {
+            const auto at = std::ranges::find_if(columns, [&](const SExpr& e) { return e->get_kind() == BK::column && size_t(e->get_index()) == c; });
+            c = size_t(at - columns.begin());
+            return at != columns.end();
+        });
+        if (whole) r.push_back(std::move(key));
+    }
+    return r;
 }
 
 }
@@ -151,7 +180,7 @@ Expected<RExpr> Binder::program(RangeRef written)
         return at && !view_depth_ ? Unexpected(with_position(std::move(e.error()), at)) : std::move(e);
     };
     const std::string text = t.program_text();
-    std::vector<RExpr> inputs;
+    std::vector<RExpr> inputs, plain;            // as the program's engine reads them, and as they are
     std::vector<std::vector<TypeId>> kinds;
     for (const auto& in: t.program_inputs()) {
         from_sub_.push_back(depth_);
@@ -164,6 +193,7 @@ Expected<RExpr> Binder::program(RangeRef written)
         }
         LOGOS_TRY(auto plan, std::move(bound));
         LOGOS_TRY(plan, unknowns_as_text(plan));
+        plain.push_back(plan);
         const RangeRef rel = in.query.from()[0];
         std::vector<SExpr> cols;
         std::vector<TypeId> ks;
@@ -194,24 +224,39 @@ Expected<RExpr> Binder::program(RangeRef written)
         inputs.push_back(std::move(plan));
         kinds.push_back(std::move(ks));
     }
-    if (!view_depth_) {
-        // Its rules: what is wrong is said here, with its place, not when it runs.
-        auto v = parse_datalog_view(text);
-        if (v) {
-            if (auto wrong = set_table_types(*v, kinds)) v = std::unexpected(std::move(*wrong));
-            else if (auto a = ee::analyse(std::move(v->program)); !a) v = std::unexpected(datalog_error(a.error()));
+    // Its rules: what is wrong is said here, with its place, not when it runs.
+    std::optional<ee::Analysed> rules;
+    int output = -1;
+    std::vector<int> tables;
+    auto v = parse_datalog_view(text);
+    if (v) {
+        output = v->output;
+        for (const auto& x: v->tables) tables.push_back(v->program.find_rel(x.rel));
+        if (auto wrong = set_table_types(*v, kinds)) v = std::unexpected(std::move(*wrong));
+        else if (auto a = ee::analyse(std::move(v->program)); !a) v = std::unexpected(datalog_error(a.error()));
+        else rules = std::move(*a);
+    }
+    if (!v && !view_depth_) {
+        const DatalogError& e = v.error();
+        const Pos at = e.loc.line ? place(Pos(place_in_statement(text, datalog_offset(text, e.loc), t.program_at(), t.program_quote()))) : 0;
+        return refused(e.code, e.what, e.hint, written.program_at() ? (at ? at : written.pos()) : 0);
+    }
+    const std::vector<std::string> names = t.program_cols().strings();
+    if (rules && !programs_whole && !programs_by_engine.load(std::memory_order_relaxed) && ProgramQuery::fits(*rules, output, {tables.begin(), tables.end()})) {
+        std::vector<ProgramQuery::Input> in;
+        for (size_t i = 0; i < tables.size(); i++) {
+            in.push_back({tables[i], plain[i], keys_of(st_, plain[i])});
         }
-        if (!v) {
-            const DatalogError& e = v.error();
-            const Pos at = e.loc.line ? place(Pos(place_in_statement(text, datalog_offset(text, e.loc), t.program_at(), t.program_quote()))) : 0;
-            return refused(e.code, e.what, e.hint, written.program_at() ? (at ? at : written.pos()) : 0);
-        }
+        ProgramQuery q(st_, *rules, std::move(in), {[this](SExpr e, SqlType to) { return coerce(std::move(e), to); }, [this](std::string_view s) {
+            return constant(Value::of_text(TypeId::text, pool_.keep(std::string(s))), SqlType{TypeId::text});
+        }});
+        return q.relation(output, true);
     }
     std::vector<SqlType> types;
     for (const char k: std::string_view(t.program_kinds())) {
         types.push_back(SqlType{datalog_type(k)});
     }
-    return make::program(text, inputs, std::move(types), t.program_cols().strings());
+    return make::program(text, inputs, std::move(types), names);
 }
 
 }   // namespace memoria::sql

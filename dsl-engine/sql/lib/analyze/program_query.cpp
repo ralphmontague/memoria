@@ -1,0 +1,798 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "program_query.hpp"
+
+#include "scalar_ops.hpp"
+
+#include "../front/dl_state.hpp"
+
+#include <algorithm>
+#include <format>
+#include <map>
+#include <ranges>
+#include <set>
+
+namespace memoria::sql {
+
+using namespace ee;
+
+namespace {
+
+// Nesting of relations past which a program keeps its own engine: a plan as deep would be.
+constexpr int MaxDepth = 64;
+// A variable's value is written where it is used while it is no larger than that; a larger one is computed once.
+constexpr int SmallValue = 8;
+
+const std::map<std::string, DlFn, std::less<>>& functors()
+{
+    static const std::map<std::string, DlFn, std::less<>> m{
+        {"+", DlFn::add}, {"-", DlFn::sub}, {"*", DlFn::mul}, {"/", DlFn::div}, {"%", DlFn::mod}, {"^", DlFn::pow},
+        {"min", DlFn::min}, {"max", DlFn::max}, {"neg", DlFn::neg},
+        {"band", DlFn::band}, {"bor", DlFn::bor}, {"bxor", DlFn::bxor}, {"bshl", DlFn::bshl}, {"bshr", DlFn::bshr},
+        {"bshru", DlFn::bshru}, {"bnot", DlFn::bnot},
+        {"land", DlFn::land}, {"lor", DlFn::lor}, {"lxor", DlFn::lxor}, {"lnot", DlFn::lnot},
+        {"cat", DlFn::cat}, {"strlen", DlFn::strlen}, {"substr", DlFn::substr},
+        {"to_number", DlFn::to_number}, {"to_string", DlFn::to_string}, {"to_unsigned", DlFn::to_unsigned},
+        {"to_float", DlFn::to_float}, {"match", DlFn::match}, {"contains", DlFn::contains},
+        {"true", DlFn::true_}, {"false", DlFn::false_}, {"not", DlFn::not_}, {"bits", DlFn::bits}, {"lot", DlFn::lot},
+        {"path", DlFn::path}, {"steps", DlFn::steps}, {"len", DlFn::len}, {"up", DlFn::up}, {"common", DlFn::common},
+    };
+    return m;
+}
+
+const std::map<std::string, Fn, std::less<>>& comparisons()
+{
+    static const std::map<std::string, Fn, std::less<>> m{
+        {"=", Fn::eq}, {"!=", Fn::ne}, {"<", Fn::lt}, {"<=", Fn::le}, {">", Fn::gt}, {">=", Fn::ge}};
+    return m;
+}
+
+// Functors that have a value for all arguments that have one.
+bool total(DlFn f) noexcept
+{
+    switch (f) {
+        case DlFn::div: case DlFn::mod: case DlFn::to_number: case DlFn::to_unsigned: case DlFn::to_float: case DlFn::match: case DlFn::bits:
+        case DlFn::lot: case DlFn::path: case DlFn::steps: case DlFn::len: case DlFn::up: case DlFn::common: return false;
+        default: return true;
+    }
+}
+
+// ---- which programs
+
+void each_atom(const ExprPtr& e, const std::function<void(const Atom&)>& f);
+
+void each_atom(const std::vector<Literal>& body, const std::function<void(const Atom&)>& f)
+{
+    for (const Literal& l: body) {
+        if (l.kind == LitKind::constraint) {
+            each_atom(l.cond, f);
+            continue;
+        }
+        f(l.atom);
+        for (const auto& a: l.atom.args) each_atom(a, f);
+    }
+}
+
+void each_atom(const ExprPtr& e, const std::function<void(const Atom&)>& f)
+{
+    if (!e) return;
+    for (const auto& a: e->args) each_atom(a, f);
+    each_atom(e->body, f);
+}
+
+bool is_range(const ExprPtr& e) { return e->op == ExprOp::functor && e->name == "range"; }
+
+// Whether `e` is made of what a query has. A range is where it is equal to something.
+bool written_as_query(const ExprPtr& e);
+
+bool written_as_query(const std::vector<Literal>& body)
+{
+    return std::ranges::all_of(body, [](const Literal& l) {
+        return l.kind == LitKind::constraint ? written_as_query(l.cond) : std::ranges::all_of(l.atom.args, [](const ExprPtr& a) { return written_as_query(a); });
+    });
+}
+
+bool written_as_query(const ExprPtr& e)
+{
+    switch (e->op) {
+        case ExprOp::var: case ExprOp::unnamed: case ExprOp::constant: return true;
+        case ExprOp::functor:
+            if (!functors().contains(e->name) && !comparisons().contains(e->name)) return false;      // ord, autoinc, records
+            if (e->name == "=" && std::ranges::count_if(e->args, is_range) == 1) {
+                const auto& range = e->args[is_range(e->args[0]) ? 0 : 1];
+                const auto& other = e->args[is_range(e->args[0]) ? 1 : 0];
+                return written_as_query(other) && std::ranges::all_of(range->args, [](const ExprPtr& a) { return written_as_query(a); });
+            }
+            break;
+        case ExprOp::aggregate:
+            if (!written_as_query(e->body)) return false;
+            break;
+        case ExprOp::record: return false;
+    }
+    return std::ranges::all_of(e->args, [](const ExprPtr& a) { return written_as_query(a); });
+}
+
+// ---- variables
+
+void needed(const ee::Expr& e, std::set<int>& r);
+
+void needed(const std::vector<Literal>& body, std::set<int>& r)
+{
+    for (const Literal& l: body) {
+        if (l.kind == LitKind::constraint) needed(*l.cond, r);
+        else for (const auto& a: l.atom.args) needed(*a, r);
+    }
+}
+
+// The variables that `e` needs bound: of an aggregate those from outside.
+void needed(const ee::Expr& e, std::set<int>& r)
+{
+    if (e.op == ExprOp::var) {
+        r.insert(e.var);
+        return;
+    }
+    if (e.op == ExprOp::aggregate) {
+        std::set<int> inner;
+        for (const auto& a: e.args) needed(*a, inner);
+        needed(e.body, inner);
+        for (const int l: e.locals) inner.erase(l);
+        r.insert(inner.begin(), inner.end());
+        return;
+    }
+    for (const auto& a: e.args) needed(*a, r);
+}
+
+}
+
+// A value being written: its node, how large it is, and whether it may have none (NULL), which drops the row.
+struct ProgramQuery::Written {
+    SExpr e;
+    int size{1};
+    bool partial{};
+};
+
+// A body being written: its FROM's units, its conditions, its variables' values over the units' columns.
+struct ProgramQuery::Body {
+    std::vector<SUnit> units;
+    std::vector<SExpr> conds;
+    int width{};
+    std::map<int, Written> home;
+    bool distinct{};                             // equal rows of a table count once: of an aggregate
+
+    int add(RExpr plan, int columns)
+    {
+        const int lo = width;
+        width += columns;
+        units.push_back(SUnit{std::move(plan), lo, width});
+        return lo;
+    }
+};
+
+ProgramQuery::ProgramQuery(StoreAccess& st, const Analysed& a, std::vector<Input> inputs, Ops ops): st_(st), a_(a), inputs_(std::move(inputs)), ops_(std::move(ops))
+{
+    rules_.resize(a_.program.rels.size());
+    for (const Rule& r: a_.program.rules) rules_[size_t(r.head.rel_id)].push_back(&r);
+}
+
+bool ProgramQuery::fits(const Analysed& a, int output, const std::set<int>& inputs)
+{
+    const ee::Program& p = a.program;
+    std::vector<int> reads(p.rels.size()), depth(p.rels.size());
+    std::vector<bool> wanted(p.rels.size());
+    wanted[size_t(output)] = true;
+    std::vector<std::vector<const Rule*>> rules(p.rels.size());
+    for (const Rule& r: p.rules) rules[size_t(r.head.rel_id)].push_back(&r);
+    for (const auto& s: a.strata | std::views::reverse) {
+        for (const int rel: s.rels) {
+            if (!wanted[size_t(rel)]) continue;
+            const RelDecl& d = p.rels[size_t(rel)];
+            if (s.recursive || !d.choice.empty()) return false;
+            if (std::ranges::any_of(d.attrs, [](const Attr& x) { return !x.record.empty(); })) return false;
+            if (inputs.contains(rel) && rules[size_t(rel)].empty()) continue;
+            if (reads[size_t(rel)] > 1 || depth[size_t(rel)] > MaxDepth) return false;
+            for (const Rule* r: rules[size_t(rel)]) {
+                if (!written_as_query(r->body) || !std::ranges::all_of(r->head.args, [](const ExprPtr& x) { return written_as_query(x); })) return false;
+                const auto read = [&](const Atom& x) {
+                    wanted[size_t(x.rel_id)] = true;
+                    reads[size_t(x.rel_id)]++;
+                    depth[size_t(x.rel_id)] = std::max(depth[size_t(x.rel_id)], depth[size_t(rel)] + 1);
+                };
+                each_atom(r->body, read);
+                for (const auto& x: r->head.args) each_atom(x, read);
+            }
+        }
+    }
+    return true;
+}
+
+// ---- values
+
+SqlType ProgramQuery::type_of(Kind k) noexcept
+{
+    switch (k) {
+        case Kind::unsigned_: return SqlType{TypeId::ubigint};
+        case Kind::float_: return SqlType{TypeId::float8};
+        case Kind::symbol: return SqlType{TypeId::text};
+        case Kind::boolean: return SqlType{TypeId::boolean};
+        default: return SqlType{TypeId::int8};
+    }
+}
+
+SExpr ProgramQuery::dl(DlFn f, SqlType t, std::vector<SExpr> args)
+{
+    auto e = mk(BK::dl, t);
+    e->set_dl(f);
+    e->set_args(std::move(args));
+    set_key(*e);
+    return e;
+}
+
+// The value as functors have it: an int8, a ubigint, a float8 that is no -0, or a text.
+Expected<SExpr> ProgramQuery::word(SExpr e)
+{
+    const TypeId t = e->get_type().id;
+    if (!datalog_domain(t).empty()) {
+        const SqlType to{*datalog_kind(t) == Kind::symbol ? TypeId::text : TypeId::int8};
+        return dl(DlFn::word, to, {std::move(e)});
+    }
+    if (is_integer(t) && t != TypeId::int8) return ops_.coerce(std::move(e), SqlType{TypeId::int8});
+    if (is_float(t)) return e->get_kind() == BK::dl || e->get_kind() == BK::constant ? e : dl(DlFn::word, SqlType{TypeId::float8}, {std::move(e)});
+    if (t == TypeId::varchar) return ops_.coerce(std::move(e), SqlType{TypeId::text});
+    return e;
+}
+
+// A word, or a value of the type already, as a value of it.
+Expected<SExpr> ProgramQuery::typed(SExpr e, SqlType to)
+{
+    const SqlType from = e->get_type();
+    if (from.id == to.id) return e;
+    if (e->get_kind() == BK::constant && !datalog_domain(to.id).empty()) {
+        LOGOS_TRY(const Value v, from_datalog(to.id, e->get_val()));
+        return constant(v, to);
+    }
+    if (!datalog_domain(to.id).empty()) return dl(DlFn::value, to, {std::move(e)});
+    LOGOS_TRY(e, word(std::move(e)));
+    return e->get_type().id == to.id ? e : dl(DlFn::value, to, {std::move(e)});     // a ubigint as an int8
+}
+
+Expected<SExpr> ProgramQuery::compared(Fn f, SExpr a, SExpr b)
+{
+    const TypeId ta = a->get_type().id, tb = b->get_type().id;
+    if (ta != tb) {
+        // In the type of the column, so that its index serves.
+        const bool da = !datalog_domain(ta).empty(), db = !datalog_domain(tb).empty();
+        if (da) { LOGOS_TRY(b, typed(std::move(b), a->get_type())); }
+        else if (db) { LOGOS_TRY(a, typed(std::move(a), b->get_type())); }
+    }
+    // A condition that is one of a column: the column is compared as it is, the constant made its type where it is a value of it.
+    const auto narrow = [&](SExpr& c, const SExpr& column) {
+        const TypeId t = column->get_type().id;
+        if (c->get_kind() != BK::constant || c->get_type().id != TypeId::int8 || (t != TypeId::int4 && t != TypeId::int2)) return;
+        const int64_t v = c->get_val().i;
+        const int64_t top = t == TypeId::int4 ? INT32_MAX : INT16_MAX;
+        if (v >= -top - 1 && v <= top) c = constant(Value::of_int(t, v), SqlType{t});
+    };
+    narrow(a, b);
+    narrow(b, a);
+    if (a->get_type().id != b->get_type().id) {
+        const bool texts = is_string(a->get_type().id);
+        const SqlType common{texts ? TypeId::text : is_float(a->get_type().id) || is_float(b->get_type().id) ? TypeId::float8 : TypeId::int8};
+        LOGOS_TRY(a, ops_.coerce(std::move(a), common));
+        LOGOS_TRY(b, ops_.coerce(std::move(b), common));
+    }
+    auto e = call(f, SqlType{TypeId::boolean}, {std::move(a), std::move(b)});
+    set_key(*e);                // without a collation: texts by their bytes, whatever the columns have
+    return e;
+}
+
+SExpr ProgramQuery::has_value(SExpr e)
+{
+    auto t = mk(BK::is_null, SqlType{TypeId::boolean});
+    t->set_negated(true);
+    t->set_args({std::move(e)});
+    set_key(*t);
+    return t;
+}
+
+Expected<ProgramQuery::Written> ProgramQuery::literal(const ee::Expr& e)
+{
+    const SqlType t = type_of(e.kind);
+    if (t.id == TypeId::text) return Written{ops_.text(e.text)};
+    const auto v = dl_parse(t.id, e.text);
+    if (!v) return sql_error("22P02", std::format("'{}' is not a {}", e.text, to_string(e.kind)));
+    return Written{constant(*v, t)};
+}
+
+Expected<ProgramQuery::Written> ProgramQuery::value(const ExprPtr& e, Body& b)
+{
+    switch (e->op) {
+        case ExprOp::var: {
+            const auto at = b.home.find(e->var);
+            if (at == b.home.end()) return sql_error("XX000", std::format("variable {} of a rule is not bound", e->name));
+            return at->second;
+        }
+        case ExprOp::unnamed: return Written{constant(Value::of_int(TypeId::int8, 0), SqlType{TypeId::int8})};
+        case ExprOp::constant: return literal(*e);
+        case ExprOp::aggregate: {
+            LOGOS_TRY(const int at, aggregate(*e, b));
+            return Written{column(b, at)};
+        }
+        case ExprOp::functor: {
+            Written r;
+            std::vector<SExpr> args;
+            const auto cmp = comparisons().find(e->name);
+            for (const auto& a: e->args) {
+                LOGOS_TRY(auto x, value(a, b));
+                r.size += x.size;
+                r.partial = r.partial || x.partial;
+                if (cmp == comparisons().end() && a->kind != Kind::boolean) { LOGOS_TRY(x.e, word(std::move(x.e))); }
+                args.push_back(std::move(x.e));
+            }
+            if (cmp != comparisons().end()) {
+                LOGOS_TRY(r.e, compared(cmp->second, std::move(args[0]), std::move(args[1])));
+                return r;
+            }
+            const DlFn f = functors().find(e->name)->second;
+            r.partial = r.partial || !total(f);
+            r.e = dl(f, type_of(e->kind), std::move(args));
+            return r;
+        }
+        case ExprOp::record: break;
+    }
+    return sql_error("XX000", "a rule's expression that no query has");
+}
+
+SExpr ProgramQuery::column(const Body& b, int at)
+{
+    for (const SUnit& u: b.units) {
+        if (at >= u.lo && at < u.hi) return colref(at, u.plan->get_types()[size_t(at - u.lo)]);
+    }
+    return {};
+}
+
+// ---- a body
+
+// `plan`, whose frame `corr` is over the columns of the units before it.
+int ProgramQuery::beside(Body& b, RExpr plan, std::vector<SExpr> corr)
+{
+    const int n = int(plan->get_types().size());
+    return b.add(corr.empty() ? std::move(plan) : make::lateral(std::move(plan), std::move(corr)), n);
+}
+
+// A body inside another: the values that it takes from there are its frame's.
+std::vector<SExpr> ProgramQuery::from_outside(const std::set<int>& vars, const Body& out, Body& in)
+{
+    std::vector<SExpr> corr;
+    for (const int v: vars) {
+        const auto at = out.home.find(v);
+        if (at == out.home.end()) continue;
+        if (at->second.e->get_kind() == BK::constant) {
+            in.home.emplace(v, at->second);
+            continue;
+        }
+        auto o = mk(BK::outer, at->second.e->get_type());
+        o->set_index(int(corr.size()));
+        set_key(*o);
+        corr.push_back(at->second.e);
+        in.home.emplace(v, Written{o});
+    }
+    return corr;
+}
+
+Expected<int> ProgramQuery::aggregate(const ee::Expr& e, Body& b)
+{
+    Body in;
+    in.distinct = true;
+    std::set<int> vars;
+    needed(e, vars);
+    auto corr = from_outside(vars, b, in);
+    LOGOS_TRY_VOID(body(e.body, in));
+
+    SAgg agg;
+    agg.fn = e.name == "count" ? AggFn::dl_count : e.name == "sum" ? AggFn::dl_sum : e.name == "min" ? AggFn::dl_min
+           : e.name == "max" ? AggFn::dl_max : e.name == "pick" ? AggFn::dl_pick : AggFn::dl_mean;
+    agg.type = SqlType{agg.fn == AggFn::dl_mean ? TypeId::float8 : TypeId::int8};
+    if (!e.args.empty()) {
+        LOGOS_TRY(auto x, value(e.args[0], in));
+        LOGOS_TRY(agg.arg, word(std::move(x.e)));
+        if (agg.fn != AggFn::dl_count && agg.fn != AggFn::dl_mean) agg.type = agg.arg->get_type();
+    }
+    else if (agg.fn == AggFn::dl_count) {
+        agg.fn = AggFn::count_star;
+    }
+    if (agg.fn == AggFn::dl_pick) {
+        LOGOS_TRY(auto x, value(e.args[1], in));
+        LOGOS_TRY(agg.arg2, word(std::move(x.e)));
+    }
+    std::vector<int> shown;
+    for (const int w: e.witnesses) {
+        const auto at = in.home.find(w);
+        if (at == in.home.end()) continue;
+        LOGOS_TRY(auto x, word(at->second.e));
+        agg.witnesses.push_back(std::move(x));
+        shown.push_back(w);
+    }
+    const bool none = agg.fn == AggFn::dl_min || agg.fn == AggFn::dl_max || agg.fn == AggFn::dl_mean || agg.fn == AggFn::dl_pick;
+    const int at = beside(b, make::aggregate(rows(std::move(in)), {}, {std::move(agg)}), std::move(corr));
+    if (none) b.conds.push_back(has_value(column(b, at)));          // of no rows there is none
+    for (size_t i = 0; i < shown.size(); i++) b.home.try_emplace(shown[i], Written{column(b, at + 1 + int(i))});
+    return at;
+}
+
+// The values of `range(..)`: a unit of one column.
+Expected<SExpr> ProgramQuery::range(const ee::Expr& e, Body& b)
+{
+    std::vector<SExpr> corr, args;
+    for (const auto& a: e.args) {
+        LOGOS_TRY(auto x, value(a, b));
+        LOGOS_TRY(x.e, word(std::move(x.e)));
+        if (x.e->get_kind() == BK::constant) {
+            args.push_back(std::move(x.e));
+            continue;
+        }
+        auto o = mk(BK::outer, x.e->get_type());
+        o->set_index(int(corr.size()));
+        set_key(*o);
+        args.push_back(o);
+        corr.push_back(std::move(x.e));
+    }
+    return column(b, beside(b, make::range(std::move(args), type_of(e.kind), "range"), std::move(corr)));
+}
+
+// `x = e`.
+Expected<void> ProgramQuery::assign(int var, const ExprPtr& e, Body& b)
+{
+    if (is_range(e)) {
+        LOGOS_TRY(auto x, range(*e, b));
+        b.home.emplace(var, Written{std::move(x)});
+        return {};
+    }
+    LOGOS_TRY(auto x, value(e, b));
+    const bool partial = std::exchange(x.partial, false);
+    if (x.size > SmallValue) {
+        auto o = mk(BK::outer, x.e->get_type());
+        set_key(*o);
+        const int at = beside(b, make::project(make::one(), {o}, {"?value?"}), {x.e});
+        x = Written{column(b, at)};
+    }
+    if (partial) b.conds.push_back(has_value(x.e));
+    b.home.emplace(var, std::move(x));
+    return {};
+}
+
+Expected<void> ProgramQuery::body(const std::vector<Literal>& ls, Body& b)
+{
+    // The atoms' columns: the first place of a variable is its value, another one is equal to it.
+    struct Left {
+        const ExprPtr* x;
+        SExpr column;
+    };
+    std::vector<Left> left;
+    for (size_t i = 0; i < ls.size(); i++) {
+        if (ls[i].kind != LitKind::atom) continue;
+        const Atom& a = ls[i].atom;
+        LOGOS_TRY(const auto columns, atom(a, b, b.distinct || !once(ls, i)));
+        for (size_t c = 0; c < a.args.size(); c++) {
+            const auto& x = a.args[c];
+            if (x->op == ExprOp::unnamed) continue;
+            if (x->op == ExprOp::var && b.home.emplace(x->var, Written{columns[c]}).second) continue;
+            left.push_back({&x, columns[c]});
+        }
+    }
+    // What no atom binds is bound by `x = e`, when all that e needs is bound.
+    std::vector<bool> done(ls.size());
+    const auto bound = [&](const ExprPtr& e) {
+        std::set<int> n;
+        needed(*e, n);
+        return std::ranges::all_of(n, [&](int v) { return b.home.contains(v); });
+    };
+    for (bool more = true; more;) {
+        more = false;
+        for (size_t i = 0; i < ls.size(); i++) {
+            if (done[i] || ls[i].kind != LitKind::constraint || ls[i].cond->name != "=") continue;
+            for (const size_t side: {0u, 1u}) {
+                const auto& v = ls[i].cond->args[side];
+                const auto& e = ls[i].cond->args[1 - side];
+                if (!bound(e)) continue;
+                if (v->op == ExprOp::var && !b.home.contains(v->var)) {
+                    LOGOS_TRY_VOID(assign(v->var, e, b));
+                }
+                else if (is_range(e) && bound(v)) {
+                    LOGOS_TRY(auto x, range(*e, b));
+                    LOGOS_TRY(auto is, value(v, b));
+                    LOGOS_TRY(auto c, compared(Fn::eq, std::move(x), std::move(is.e)));
+                    b.conds.push_back(std::move(c));
+                }
+                else if (v->op == ExprOp::unnamed && e->op == ExprOp::aggregate) {
+                    LOGOS_TRY_VOID(aggregate(*e, b));
+                }
+                else {
+                    continue;
+                }
+                done[i] = more = true;
+                break;
+            }
+        }
+    }
+    for (const Left& l: left) {
+        LOGOS_TRY(auto x, value(*l.x, b));
+        LOGOS_TRY(auto c, compared(Fn::eq, l.column, std::move(x.e)));
+        b.conds.push_back(std::move(c));
+    }
+    for (size_t i = 0; i < ls.size(); i++) {
+        if (ls[i].kind == LitKind::negation) {
+            LOGOS_TRY_VOID(absent(ls[i].atom, b));
+        }
+        else if (ls[i].kind == LitKind::constraint && !done[i]) {
+            LOGOS_TRY(auto x, value(ls[i].cond, b));
+            b.conds.push_back(std::move(x.e));
+        }
+    }
+    return {};
+}
+
+// `!r(..)`: NOT EXISTS.
+Expected<void> ProgramQuery::absent(const Atom& a, Body& b)
+{
+    Body in;
+    LOGOS_TRY(const auto columns, atom(a, in, false));
+    std::vector<SExpr> corr;
+    for (size_t c = 0; c < a.args.size(); c++) {
+        if (a.args[c]->op == ExprOp::unnamed) continue;
+        LOGOS_TRY(auto x, value(a.args[c], b));
+        if (x.partial) b.conds.push_back(has_value(x.e));
+        if (x.e->get_kind() != BK::constant) {
+            auto o = mk(BK::outer, x.e->get_type());
+            o->set_index(int(corr.size()));
+            set_key(*o);
+            corr.push_back(std::exchange(x.e, o));
+        }
+        LOGOS_TRY(auto is, compared(Fn::eq, columns[c], std::move(x.e)));
+        in.conds.push_back(std::move(is));
+    }
+    auto e = mk(BK::exists, SqlType{TypeId::boolean});
+    e->set_sub(rows(std::move(in)));
+    e->set_args(std::move(corr));
+    set_key(*e);
+    b.conds.push_back(call(Fn::not_, SqlType{TypeId::boolean}, {std::move(e)}));
+    return {};
+}
+
+RExpr ProgramQuery::rows(Body b)
+{
+    if (!b.units.empty()) return *make::block(st_, std::move(b.units), std::move(b.conds), b.width);
+    return b.conds.empty() ? make::one() : make::filter(make::one(), and_all(b.conds));
+}
+
+// ---- relations
+
+// The relation's columns in `b`, of a table those of its own types.
+Expected<std::vector<SExpr>> ProgramQuery::atom(const Atom& a, Body& b, bool distinct)
+{
+    const int rel = a.rel_id;
+    std::vector<SExpr> columns;
+    const auto as_is = [&](RExpr plan) {
+        const std::vector<SqlType> types = plan->get_types();
+        const int lo = b.add(std::move(plan), int(types.size()));
+        for (size_t i = 0; i < types.size(); i++) columns.push_back(colref(lo + int(i), types[i]));
+    };
+    const Input* const in = input(rel);
+    if (!in) {
+        LOGOS_TRY(auto r, relation(rel, false));
+        as_is(std::move(r));
+        return columns;
+    }
+    const RExpr& plan = in->rows;
+    if (distinct && in->key.empty()) {
+        // By their bytes, as the program compares them.
+        std::vector<SExpr> xs;
+        std::vector<SqlType> ts = plan->get_types();
+        for (size_t i = 0; i < ts.size(); i++) {
+            xs.push_back(colref(int(i), ts[i]));
+            ts[i].coll = 0;
+        }
+        const std::vector<std::string> names = plan->get_names();
+        as_is(make::distinct(make::project(plan, std::move(xs), names, ts)));
+        return columns;
+    }
+    // A SELECT of columns alone: its FROM and its conditions are the rule's own.
+    const auto join = plan->get_kind() == PK::project ? plan->get_in() : RExpr();
+    if (!join || !make::is_block(join)) {
+        as_is(plan);
+        return columns;
+    }
+    const auto units = join->get_inputs();
+    int width = 0;
+    for (const auto& u: units) width += int(u->get_types().size());
+    std::vector<int> moved(size_t(width), 0);
+    for (int i = 0; i < width; i++) moved[size_t(i)] = b.width + i;
+    for (const auto& e: plan->get_exprs()) columns.push_back(remap(e, moved));
+    for (const auto& e: join->get_exprs()) b.conds.push_back(remap(e, moved));
+    for (const auto& u: units) b.add(u, int(u->get_types().size()));
+    return columns;
+}
+
+const ProgramQuery::Input* ProgramQuery::input(int rel) const
+{
+    const auto at = std::ranges::find(inputs_, rel, &Input::rel);
+    return at == inputs_.end() || !rules_[size_t(rel)].empty() ? nullptr : &*at;
+}
+
+SqlType ProgramQuery::column_type(const Attr& a)
+{
+    return a.kind == Kind::unsigned_ ? SqlType{TypeId::ubigint} : SqlType{datalog_column(a)};
+}
+
+// What the rest of a body says of a variable: known, one value for each row of what was known before.
+struct ProgramQuery::Known {
+    std::set<int> vars;
+
+    bool has(const ExprPtr& e) const
+    {
+        std::set<int> n;
+        needed(*e, n);
+        return std::ranges::all_of(n, [&](int v) { return vars.contains(v); });
+    }
+    bool take(const ExprPtr& e) { return e->op == ExprOp::var && vars.insert(e->var).second; }
+};
+
+// Whether one row at most of each atom of `ls`, but for the one at `skip`, goes with what is known.
+bool ProgramQuery::follows(const std::vector<Literal>& ls, Known k, size_t skip) const
+{
+    std::vector<bool> met(ls.size());
+    const auto determined = [&](const Atom& a) {
+        const auto known = [&](size_t c) { return a.args[c]->op != ExprOp::unnamed && k.has(a.args[c]); };
+        if (const Input* in = input(a.rel_id)) {
+            return std::ranges::any_of(in->key, [&](const auto& key) { return std::ranges::all_of(key, known); });
+        }
+        for (size_t c = 0; c < a.args.size(); c++) {
+            if (!known(c)) return false;
+        }
+        return true;
+    };
+    for (bool more = true; more;) {
+        more = false;
+        for (size_t i = 0; i < ls.size(); i++) {
+            const Literal& l = ls[i];
+            if (l.kind == LitKind::atom) {
+                if (met[i] || (i != skip && !determined(l.atom))) continue;
+                met[i] = more = true;
+                for (const auto& x: l.atom.args) k.take(x);
+            }
+            else if (l.kind == LitKind::constraint && l.cond->name == "=") {
+                for (const size_t side: {0u, 1u}) {
+                    const auto& e = l.cond->args[1 - side];
+                    if (!is_range(e) && k.has(e)) more = k.take(l.cond->args[side]) || more;
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < ls.size(); i++) {
+        if (ls[i].kind == LitKind::atom && !met[i]) return false;
+        // A range's values are rows as a table's are.
+        if (ls[i].kind == LitKind::constraint && ls[i].cond->name == "=") {
+            for (const size_t side: {0u, 1u}) {
+                const auto& e = ls[i].cond->args[1 - side];
+                if (is_range(e) && !k.has(ls[i].cond->args[side])) return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Whether equal rows of the table at `at` may stay: for each of its rows there is one of the whole body at most, and what the
+// rule gives is made distinct.
+bool ProgramQuery::once(const std::vector<Literal>& ls, size_t at) const
+{
+    Known k;
+    for (const auto& x: ls[at].atom.args) k.take(x);
+    return follows(ls, std::move(k), at);
+}
+
+// Whether the rule gives no row twice: all that its body has follows from the row.
+bool ProgramQuery::unique(const Rule& r) const
+{
+    Known k;
+    for (const auto& x: r.head.args) k.take(x);
+    return follows(r.body, std::move(k), r.body.size());
+}
+
+Expected<RExpr> ProgramQuery::rule(const Rule& r, const std::vector<SqlType>& types, const std::vector<std::string>& names)
+{
+    Body b;
+    LOGOS_TRY_VOID(body(r.body, b));
+    std::vector<SExpr> head;
+    for (size_t i = 0; i < types.size(); i++) {
+        LOGOS_TRY(auto x, value(r.head.args[i], b));
+        if (x.partial) b.conds.push_back(has_value(x.e));
+        LOGOS_TRY(x.e, typed(std::move(x.e), types[i]));
+        head.push_back(std::move(x.e));
+    }
+    return make::project(rows(std::move(b)), std::move(head), names, types);
+}
+
+Expected<RExpr> ProgramQuery::relation(int rel, bool shown)
+{
+    if (stack_too_deep()) [[unlikely]] return stack_depth_error();
+    const RelDecl& d = a_.program.rels[size_t(rel)];
+    std::vector<SqlType> types;
+    std::vector<std::string> names;
+    for (const Attr& a: d.attrs) {
+        types.push_back(column_type(a));
+        names.push_back(a.name);
+    }
+    std::vector<RExpr> parts;
+    std::vector<std::vector<SExpr>> facts;
+    bool distinct = false;
+    if (const auto at = std::ranges::find(inputs_, rel, &Input::rel); at != inputs_.end()) {
+        // A table that has rows of rules too.
+        const RExpr& plan = at->rows;
+        std::vector<SExpr> xs;
+        for (size_t i = 0; i < types.size(); i++) {
+            LOGOS_TRY(auto x, typed(colref(int(i), plan->get_types()[i]), types[i]));
+            xs.push_back(std::move(x));
+        }
+        parts.push_back(make::project(plan, std::move(xs), names, types));
+    }
+    for (const Rule* r: rules_[size_t(rel)]) {
+        const bool fact = r->body.empty() && std::ranges::all_of(r->head.args, [](const ExprPtr& x) { return x->op == ExprOp::constant; });
+        if (fact) {
+            auto& row = facts.emplace_back();
+            for (size_t i = 0; i < types.size(); i++) {
+                LOGOS_TRY(auto x, literal(*r->head.args[i]));
+                LOGOS_TRY(x.e, typed(std::move(x.e), types[i]));
+                row.push_back(std::move(x.e));
+            }
+            continue;
+        }
+        LOGOS_TRY(auto p, rule(*r, types, names));
+        distinct = distinct || !unique(*r);
+        parts.push_back(std::move(p));
+    }
+    if (!facts.empty()) parts.push_back(make::values(facts, types, names));
+    if (parts.empty()) parts.push_back(make::values({}, types, names));
+    distinct = distinct || parts.size() > 1 || facts.size() > 1;
+    // (not as deep as the rules are many)
+    for (; parts.size() > 1;) {
+        std::vector<RExpr> next;
+        for (size_t i = 0; i + 1 < parts.size(); i += 2) next.push_back(make::setop(SetOp::union_, true, parts[i], parts[i + 1], types));
+        if (parts.size() % 2) next.push_back(parts.back());
+        parts = std::move(next);
+    }
+    auto r = distinct ? make::distinct(std::move(parts[0])) : std::move(parts[0]);
+    return shown ? given(std::move(r), d) : Expected<RExpr>(std::move(r));
+}
+
+// The program's rows as its columns show them: a numeric without zeros behind it, no -0, an unsigned number as a bigint.
+Expected<RExpr> ProgramQuery::given(RExpr r, const RelDecl& d)
+{
+    std::vector<SExpr> xs;
+    bool same = true;
+    for (size_t i = 0; i < d.attrs.size(); i++) {
+        const SqlType t = column_type(d.attrs[i]), to{datalog_column(d.attrs[i])};
+        auto x = colref(int(i), t);
+        if (t.id == TypeId::numeric) x = call(Fn::trim_scale, to, {std::move(x)});
+        else if (is_float(t.id)) x = dl(DlFn::word, to, {std::move(x)});
+        else if (t.id != to.id) x = dl(DlFn::value, to, {std::move(x)});
+        else { xs.push_back(std::move(x)); continue; }
+        same = false;
+        xs.push_back(std::move(x));
+    }
+    if (same) return r;
+    const std::vector<std::string> names = r->get_names();
+    return make::project(std::move(r), std::move(xs), names);
+}
+
+}   // namespace memoria::sql

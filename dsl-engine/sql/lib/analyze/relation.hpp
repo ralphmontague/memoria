@@ -46,6 +46,9 @@ RExpr worktable(int cte, std::vector<SqlType> types, std::vector<std::string> na
 RExpr series(std::vector<SExpr> args, SqlType type, std::string name, bool unnest = false);
 
 // `in`'s columns, then a column a set-returning function (`names` theirs).
+// Datalog's: from the first to the second, which is not of it, by the third.
+RExpr range(std::vector<SExpr> args, SqlType type, std::string name);
+
 RExpr project_set(RExpr in, std::vector<SSrf> srfs, std::vector<std::string> names);
 
 // Their expressions the columns, of the expressions' types (or `types`).
@@ -92,6 +95,10 @@ RExpr lateral_join(const RExpr& unit, RExpr in, const std::vector<int>& map, Joi
 // (row_planner.hpp's plan_block and plan_outer_join, by their arguments), now or when the
 // query is compiled.
 Expected<RExpr> block(StoreAccess& st, std::vector<SUnit> units, std::vector<SExpr> conjuncts, int width);
+// Whether it is a block, all of its units relations of their own.
+bool is_block(const RExpr& r);
+// The table that it reads; null: it is another relation.
+const Table* table_of(const RExpr& r);
 RExpr outer_join(StoreAccess& st, JoinKind kind, RExpr lp, RExpr rp, SExpr cond, int lo, int mid, int width);
 
 }   // namespace memoria::sql::make

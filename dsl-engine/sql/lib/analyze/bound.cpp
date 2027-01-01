@@ -140,7 +140,7 @@ BK SExpr::get_kind() const noexcept
         case SK4::Outer: return BK::outer;
         case SK4::Lit: return BK::constant;
         case SK4::Param: return BK::param;
-        case SK4::Call: return BK::call;
+        case SK4::Call: return as<l4ir::Call>(*this).dl() ? BK::dl : BK::call;
         case SK4::Case: return BK::case_;
         case SK4::Cast: return BK::cast;
         case SK4::Test: {
@@ -182,6 +182,7 @@ int SExpr::get_index() const noexcept
 }
 
 Fn SExpr::get_fn() const noexcept { return Fn(as<AnyScalar>(*this).func().value_or(0)); }
+DlFn SExpr::get_dl() const noexcept { return DlFn(as<l4ir::Call>(*this).dl().value_or(0)); }
 bool SExpr::get_negated() const noexcept { return as<AnyScalar>(*this).neg().value_or(0); }
 bool SExpr::get_flag() const noexcept { return as<AnyScalar>(*this).flag().value_or(0); }
 uint64_t SExpr::coll_bits() const noexcept { return as<AnyScalar>(*this).coll().value_or(0); }
@@ -279,6 +280,7 @@ void SExpr::set_fn(Fn x) noexcept
     must(own<AnyScalar>(*this).set_func(nonzero(uint32_t(x))));
     if (code_of<SK4>(n_) == SK4::Call) must(own<l4ir::Call>(*this).set_scoped(flag(x == Fn::domain_check)));
 }
+void SExpr::set_dl(DlFn x) noexcept { must(own<l4ir::Call>(*this).set_dl(uint8_t(x))); }
 void SExpr::set_negated(bool x) noexcept { must(own<AnyScalar>(*this).set_neg(flag(x))); }
 void SExpr::set_flag(bool x) noexcept { must(own<AnyScalar>(*this).set_flag(flag(x))); }
 void SExpr::set_coll_bits(uint64_t x) noexcept { must(own<AnyScalar>(*this).set_coll(nonzero(x))); }
@@ -409,7 +411,11 @@ SExpr new_scalar(BK k, const SqlType& t)
         case BK::window: return slot(2);
         case BK::srf: return slot(3);
         case BK::json_expr: return made(must(l4ir::JsonExpr::make(w)));
-        case BK::dl: break;
+        case BK::dl: {
+            auto n = must(l4ir::Call::make(w));
+            must(n.set_dl(uint8_t(0)));
+            return made(std::move(n));
+        }
     }
     failed("a scalar of a kind the binder does not make");
 }
@@ -893,6 +899,16 @@ RExpr series(std::vector<SExpr> args, SqlType type, std::string name, bool unnes
     return m.done();
 }
 
+RExpr range(std::vector<SExpr> args, SqlType type, std::string name)
+{
+    Made<l4ir::FlatMap> m(doc());
+    m.types({type});
+    m.names(std::vector<std::string>{std::move(name)});
+    must(m.n.set_input(typed(one())));
+    must(m.n.set_range(seq(m.d, args)));
+    return m.done();
+}
+
 RExpr project_set(RExpr in, std::vector<SSrf> srfs, std::vector<std::string> names)
 {
     Made<l4ir::FlatMap> m(doc());
@@ -959,6 +975,10 @@ RExpr aggregate(RExpr in, std::vector<SExpr> keys, std::vector<SAgg> aggs)
     for (const auto& a: aggs) {
         cs.types.push_back(a.type);
         cs.names.push_back("?agg?");
+        for (const auto& w: a.witnesses) {
+            cs.types.push_back(w.get_type());
+            cs.names.push_back("?agg?");
+        }
     }
     m.types(cs.types);
     m.names(cs.names);
@@ -1105,6 +1125,21 @@ Expected<RExpr> block(StoreAccess&, std::vector<SUnit> units, std::vector<SExpr>
     must(m.n.set_kind(uint8_t(JoinKind::inner)));
     must(m.n.set_preds(opt_seq(m.d, conjuncts)));
     return m.done();
+}
+
+bool is_block(const RExpr& r)
+{
+    if (code_of<RK4>(r.raw()) != RK4::Join) return false;
+    const auto j = as<l4ir::Join>(r);
+    const JoinKind kind = JoinKind(j.kind());
+    return j.unplanned() && !j.pair() && !j.dl() && (kind == JoinKind::inner || kind == JoinKind::cross) && !j.inputs().empty();
+}
+
+const Table* table_of(const RExpr& r)
+{
+    if (code_of<RK4>(r.raw()) != RK4::Get) return nullptr;
+    const auto t = as<l4ir::Get>(r).table();
+    return t ? r.doc()->env().tables[*t].get() : nullptr;
 }
 
 RExpr outer_join(StoreAccess&, JoinKind kind, RExpr lp, RExpr rp, SExpr cond, int lo, int, int width)

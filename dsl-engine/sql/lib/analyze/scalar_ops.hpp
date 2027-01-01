@@ -54,6 +54,7 @@ template <class N> std::pair<int64_t, int64_t> key_payload(const N& e)
         case BK::column: case BK::outer: case BK::param: case BK::agg: case BK::window: case BK::srf: return {e.get_index(), 0};
         case BK::call: return {int64_t(e.get_fn()), e.get_fn() == Fn::user && e.get_ufn() ? int64_t(e.get_ufn()->oid) : 0};
         case BK::any_array: return {int64_t(e.get_fn()), e.get_index()};
+        case BK::dl: return {int64_t(e.get_dl()), 0};
         default: return {0, 0};
     }
 }
