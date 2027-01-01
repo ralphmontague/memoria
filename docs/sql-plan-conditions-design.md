@@ -56,6 +56,8 @@ nondeterministic collation).
 - It is a property of a scan (`Plan::keyed` with `bind_cols` and `exprs`), not a kind of node: what walks plans knows it as an
   index scan.
 
+An input that is no table is kept with its rows, and found in the same way ([query-core-design.md](query-core-design.md), QC2b).
+
 It is not a semi-join: the outer rows come in their order and one by one, a scalar subquery with an aggregate gains as EXISTS
 does (PostgreSQL computes that one for each row: 542 ms for the example above), and so do subqueries in the select list, in CASE
 and in SET. A semi-join would save the lookups: not now.

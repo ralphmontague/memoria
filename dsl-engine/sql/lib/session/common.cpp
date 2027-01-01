@@ -16,22 +16,31 @@
 
 #include "internal.hpp"
 
+#include <set>
+
 namespace memoria::sql {
 
 namespace session_impl {
 
 // The rows of the tables a plan scans, as their row ids estimate them (a
 // read by an index few: none counted).
-int64_t scanned(const Plan& p)
+static int64_t scanned(const Plan& p, std::set<const Plan*>& kept)
 {
+    if (p.kind == PK::kept && !kept.insert(&p).second) return 0;       // for another reader
     if (p.count_rows) return 0;   // count(*) of a table: its size, no row read
     int64_t n = p.kind == PK::scan && p.table && !p.index ? p.table->size_hint - 1 : 0;
-    if (p.in) n += scanned(*p.in);
-    if (p.in2) n += scanned(*p.in2);
+    if (p.in) n += scanned(*p.in, kept);
+    if (p.in2) n += scanned(*p.in2, kept);
     for (size_t i = 0; i < p.inputs.size(); i++) {
-        if (!p.question || p.question->whole[i]) n += scanned(*p.inputs[i]);
+        if (!p.question || p.question->whole[i]) n += scanned(*p.inputs[i], kept);
     }
     return n;
+}
+
+int64_t scanned(const Plan& p)
+{
+    std::set<const Plan*> kept;
+    return scanned(p, kept);
 }
 }   // namespace session_impl
 

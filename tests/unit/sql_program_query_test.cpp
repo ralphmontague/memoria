@@ -228,7 +228,7 @@ TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
         INFO(program);
         CHECK(same(*db, of(program, rest + " ORDER BY p")));
     };
-    // A relation that is read twice is computed once, by the engine so far.
+    // Columns that are records are the engine's.
     const auto by_engine = [&](const std::string& program) {
         INFO(program);
         CHECK_FALSE(same(*db, of(program, " ORDER BY p")));
@@ -324,10 +324,12 @@ TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
     query(".decl r(i: number, w: number) .output r r(i, w) :- n(i: i), _ = max b : { e(i, b, w) }.");
     query("r(s) :- s = sum f : { n(f: f) }.");
     query("r(s) :- s = sum f : { n(i: i, f: f), i != 3, i != 4 }.");
+    query("r(y) :- y = max z + y : { e(a, z, _), e(b, y, _), a != b }.");          // the result's name is one within too
     query("r(i) :- n(i: i), count : { e(i, _, _) } > 15.");
     query("r(i, c) :- n(i: i), c = count : { e(i, _, _) }.");
     query("r(i, n) :- n(i: i), n = count : { e(a, _, _), a < i, a > count : { n(s: a) } }.");
     query("r(i, n) :- n(i: i), n = sum m : { e(i, b, _), m = count : { e(b, i, _) } }.");
+    query("r(i, n) :- n(i: i), n = count : { e(a, _, _), m = count : { n(s: a) }, m = i }.");
     query("r(n) :- n = count : { q(_) }. q(a + b) :- e(a, b, _).");
     query("r(n) :- n = count : { e(a, _, _), e(_, a, _) }.");
     query("r(i, n) :- n(i: i), n = count : { !e(i, 1, 1), n(i: j), j > i }.");
@@ -353,9 +355,9 @@ TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
     query("r(x, y) :- a(x), b(y). a(x) :- e(x, _, 1). b(y) :- e(_, y, 2), y != 3.");
     by_engine(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v). r(a, v) :- q([a, v]), match(\"o.*\", v), q([_, w]), match(\"t.*\", w).");
     by_engine(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v), match(\"(o|t).*\", v). r(a, v) :- q([a, v]).");
-    by_engine(".decl q(x: number) .decl r(x: number) .output r r(x) :- q(x). r(x) :- n(i: x), !q(x).");
+    query(".decl q(x: number) .decl r(x: number) .output r r(x) :- q(x). r(x) :- n(i: x), !q(x).");
     query(".table e(a, b, w) .decl r(a: number, b: number) .output r r(a, b) :- e(a, b, _). e(7, 7, 7).");
-    by_engine(".table e(a, b) .decl r(a: number, n: number) .output r r(a, n) :- e(a, _), n = count : { e(a, _) }. e(3, 300). e(a, 400) :- n(i: a).");
+    query(".table e(a, b) .decl r(a: number, n: number) .output r r(a, n) :- e(a, _), n = count : { e(a, _) }. e(3, 300). e(a, 400) :- n(i: a).");
     std::string many;
     for (int i = 0; i < 300; i++) many += std::format("r({}, \"{}\"). r(x + {}, v) :- n(i: x, v: v), x < 3. ", i % 200, i, i);
     query(many);
@@ -393,7 +395,176 @@ TEST_CASE("program query: incremental SQL views over programs", "[sql][program-q
     kept();
 }
 
-// Q1 of random programs: tables with keys, indexes, equal rows and NULLs; relations over them, each read once at most.
+// A relation that several rules read is computed once, or for each reader that an index finds the rows of; the rows that a rule
+// reads in a frame are kept over its runs, and found by their values.
+TEST_CASE("program query: relations read more than once", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int NOT NULL, c text)");
+    exec(*db, "CREATE TABLE e(a int NOT NULL, b int NOT NULL)");
+    exec(*db, "INSERT INTO t SELECT g, g % 50, CASE WHEN g % 9 = 0 THEN NULL ELSE 'c' || g % 30 END FROM generate_series(1, 400) g");
+    exec(*db, "INSERT INTO e SELECT g % 300, g * 7 % 401 FROM generate_series(1, 900) g");
+    const auto count = [](const std::string& p, std::string_view what) {
+        int n = 0;
+        for (size_t at = 0; (at = p.find(what, at)) != p.npos; at++) n++;
+        return n;
+    };
+    struct Parts {
+        std::string_view what;
+        int n;
+    };
+    const auto query = [&](const std::string& program, std::initializer_list<Parts> parts, const std::string& rest = "") {
+        const std::string q = of(program, rest + " ORDER BY p");
+        const std::string p = plan(*db, q);
+        INFO(q + "\n" + p);
+        CHECK(same(*db, q));
+        for (const auto& x: parts) {
+            INFO(x.what);
+            CHECK(count(p, x.what) == x.n);
+        }
+    };
+    const std::string two = "q(x, y) :- e(a: x, b: z), e(a: z, b: y). ";
+    query(two + "r(x, y) :- q(x, y), x < y. r(x, y) :- q(y, x), x > 200.", {{"Relation q (kept)", 2}, {"as above", 1}, {"Scan e", 2}});
+    query(two + "r(x, y) :- q(x, z), q(z, y).", {{"Relation q (kept)", 2}, {"Scan e", 2}});
+    query(two + "r(x, x) :- q(x, _). r(x, y) :- q(x, y), !q(y, x).", {{"Relation q (kept)", 2}});
+    query(two + "r(a, n) :- t(a: a), q(a, _), n = count : { q(a, _) }.", {{"Relation q (kept)", 2}});
+    query(two + "r(a, n) :- t(a: a), n = count : { q(a, x), q(x, _) }.", {{"Relation q (kept)", 2}});
+    // By the key of a table each reader has its rows from there.
+    const std::string view = "q(a, b) :- t(a: a, b: b). ";
+    exec(*db, "CREATE TABLE big(a int PRIMARY KEY, b int NOT NULL)");
+    exec(*db, "INSERT INTO big SELECT g, g % 50 FROM generate_series(1, 12000) g");
+    query("q(a, b) :- big(a: a, b: b). r(x, y) :- q(5, x), q(x, y).", {{"Index Scan big (a)", 2}, {"kept", 0}});
+    query(view + "r(x, y) :- q(x, z), q(z, y).", {{"Index Scan t (a)", 1}, {"kept", 0}}, "WHERE x = 7");
+    query("q(a, b) :- big(a: a, b: b). r(x, y) :- q(5, x), q(y, x).", {{"Index Scan big (a)", 1}, {"kept", 0}, {"Relation q", 1}});      // no index by b
+    query(view + "r(x, y) :- q(x, y). r(x, y) :- q(y, x).", {{"Index Scan t (a)", 1}, {"Relation q", 1}, {"kept", 0}}, "WHERE x = 7");
+    exec(*db, "CREATE TABLE long(a bigint PRIMARY KEY, b bigint NOT NULL)");
+    exec(*db, "INSERT INTO long SELECT a, b FROM t");
+    query(view + "r(x, y, z) :- long(a: x, b: z), q(z, y), !q(y + 1, z).", {{"Index Scan long (range of a)", 1}, {"Relation q", 1}, {"kept", 0}}, "WHERE x < 7");
+    // Sixteen readers by what they ask for; those after them read the rows kept.
+    std::string many = view;
+    for (int i = 1; i <= 20; i++) many += std::format("r({}, x) :- q({}, x). ", i, i);
+    query(many, {{"Index Scan t (a)", 16}, {"Relation q (kept)", 4}, {"as above", 3}});
+    // As many ways to the tables as no statement could go.
+    std::string ways = "r(a, b) :- q40(a, b). q0(a, b) :- t(a: a, b: b), a < 9. ";
+    for (int i = 0; i < 40; i++) ways += std::format("q{}(a, b) :- q{}(a, b), q{}(a, _). ", i + 1, i, i);
+    query(ways, {{"Scan t", 1}});
+    query(ways, {}, "WHERE a = 3");
+    std::string apart = "r(a, b) :- q40(a, b). q0(a, b) :- t(a: a, b: b), a < 9. ";
+    for (int i = 0; i < 40; i++) apart += std::format("q{}(a, b) :- q{}(a, b), !q{}(b, a). ", i + 1, i, i);
+    query(apart, {{"Scan t", 1}});
+
+    // In a frame: found by what is equal, or read again; a relation of one reader too.
+    query("q(x + 1, y) :- e(a: x, b: y). r(a, n) :- t(a: a), n = count : { q(a, _) }.", {{"Kept Rows (statement's index: ", 1}});
+    query("q(x + 1) :- e(a: x). r(a, 0) :- t(a: a), !q(a).", {});
+    query(two + "r(a, n) :- t(a: a, b: b), n = count : { q(a, y), y > b }.", {});
+    query("q(x, n) :- t(a: x), n = sum b : { e(a: x, b: b) }, x < 200. r(a, n) :- t(a: a), n = count : { q(b, m), b < a, m < a * 5 }.", {{"Kept Rows\n", 1}});
+    query("q(x, n) :- t(a: x), n = sum b : { e(a: x, b: b) }, x < 200. r(a, n) :- t(a: a), n = sum m : { q(a, m) }.", {{"Kept Rows", 0}, {"Index Scan t (a)", 1}});
+    query("q(c, n) :- t(a: n, c: c), n > 5. r(a, n) :- t(a: a, c: c), n = count : { q(c, m), m < a }.", {});
+    query("q(x + 1, y) :- t(a: x, b: y). r(a, n) :- t(a: a), n = count : { q(a, _) }.", {{"Kept Rows (statement's index: ", 1}});
+    query(two + "r(a, n) :- t(a: a), n = count : { q(x, _), x < a }. r(x, 0) :- q(x, _).", {{"Kept Rows", 0}, {"Relation q (kept)", 2}});
+    query("q(x + 1) :- e(a: x). r(x, a) :- q(x), t(a: a), x < a, a < 9.", {{"Kept Rows", 0}});         // no frame
+    query("q(m, n) :- t(b: m), n = count : { t(b: m) }. w(m, b) :- t(a: b, b: m). r(a, n) :- t(a: a), a < 50, n = count : { q(m, _), w(m, b), b < a }.", {{"Kept Rows\n", 1}});
+    query("q(x, z) :- t(a: x, b: y), t(a: y, b: z). r(a, n) :- t(a: a), n = count : { q(x, _), x < a }.", {});
+    // By a key before by a range that is the frame's.
+    query("r(a, n) :- t(a: a, b: b), n = count : { t(a: c, b: b), c < a }.", {{"Scan t (statement's index: b)", 1}, {"Index Scan", 0}});
+    query("r(a, n) :- t(a: a), n = count : { t(a: c), c < a }.", {{"Index Scan t (range of a)", 1}});
+    query("r(a, n) :- t(a: a, b: b), n = count : { t(a: c, b: b), c < 7 }.", {{"Index Scan t (range of a)", 1}});
+
+    // Past work_mem: a spill, and no index of what is more than it.
+    const std::vector<std::string> large{
+        of(two + "r(x, y) :- q(x, y), x < y. r(x, y) :- q(y, x), x > 200.", "ORDER BY p"), of(two + "r(x, y) :- q(x, y), !q(y, x).", "ORDER BY p"),
+        of("q(x * 2 / 2, y, c) :- e(a: x, b: y), t(a: y, c: c). r(a, n, m) :- t(a: a), a < 40, n = count : { q(a, _, _) }, m = max c : { q(a, _, c) }.", "ORDER BY p")};
+    for (const auto& q: large) {
+        exec(*db, "SET work_mem = '4MB'");
+        const std::string all = rows(*db, q);
+        exec(*db, "SET work_mem = '64kB'");
+        INFO(q);
+        CHECK(all.size() > 100);
+        CHECK(rows(*db, q) == all);
+    }
+    exec(*db, "RESET work_mem");
+}
+
+// The same of SQL's subqueries over what is no table: as over a table of its rows.
+TEST_CASE("program query: rows kept for a subquery's frames", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
+    exec(*db, "CREATE TABLE o(a int, f double precision, m numeric, x text COLLATE ci)");
+    exec(*db, "INSERT INTO o VALUES (1, 0, 1.0, 'a'), (2, '-0', 1.00, 'A'), (NULL, NULL, NULL, NULL), (4, 'NaN', 'NaN', 'b'), (5, 1, 2, 'B'), (6, 7, 8, 'zz'), (1, 0, 1.0, 'a')");
+    exec(*db, "CREATE VIEW v AS SELECT a, f, m, x, count(*) AS n FROM o GROUP BY a, f, m, x UNION ALL SELECT a, f, m, x, 100 FROM o");
+    exec(*db, "CREATE TABLE w(a int, f double precision, m numeric, x text COLLATE ci, n bigint)");
+    exec(*db, "INSERT INTO w SELECT * FROM v");
+    for (const char* cond: {"v.a = o.a", "v.f = o.f", "v.m = o.m", "v.x = o.x", "v.a = o.a AND v.x = o.x", "v.a = o.f", "v.a = o.a + 1", "v.a + 1 = o.a", "v.a < o.a", "v.a = o.a AND v.n > o.a",
+                            "v.a IS NOT DISTINCT FROM o.a", "v.a = o.a OR v.x = o.x"}) {
+        const std::string q = std::format("SELECT a, (SELECT sum(n) FROM v WHERE {0}) AS s, EXISTS (SELECT 1 FROM v WHERE {0} AND n < 100) AS e, "
+                                          "(SELECT count(*) FROM v, v AS z WHERE z.n = v.n AND {0}) AS z FROM o ORDER BY 1, 2, 3, 4",
+                                          cond);
+        std::string over = q;
+        for (size_t at = 0; (at = over.find("FROM v", at)) != over.npos;) over.replace(at, 6, "FROM w AS v");
+        for (size_t at = 0; (at = over.find(", v AS z", at)) != over.npos;) over.replace(at, 8, ", w AS z");
+        INFO(q);
+        INFO(plan(*db, q));
+        CHECK(rows(*db, q) == rows(*db, over));
+    }
+    const std::string p = plan(*db, "SELECT a, (SELECT sum(n) FROM v WHERE v.a = o.a) FROM o, LATERAL (SELECT n FROM v WHERE v.a = o.a) z");
+    INFO(p);
+    CHECK(p.contains("Scan o (statement's index: a)"));
+    const std::string by = plan(*db, "SELECT a, z.f FROM o, LATERAL (SELECT sum(f) AS f FROM v WHERE v.n = o.a) z");
+    INFO(by);
+    CHECK(by.contains("Kept Rows (statement's index: n)"));
+    // A range goes down to a table's index through a join of tables, and not into one whose other input is computed for each row.
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int NOT NULL)");
+    exec(*db, "INSERT INTO t SELECT g, g % 7 FROM generate_series(1, 300) g");
+    exec(*db, "CREATE VIEW joined AS SELECT x.a, y.b FROM t x JOIN t y ON y.a = x.b");
+    exec(*db, "CREATE VIEW sums AS SELECT x.a, x.b, z.n FROM t x, LATERAL (SELECT sum(y.b) AS n FROM t y WHERE y.b = x.b) z");
+    const auto within = [&](const std::string& from, std::string_view has, std::string_view not_) {
+        const std::string q = "SELECT o.a, z.n FROM t o, LATERAL (SELECT count(*) AS n FROM " + from + ") z";
+        const std::string p = plan(*db, q);
+        INFO(q + "\n" + p);
+        CHECK(p.contains(has));
+        CHECK_FALSE(p.contains(not_));
+        std::string over = q;
+        for (const char* view: {"joined", "sums"}) {
+            if (const size_t at = over.find(view); at != over.npos) over.replace(at, std::string_view(view).size(), std::string("(SELECT * FROM ") + view + " OFFSET 0)");
+        }
+        CHECK(rows(*db, q + " ORDER BY 1") == rows(*db, over + " ORDER BY 1"));
+    };
+    within("joined v WHERE v.a < o.a", "Index Scan t (range of a)", "Kept Rows");
+    within("sums v WHERE v.a < o.a", "Kept Rows\n", "(range of a)");
+    within("sums v WHERE v.a = o.a", "Index Scan t (a)", "Kept Rows");
+    within("sums v WHERE v.b = o.a", "->  Scan t (statement's index: b)", "Kept Rows");
+    const std::string both = plan(*db, "SELECT o.a, z.n FROM t o, LATERAL (SELECT count(*) AS n FROM sums v WHERE v.b = o.a) z");
+    CHECK(both.find("statement's index: b") != both.rfind("statement's index: b"));                  // the view's x as well as its y
+    within("sums v, joined w WHERE w.b = v.a AND w.a < o.a", "Kept Rows\n", "never");
+    within("(SELECT b + 1 AS c FROM t) v WHERE v.c < o.a", "Scan t", "Kept Rows");               // a table is not copied
+    within("(SELECT a FROM t WHERE a < 5 UNION ALL SELECT o.a + 1) v WHERE v.a + 1 = o.a + 2", "Union All", "Kept Rows");       // it reads the frame itself
+    within("generate_series(1, 9) v(c) WHERE v.c < o.a", "Function Scan", "Kept Rows");
+    within("(DATALOG $$r(x) :- t(a: x), x < 9. r(x) :- r(y), t(a: y, b: x).$$) v WHERE v.x < o.a", "Datalog Program", "Kept Rows");       // it runs once
+    within("(DATALOG $$r(x) :- t(a: x), x < 9. r(x) :- r(y), t(a: y, b: x).$$) v WHERE v.x + 1 = o.a", "Kept Rows (statement's index: x)", "asked");
+    // What each run gives anew is not kept.
+    exec(*db, "CREATE SEQUENCE s");
+    exec(*db, "CREATE VIEW fresh AS SELECT a, nextval('s') AS n FROM o UNION ALL SELECT 1, 0");
+    CHECK(rows(*db, "SELECT count(DISTINCT z.n) FROM generate_series(1, 5) g, LATERAL (SELECT max(n) AS n FROM fresh WHERE a = g % 1 + 1) z") == "5");
+    CHECK(rows(*db, "WITH RECURSIVE c(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM c WHERE k < 6 AND (SELECT count(*) FROM (SELECT k AS j UNION ALL SELECT 0) q WHERE q.j = c.k) = 1) "
+                    "SELECT count(*) FROM c") == "6");
+    // A statement prepared is run again with the rows of then.
+    auto st = db->prepare("SELECT sum((SELECT sum(n) FROM v WHERE v.a = o.a)) FROM o");
+    REQUIRE(st);
+    const auto run = [&] {
+        REQUIRE(st->step());
+        const std::string r = format(st->column(0)).value_or("NULL");
+        st->reset();
+        return r;
+    };
+    const std::string before = run();
+    exec(*db, "INSERT INTO o VALUES (4, 1, 1, 'q')");
+    CHECK(run() != before);
+}
+
+// Q1 of random programs: tables with keys, indexes, equal rows and NULLs; relations over them.
 TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
 {
     auto db = Database::open();
@@ -410,10 +581,10 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
     std::mt19937 rnd(20261231);
     const auto die = [&](int n) { return int(rnd() % unsigned(n)); };
     const auto pick = [&](const std::vector<std::string>& v) { return v[size_t(die(int(v.size())))]; };
-    int queries = 0, rows_seen = 0;
+    int queries = 0, rows_seen = 0, refused = 0;
     const int Programs = 1200;
     for (int k = 0; k < Programs; k++) {
-        std::vector<std::string> unread;             // the relations that no rule reads yet, all r(number, symbol)
+        std::vector<std::string> unread;             // relations, all r(number, symbol); some of them read already
         std::string program;
         const int relations = 1 + die(4);
         for (int rel = 0; rel < relations; rel++) {
@@ -437,8 +608,9 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
                     };
                     for (int a = 0; a < atoms; a++) {
                         if (!unread.empty() && die(2)) {
-                            const std::string q = unread.back();
-                            unread.pop_back();
+                            const size_t at = size_t(die(int(unread.size())));
+                            const std::string q = unread[at];
+                            if (die(2)) unread.erase(unread.begin() + ptrdiff_t(at));
                             const std::string n = die(5) ? num() : "_", s = die(3) ? text() : "_";
                             ls.push_back(std::format("{}({}, {})", q, n, s));
                             continue;
@@ -474,6 +646,10 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
                             }
                             case 3:
                             case 4: {
+                                if (!unread.empty() && die(2)) {
+                                    ls.push_back(std::format("!{}({}, {})", pick(unread), expr(), ss.empty() || die(2) ? "_" : pick(ss)));
+                                    break;
+                                }
                                 const std::string t = pick({"t", "s", "p"});
                                 ls.push_back(std::format("!{}(a: {}{})", t, expr(), die(2) || ss.empty() ? "" : ", c: " + pick(ss)));
                                 break;
@@ -482,12 +658,14 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
                                 if (depth) break;
                                 std::vector<std::string> in = ns, is = ss;
                                 const std::string inner = self(self, in, is, depth + 1);
-                                const std::string v = std::format("x{}", fresh++);
+                                // The result may have the name of what is within.
+                                const std::string v = die(3) || in.empty() || std::ranges::contains(ns, in.back()) ? std::format("x{}", fresh++) : in.back();
+                                const std::string arg = in.empty() ? "1" : die(2) ? in.back() : pick(in) + " + " + in.back();
                                 const std::string fn = pick({"count", "sum", "min", "max", "mean"});
                                 // The names made within are not seen without.
                                 ls.push_back(fn == "count" ? std::format("{} = count : {{ {} }}", v, inner)
-                                             : fn == "mean" ? std::format("{} = to_number(mean to_float({}) * 1000.0 : {{ {} }})", v, in.empty() ? "1" : in.back(), inner)
-                                                            : std::format("{} = {} {} : {{ {} }}", v, fn, in.empty() ? "1" : in.back(), inner));
+                                             : fn == "mean" ? std::format("{} = to_number(mean to_float({}) * 1000.0 : {{ {} }})", v, arg, inner)
+                                                            : std::format("{} = {} {} : {{ {} }}", v, fn, arg, inner));
                                 ns.push_back(v);
                                 break;
                             }
@@ -514,7 +692,14 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
         const std::string q = std::format("SELECT * FROM (DATALOG $${}$$) o(n, w) {} ORDER BY n, w", program,
                                           die(2) ? "" : die(2) ? std::format("WHERE n = {}", die(5)) : std::format("WHERE n > {} AND w = '{}'", die(3), char('a' + die(4))));
         const std::string r = rows(*db, q);
-        if (r.starts_with("42") || r.starts_with("22") || r.starts_with("XX")) {
+        // The rows of s, which has no key, in an aggregate; a name that is within an aggregate and without, bound too late.
+        if (r.contains("cannot be counted") || r.starts_with("42P10:")) {
+            refused++;
+            ByEngine e;
+            CHECK(rows(*db, q + " -- by the engine").substr(0, 5) == r.substr(0, 5));
+            continue;
+        }
+        if (r.size() > 6 && r[5] == ':') {
             INFO(q);
             CHECK(r.substr(0, 5) == "");          // the programs are made right
             continue;
@@ -522,6 +707,7 @@ TEST_CASE("program query: Q1, random programs", "[sql][program-query]")
         rows_seen += !r.empty();
         queries += same(*db, q);
     }
-    CHECK(queries > Programs * 9 / 10);
+    CHECK(refused < Programs / 10);
+    CHECK(queries == Programs - refused);
     CHECK(rows_seen > Programs / 3);
 }

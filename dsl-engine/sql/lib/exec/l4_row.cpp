@@ -22,6 +22,7 @@
 
 #include <cstring>
 #include <format>
+#include <map>
 #include <ranges>
 #include <set>
 #include <unordered_map>
@@ -103,6 +104,57 @@ private:
     // ---- V-f: `column = value` on its way down (docs/sql-datalog-views-design.md, 16)
 
     std::vector<Want> wants_;           // of the relation lowered next
+
+    // ---- relations that several places read (docs/query-core-design.md, 8)
+
+    struct Let {
+        l4ir::Binding::Ref binding;
+        PlanP plan;                     // for the readers that ask for nothing that an index finds
+        const void* reader{};           // the first of them
+        int own{};                      // the plans made for what the others ask
+    };
+    std::map<int32_t, Let> lets_;
+    // Of a relation that is made of others, these of others: as many plans each, not as many as there are ways.
+    static constexpr int MaxOwn = 16;
+
+    Let* let_of(l4ir::Rel::Ref r)
+    {
+        const auto g = r.get_if<l4ir::Get::Ref>();
+        if (!g || !g->work()) return nullptr;
+        const auto at = lets_.find(*g->work());
+        return at == lets_.end() ? nullptr : &at->second;
+    }
+
+    Expected<PlanP> let(Let& x, const void* reader, std::vector<Want> wants)
+    {
+        if (!wants.empty() && x.own < MaxOwn) {
+            x.own++;
+            LOGOS_TRY(auto own, rel(x.binding.init(), wants));
+            if (found_by(*own, wants)) return own;
+        }
+        if (x.plan) {
+            x.plan->all |= x.reader != reader;
+            return x.plan;
+        }
+        LOGOS_TRY(auto all, rel(x.binding.init()));
+        auto p = std::make_shared<Plan>();
+        p->kind = PK::kept;
+        p->types = all->types;
+        p->names = all->names;
+        p->program = std::string(x.binding.name().value_or(""));
+        if (env_.st) p->reads = plan_rows(*env_.st, *all);
+        p->inputs = {std::move(all)};
+        x.reader = reader;
+        return x.plan = std::move(p);
+    }
+
+    // `p`'s rows that `conds` are true of; by an index that the statement makes, in a frame.
+    Expected<PlanP> picked(PlanP p, std::vector<BExprP> conds)
+    {
+        if (!env_.st || !std::ranges::any_of(conds, [](const BExprP& c) { return reads_frame(c); })) return filtered(std::move(p), conds);
+        const int w = int(p->types.size());
+        return plan_block(*env_.st, {Unit{{std::move(p), 0, w}, {}}}, std::move(conds), w);
+    }
 
     Expected<PlanP> rel(l4ir::Rel::Ref r, std::vector<Want> wants)
     {
@@ -204,6 +256,20 @@ private:
         }
     }
 
+    // Whether `r` has more in it than tables joined and their columns: a group, a subquery for each row.
+    static bool computed(l4ir::Rel::Ref r)
+    {
+        if (const auto m = r.get_if<l4ir::Map::Ref>()) return computed(m->input());
+        if (const auto j = r.get_if<l4ir::Join::Ref>()) {
+            const auto ins = j->inputs();
+            for (size_t i = 0; i < ins.size(); i++) {
+                if (computed(ins[i])) return true;
+            }
+            return false;
+        }
+        return !r.get_if<l4ir::Get::Ref>();
+    }
+
     // `r`'s rows that `conds` (steady, over its columns, each reading some) are true of: computed on the way as far below as
     // they can be, and nowhere again.
     Expected<PlanP> lower_under(l4ir::Rel::Ref r, std::vector<BExprP> conds, std::vector<Want> wants)
@@ -215,6 +281,10 @@ private:
         if (unplanned_join(r)) {
             under_ = std::move(conds);
             return rel(r, std::move(wants));
+        }
+        if (const auto x = r.get_if<l4ir::LetRec::Ref>(); x && x->body()) {
+            LOGOS_TRY_VOID(begin(*x));
+            return lower_under(*x->body(), std::move(conds), std::move(wants));
         }
         const int w = int(l4::width(r));
         if (auto g = r.get_if<l4ir::Get::Ref>(); g && !g->dl()) {
@@ -229,18 +299,32 @@ private:
             if (!j || !j->dl()) {
                 LOGOS_TRY(const auto exprs, list(m->scalars()));
                 std::vector<BExprP> here;
+                std::optional<bool> dear;
                 for (auto& c: conds) {
                     std::vector<int> slots;
                     slots_of(*c, slots);
-                    const bool below = harmless(c) && std::ranges::all_of(slots, [&](int i) { return exprs[size_t(i)]->kind == BK::column; });
+                    // Rows that are dear to compute are kept over the runs of a frame, unless an index finds them (`wants`).
+                    const bool framed = reads_frame(c);
+                    if (framed && !dear) dear = computed(body);
+                    const bool below = !(framed && *dear) && harmless(c) && std::ranges::all_of(slots, [&](int i) { return exprs[size_t(i)]->kind == BK::column; });
                     (below ? under_ : here).push_back(std::move(c));
                 }
                 LOGOS_TRY(auto p, rel(r, std::move(wants)));
-                return filtered(std::move(p), here);
+                return picked(std::move(p), std::move(here));
             }
         }
         LOGOS_TRY(auto p, rel(r, std::move(wants)));
-        return filtered(std::move(p), conds);
+        return picked(std::move(p), std::move(conds));
+    }
+
+    Expected<void> begin(const l4ir::LetRec::Ref& n)
+    {
+        for (size_t i = 0; i < n.bindings().size(); i++) {
+            const auto b = n.bindings()[i];
+            if (b.step()) return lower_error("a LetRec with a body and a step (Datalog's: P6)");
+            lets_.try_emplace(b.work(), Let{b, {}, {}, 0});
+        }
+        return {};
     }
 
     // An unplanned join, its rows that `under` are true of.
@@ -342,14 +426,14 @@ private:
         int at = 0;
         for (const auto& x: ins) {
             const int w = int(l4::width(x));
-            if (x.get_if<l4ir::Get::Ref>() || x.get_if<l4ir::Apply::Ref>()) {
+            if ((x.get_if<l4ir::Get::Ref>() && !let_of(x)) || x.get_if<l4ir::Apply::Ref>()) {
                 LOGOS_TRY(auto u, rel(x));
                 units.push_back(Unit{{std::move(u), at, at + w}, {}});
                 at += w;
                 continue;
             }
             std::vector<BExprP> own;
-            if (unplanned_join(x) || x.get_if<l4ir::Map::Ref>()) {
+            if (unplanned_join(x) || x.get_if<l4ir::Map::Ref>() || x.get_if<l4ir::LetRec::Ref>()) {
                 const bool view = !unplanned_join(x);
                 std::erase_if(cs, [&](const BExprP& c) {
                     if (!moves_to(c, at, at + w) || (view && !harmless(c))) return false;
@@ -629,6 +713,10 @@ private:
                     q.kind = PK::external;
                     LOGOS_TRY(q.ext, object(env_.externals, *x, "external relation"));
                 }
+                else if (Let* const x = let_of(r)) {
+                    LOGOS_TRY(p, let(*x, r.id(), wants));
+                    return {};
+                }
                 else if (auto w = n.work()) {
                     q.kind = PK::worktable;
                     q.cte = *w;
@@ -851,13 +939,18 @@ private:
             [&](const l4ir::LetRec::Ref& n) -> Expected<void> {
                 common(q, n);
                 const auto bs = n.bindings();
-                if (bs.size() != 1 || n.body()) return lower_error("a LetRec of more than one binding, or a body (Datalog's: P6)");
+                if (const auto body = n.body()) {
+                    LOGOS_TRY_VOID(begin(n));
+                    LOGOS_TRY(p, rel(*body, wants));
+                    return {};
+                }
+                if (bs.size() != 1 || !bs[0].step()) return lower_error("a LetRec of more than one binding, or of no step, without a body");
                 auto b = bs[0];
                 q.kind = PK::recursive;
                 q.cte = b.work();
                 q.all = b.merge() == 1;
                 LOGOS_TRY(q.in, in(b.init()));
-                LOGOS_TRY(q.in2, in(b.step()));
+                LOGOS_TRY(q.in2, in(*b.step()));
                 return {};
             },
             [&](const l4ir::Program::Ref& n) -> Expected<void> {
@@ -1065,11 +1158,22 @@ public:
         D(count_rows)
         D(once)
         D(keep_build)
+        D(program)
+        D(reads)
 #undef D
         auto x = [&](const BExprP& ea, const BExprP& eb, const char* f) { return expr(ea.get(), eb.get(), at + "." + f); };
         auto xs = [&](const std::vector<BExprP>& ea, const std::vector<BExprP>& eb, const std::string& f) { return exprs(ea, eb, at + "." + f); };
         std::string d;
         if (!(d = x(a->pred, b->pred, "pred")).empty()) return d;
+        if (bool(a->keyed) != bool(b->keyed)) return at + ".keyed";
+        if (a->keyed) {
+            if (!(d = xs(a->keyed->keys, b->keyed->keys, "keyed.keys")).empty()) return d;
+            if (!(d = xs(a->keyed->vals, b->keyed->vals, "keyed.vals")).empty()) return d;
+        }
+        if (a->inputs.size() != b->inputs.size()) return at + ".inputs";
+        for (size_t i = 0; i < a->inputs.size(); i++) {
+            if (!(d = plan(a->inputs[i].get(), b->inputs[i].get(), std::format("{}.inputs[{}]", at, i))).empty()) return d;
+        }
         if (!(d = xs(a->exprs, b->exprs, "exprs")).empty()) return d;
         if (!(d = xs(a->exprs2, b->exprs2, "exprs2")).empty()) return d;
         if (a->rows.size() != b->rows.size()) return at + ".rows";

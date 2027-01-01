@@ -344,6 +344,9 @@ enum class PK: uint8_t {
     setop,      // in, in2; setop, all
     recursive,  // in: the anchor, in2: the recursive term; cte; all
     worktable,  // cte
+    with,       // L4's: relations that several places read (`worktable`s), and what reads them
+    kept,       // inputs[0], of no frame, its rows kept in the statement; all: for several readers; keyed: read by the
+                // values of some columns, in a frame (docs/query-core-design.md, 8)
     // Datalog's (5.5):
     lookup,     // in; rel, read; exprs: the key's values of key_cols; take: columns appended;
                 // equal: pairs of the relation's columns that must be equal; mode

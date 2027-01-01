@@ -25,6 +25,8 @@
 #include <memoria/sql/datalog.hpp>
 
 #include <functional>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -44,16 +46,17 @@ public:
     struct Ops {
         std::function<Expected<SExpr>(SExpr, SqlType)> coerce;
         std::function<SExpr(std::string_view)> text;
+        std::function<int()> work;              // a number for a relation that is read twice
     };
 
-    ProgramQuery(StoreAccess& st, const ee::Analysed& a, std::vector<Input> inputs, Ops ops);
+    // How many atoms read each relation that `output` rests on, if the program can be a query: no recursion, nothing that counts
+    // in the order of the run (`ord`, `autoinc`, choice-domain, records).
+    static std::optional<std::vector<int>> reads(const ee::Analysed& a, int output, const std::set<int>& inputs);
 
-    // Whether the relation `output` of the program can be a query: no recursion, nothing that counts in the order of the run
-    // (`ord`, `autoinc`, choice-domain, records), and no derived relation that is read twice.
-    static bool fits(const ee::Analysed& a, int output, const std::set<int>& inputs);
+    ProgramQuery(StoreAccess& st, const ee::Analysed& a, std::vector<int> reads, std::vector<Input> inputs, Ops ops);
 
-    // The rows of a relation; `shown`: as the program's result.
-    Expected<RExpr> relation(int rel, bool shown);
+    // The program's rows, those of the relation `output`.
+    Expected<RExpr> rows(int output);
 
 private:
     struct Written;
@@ -62,9 +65,12 @@ private:
 
     StoreAccess& st_;
     const ee::Analysed& a_;
+    std::vector<int> reads_;
     std::vector<Input> inputs_;
     Ops ops_;
     std::vector<std::vector<const ee::Rule*>> rules_;     // of each relation
+    std::vector<make::Let> lets_;                         // the relations that are read twice, each after those that it reads
+    std::map<int, int> works_;                            // their numbers
 
     static SqlType type_of(ee::Kind k) noexcept;
     static SqlType column_type(const ee::Attr& a);
@@ -92,6 +98,9 @@ private:
     bool once(const std::vector<ee::Literal>& ls, size_t at) const;
     bool unique(const ee::Rule& r) const;
 
+    std::vector<std::string> names_of(int rel) const;
+    std::vector<SqlType> types_of(int rel) const;
+    Expected<RExpr> relation(int rel);
     Expected<RExpr> rule(const ee::Rule& r, const std::vector<SqlType>& types, const std::vector<std::string>& names);
     Expected<RExpr> given(RExpr r, const ee::RelDecl& d);
 };

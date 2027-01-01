@@ -447,6 +447,7 @@ struct DatabaseAccess {
     static Expected<Database> open(std::string_view path, StoreKind kind, bool copied);
     static Expected<Database> open_copied(std::string_view path) { return open(path, StoreKind::oltp, true); }
     static Engine& engine(const Database& d) { return *d.e_; }
+    static const Plan& plan(const Statement& s) { return *s.p_->plan; }
     static SessionRegistry& registry(const Database& d) { return *d.e_->registry; }
     // pg_database_size's: its file's bytes; 0 in memory (A-R9).
     static int64_t disk_size(const Database& d)

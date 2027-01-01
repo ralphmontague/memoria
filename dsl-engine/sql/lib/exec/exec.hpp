@@ -226,7 +226,7 @@ struct Plan {
     std::vector<bool> coll_explicit;     // G15: a set operation's columns whose collation is explicit
     PlanP in, in2;
     std::vector<PlanP> inputs;   // program: a plan a .table (V-a)
-    std::string program;         // program: its text
+    std::string program;         // program: its text; kept: the relation's name
     // program: asked for its rows whose columns `bind_cols` have the values `exprs` (V-f). Null: it gives all.
     std::shared_ptr<const class ProgramQuestion> question;
     std::shared_ptr<Table> table;
@@ -270,9 +270,10 @@ struct Plan {
     BExprP lo, hi;                    // scan by an index: the range of the column after bind_cols
     bool lo_strict{}, hi_strict{};
     std::vector<BExprP> in_items;     // scan by an index: or that column's values (IN)
-    // scan of a table: by an index that the statement makes for itself (docs/sql-plan-conditions-design.md, P3).
+    // scan of a table, or PK::kept: by an index that the statement makes for itself (docs/sql-plan-conditions-design.md, P3).
     std::shared_ptr<const KeyedRead> keyed;
     bool keep_build{};                // join: its right side gives the same rows in each run; the hash table is kept from the second on (P5)
+    int64_t reads{-1};                // kept: the rows of the tables below it, estimated
     int64_t est{-1};                  // a scan by an index, a filter: its rows as the planner has them; -1: it does not say
     // scan of a partitioned table (P1e E2): its leaves pruned, each by its
     // index or its scan; none: every leaf's scan.
@@ -408,6 +409,7 @@ struct Ctx {
     DlState& dl_state();
     std::unordered_map<const Plan*, KeyedIndex> keyed;
     std::unordered_map<const Plan*, KeptBuild> builds;
+    std::unordered_map<const Plan*, std::shared_ptr<struct KeptRead>> kept;       // PK::kept (lib/exec/kept.hpp)
     std::unordered_map<const Plan*, OrderedScan> ordered;
     bool release_rows{};              // W1: rows given in loops release their consumers' strings (a SELECT's)
     int64_t work_mem{};               // W2: the bytes an operator keeps before it spills (docs/sql-work-mem.md); 0: no bound

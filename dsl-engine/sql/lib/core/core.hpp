@@ -64,6 +64,7 @@ int64_t type_of(ir::Scalar::Ref s) noexcept;
 //   - an `Outer(i)` within an `Apply`'s or a `Sub`'s correlation frame;
 //   - a `Get(work)` of a binding in scope (a statement's snapshot, < 0, aside), as wide as it;
 //   - a `LetRec` binding's merge `set` or `bag` (`lattice` refused: A8);
+//   - a binding without a step read by the bindings after it and the body alone;
 //   - no cycle (a document is a DAG; recursion is `LetRec`'s, by `work`).
 // A violation is XX000 "L4: <what> (at <path>)", the path the fields from the root. Run
 // between passes in builds with assertions and in the tests.

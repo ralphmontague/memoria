@@ -1285,7 +1285,7 @@ namespace memoria::sql::ir::l4 {
 /// The schema `memoria.sql.ir.l4.Binding`.
 struct Binding {
     static constexpr uint64_t idl_code = 0x4000000000024ull;
-    static constexpr uint64_t idl_required = 0x1eull;
+    static constexpr uint64_t idl_required = 0xeull;
     ::logos::writ::TinyMapView idl_map_;
     /// A fresh document of this schema in `doc`, every field absent.
     static ::logos::expected<::memoria::sql::ir::l4::Binding> make(::logos::writ::WritCtr& doc) noexcept;
@@ -1303,9 +1303,12 @@ struct Binding {
     /// `init: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>` (key 3, required).
     ::memoria::sql::ir::l4::Rel init() const noexcept;
     ::logos::expected<void> set_init(const ::memoria::sql::ir::l4::Rel& v) noexcept;
-    /// `step: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>` (key 4, required).
-    ::memoria::sql::ir::l4::Rel step() const noexcept;
-    ::logos::expected<void> set_step(const ::memoria::sql::ir::l4::Rel& v) noexcept;
+    /// `step: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>>` (key 4).
+    std::optional<::memoria::sql::ir::l4::Rel> step() const noexcept;
+    ::logos::expected<void> set_step(const std::optional<::memoria::sql::ir::l4::Rel>& v) noexcept;
+    /// `name: logos.lang.option.Option<&str>` (key 5).
+    std::optional<std::string_view> name() const noexcept;
+    ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -2784,7 +2787,7 @@ namespace memoria::sql::ir::l4 {
 /// document (which must outlive the view); a child it reads is borrowed too.
 struct Binding::Ref {
     static constexpr uint64_t idl_code = 0x4000000000024ull;
-    static constexpr uint64_t idl_required = 0x1eull;
+    static constexpr uint64_t idl_required = 0xeull;
     ::logos::writ::TinyMapRef idl_map_;
     /// `o` read as this schema: none unless a tiny map of its code holding every required field.
     static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
@@ -2802,8 +2805,10 @@ struct Binding::Ref {
     ::logos::idl::WireRef<uint8_t>::type merge() const noexcept;
     /// `init: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>` (key 3), borrowed.
     ::logos::idl::WireRef<::memoria::sql::ir::l4::Rel>::type init() const noexcept;
-    /// `step: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>` (key 4), borrowed.
-    ::logos::idl::WireRef<::memoria::sql::ir::l4::Rel>::type step() const noexcept;
+    /// `step: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l4.Rel>>` (key 4), borrowed.
+    ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::type step() const noexcept;
+    /// `name: logos.lang.option.Option<&str>` (key 5), borrowed.
+    ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -6140,7 +6145,7 @@ inline auto ::memoria::sql::ir::l4::LetRec::set_body(const std::optional<::memor
     return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l4::Rel>>(idl_map_, 11, v);
 }
 inline auto ::memoria::sql::ir::l4::Binding::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Binding> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(4));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(5));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l4::Binding{std::move(m)};
 }
@@ -6184,14 +6189,23 @@ inline auto ::memoria::sql::ir::l4::Binding::Ref::init() const noexcept -> ::log
 inline auto ::memoria::sql::ir::l4::Binding::set_init(const ::memoria::sql::ir::l4::Rel& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<::memoria::sql::ir::l4::Rel>(idl_map_, 3, v);
 }
-inline auto ::memoria::sql::ir::l4::Binding::step() const noexcept -> ::memoria::sql::ir::l4::Rel {
-    return ::logos::idl::Wire<::memoria::sql::ir::l4::Rel>::read(idl_map_.at(4), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Binding::step() const noexcept -> std::optional<::memoria::sql::ir::l4::Rel> {
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::l4::Rel>>::read(idl_map_.at(4), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Binding::Ref::step() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::l4::Rel>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::l4::Rel>::read(idl_map_.at(4), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Binding::Ref::step() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::type {
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l4::Rel>>::read(idl_map_.at(4), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Binding::set_step(const ::memoria::sql::ir::l4::Rel& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<::memoria::sql::ir::l4::Rel>(idl_map_, 4, v);
+inline auto ::memoria::sql::ir::l4::Binding::set_step(const std::optional<::memoria::sql::ir::l4::Rel>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l4::Rel>>(idl_map_, 4, v);
+}
+inline auto ::memoria::sql::ir::l4::Binding::name() const noexcept -> std::optional<std::string_view> {
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(5), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Binding::Ref::name() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(5), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Binding::set_name(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 5, v);
 }
 inline auto ::memoria::sql::ir::l4::Apply::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Apply> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(11));

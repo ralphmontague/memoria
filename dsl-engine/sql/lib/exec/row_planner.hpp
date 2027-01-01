@@ -62,6 +62,8 @@ bool reads_frame(const Plan& p);
 bool reads_frame(const BExprP& e);
 // Whether its rows are found by a value of its frame, all the way down to the tables.
 bool found_by_frame(const Plan& p);
+// Or by the values of `wants`.
+bool found_by(const Plan& p, const std::vector<Want>& wants);
 // The rows of the tables that it reads, estimated as if it read them whole.
 int64_t plan_rows(StoreAccess& st, const Plan& p);
 

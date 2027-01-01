@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <format>
+#include <set>
 
 namespace memoria::sql {
 
@@ -120,6 +121,16 @@ std::string line(const Plan& p)
             const char* op = p.setop == SetOp::union_ ? "Union" : p.setop == SetOp::intersect ? "Intersect" : "Except";
             return std::format("{}{}", op, p.all ? " All" : "");
         }
+        case PK::with: return "With";
+        case PK::kept: {
+            if (!p.keyed) return std::format("Relation {}{}", p.program, p.all ? " (kept)" : "");
+            if (p.keyed->keys.empty()) return "Kept Rows";
+            std::vector<int> slots;
+            for (const auto& k: p.keyed->keys) slots_of(*k, slots);
+            std::string cols;
+            for (size_t i = 0; i < slots.size(); i++) cols += (i ? ", " : "") + p.names[size_t(slots[i])];
+            return std::format("Kept Rows (statement's index: {})", cols);
+        }
         case PK::recursive: return std::format("Recursive Union{}", p.all ? " All" : "");
         case PK::worktable: return "WorkTable Scan";
         case PK::lookup: return "Lookup";
@@ -135,19 +146,21 @@ std::string line(const Plan& p)
     return "?";
 }
 
-void walk(const Plan& p, int depth, std::vector<std::string>& out)
+void walk(const Plan& p, int depth, std::vector<std::string>& out, std::set<const Plan*>& kept)
 {
     std::string s = depth ? std::string(size_t(depth - 1) * 6, ' ') + "  ->  " : std::string();
     s += line(p);
     if (p.jit) s += " [compiled]";
-    out.push_back(std::move(s));
-    if (p.in) walk(*p.in, depth + 1, out);
-    if (p.in2) walk(*p.in2, depth + 1, out);
+    const bool again = p.kind == PK::kept && !kept.insert(&p).second;
+    out.push_back(std::move(s) + (again ? ", as above" : ""));
+    if (again) return;
+    if (p.in) walk(*p.in, depth + 1, out, kept);
+    if (p.in2) walk(*p.in2, depth + 1, out, kept);
     for (size_t i = 0; i < p.inputs.size(); i++) {
-        if (!p.question || p.question->whole[i]) walk(*p.inputs[i], depth + 1, out);
+        if (!p.question || p.question->whole[i]) walk(*p.inputs[i], depth + 1, out, kept);
     }
     if (p.question) {
-        for (const auto& r: p.question->reads) walk(*r.plan, depth + 1, out);
+        for (const auto& r: p.question->reads) walk(*r.plan, depth + 1, out, kept);
     }
 }
 
@@ -156,7 +169,8 @@ void walk(const Plan& p, int depth, std::vector<std::string>& out)
 std::vector<std::string> explain(const Plan& p)
 {
     std::vector<std::string> out;
-    walk(p, 0, out);
+    std::set<const Plan*> kept;
+    walk(p, 0, out, kept);
     return out;
 }
 

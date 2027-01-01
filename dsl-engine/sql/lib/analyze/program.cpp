@@ -242,15 +242,17 @@ Expected<RExpr> Binder::program(RangeRef written)
         return refused(e.code, e.what, e.hint, written.program_at() ? (at ? at : written.pos()) : 0);
     }
     const std::vector<std::string> names = t.program_cols().strings();
-    if (rules && !programs_whole && !programs_by_engine.load(std::memory_order_relaxed) && ProgramQuery::fits(*rules, output, {tables.begin(), tables.end()})) {
+    std::optional<std::vector<int>> reads;
+    if (rules && !programs_whole && !programs_by_engine.load(std::memory_order_relaxed)) reads = ProgramQuery::reads(*rules, output, {tables.begin(), tables.end()});
+    if (reads) {
         std::vector<ProgramQuery::Input> in;
         for (size_t i = 0; i < tables.size(); i++) {
             in.push_back({tables[i], plain[i], keys_of(st_, plain[i])});
         }
-        ProgramQuery q(st_, *rules, std::move(in), {[this](SExpr e, SqlType to) { return coerce(std::move(e), to); }, [this](std::string_view s) {
+        ProgramQuery q(st_, *rules, std::move(*reads), std::move(in), {[this](SExpr e, SqlType to) { return coerce(std::move(e), to); }, [this](std::string_view s) {
             return constant(Value::of_text(TypeId::text, pool_.keep(std::string(s))), SqlType{TypeId::text});
-        }});
-        return q.relation(output, true);
+        }, [this] { return next_cte_++; }});
+        return q.rows(output);
     }
     std::vector<SqlType> types;
     for (const char k: std::string_view(t.program_kinds())) {

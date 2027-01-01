@@ -169,6 +169,7 @@ public:
 
 private:
     friend class Database;
+    friend struct DatabaseAccess;
     Statement(std::shared_ptr<Prepared> p, std::shared_ptr<Engine> owner): p_(std::move(p)), owner_(std::move(owner)) {}
     std::shared_ptr<Prepared> p_;
     // The session it runs in, kept while the statement is (a database ends

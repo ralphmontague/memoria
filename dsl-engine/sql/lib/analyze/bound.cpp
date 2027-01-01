@@ -457,7 +457,7 @@ PK RExpr::get_kind() const noexcept
         case RK4::Window: return PK::window;
         case RK4::FlatMap: return as<l4ir::FlatMap>(*this).srfs() ? PK::project_set : PK::range;
         case RK4::SetOp: return PK::setop;
-        case RK4::LetRec: return PK::recursive;
+        case RK4::LetRec: return as<l4ir::LetRec>(*this).body() ? PK::with : PK::recursive;
         case RK4::Apply: return PK::lateral;
         case RK4::Program: return PK::program;
     }
@@ -503,7 +503,10 @@ RExpr RExpr::get_in() const noexcept
         case RK4::Window: return handle(d_, as<l4ir::Window>(*this).input());
         case RK4::FlatMap: return handle(d_, as<l4ir::FlatMap>(*this).input());
         case RK4::SetOp: return handle(d_, as<l4ir::SetOp>(*this).inputs()[0]);
-        case RK4::LetRec: return handle(d_, as<l4ir::LetRec>(*this).bindings()[0].init());
+        case RK4::LetRec: {
+            const auto l = as<l4ir::LetRec>(*this);
+            return l.body() ? handle(d_, l.body()) : handle(d_, l.bindings()[0].init());
+        }
         case RK4::Apply: return handle(d_, as<l4ir::Apply>(*this).input());
         default: return {};
     }
@@ -517,7 +520,7 @@ RExpr RExpr::get_in2() const noexcept
             return in.size() < 2 ? RExpr() : handle(d_, in[1]);
         }
         case RK4::SetOp: return handle(d_, as<l4ir::SetOp>(*this).inputs()[1]);
-        case RK4::LetRec: return handle(d_, as<l4ir::LetRec>(*this).bindings()[0].step());
+        case RK4::LetRec: return handle(d_, as<l4ir::LetRec>(*this).bindings()[0].step());      // (none of a `with`)
         case RK4::Apply: return handle(d_, as<l4ir::Apply>(*this).inner());
         default: return {};
     }
@@ -532,6 +535,15 @@ std::vector<RExpr> RExpr::get_inputs() const
     }
     if (code_of<RK4>(n_) == RK4::Program) {
         for (const auto& x: as<l4ir::Program>(*this).inputs()) r.push_back(handle(d_, x));
+        return r;
+    }
+    if (code_of<RK4>(n_) == RK4::LetRec) {
+        const auto l = as<l4ir::LetRec>(*this);
+        for (size_t i = 0; i < l.bindings().size(); i++) {
+            r.push_back(handle(d_, l.bindings()[i].init()));
+            if (const auto step = l.bindings()[i].step()) r.push_back(handle(d_, *step));
+        }
+        if (const auto body = l.body()) r.push_back(handle(d_, *body));
         return r;
     }
     if (auto a = get_in()) r.push_back(a);
@@ -1035,6 +1047,24 @@ RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, std::vector<std::st
     auto bs = must(Seq<l4ir::Binding>::make(m.d->writ(), 1));
     must(bs.push_back(b));
     must(m.n.set_bindings(bs));
+    return m.done();
+}
+
+RExpr with(const std::vector<Let>& lets, RExpr body)
+{
+    Made<l4ir::LetRec> m(doc());
+    m.columns_of(body);
+    auto bs = must(Seq<l4ir::Binding>::make(m.d->writ(), lets.size()));
+    for (const Let& x: lets) {
+        auto b = must(l4ir::Binding::make(m.d->writ()));
+        must(b.set_work(int32_t(x.work)));
+        must(b.set_merge(uint8_t(1)));
+        must(b.set_init(typed(x.rows)));
+        must(b.set_name(x.name));
+        must(bs.push_back(b));
+    }
+    must(m.n.set_bindings(bs));
+    must(m.n.set_body(typed(body)));
     return m.done();
 }
 

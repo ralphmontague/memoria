@@ -117,17 +117,19 @@ bool reads_frame(const Plan& p)
 
 namespace {
 
-// Whether each run of `p` in one statement gives the same rows: it reads neither a frame nor a recursion's rows, and
-// nothing of it is volatile.
-bool same_each_run(const Plan& p)
+// Whether each run of `p` in one statement gives the same rows: it reads neither a frame (`framed`: but for the one that it
+// is given) nor a recursion's rows, and nothing of it is volatile.
+bool same_each_run(const Plan& p, bool framed = false)
 {
     switch (p.kind) {
+        case PK::kept: return (framed || !p.keyed || p.keyed->keys.empty()) && (p.all || same_each_run(*p.inputs[0]));
         case PK::one: case PK::values: case PK::range: case PK::scan: case PK::filter: case PK::project: case PK::extend: case PK::sort: case PK::distinct:
-        case PK::aggregate: case PK::window: case PK::limit: case PK::join: case PK::bind_join: case PK::setop: break;
+        case PK::aggregate: case PK::window: case PK::limit: case PK::join: case PK::bind_join: case PK::setop: case PK::lateral: break;
+        case PK::program: return !p.question;            // it runs once
         default: return false;
     }
-    if (any_own(p, [](const BExprP& e) { return reads_frame(e) || !steady_expr(e); })) return false;
-    return (!p.in || same_each_run(*p.in)) && (!p.in2 || same_each_run(*p.in2));
+    if (any_own(p, [&](const BExprP& e) { return (!framed && reads_frame(e)) || !steady_expr(e); })) return false;
+    return (!p.in || same_each_run(*p.in, framed)) && (!p.in2 || same_each_run(*p.in2, framed || p.kind == PK::lateral));
 }
 
 // Whether a join's hash table is the same: of the same rows, by the same keys.
@@ -141,30 +143,40 @@ bool reads_recursion(const Plan& p)
     return p.kind == PK::worktable || (p.in && reads_recursion(*p.in)) || (p.in2 && reads_recursion(*p.in2));
 }
 
-}   // namespace
-
-bool found_by_frame(const Plan& p)
+bool found_by(const Plan& p, const std::function<bool(const BExprP&)>& by)
 {
-    const auto by_frame = [](const BExprP& e) { return reads_frame(e); };
     switch (p.kind) {
         case PK::one: case PK::values: case PK::range: return true;
         case PK::scan:
             if (p.part) {
                 return std::ranges::all_of(p.part->leaves, [](const PartLeafRead& l) { return l.ix.ctr != 0; }) &&
-                       std::ranges::any_of(p.part->eqs, [](const auto& e) { return reads_frame(e.second); });
+                       std::ranges::any_of(p.part->eqs, [&](const auto& e) { return by(e.second); });
             }
-            return p.index && !p.gin && std::ranges::any_of(p.exprs, by_frame);
-        case PK::program: return p.question && std::ranges::any_of(p.exprs, by_frame);
+            return p.index && !p.gin && std::ranges::any_of(p.exprs, by);
+        case PK::program: return p.question && std::ranges::any_of(p.exprs, by);
         case PK::filter: case PK::project: case PK::sort: case PK::distinct: case PK::aggregate: case PK::project_set: case PK::window: case PK::limit:
         case PK::bind_join: case PK::lateral: case PK::apply:
-            return p.in && found_by_frame(*p.in);
-        case PK::setop: case PK::join: return found_by_frame(*p.in) && found_by_frame(*p.in2);
+            return p.in && found_by(*p.in, by);
+        case PK::setop: case PK::join: return found_by(*p.in, by) && found_by(*p.in2, by);
         default: return false;
     }
 }
 
+}   // namespace
+
+bool found_by_frame(const Plan& p)
+{
+    return found_by(p, [](const BExprP& e) { return reads_frame(e); });
+}
+
+bool found_by(const Plan& p, const std::vector<Want>& wants)
+{
+    return found_by(p, [&](const BExprP& e) { return std::ranges::contains(wants, e->key, [](const Want& w) { return w.val->key; }); });
+}
+
 int64_t plan_rows(StoreAccess& st, const Plan& p)
 {
+    if (p.kind == PK::kept && p.reads >= 0) return p.reads;
     int64_t n = p.kind == PK::scan && p.table ? table_rows(st, *p.table) : 0;
     if (p.in) n += plan_rows(st, *p.in);
     if (p.in2) n += plan_rows(st, *p.in2);
@@ -261,6 +273,7 @@ int64_t rows_of(StoreAccess& st, const Plan& p)
         case PK::one: return 1;
         case PK::values: return std::max<int64_t>(1, int64_t(p.rows.size()));
         case PK::scan: return p.table && !p.index && !p.part ? table_rows(st, *p.table) : 1000;
+        case PK::kept: return rows_of(st, *p.inputs[0]);
         case PK::filter: case PK::project: return p.in->kind == PK::scan || p.in->est >= 0 || p.in->kind == PK::filter ? rows_of(st, *p.in) : 1000;
         default: return 1000;
     }
@@ -890,7 +903,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         return p;
     };
     // No index: one that the statement makes, by the equalities of the unit's columns to what its frame gives (P3).
-    auto by_keys = [&](size_t u) {
+    auto frame_keys = [&](size_t u) -> std::shared_ptr<const KeyedRead> {
         auto r = std::make_shared<KeyedRead>();
         std::vector<int> local(size_t(row_width), 0);
         for (int i = units[u].lo; i < units[u].hi; i++) local[size_t(i)] = i - units[u].lo;
@@ -908,9 +921,36 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
                 break;
             }
         }
-        if (r->keys.empty()) return;
+        return r->keys.empty() ? nullptr : std::move(r);
+    };
+    auto by_keys = [&](size_t u) {
+        auto r = frame_keys(u);
+        if (!r) return;
         auto p = std::make_shared<Plan>(*units[u].plan);
         p->keyed = std::move(r);
+        units[u].plan = std::move(p);
+    };
+    // Of an input that is no table its rows are kept, and found so.
+    auto kept_by_keys = [&](size_t u) {
+        const PlanP& of = units[u].plan;
+        if (of->kind == PK::values || of->kind == PK::one || is_lateral_unit(of) || !same_each_run(*of)) return;
+        auto r = frame_keys(u);
+        if (!r) {
+            // By no key, when to read them is less than to compute them.
+            const Plan* rows = of.get();
+            while ((rows->kind == PK::project || rows->kind == PK::filter) && rows->in) rows = rows->in.get();
+            if (rows->kind == PK::scan || rows->kind == PK::range || rows->kind == PK::kept || rows->kind == PK::program) return;
+            // A frame's block is one that reads it.
+            if (!std::ranges::any_of(cs, [](const Conj& c) { return reads_frame(c.e); }) && !std::ranges::any_of(units, [](const Unit& x) { return reads_frame(*x.plan); })) return;
+            r = std::make_shared<KeyedRead>();
+        }
+        auto p = std::make_shared<Plan>();
+        p->kind = PK::kept;
+        p->types = of->types;
+        p->names = of->names;
+        p->reads = plan_rows(st, *of);
+        p->keyed = std::move(r);
+        p->inputs = {of};
         units[u].plan = std::move(p);
     };
     // The ranges `column op value` of unit u's columns, the values over no slots.
@@ -931,7 +971,10 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         const Plan* rows = units[u].plan.get();
         while (rows->kind == PK::project && rows->in) rows = rows->in.get();
         if (rows->kind == PK::values) est[u] = std::max<int64_t>(1, int64_t(rows->rows.size()));
-        if (!is_tab(u)) continue;
+        if (!is_tab(u)) {
+            kept_by_keys(u);
+            continue;
+        }
         est[u] = tab_size(u);
         auto eqs = tab_eqs(u, false);
         if (units[u].plan->table->part_spec) {
@@ -947,6 +990,12 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             continue;
         }
         auto ch = choose_index(st, *units[u].plan->table, eqs, eqs.size(), tab_ranges(u));
+        // A range alone, its bounds the frame's: nobody knows how much of the table that is.
+        const auto framed = [](const BExprP& e) { return e && reads_frame(e); };
+        if (ch.ctr && ch.vals.empty() && ch.in_items.empty() && (framed(ch.lo) || framed(ch.hi)) && frame_keys(u)) {
+            by_keys(u);
+            continue;
+        }
         if (ch.ctr) {
             est[u] = ch.est;
             units[u].plan = by_index(u, std::move(ch));

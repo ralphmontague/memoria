@@ -69,6 +69,15 @@ RExpr setop(SetOp op, bool all, RExpr l, RExpr r, std::vector<SqlType> types, st
 // WITH RECURSIVE: the anchor, and the term over the work table `cte`.
 RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, std::vector<std::string> names);
 
+// Relations that several places read by `worktable(work)`: the ones after each, and `body`. Computed once for all that do not
+// ask for some of the rows by an index.
+struct Let {
+    int work{};
+    std::string name;
+    RExpr rows;
+};
+RExpr with(const std::vector<Let>& lets, RExpr body);
+
 struct SortKey {
     int col{};
     bool desc{};

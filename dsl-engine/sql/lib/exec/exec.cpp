@@ -24,6 +24,7 @@
 #include "spill.hpp"
 #include "external_sort.hpp"
 #include "gin.hpp"
+#include "kept.hpp"
 #include "pg_regex.hpp"
 #include "pg_trgm.hpp"
 #include "pg_tsearch.hpp"
@@ -3306,49 +3307,15 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
             // PostgreSQL's worktable is a tuplestore). UNION's seen rows in a
             // RowSet, in memory (PostgreSQL's hash table is not spilled either).
             RowSet seen(p.types);
-            const RowCodec codec(p.types);
-            struct Step {
-                Rows rows;
-                std::optional<SpillFile> spill;
-            };
-            Step cur{Rows(p.types), {}}, next{Rows(p.types), {}};
-            std::string bytes;
-            uint32_t since_check = 0;
+            std::optional<KeptRows> cur, next(std::in_place, p.types);
             bool stopped = false;
-            auto keep = [&](RowRef r) -> Expected<void> {
-                if (next.spill) {
-                    bytes.clear();
-                    codec.encode(r, bytes);
-                    LOGOS_TRY(uint64_t off, next.spill->append(bytes));
-                    (void)off;
-                    return {};
-                }
-                LOGOS_TRY(uint32_t n, next.rows.append(r));
-                (void)n;
-                if (ctx.work_mem > 0 && ctx.st && ++since_check == 256) {
-                    since_check = 0;
-                    if (int64_t(next.rows.bytes()) > ctx.work_mem) {
-                        LOGOS_TRY(next.spill, SpillFile::create(ctx.st));
-                        Row v(p.types.size());
-                        for (size_t i = 0; i < next.rows.size(); i++) {
-                            next.rows.decode(i, v);
-                            bytes.clear();
-                            codec.encode(RowRef(v), bytes);
-                            LOGOS_TRY(uint64_t off, next.spill->append(bytes));
-                            (void)off;
-                        }
-                        next.rows = Rows(p.types);
-                    }
-                }
-                return {};
-            };
             auto add = [&](RowRef r) -> Expected<bool> {
                 if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
                 if (!p.all) {
                     LOGOS_TRY(bool fresh, seen.insert(r));
                     if (!fresh) return true;
                 }
-                LOGOS_TRY_VOID(keep(r));
+                LOGOS_TRY_VOID(next->append(r, ctx));
                 LOGOS_TRY(bool m, sink(r));
                 if (!m) {
                     stopped = true;
@@ -3363,20 +3330,20 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                 int cte;
                 ~Erase() { ctx.worktables.erase(cte); }
             } erase{ctx, p.cte};
-            while (!stopped && (next.rows.size() > 0 || next.spill)) {
+            while (!stopped && !next->empty()) {
                 // An iteration that adds nothing new still counts (I1).
                 LOGOS_TRY_VOID(ctx.poll_interrupt());
                 std::swap(cur, next);
-                next.rows = Rows(p.types);
-                next.spill.reset();
-                since_check = 0;
-                ctx.worktables[p.cte] = cur.spill ? Ctx::WorkTable{nullptr, 0, 0, &*cur.spill, &codec}
-                                                  : Ctx::WorkTable{&cur.rows, 0, cur.rows.size(), nullptr, nullptr};
+                next.emplace(p.types);
+                ctx.worktables[p.cte] = cur->work_table();
                 LOGOS_TRY(bool r2, run(*p.in2, ctx, add));
                 (void)r2;
             }
             return !stopped;
         }
+
+        case PK::kept: return run_kept(p, ctx, sink);
+        case PK::with: break;
 
         case PK::program: {
             if (p.question) {

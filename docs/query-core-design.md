@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b built 2027-01-01, QC2c is next. The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -155,9 +155,13 @@ of texts by their bytes, witnesses of an aggregate.)
 **Values.** A variable has the type of its column. It becomes the program's (an integer a `bigint`, a date a word) where a functor takes it or a head
 gives it out. What comes out is as before: no -0, a numeric without zeros behind it.
 
-**A relation that is read more than once** is computed once, unless a reader asks it for some of its rows by a condition. Then this reader has the
-relation's plan for itself, by the condition, as `WITH` has now. L4 says it by a `LetRec` whose binding has no step, with a body. The executor keeps the
-rows of the first read, in `work_mem` and then in a spill. SQL's `WITH .. AS MATERIALIZED` gets the same.
+**A relation that is read more than once** is computed once, unless a reader asks it for some of its rows by a condition that an index finds. Then
+this reader has the relation's plan for itself, by the condition, as `WITH` has now. L4 says it by a `LetRec` whose bindings have no step, with a body.
+The executor keeps the rows, in `work_mem` and then in a spill.
+
+**A relation in a frame.** An aggregate over `q(a, _)` is run for each `a` outside. Where `q`'s rule finds `a` by an index of a table it reads that.
+Where it does not, `q` would be computed again for each `a`. The statement keeps its rows then, with an index of its own, as it does for a table (P3
+of [sql-plan-conditions-design.md](sql-plan-conditions-design.md)). This holds for SQL's subqueries over views as well.
 
 **What stays with the `Program` node** until QC3: recursion, `choice-domain`, `autoinc()`, `ord()`, which count in the order of the run, and records.
 
@@ -168,7 +172,7 @@ tables with indexes, equal rows, NULLs and each type. Q2 for the joins: the rule
 
 ### QC2a, how it is built
 
-`ProgramQuery`, `lib/analyze/program_query.cpp`. `Binder::program` reads and checks the rules as before, asks `ProgramQuery::fits`, and binds the
+`ProgramQuery`, `lib/analyze/program_query.cpp`. `Binder::program` reads and checks the rules as before, asks `ProgramQuery::reads`, and binds the
 program as a query or leaves the `Program` node.
 
 - **No `Distinct` where a key says so.** A rule's rows need none when all that its body binds follows from the head: an atom over a table whose key is
@@ -178,7 +182,7 @@ program as a query or leaves the `Program` node.
 - **A value is written where it is used**, up to eight nodes of an expression. A larger one is computed once, in a lateral unit, so that a chain
   `b = a + a, c = b + b, ..` stays as long as it is written.
 - **A constant narrows to its column's type** where it is a value of it, as in SQL: `t(a: 7)` over an `int` asks the index of `int`.
-- **What stays with the engine of its own** besides the list above: a relation that is read twice (QC2b), a `range` that stands elsewhere than beside
+- **What stays with the engine of its own** besides the list above: a `range` that stands elsewhere than beside
   `=`, a nest of more than 64 relations.
 - **The keeper of incremental views** sees programs whole (`Binder::programs_whole`): the circuit takes rules, until QC4.
 - **The switch** of law Q1: `Binder::programs_by_engine`, or `MEMORIA_SQL_PROGRAMS=engine` in the environment.
@@ -190,3 +194,37 @@ of them.
 Found on the way, both wrong before: `x = range(..)` with an `x` that is bound already, by another atom or by a condition from outside, was an error of
 the program's engine ("gives several values") and is now a condition on `x`. An aggregate in a rule's head over an undeclared table was an internal
 error (QC1) and has the message that it had over a declared one.
+
+### QC2b, how it is built
+
+- **In L4** a program is a `LetRec` with a body when a relation of it has several readers: one binding for each such relation, without a step, seen by
+  the bindings after it and by the body. A reader is a `Get` of the binding's number. So the tree is as long as the program, however many ways lead to
+  a table: forty relations, each of which reads the one before twice, are forty bindings.
+- **A reader with a condition of its own** (`Want`) gets the relation's plan for itself when an index finds its rows, for sixteen readers of a relation
+  at most. The others read one plan, `PK::kept`. EXPLAIN shows it as `Relation q (kept)`, and `as above` at the next place.
+- **The rows kept** (`lib/exec/kept.hpp`, `KeptRows`) are in memory and go to a spill past `work_mem`. `WITH RECURSIVE` keeps its rows by the same class.
+- **In a frame** an input that is no table, gives the same rows each run and has an equality with the frame is kept with an index, pairs of a hash and a
+  place, 16 bytes a row, within `work_mem`. The first run passes by without keeping anything, for it may be the only one. EXPLAIN: `Kept Rows
+  (statement's index: a)`.
+- **Without an equality** the rows are kept too, and each run reads all of them, when they are dearer than a scan. An inequality with the frame,
+  `q(b, m), b < a`, goes down into tables and their joins, and not into what has a group or a subquery in it: the rows would be others for each `a`.
+- **An equality comes before a range** whose bounds are the frame's: `count : { t(a: c, b: b), c < a }` makes an index by `b` of its own and does not
+  read half of the table by the key `a`.
+- SQL's subqueries over views have all of this, since it is the planner's. What a `WITH .. AS MATERIALIZED` asks for is not done: L2 does not keep the word.
+
+Milliseconds on `build/dev`, 4000 rows of `t` and 12 000 of `e`, for each row of `t`:
+
+| | QC2a | QC2b | the programs' engine |
+|---|---|---|---|
+| `!q(a)`, `q` a computed column | 1304 | 6 | 7 |
+| `count : { q(a, _) }` | 7708 | 13 | 8 |
+| `count : { t(a: c, b: b), c < a }` | 2570 | 12 | 4 |
+| `count : { q(b, m), b < a }`, `q` with a sum (2000 and 6000 rows) | 1812 | 65 | 43 |
+
+**Found on the way**, by random programs that read relations several times and by the corpus:
+
+- A name that is the aggregate's result and a variable within it, `y = max z + y : { .. }`, had the variable's value (QC2a).
+- A program asked by a value of such a name passed the value into the aggregate and lost rows: `r(x, n) :- t(x), n = count : { n = range(x, 2) }` with
+  `WHERE n = 3`. The same in the circuit, for relations on demand (`lib/demand.cpp`, `chosen_in`).
+- SQL's own: the hash table that a correlated subquery's join keeps over its runs (P5) was kept also when the key of its side reads the outer row,
+  `(SELECT .. FROM c JOIN b ON b.y + a.x = c.z) FROM a`. Wrong rows from the third outer row on.

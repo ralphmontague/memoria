@@ -171,6 +171,24 @@ struct Doc {
         ok(l.set_bindings(bs));
         return l;
     }
+    // Bindings without a step, 5, 6 .., and what reads them.
+    l4ir::Rel let(std::vector<l4ir::Rel> rows, std::optional<l4ir::Rel> body)
+    {
+        auto bs = ok(logos::idl::Seq<l4ir::Binding>::make(doc));
+        for (size_t i = 0; i < rows.size(); i++) {
+            auto b = ok(l4ir::Binding::make(doc));
+            ok(b.set_work(int32_t(5 + i)));
+            ok(b.set_merge(1));
+            ok(b.set_init(rows[i]));
+            ok(b.set_name(i ? "r" : "q"));
+            ok(bs.push_back(b));
+        }
+        auto l = ok(l4ir::LetRec::make(doc));
+        ok(l.set_types(l4_types(body ? *body : rows[0])));
+        ok(l.set_bindings(bs));
+        if (body) ok(l.set_body(*body));
+        return l;
+    }
     static logos::idl::Seq<int64_t> l4_types(const l4ir::Rel& r)
     {
         return r.visit([](const auto& n) { return n.types(); });
@@ -327,6 +345,26 @@ TEST_CASE("sql l4: the verifier's rules, each with its message", "[sql][l4]")
         auto wide = d.filter(d.work(5, {I4, I4}), d.call(8, {d.col(0), d.col(0)}));
         CHECK(error_of(l4::verify(d.letrec(5, 0, init, wide).idl_borrow())) ==
               "L4: Get of binding 5 of 1 columns, 2 read (at LetRec.bindings[0].step:Filter.input:Get)");
+    }
+    SECTION("a binding without a step is read by those after it and by the body")
+    {
+        Doc d;
+        auto t = d.table(0, {I4});
+        auto five = d.work(5, {I4}), six = d.work(6, {I4});
+        auto l = d.let({t, d.join(0, {five, five})}, d.join(0, {five, d.work(6, {I4, I4})}));
+        CHECK(l4::verify(l.idl_borrow()));
+        CHECK(l4::print(l.idl_borrow()) ==
+              "LetRec 5 q bag, 6 r bag -> (integer, integer, integer)\n"
+              "  5 init: Get t0 -> (integer)\n"
+              "  6 init: Join inner -> (integer, integer)\n"
+              "    #1=Get work 5 -> (integer)\n"
+              "    #1\n"
+              "  body: Join inner -> (integer, integer, integer)\n"
+              "    #1\n"
+              "    Get work 6 -> (integer, integer)\n");
+        CHECK(error_of(l4::verify(d.let({five, t}, five).idl_borrow())) == "L4: Get of binding 5, not in scope (at LetRec.bindings[0].init:Get)");
+        CHECK(error_of(l4::verify(d.let({six, t}, five).idl_borrow())) == "L4: Get of binding 6, not in scope (at LetRec.bindings[0].init:Get)");
+        CHECK(error_of(l4::verify(d.let({t}, {}).idl_borrow())) == "L4: a binding without a step, and no body (at LetRec.bindings[0])");
     }
     SECTION("a statement's snapshot is read without a binding")
     {

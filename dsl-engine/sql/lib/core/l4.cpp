@@ -434,7 +434,7 @@ private:
                 const auto bs = lr.bindings();
                 if (bs.size() == 0) return fail("a LetRec of no bindings", at);
                 const auto saved = bindings_;
-                // The bindings' widths: their first rows'.
+                // The bindings' widths: their first rows'. One without a step is read by those after it alone.
                 for (size_t i = 0; i < bs.size(); i++) {
                     auto b = bs[i];
                     const std::string ba = std::format("{}.bindings[{}]", at, i);
@@ -442,14 +442,19 @@ private:
                     if (b.merge() == 2) return fail("a binding of merge lattice (not supported: A8)", ba);
                     if (b.merge() > 2) return fail(std::format("a binding of merge {}", b.merge()), ba);
                     if (!b.init()) return fail("a binding without its first rows", ba);
-                    bindings_[b.work()] = width(b.init());
+                    if (b.step()) bindings_[b.work()] = width(b.init());
+                    else if (!lr.body()) return fail("a binding without a step, and no body", ba);
                 }
                 auto check = [&]() -> Expected<void> {
                     for (size_t i = 0; i < bs.size(); i++) {
                         auto b = bs[i];
                         const std::string ba = std::format("{}.bindings[{}]", at, i);
                         LOGOS_TRY(const size_t ni, input(b.init(), ba.substr(at.size() + 1) + ".init"));
-                        LOGOS_TRY(const size_t ns, input(b.step(), ba.substr(at.size() + 1) + ".step"));
+                        if (!b.step()) {
+                            bindings_[b.work()] = ni;
+                            continue;
+                        }
+                        LOGOS_TRY(const size_t ns, input(*b.step(), ba.substr(at.size() + 1) + ".step"));
                         if (ni != ns) return fail(std::format("a binding's first rows of {} columns, its step's {}", ni, ns), ba);
                     }
                     if (auto body = lr.body()) {
@@ -585,7 +590,7 @@ private:
             [&](const ir::LetRec::Ref& x) {
                 for (size_t i = 0; i < x.bindings().size(); i++) {
                     f(x.bindings()[i].init());
-                    f(x.bindings()[i].step());
+                    if (const auto step = x.bindings()[i].step()) f(*step);
                 }
                 if (auto b = x.body()) f(*b);
             },
@@ -793,7 +798,7 @@ private:
                 std::string s;
                 for (size_t i = 0; i < lr.bindings().size(); i++) {
                     auto b = lr.bindings()[i];
-                    s += std::format(" {}{} {}", i ? ", " : "", b.work(), b.merge() == 0 ? "set" : b.merge() == 1 ? "bag" : "lattice");
+                    s += std::format("{} {}{}{} {}", i ? "," : "", b.work(), b.name() ? " " : "", b.name().value_or(""), b.merge() == 0 ? "set" : b.merge() == 1 ? "bag" : "lattice");
                 }
                 return s;
             },
@@ -832,7 +837,7 @@ private:
             for (size_t i = 0; i < lr->bindings().size(); i++) {
                 auto b = lr->bindings()[i];
                 line(b.init(), depth + 1, std::format("{} init: ", b.work()));
-                line(b.step(), depth + 1, std::format("{} step: ", b.work()));
+                if (const auto step = b.step()) line(*step, depth + 1, std::format("{} step: ", b.work()));
             }
             if (auto b = lr->body()) line(*b, depth + 1, "body: ");
             return;

@@ -180,13 +180,14 @@ struct ProgramQuery::Body {
     }
 };
 
-ProgramQuery::ProgramQuery(StoreAccess& st, const Analysed& a, std::vector<Input> inputs, Ops ops): st_(st), a_(a), inputs_(std::move(inputs)), ops_(std::move(ops))
+ProgramQuery::ProgramQuery(StoreAccess& st, const Analysed& a, std::vector<int> reads, std::vector<Input> inputs, Ops ops)
+    : st_(st), a_(a), reads_(std::move(reads)), inputs_(std::move(inputs)), ops_(std::move(ops))
 {
     rules_.resize(a_.program.rels.size());
     for (const Rule& r: a_.program.rules) rules_[size_t(r.head.rel_id)].push_back(&r);
 }
 
-bool ProgramQuery::fits(const Analysed& a, int output, const std::set<int>& inputs)
+std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int output, const std::set<int>& inputs)
 {
     const ee::Program& p = a.program;
     std::vector<int> reads(p.rels.size()), depth(p.rels.size());
@@ -198,12 +199,12 @@ bool ProgramQuery::fits(const Analysed& a, int output, const std::set<int>& inpu
         for (const int rel: s.rels) {
             if (!wanted[size_t(rel)]) continue;
             const RelDecl& d = p.rels[size_t(rel)];
-            if (s.recursive || !d.choice.empty()) return false;
-            if (std::ranges::any_of(d.attrs, [](const Attr& x) { return !x.record.empty(); })) return false;
+            if (s.recursive || !d.choice.empty()) return std::nullopt;
+            if (std::ranges::any_of(d.attrs, [](const Attr& x) { return !x.record.empty(); })) return std::nullopt;
             if (inputs.contains(rel) && rules[size_t(rel)].empty()) continue;
-            if (reads[size_t(rel)] > 1 || depth[size_t(rel)] > MaxDepth) return false;
+            if (depth[size_t(rel)] > MaxDepth) return std::nullopt;
             for (const Rule* r: rules[size_t(rel)]) {
-                if (!written_as_query(r->body) || !std::ranges::all_of(r->head.args, [](const ExprPtr& x) { return written_as_query(x); })) return false;
+                if (!written_as_query(r->body) || !std::ranges::all_of(r->head.args, [](const ExprPtr& x) { return written_as_query(x); })) return std::nullopt;
                 const auto read = [&](const Atom& x) {
                     wanted[size_t(x.rel_id)] = true;
                     reads[size_t(x.rel_id)]++;
@@ -214,7 +215,7 @@ bool ProgramQuery::fits(const Analysed& a, int output, const std::set<int>& inpu
             }
         }
     }
-    return true;
+    return reads;
 }
 
 // ---- values
@@ -468,7 +469,7 @@ Expected<void> ProgramQuery::assign(int var, const ExprPtr& e, Body& b)
         x = Written{column(b, at)};
     }
     if (partial) b.conds.push_back(has_value(x.e));
-    b.home.emplace(var, std::move(x));
+    b.home.insert_or_assign(var, std::move(x));          // not the witness of its name that an aggregate has
     return {};
 }
 
@@ -590,7 +591,16 @@ Expected<std::vector<SExpr>> ProgramQuery::atom(const Atom& a, Body& b, bool dis
     };
     const Input* const in = input(rel);
     if (!in) {
-        LOGOS_TRY(auto r, relation(rel, false));
+        if (reads_[size_t(rel)] > 1) {
+            if (!works_.contains(rel)) {
+                LOGOS_TRY(auto r, relation(rel));
+                works_[rel] = ops_.work();
+                lets_.push_back({works_[rel], a_.program.rels[size_t(rel)].name, std::move(r)});
+            }
+            as_is(make::worktable(works_[rel], types_of(rel), names_of(rel), {}));
+            return columns;
+        }
+        LOGOS_TRY(auto r, relation(rel));
         as_is(std::move(r));
         return columns;
     }
@@ -723,16 +733,31 @@ Expected<RExpr> ProgramQuery::rule(const Rule& r, const std::vector<SqlType>& ty
     return make::project(rows(std::move(b)), std::move(head), names, types);
 }
 
-Expected<RExpr> ProgramQuery::relation(int rel, bool shown)
+std::vector<SqlType> ProgramQuery::types_of(int rel) const
+{
+    std::vector<SqlType> r;
+    for (const Attr& a: a_.program.rels[size_t(rel)].attrs) r.push_back(column_type(a));
+    return r;
+}
+
+std::vector<std::string> ProgramQuery::names_of(int rel) const
+{
+    std::vector<std::string> r;
+    for (const Attr& a: a_.program.rels[size_t(rel)].attrs) r.push_back(a.name);
+    return r;
+}
+
+Expected<RExpr> ProgramQuery::rows(int output)
+{
+    LOGOS_TRY(auto r, relation(output));
+    return given(lets_.empty() ? std::move(r) : make::with(lets_, std::move(r)), a_.program.rels[size_t(output)]);
+}
+
+Expected<RExpr> ProgramQuery::relation(int rel)
 {
     if (stack_too_deep()) [[unlikely]] return stack_depth_error();
-    const RelDecl& d = a_.program.rels[size_t(rel)];
-    std::vector<SqlType> types;
-    std::vector<std::string> names;
-    for (const Attr& a: d.attrs) {
-        types.push_back(column_type(a));
-        names.push_back(a.name);
-    }
+    const std::vector<SqlType> types = types_of(rel);
+    const std::vector<std::string> names = names_of(rel);
     std::vector<RExpr> parts;
     std::vector<std::vector<SExpr>> facts;
     bool distinct = false;
@@ -771,8 +796,7 @@ Expected<RExpr> ProgramQuery::relation(int rel, bool shown)
         if (parts.size() % 2) next.push_back(parts.back());
         parts = std::move(next);
     }
-    auto r = distinct ? make::distinct(std::move(parts[0])) : std::move(parts[0]);
-    return shown ? given(std::move(r), d) : Expected<RExpr>(std::move(r));
+    return distinct ? make::distinct(std::move(parts[0])) : std::move(parts[0]);
 }
 
 // The program's rows as its columns show them: a numeric without zeros behind it, no -0, an unsigned number as a bigint.

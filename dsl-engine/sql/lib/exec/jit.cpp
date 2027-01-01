@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -972,12 +973,13 @@ size_t chain_nodes(const std::vector<const Plan*>& chain)
     return n;
 }
 
-// The fragments of a tree: their chains, top down.
-void find_fragments(Plan& p, std::vector<std::pair<Plan*, std::vector<const Plan*>>>& out)
+// The fragments of a tree: their chains, top down. `kept`: the nodes that several places read, met before.
+void find_fragments(Plan& p, std::vector<std::pair<Plan*, std::vector<const Plan*>>>& out, std::set<const Plan*>& kept)
 {
+    if (p.kind == PK::kept && !kept.insert(&p).second) return;
     if (p.jit) {
         // Compiled already: its input may not be.
-        if (p.jit->input) find_fragments(const_cast<Plan&>(*p.jit->input), out);
+        if (p.jit->input) find_fragments(const_cast<Plan&>(*p.jit->input), out, kept);
         return;
     }
     if (chainable(p)) {
@@ -988,12 +990,12 @@ void find_fragments(Plan& p, std::vector<std::pair<Plan*, std::vector<const Plan
             q = q->in.get();
         }
         out.emplace_back(&p, std::move(chain));
-        if (q) find_fragments(*q, out);
+        if (q) find_fragments(*q, out, kept);
         return;
     }
-    if (p.in) find_fragments(*p.in, out);
-    if (p.in2) find_fragments(*p.in2, out);
-    for (const auto& in: p.inputs) find_fragments(*in, out);
+    if (p.in) find_fragments(*p.in, out, kept);
+    if (p.in2) find_fragments(*p.in2, out, kept);
+    for (const auto& in: p.inputs) find_fragments(*in, out, kept);
 }
 
 }
@@ -1013,7 +1015,8 @@ bool jit_compile(std::span<Plan* const> roots)
     (void)offsets;
 
     std::vector<std::pair<Plan*, std::vector<const Plan*>>> frags;
-    for (Plan* r: roots) find_fragments(*r, frags);
+    std::set<const Plan*> kept;
+    for (Plan* r: roots) find_fragments(*r, frags, kept);
     std::erase_if(frags, [](const auto& f) { return chain_nodes(f.second) > MaxJitNodes; });
     if (frags.empty()) return false;
 

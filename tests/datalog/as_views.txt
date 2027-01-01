@@ -1,23 +1,23 @@
-access1: equal, 3 views; kept; asked 14/14, a query 7
+access1: equal, 3 views; kept; asked 0/0, a query 21
 access2: equal, 4 views; kept; asked 4/4
 access3: equal, 4 views; kept; asked 4/4
 adt-binary-constraint: not taken: attribute 'x' of the view's output 'R' is a record, for which SQL has no type
 adt-enum: not taken: a type of the facts, Mon
-aggregates: equal, 4 views; kept; asked 13/16
-aggregates2: equal, 4 views; kept; asked 16/16
+aggregates: equal, 4 views; kept; asked 0/0, a query 16
+aggregates2: equal, 4 views; kept; asked 0/0, a query 16
 aggregates3: not taken: no output
 aggregates4: not taken: attribute 'x' of the view's output 'C' is unsigned, for which SQL has no type
-aggregates5: equal, 1 view; kept; asked 1/1
+aggregates5: equal, 1 view; kept; asked 0/0, a query 1
 aggregates6: equal, 2 views; kept; asked 0/0, a query 2
 aggregates7: equal, 7 views; kept; asked 15/15, a query 4
-aggregates_complex: equal, 1 view; kept; asked 3/3
-aggregates_nested: equal, 10 views; kept; asked 18/21, a query 3
+aggregates_complex: equal, 1 view; kept; asked 0/0, a query 3
+aggregates_nested: equal, 10 views; kept; asked 7/10, a query 14
 aggregates_non_materialised: equal, 1 view; kept; asked 0/3
 aliases: equal, 2 views; kept; asked 1/1, a query 3
-arithm: equal, 1 view; kept; asked 7/7
-average: equal, 3 views; kept; asked 1/1, a query 2
-bad_regex: equal, 1 view; kept; asked 1/1
-binop: equal, 8 views; kept; asked 21/21, a query 1
+arithm: equal, 1 view; kept; asked 0/0, a query 7
+average: equal, 3 views; kept; asked 0/0, a query 3
+bad_regex: equal, 1 view; kept; asked 0/0, a query 1
+binop: equal, 8 views; kept; asked 0/0, a query 22
 cat: equal, 1 view; kept; asked 0/0, a query 7
 choice_advisor: not taken: no output
 choice_colourable: not taken: no output
@@ -41,7 +41,7 @@ cprog2: not taken: the view's output 'Res' has no attributes
 cprog3: not taken: the view's output 'R' has no attributes
 cprog4: not taken: the view's output 'R' has no attributes
 cprog5: not taken: the view's output 'R' has no attributes
-cproject: equal, 2 views; kept; asked 3/3, a query 1
+cproject: equal, 2 views; kept; asked 0/0, a query 4
 empty_relations: equal, 1 view; kept; asked 0/0, a query 1
 empty_relations2: equal, 1 view; kept; asked 0/0, a query 1
 eqrel_inc: not taken: no output
@@ -55,12 +55,12 @@ float_operations: equal, 7 views; kept; asked 0/0, a query 7
 functor_arity: equal, 1 view; kept; asked 0/0, a query 1
 grammar: equal, 2 views; kept; asked 3/3, a query 7
 hex: equal, 4 views; kept; asked 0/0, a query 4
-independent_body1: equal, 1 view; kept; asked 1/1
-independent_body2: equal, 1 view; kept; asked 1/1
+independent_body1: equal, 1 view; kept; asked 0/0, a query 1
+independent_body2: equal, 1 view; kept; asked 0/0, a query 1
 index: equal, 2 views; kept; asked 2/3, a query 3
 indexed_inequalities: not taken: attribute 'x' of the view's output 'rel_1' is unsigned, for which SQL has no type
 indirect_negation: equal, 4 views; kept; asked 0/0, a query 4
-inline_functors: equal, 1 view; kept; asked 1/1
+inline_functors: equal, 1 view; kept; asked 0/0, a query 1
 inline_negation1: equal, 1 view; kept; asked 0/0, a query 1
 inline_negation2: equal, 1 view; kept; asked 0/0, a query 3
 inline_nqueens: not taken: slow
@@ -71,7 +71,7 @@ issue2160: equal, 1 view; kept; asked 0/0, a query 1
 issue2532: equal, 3 views; kept; asked 0/0, a query 5
 list: equal, 1 view; kept; asked 1/1
 magic_2sat: equal, 1 view; kept; asked 1/1
-magic_aggregates: equal, 4 views; kept; asked 13/16
+magic_aggregates: equal, 4 views; kept; asked 0/0, a query 16
 magic_bindings: not taken: the view's output 'Query' has no attributes
 magic_centroids: equal, 1 view; kept; asked 1/1
 magic_circuit_sat: equal, 1 view; 0 kept: a recursion went on for more than 1000000 levels, over conf; asked 3/3
@@ -83,12 +83,12 @@ magic_factoring: equal, 1 view; kept; asked 3/3
 magic_goal: not taken: the view's output 'goal' has no attributes
 magic_infbinding: not taken: the view's output 'query' has no attributes
 magic_lrg_attr_id: not taken: no output
-magic_movies: equal, 3 views; kept; asked 3/3, a query 4
+magic_movies: equal, 3 views; kept; asked 0/0, a query 7
 magic_names1: equal, 1 view; kept; asked 3/3
 magic_negignored: equal, 1 view; 0 kept: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back; asked 0/1
 magic_neglabel: equal, 1 view; kept; asked 1/1
 magic_perfect_numbers: equal, 1 view; kept; asked 1/1
-magic_posignored: equal, 1 view; kept; asked 1/1
+magic_posignored: equal, 1 view; kept; asked 0/0, a query 1
 magic_poslabel: equal, 1 view; kept; asked 1/1
 magic_records4: equal, 1 view; kept; asked 8/8
 magic_strategies: not taken: .output of 'link', which is not declared
@@ -97,8 +97,8 @@ magic_turing1: equal, 3 views; kept; asked 0/21
 match: equal, 1 view; kept; asked 0/0, a query 1
 match2: equal, 1 view; kept; asked 0/0, a query 1
 match3: equal, 1 view; kept; asked 0/0, a query 1
-match4: equal, 1 view; kept; asked 1/1
-match5: equal, 1 view; kept; asked 1/1
+match4: equal, 1 view; kept; asked 0/0, a query 1
+match5: equal, 1 view; kept; asked 0/0, a query 1
 max: equal, 1 view; kept; asked 0/0, a query 1
 minmax: equal, 4 views; kept; asked 22/22
 minmaxnum: equal, 3 views; kept; asked 0/0, a query 21
@@ -112,7 +112,7 @@ neg2: equal, 3 views; kept; asked 6/6, a query 3
 neg3: equal, 3 views; kept; asked 6/6, a query 3
 neg4: equal, 3 views; kept; asked 6/6, a query 3
 neg5: equal, 3 views; kept; asked 6/6, a query 3
-neg6: equal, 2 views; kept; asked 2/2
+neg6: equal, 2 views; kept; asked 0/0, a query 2
 number_constants: equal, 1 view; kept; asked 0/0, a query 1
 numeric_binary_constraint_op: not taken: attribute 'x' of the view's output 'Unsigned' is unsigned, for which SQL has no type
 numeric_conversions: not taken: attribute 'x' of the view's output 'NumbersToUnsignedToNumbers' is unsigned, for which SQL has no type
@@ -127,16 +127,16 @@ recursion: equal, 1 view; kept; asked 1/1
 relop: equal, 6 views; kept; asked 0/0, a query 10
 rmut: equal, 5 views; kept; asked 4/4, a query 1
 rmut2: equal, 5 views; kept; asked 4/4, a query 1
-set_ops: equal, 1 view; kept; asked 1/1
+set_ops: equal, 1 view; kept; asked 0/0, a query 1
 set_ops_output: equal, 5 views; kept; asked 0/0, a query 7
 simple: equal, 1 view; kept; asked 0/0, a query 1
-singleton: equal, 1 view; kept; asked 1/1
+singleton: equal, 1 view; kept; asked 0/0, a query 1
 subsumption: equal, 1 view; kept; asked 3/3
 subtype: equal, 1 view; kept; asked 0/0, a query 1
 subtype2: equal, 1 view; kept; asked 1/1
 sum-aggregate: equal, 2 views; kept; asked 0/0, a query 2
 sum-aggregate2: equal, 1 view; kept; asked 0/0, a query 1
-symbol_operations: equal, 1 view; kept; asked 1/1
+symbol_operations: equal, 1 view; kept; asked 0/0, a query 1
 term: equal, 3 views; kept; asked 16/17
 unpacking: equal, 1 view; kept; asked 2/3
 unsigned_operations: not taken: attribute 'x' of the view's output 'BinaryNegation' is unsigned, for which SQL has no type
