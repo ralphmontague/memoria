@@ -247,6 +247,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     PoolSharedPtr<st::Server> server;
     std::map<const st::Session*, PoolSharedPtr<st::Session>> sessions;       // the pointers themselves compare as bool
     std::map<uint64_t, std::string> said;       // refused here
+    std::map<const st::Session*, uint64_t> heard;       // whose sessions those are that were let in
     bool closed{};
     size_t fibers{};
     fibers::mutex mutex;
@@ -322,13 +323,19 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         return std::format("the server {} is to have a certificate of \"{}\", and this one is of {}", server, it == settings.servers.end() ? "" : name_of(it->second),
                            who ? names_of(*who) : std::string("nobody"));
     }
+    bool removed(uint64_t server) const { return server && server <= settings.highest && !settings.servers.contains(server); }
+    std::string stranger(uint64_t server) const
+    {
+        return removed(server) ? std::format("the server {} was removed from the group \"{}\"", server, settings.group)
+                               : std::format("the server {} is not one of the group \"{}\"", server, settings.group);
+    }
     // None: it is one of us.
     std::optional<std::string> differs(const wire::Hello& h, const Who& who) const
     {
         if (h.version != WIRE) return std::format("one speaks the version {} and the other the version {}", h.version, WIRE);
         if (h.group != settings.group) return std::format("one is of the group \"{}\", the other of \"{}\"", h.group, settings.group);
         if (h.to != settings.self) return std::format("the server {} is called, and this is the server {}", h.to, settings.self);
-        if (h.from == settings.self || !settings.servers.contains(h.from)) return std::format("the server {} is not one of the group \"{}\"", h.from, settings.group);
+        if (h.from == settings.self || !settings.servers.contains(h.from)) return stranger(h.from);
         if (!is_it(h.from, who)) return another(h.from, who);
         if (h.shards != settings.shards) return std::format("one has {} shards, the other {}", h.shards, settings.shards);
         if (h.build != settings.build) return std::format("they are different builds: one is {}; the other is {}", h.build, settings.build);
@@ -343,6 +350,11 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     Expected<hrpc::Response> serve(const PoolSharedPtr<st::Context>& ctx)
     {
         const auto no = [](std::string text) { return hrpc::interface_refusal(hrpc::HrpcErrors::REFUSED, text); };
+        // Of this group, and called by the right name: DENIED says to the server `from` that it was removed.
+        const auto no_more = [&](const wire::Hello& h, std::string text) {
+            const bool gone = h.version == WIRE && h.group == settings.group && h.to == settings.self && removed(h.from);
+            return gone ? hrpc::interface_refusal(hrpc::HrpcErrors::DENIED, text) : no(std::move(text));
+        };
         if (ctx->input_channels() != 1) {
             return no("a call without a stream");
         }
@@ -359,9 +371,16 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         const Who who = ctx->session()->peer_identity();
         if (auto why = differs(*h, who)) {
             refusal(said[h->from], h->from, *why);
-            return no(std::move(*why));
+            return no_more(*h, std::move(*why));
         }
         said.erase(h->from);
+        const auto* const session = ctx->session().get();
+        heard[session] = h->from;
+        struct Forgets {
+            std::map<const st::Session*, uint64_t>& all;
+            const st::Session* one;
+            ~Forgets() { all.erase(one); }
+        } const forgets{heard, session};
         Bytes parts;
         while (true) {
             LOGOS_TRY(const bool more, from->pop(m));
@@ -369,7 +388,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
                 return hrpc::Response::ok();
             }
             if (!settings.servers.contains(h->from)) {
-                return no(std::format("the server {} is not one of the group \"{}\" any more", h->from, settings.group));
+                return no_more(*h, stranger(h->from));
             }
             if (!is_it(h->from, who)) {
                 return no(another(h->from, who));
@@ -754,6 +773,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             const auto r = (*call)->response();
             const bool other = r && r->status_code() == hrpc::StatusCode::ERROR;
             if (other || (!r && error_code(r.error()) == ErrorCode::REFUSED)) {          // what no() says comes as the latter
+                if (settings.removed && other && says_removed(r->error())) settings.removed(p.id);
                 refusal(p.said, p.id, other ? std::string(r->error().description()) : std::string(r.error().message()));
                 (void)p.session->close();
                 return false;
@@ -762,6 +782,12 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         (void)to->close();
         (void)p.session->close();
         return true;
+    }
+    static bool says_removed(const hrpc::ResponseError& e)
+    {
+        const auto code = e.type() == hrpc::ErrorType::HRPC ? e.get(hrpc::HrpcError::CODE) : std::nullopt;
+        const auto value = code ? code->as_i64() : std::nullopt;
+        return value && *value == int64_t(hrpc::HrpcErrors::DENIED);
     }
     static bool has_some(Peer& p)
     {
@@ -934,7 +960,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         return {};
     }
     // Before the start, or in the reactor's thread.
-    void set_servers(std::map<uint64_t, Address> servers)
+    void set_servers(std::map<uint64_t, Address> servers, uint64_t highest)
     {
         std::vector<std::shared_ptr<Peer>> old, fresh;
         {
@@ -958,6 +984,13 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             }
         }
         settings.servers = std::move(servers);
+        settings.highest = highest;
+        // Those that are none of us any more may have nothing to say, and are to hear of it: they come again, and are refused.
+        std::vector<PoolSharedPtr<st::Session>> strangers;
+        for (const auto& [at, from]: heard) {
+            if (const auto s = sessions.find(at); s != sessions.end() && !settings.servers.contains(from)) strangers.push_back(s->second);
+        }
+        for (const auto& s: strangers) s->terminate("the server is not one of the group any more");
         for (const auto& p: old) {
             p->gone = true;
             if (p->session) {                   // that ends talk_once(), which may wait for one that takes nothing
@@ -1065,7 +1098,7 @@ Expected<std::shared_ptr<HrpcLinks>> HrpcLinks::make(Settings s)
         LOGOS_TRY_VOID(Impl::are_names(impl->settings.servers));
         LOGOS_TRY_VOID(impl->take_certificates());
     }
-    impl->set_servers(impl->settings.servers);
+    impl->set_servers(impl->settings.servers, impl->settings.highest);
     return std::shared_ptr<HrpcLinks>(new HrpcLinks(std::move(impl)));
 }
 
@@ -1099,7 +1132,7 @@ void HrpcLinks::send(uint64_t shard, replication::Message message) { impl_->send
 void HrpcLinks::tell(uint64_t to, uint64_t shard, std::vector<uint8_t> note) { impl_->tell(to, shard, std::move(note)); }
 void HrpcLinks::stop() noexcept { impl_->stop(); }
 
-Expected<void> HrpcLinks::set_servers(std::map<uint64_t, Address> servers)
+Expected<void> HrpcLinks::set_servers(std::map<uint64_t, Address> servers, uint64_t highest)
 {
     LOGOS_TRY_VOID(Impl::are_addresses(servers));
     if (!plain(impl_->settings)) {
@@ -1112,7 +1145,7 @@ Expected<void> HrpcLinks::set_servers(std::map<uint64_t, Address> servers)
             st = make_error(ErrorCode::INVALID_ARGUMENT, "the server {} is to be among the addresses, with its own one", self);
             return;
         }
-        impl_->set_servers(std::move(servers));
+        impl_->set_servers(std::move(servers), highest);
     };
     impl_->runs ? impl_->there(set) : set();
     return st;

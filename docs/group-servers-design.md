@@ -1,6 +1,6 @@
 # Servers that come to a group of msqld and go
 
-Status: 2027-01-01, draft. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there). Nothing is built.
+Status: 2027-01-01, approved by the user, with the proposals of section 12. SE-a is built (section 14), in one process: msqld does not use it yet. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
 
 A machine of a group is lost, or what its server promised to the others is. Another one has to take its place while the group works. This says who asks for it, where the list of servers is kept, and what the command line means after that.
 
@@ -43,11 +43,11 @@ So what is missing is msqld's part: the list, the command, and the start of a se
 - of each whether it stays or goes;
 - the highest number that the group ever gave.
 
-It counts on a server when it is confirmed. It is in `group.state`, and in the state that a server gets from another one.
+It counts on a server when it is confirmed. It is in `group.state`, and in the state that a server gets from another one, with the number of its entry. That may be a later entry than the last one of the state, since a list takes the place of the one before as a whole; older ones that come again are passed over.
 
 **Whoever has a number up to the highest one and is not in the list was removed.** So no list of the dead is needed.
 
-**The links follow the list.** When it changes, each server gives `HrpcLinks::set_servers()` the servers that stay and those that go and are still members. A server that has not heard of the new one yet refuses it, and the new one tries again within 2 s, as today.
+**The links follow the list.** When it changes, each server gives `HrpcLinks::set_servers()` all servers of it, those that go too: they are in it as long as they are members. Left out is one that goes and whose address or certificate's name a new one has (`GroupServers::connected()`): the links can't tell the two apart, and the old one is dead. A server that has not heard of the new one yet refuses it, and the new one tries again within 2 s, as today.
 
 **The list is the goal, and the group's members are what is.** Whoever leads compares the two and makes the next change. So nobody has to ask again when a leader is lost, and no second place says how far it is. When a server that goes is no member any more, the leader gives the group the list without it.
 
@@ -105,8 +105,8 @@ Three functions, for superusers, on the server that leads (25006 elsewhere, with
 
 **The one that was removed** must not go on as if nothing had happened: its sessions would read old data for ever.
 
-- If it is there it gets the entry with its removal. It ends its sessions (57P01), lets nobody in (57P03, "this server was removed from its group"), and writes `removed` into `group.id`. It does not start from that directory again. The files stay: they are the administrator's.
-- If it was away and comes back, the others refuse its connection. Their answer says more than today: "server 3 was removed". It takes the word of a server that has a certificate of the group, and does as above. With `--copies-plain` whoever reaches the port is believed, as in everything else.
+- It does not get the entry with the list without it: it is no member any more by then. So it hears of it from the others' links. When they take that list they end its connections, it comes again, and they refuse it: "server 3 was removed from the group". The same happens to one that was away and comes back.
+- It takes the word of a server that has a certificate of the group. It ends its sessions (57P01), lets nobody in (57P03, "this server was removed from its group"), and writes `removed` into `group.state`. It does not start from that directory again. The files stay: they are the administrator's. With `--copies-plain` whoever reaches the port is believed, as in everything else.
 - If it reaches nobody, it is as any server that is cut off: no lead, no writes, reads of what it has. `SET follower_reads = fresh` is there for who can't bear that.
 
 ## 7. The command line
@@ -168,6 +168,8 @@ Tests:
 
 ## 12. Questions
 
+*All proposals were accepted by the user on 2027-01-01.*
+
 - **EQ1. Who says it: functions in SQL on the leader?** *Proposed: yes, `msql_group_add`, `_remove`, `_replace`, `_move`, for superusers.*
 - **EQ2. Does the group give the numbers?** *Proposed: yes, each one once.* The number is then no name of a machine; the address is.
 - **EQ3. Does the group's list count, and not `--copies`, after the first start?** *Proposed: yes, with a line in the log if they differ.* The other way, that the command line wins, would bring back an old address with each old service file.
@@ -180,3 +182,21 @@ Tests:
 - Servers that only read and never vote. A learner that stays one would be that, and the list has room for it.
 - Databases with actors in a group.
 - Who tells the clients of a new server: their lists of hosts are their own.
+
+## 14. SE-a in detail
+
+**The list** is `sql::GroupServers` (`memoria/sql/copies.hpp`): numbers with their addresses, certificates' names and whether they go, and the highest number. `Copies::servers()` gives it, for any thread. An entry of `KIND_SERVERS` has the term and all of it. `group.state` has a line `servers ENTRY HIGHEST` and a line `at NUMBER stays|goes PORT HOST [NAME]` for each.
+
+**`Copies::change_servers({comes, goes})`** on the server that leads makes the next list of the last one, and returns when it is confirmed there. Two that are asked for at once come one after the other: a list is made only when all that is confirmed was looked at and no other list of this leader is under way. What it refuses is in section 4. Whoever goes and was never a member is out of the list at once.
+
+**Who follows the list says so**: `Copies::Settings::follows` gets it at the start and after each change, on the group's thread. Without it the list is that of `servers` at each start, as until now, and can't be changed. msqld gives none before SE-c, so nothing is different there yet.
+
+**A server that was removed**: `HrpcLinks::Settings::removed` and `highest`, `Copies::was_removed()`. The links' answer to such a server is HRPC's `DENIED`, and `REFUSED` to any other one that they do not know. Its databases stop (`Copy::Status::stopped`), its group is not opened again, and `Copies::open()` refuses the directory.
+
+`HrpcLinks::set_servers()` ends the connections from a server that is not in the list any more, too, and not only those to it: else one that has nothing to say would not hear that it was removed.
+
+**Found on the way**: a server that leads could give another one a state up to an entry that was confirmed in the same step, and that it had not looked at. A statement on databases in that entry would never have been done there. It gives one up to the last entry that it looked at now. That was seen in the code, and no test meets it.
+
+**Tests**: `ctest -R "copies: (the group has one list|two lists|a list whose leader|a state from another server has|a server that was removed|who can't follow|who of a list)"`, `links_test.cpp` "addresses that change". Seven deliberate faults were found by them, and TSan reports nothing.
+
+**Not measured**: a COMMIT's instructions before and after. An entry costs one more comparison; the probe is for SE-b, when msqld's groups can be measured with it.

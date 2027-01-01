@@ -26,6 +26,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -90,6 +91,27 @@ public:
     // It is heard, and hears nobody.
     void deafen(uint64_t server) { const std::lock_guard guard(lock_); deaf_ = server; }
     void heal() { const std::lock_guard guard(lock_); cut_.clear(); deaf_ = 0; }
+    // The list of this server's links, as HrpcLinks::set_servers() has it. Before the first one it talks with everybody.
+    void listed(uint64_t self, const GroupServers& now)
+    {
+        const std::lock_guard guard(lock_);
+        lists_[self] = now.connected();
+        for (const auto& [id, tell]: removed_) if (now.removed(id)) tell(self);
+    }
+    std::set<uint64_t> list(uint64_t self)
+    {
+        const std::lock_guard guard(lock_);
+        std::set<uint64_t> r;
+        for (const auto& [id, at]: lists_[self].all) r.insert(id);
+        return r;
+    }
+    // Who is to hear that the server was removed; none: nobody any more.
+    void removed(uint64_t self, std::function<void (uint64_t by)> tell)
+    {
+        const std::lock_guard guard(lock_);
+        if (tell) removed_[self] = std::move(tell);
+        else removed_.erase(self);
+    }
 
 private:
     struct Taker {
@@ -129,6 +151,18 @@ private:
             mine->hear = {};
         }
     };
+    // With the lock. A server that runs and has a list without `from` refuses it, and says so if it was removed.
+    bool connected(uint64_t from, uint64_t to)
+    {
+        if (cut_.contains(from) || cut_.contains(to) || to == deaf_) return false;
+        const auto mine = lists_.find(from), theirs = lists_.find(to);
+        if (mine != lists_.end() && !mine->second.all.contains(to)) return false;
+        if (theirs == lists_.end() || theirs->second.all.contains(from)) return true;
+        const auto there = ends_.find(to);
+        const auto tell = removed_.find(from);
+        if (there != ends_.end() && there->second && theirs->second.removed(from) && tell != removed_.end()) tell->second(to);
+        return false;
+    }
     // Those that are late may come when the server that they are for, or from, is another life of it.
     void tell(Note n)
     {
@@ -136,7 +170,7 @@ private:
         {
             const std::lock_guard guard(lock_);
             const auto there = [&](const Note& x) { const auto it = ends_.find(x.to); return it == ends_.end() ? nullptr : it->second; };
-            if (cut_.contains(n.from) || cut_.contains(n.to) || n.to == deaf_) return;
+            if (!connected(n.from, n.to)) return;
             const unsigned k = unsigned(dice_() % 100), b = bad;
             if (k < b) return;
             if (k < 2 * b) late_.push_back(n);
@@ -159,7 +193,7 @@ private:
         {
             const std::lock_guard guard(lock_);
             const auto there = [&](const replication::Message& x) { const auto it = ends_.find(x.to); return it == ends_.end() ? nullptr : it->second; };
-            if (cut_.contains(from) || cut_.contains(m.to) || m.to == deaf_) return;
+            if (!connected(from, m.to)) return;
             const unsigned n = unsigned(dice_() % 100), b = bad;
             if (n < b) return;
             if (n < 2 * b) out.emplace_back(there(m), m);
@@ -180,6 +214,8 @@ private:
     std::mt19937_64 dice_;
     std::map<uint64_t, std::shared_ptr<Taker>> ends_;
     std::set<uint64_t> cut_;
+    std::map<uint64_t, GroupServers> lists_;
+    std::map<uint64_t, std::function<void (uint64_t)>> removed_;
     uint64_t deaf_{};
     std::vector<replication::Message> held_;
     std::vector<Note> late_;
@@ -386,9 +422,10 @@ struct Server {
         LOGOS_TRY_VOID(Copies::put_incoming(dir.path.string(), files()));
         Copies::Settings s;
         s.self = id;
-        for (uint64_t i = 1; i <= of; i++) s.servers[i] = std::format("host{}", i);
+        for (uint64_t i = 1; i <= of; i++) s.servers[i] = {.host = std::format("host{}", i), .port = 7000};
         s.directory = dir.path.string();
         s.links = net.links(id);
+        s.follows = [this](const GroupServers& now) { net.listed(id, now); };
         s.tick = 10ms;
         s.state_every = 50ms;
         s.cache_mb = 4;
@@ -398,6 +435,7 @@ struct Server {
         s.copies_first = 20ms, s.copies_most = 200ms, s.copies_calm = 1s;
         if (with) with(s);
         LOGOS_TRY(copies, Copies::open(std::move(s)));
+        net.removed(id, [c = copies.get()](uint64_t by) { c->was_removed(by); });
         for (const uint32_t oid: oids) {
             One& o = dbs[oid];
             if (!fs::exists(dir.file(oid))) continue;       // it is asked of the others
@@ -430,6 +468,7 @@ struct Server {
         close_databases();
         must(copies->stop());
         dbs.clear();
+        net.removed(id, {});
         copies.reset();
     }
     // What the files have at this moment is what the next start finds.
@@ -442,6 +481,7 @@ struct Server {
         end_takes();
         close_databases();
         dbs.clear();
+        net.removed(id, {});
         copies.reset();
         if (then) dir = std::move(*then);
     }
@@ -715,6 +755,8 @@ TEST_CASE("copies: an entry and the state's file are read as they were written, 
     k.server = 2;
     k.last_oid = 16390;                         // databases that are gone had it, or one before
     k.state = {17, 3, {4, {{1, 2, 3}, {9}}}};
+    k.servers = {{{1, {"10.0.0.1", 7000, "db1.lab"}}, {2, {"db 2", 1}}, {4, {"db4", 65535, "%4 x", true}}}, 7};
+    k.servers_at = 23;
     k.databases[5] = {{3, 120}, ""};
     k.databases[16384] = {{2, 100}, "row 7\nof table t"};
     const std::string text = to_text(k);
@@ -722,6 +764,9 @@ TEST_CASE("copies: an entry and the state's file are read as they were written, 
     CHECK(r.server == 2);
     CHECK(r.last_oid == 16390);
     CHECK(r.state == k.state);
+    CHECK(r.servers == k.servers);
+    CHECK(r.servers_at == 23);
+    CHECK_FALSE(r.removed);
     REQUIRE(r.databases.size() == 2);
     CHECK(r.databases.at(5).on_disk == SWMRPlace{3, 120});
     CHECK(r.databases.at(5).stopped == "");
@@ -733,6 +778,26 @@ TEST_CASE("copies: an entry and the state's file are read as they were written, 
         CHECK_FALSE(kept_of(bad));
         CHECK_FALSE(kept_of(text.substr(0, i)));
     }
+    {
+        Kept gone = k;
+        gone.removed = true;
+        CHECK(must(kept_of(to_text(gone))).removed);
+        // One of before there was a list.
+        gone.servers = {};
+        gone.servers_at = 0;
+        CHECK(to_text(gone).find("servers") == std::string::npos);
+        CHECK(must(kept_of(to_text(gone))).servers == GroupServers{});
+    }
+    const Raw list = entry_of(9, k.servers);
+    const auto [term, servers] = must(servers_of(list));
+    CHECK(term == 9);
+    CHECK(servers == k.servers);
+    for (size_t n = 0; n < list.size(); n++) CHECK_FALSE(servers_of(std::span(list).first(n)));
+    Raw more = list;
+    more.push_back(0);
+    CHECK_FALSE(servers_of(more));
+    CHECK_FALSE(servers_of(entry_of(9, GroupServers{{{8, {"a", 1}}}, 7})));          // a number that nobody gave
+    CHECK_FALSE(servers_of(entry_of(9, GroupServers{{}, 7})));
     const Dir d;
     const std::string path = (d.path / "state").string();
     CHECK_FALSE(must(read_kept(path)));
@@ -1772,7 +1837,7 @@ TEST_CASE("copies: what a directory has to have", "[sql][copies]")
         CHECK(why().find("had those up to 1") != std::string::npos);
     }
     SECTION("the way to the others") {
-        auto r = Copies::open({.self = 1, .servers = {{1, "a"}, {2, "b"}}, .directory = s.dir.path.string()});
+        auto r = Copies::open({.self = 1, .servers = {{1, {"a", 1}}, {2, {"b", 1}}}, .directory = s.dir.path.string()});
         REQUIRE_FALSE(r);
         CHECK(to_string(r.error()).find("a group of 2 servers needs links") != std::string::npos);
     }
@@ -3091,6 +3156,249 @@ TEST_CASE("copies: a transaction of two databases is there as a whole, or not at
         if (t.what == "ok") CHECK(roles.contains(t.id));
         else if (t.what != "40003") CHECK_FALSE(roles.contains(t.id));
     }
+}
+
+// ---- The list of servers (docs/group-servers-design.md)
+
+namespace {
+// The number of the one that comes, or the error's state.
+std::string changed(Server& s, const ServersChange& c)
+{
+    const auto r = s.copies->change_servers(c);
+    return r ? std::to_string(*r) : state(r.error());
+}
+// All that run have the list of this one, and talk with nobody else.
+void one_list(Group& g, Server& of)
+{
+    const GroupServers list = of.copies->servers();
+    std::set<uint64_t> ids;
+    for (const auto& [id, at]: list.connected().all) ids.insert(id);
+    for (auto& s: g.servers) {
+        if (!s->up()) continue;
+        INFO("server " << s->id);
+        CHECK(until([&] { return s->copies->servers() == list && g.net.list(s->id) == ids; }));
+    }
+}
+}
+
+TEST_CASE("copies: who of a list is to be connected, and who was removed", "[sql][copies]")
+{
+    GroupServers s{{{1, {"a", 1}}, {2, {"b", 1, "", true}}, {4, {"c", 1, "four"}}}, 5};
+    CHECK(s.connected() == s);
+    CHECK_FALSE(s.removed(0));
+    CHECK_FALSE(s.removed(2));
+    CHECK(s.removed(3));
+    CHECK(s.removed(5));
+    CHECK_FALSE(s.removed(6));
+    const auto without = [&](GroupServers::One one) {
+        GroupServers next = s;
+        next.all[6] = std::move(one);
+        next.highest = 6;
+        return !next.connected().all.contains(2);
+    };
+    CHECK(without({"B", 1}));                   // where it was
+    CHECK(without({"d", 7, "B"}));              // with its certificate
+    CHECK_FALSE(without({"b", 2}));             // on its machine, and nobody has named a certificate
+    CHECK_FALSE(without({"b", 1, "", true}));   // both go
+    CHECK_FALSE(without({"a", 1}));             // one that stays is in nobody's way
+}
+
+TEST_CASE("copies: the group has one list of its servers", "[sql][copies]")
+{
+    Group g(3, {A}, "", 11);
+    Server& lead = *g.servers[0];
+    Server& other = *g.servers[1];
+    g.make_lead(A, lead);
+    REQUIRE(until([&] { return lead.copies->status().leader == lead.id && lead.leads(A); }));
+    one_list(g, lead);
+    CHECK(lead.copies->servers().highest == 3);
+
+    // What can't be.
+    CHECK(changed(other, {.comes = {{"host4", 1}}}) == "25006");
+    CHECK(changed(lead, {}) == "22023");
+    CHECK(changed(lead, {.comes = {{"", 1}}}) == "22023");
+    CHECK(changed(lead, {.comes = {{"host4", 0}}}) == "22023");
+    CHECK(changed(lead, {.comes = {{"HOST2", 7000}}}) == "42710");
+    CHECK(changed(lead, {.comes = {{"host4", 1, "host2"}}}) == "42710");
+    CHECK(changed(lead, {.goes = 4}) == "42704");
+    CHECK(lead.copies->servers().highest == 3);
+
+    // One comes. It is in the list, also of a server that is opened again with what its command line says, or without one.
+    CHECK(changed(lead, {.comes = {{"host4", 7000, "db4.lab"}}}) == "4");
+    CHECK(lead.copies->servers().all.at(4) == GroupServers::One{"host4", 7000, "db4.lab"});
+    one_list(g, lead);
+    CHECK(tried(lead.db(A), "insert into t values (1, 'x')") == "ok");
+    other.kill();
+    must(other.open());
+    CHECK(until([&] { return other.copies->servers() == lead.copies->servers(); }));      // the last entries may come from the log
+    other.stop();
+    other.with = [](Copies::Settings& s) { s.servers.clear(); };
+    must(other.open());
+    CHECK(other.copies->servers() == lead.copies->servers());                             // and a server that was stopped has it in its state
+    one_list(g, lead);
+
+    // One at a time, but this one may be taken back. Its number is no other's after that.
+    CHECK(changed(lead, {.comes = {{"host5", 7000}}}) == "55000");
+    CHECK(changed(lead, {.goes = 2}) == "55000");
+    CHECK(changed(lead, {.comes = {{"host5", 7000}}, .goes = 4}) == "55000");
+    CHECK(changed(lead, {.goes = 4}) == "0");
+    CHECK_FALSE(lead.copies->servers().all.contains(4));
+    CHECK(lead.copies->servers().removed(4));
+    one_list(g, lead);
+    CHECK(changed(lead, {.goes = 4}) == "42704");
+    CHECK(changed(lead, {.comes = {{"host4", 7000, "db4.lab"}}}) == "5");
+    one_list(g, lead);
+
+    // All of them know it from their directories.
+    const GroupServers last = lead.copies->servers();
+    for (auto& s: g.servers) s->kill();
+    for (auto& s: g.servers) must(s->open());
+    for (auto& s: g.servers) CHECK(until([&] { return s->copies->servers() == last; }));
+    CHECK(tried(g.led(A).db(A), "insert into t values (2, 'x')") == "ok");
+    g.same(A);
+}
+
+TEST_CASE("copies: two lists that are asked for at once", "[sql][copies]")
+{
+    Group g(3, {A}, "");
+    Server& lead = g.led(A);
+    std::vector<std::string> got(4);
+    std::vector<fibers::fiber> all;
+    for (size_t i = 0; i < got.size(); i++) {
+        all.emplace_back([&, i] { got[i] = changed(lead, {.comes = {{std::format("new{}", i), 1}}}); });
+    }
+    for (auto& f: all) (void)f.join();
+    std::ranges::sort(got);
+    CHECK(got == std::vector<std::string>{"4", "55000", "55000", "55000"});
+    one_list(g, lead);
+}
+
+TEST_CASE("copies: a list whose leader is lost is there or not, and its number is no other's", "[sql][copies]")
+{
+    Group g(3, {A}, "", 5);
+    uint64_t highest = 3;
+    int lost = 0, there = 0;
+    for (int i = 0; i < 12; i++) {
+        g.net.bad = i % 3 ? 10 : 0;
+        Server& s = g.led(A);
+        const bool cut = i % 2;
+        std::string got;
+        fibers::fiber asks([&] { got = changed(s, {.comes = {{std::format("new{}", i), 1}}}); });
+        if (cut) {
+            for (int n = i / 2; n; n--) fibers::this_fiber::yield();
+            g.net.cut(s.id);
+            (void)until([&] { return !s.leads(A); });
+            g.net.heal();
+        }
+        (void)asks.join();
+        g.net.bad = 0;
+        Server* now = nullptr;
+        REQUIRE(until([&] { return (now = g.leader(A)) && now->copies->status().settled; }));
+        one_list(g, *now);
+        const GroupServers list = now->copies->servers();
+        INFO(i << ": " << got);
+        if (got.size() < 5) {
+            CHECK(std::stoull(got) == highest + 1);
+            CHECK(list.all.contains(highest + 1));
+            there++;
+        }
+        else {
+            CHECK((got == "40003" || got == "25006"));
+            lost++;
+        }
+        CHECK(list.highest <= highest + 1);
+        highest = list.highest;
+        if (list.all.contains(highest) && highest > 3) {
+            // The lead may be lost by chance.
+            REQUIRE(until([&] {
+                Server* l = g.leader(A);
+                if (l && l->copies->servers().all.contains(highest)) (void)changed(*l, {.goes = highest});
+                return l && !l->copies->servers().all.contains(highest);
+            }));
+        }
+    }
+    INFO(there << " there, " << lost << " lost");
+    CHECK(there > 3);
+}
+
+TEST_CASE("copies: a state from another server has the list", "[sql][copies]")
+{
+    Group g(3, {A}, "", 1, [](Copies::Settings& s) { s.keep = 5; });
+    Server& away = *g.servers[2];
+    g.make_lead(A, *g.servers[0]);
+    g.same(A);
+    away.kill();
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = {{"host4", 7000}}}) == "4"; }));
+    int next = 1;
+    REQUIRE(until([&] {
+        CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, repeat('r', 1000))", next++)) == "ok");
+        return g.servers[0]->copies->status().kept > 20 && g.servers[1]->copies->status().kept > 20;
+    }));
+    must(away.open());
+    CHECK_FALSE(away.copies->servers().all.contains(4));
+    took(g, away, 0);
+    CHECK(away.copies->servers() == g.led(A).copies->servers());
+    CHECK(away.copies->servers().all.contains(4));
+    one_list(g, g.led(A));
+    away.kill();
+    must(away.open());
+    CHECK(away.copies->servers().all.contains(4));
+    g.same(A);
+}
+
+TEST_CASE("copies: a server that was removed serves nobody, and does not start again", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 3);
+    const bool leads = GENERATE(false, true);
+    INFO((leads ? "the leader" : "a follower"));
+    Server& gone = *g.servers[2];
+    Server& first = *g.servers[0];
+    g.make_lead(A, leads ? gone : first);
+    REQUIRE(until([&] { return g.leader(B); }));
+    CHECK(tried(g.led(A).db(A), "insert into t values (1, 'x')") == "ok");
+    g.same(A);
+    // As if the others had such a list, and it can't know.
+    GroupServers without = first.copies->servers();
+    without.all.erase(3);
+    g.net.listed(1, without);
+    g.net.listed(2, without);
+    CHECK(until([&] { return gone.copies->status().removed; }));
+    for (const uint32_t oid: {A, B}) {
+        CHECK(until([&] { return gone.dbs.at(oid).stopped.starts_with("server 3 was removed from its group, as server "); }));
+        CHECK_FALSE(gone.usable(oid));
+        CHECK(tried(gone.db(oid), "insert into t values (9, 'x')") != "ok");
+    }
+    CHECK_THAT(gone.copies->status().trouble, Catch::Matchers::ContainsSubstring("was removed from its group"));
+    CHECK(gone.copies->status().leader == 0);
+    CHECK(changed(gone, {.goes = 1}) == "57P01");
+    CHECK(state(gone.copies->confirm({.what = DatabaseStatement::What::RENAME, .oid = A, .name = "x"}).error()) == "57P01");
+    // The others go on.
+    REQUIRE(until([&] { const Server* l = g.leader(A); return l && l != &gone; }));
+    CHECK(tried(g.led(A).db(A), "insert into t values (2, 'y')") == "ok");
+    if (leads) gone.stop();
+    else gone.kill();
+    const auto r = gone.open();
+    REQUIRE_FALSE(r);
+    CHECK_THAT(to_string(r.error()), Catch::Matchers::ContainsSubstring("server 3 was removed from its group"));
+    g.same(A);
+}
+
+TEST_CASE("copies: who can't follow a list has that of its command line", "[sql][copies]")
+{
+    Group g(3, {A}, "", 1, [](Copies::Settings& s) { s.follows = {}; });
+    Server& lead = g.led(A);
+    CHECK(changed(lead, {.comes = {{"host4", 7000}}}) == "55000");
+    CHECK(tried(lead.db(A), "insert into t values (1, 'x')") == "ok");
+    Server& s = *g.servers[lead.id == 1 ? 1 : 0];
+    s.stop();
+    s.with = [](Copies::Settings& x) { x.follows = {}; x.servers.at(3).host = "elsewhere"; };
+    must(s.open());
+    CHECK(s.copies->servers().all.at(3).host == "elsewhere");
+    s.stop();
+    s.with = {};
+    must(s.open());                             // from now on it has one of its own, which was the last one
+    CHECK(s.copies->servers().all.at(3).host == "elsewhere");
+    g.same(A);
 }
 
 TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")

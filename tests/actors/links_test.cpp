@@ -650,7 +650,7 @@ TEST_CASE("what waits is not for the next connection, and goes in parts", "[link
     auto servers = s.servers;
     servers.erase(2);
     must(one->set_servers(servers));            // it does not wait for a server that stands still, and the connection to it is over
-    CHECK(in(3s, [&] { return one->stats().connections == 1; }));
+    CHECK(in(3s, [&] { return one->stats().connections <= 1; }));      // that from it ends as well, and it comes again to be refused
     CHECK_FALSE(in(300ms, [&] { return one->stats().connections > 1; }));      // and there is no other one
     must(one->set_servers(s.servers));
     one->stop();                                // it does not wait either
@@ -790,6 +790,7 @@ TEST_CASE("an entry larger than a message of HRPC", "[links]")
 // Other addresses while the connections are there (docs/shard-copies-design.md, SC-e2).
 TEST_CASE("addresses that change", "[links]")
 {
+    std::array<std::atomic<uint64_t>, 3> told{};
     reactor_runs();
     BOTH_KINDS();
     const auto at = ports(4);
@@ -803,6 +804,7 @@ TEST_CASE("addresses that change", "[links]")
     const auto open = [&](size_t i, std::map<uint64_t, HrpcLinks::Address> all, bool starts = true) {
         auto s = settings(i + 1, at);
         s.servers = std::move(all);
+        s.removed = [&, i](uint64_t by) { told[i] = by; };
         links[i] = must(HrpcLinks::make(s));
         if (starts) must(links[i]->start(got[i].take(), got[i].hear()));
     };
@@ -844,7 +846,7 @@ TEST_CASE("addresses that change", "[links]")
     CHECK(comes(0, 2));
     CHECK(comes(2, 1));
 
-    // One goes. The others hear nothing more of it, and it is told.
+    // One goes, and it is not known here that it was one. The others hear nothing more of it, and it is told.
     must(links[0]->set_servers(servers({1, 3})));
     CHECK_FALSE(links[0]->connected(2));
     const size_t others = links[0]->stats().lost, mine = got[0].size(), refused = links[1]->stats().refused;
@@ -856,6 +858,16 @@ TEST_CASE("addresses that change", "[links]")
     CHECK(in(5s, [&] { return !links[1]->connected(1); }));
     CHECK(got[0].size() == mine);
     CHECK(comes(1, 2));
+    CHECK(comes(0, 2));
+
+    // Its number is one that was given: it was removed, and hears of it without a word of its own.
+    CHECK(told[1] == 0);
+    must(links[0]->set_servers(servers({1, 2, 3}), 3));
+    REQUIRE(in(10s, [&] { return connected(0, 1); }));
+    must(links[0]->set_servers(servers({1, 3}), 3));
+    CHECK(in(10s, [&] { return told[1] == 1; }));
+    CHECK_THAT(links[1]->stats().why, ContainsSubstring("the server 2 was removed from the group"));
+    CHECK(told[0] + told[2] == 0);
     CHECK(comes(0, 2));
 
     // One is elsewhere.

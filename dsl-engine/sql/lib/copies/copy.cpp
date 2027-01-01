@@ -308,6 +308,7 @@ Expected<bool> Copy::Impl::take(Event& e)
             });
             return true;
         case Event::Kind::LEADER: st().set_leader(std::move(e.text)); return true;
+        case Event::Kind::REMOVED: stop(std::move(e.text), false); return true;
         case Event::Kind::STOP: break;
     }
     ends = true;

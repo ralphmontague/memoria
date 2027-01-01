@@ -150,6 +150,52 @@ Expected<std::pair<uint64_t, DatabaseStatement>> statement_of(std::span<const ui
     return r;
 }
 
+std::vector<uint8_t> entry_of(uint64_t term, const GroupServers& s)
+{
+    std::vector<uint8_t> out;
+    put(out, term);
+    put(out, s.highest);
+    put(out, s.all.size());
+    for (const auto& [id, one]: s.all) {
+        put(out, id);
+        put(out, one.goes);
+        put(out, one.port);
+        for (const auto* text: {&one.host, &one.name}) {
+            put(out, text->size());
+            out.insert(out.end(), text->begin(), text->end());
+        }
+    }
+    return out;
+}
+
+Expected<std::pair<uint64_t, GroupServers>> servers_of(std::span<const uint8_t> entry)
+{
+    const auto bad = [] { return make_error(ErrorCode::CORRUPT_DATA, "a list of the group's servers can't be read"); };
+    Reader in{entry};
+    std::pair<uint64_t, GroupServers> r;
+    auto& [term, s] = r;
+    term = in.get();
+    s.highest = in.get();
+    const uint64_t n = in.get();
+    uint64_t last = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        const uint64_t id = in.get(), goes = in.get(), port = in.get();
+        if (in.bad || id <= last || id > s.highest || goes > 1 || port > UINT16_MAX) return bad();
+        last = id;
+        auto& one = s.all[id];
+        one.goes = goes;
+        one.port = uint16_t(port);
+        for (auto* text: {&one.host, &one.name}) {
+            const uint64_t size = in.get();
+            if (in.bad || size > entry.size() - in.at) return bad();
+            text->assign(reinterpret_cast<const char*>(entry.data()) + in.at, size);
+            in.at += size;
+        }
+    }
+    if (in.bad || !n || in.at != entry.size()) return bad();
+    return r;
+}
+
 // ---- The two threads
 
 void Channel::wake(std::unique_lock<std::mutex>& guard)
@@ -213,7 +259,7 @@ void Channel::once_more()
     {
         const std::lock_guard guard(lock);
         // What ends it is not given twice.
-        std::erase_if(events, [](const Event& e) { return e.kind != Event::Kind::STOP; });
+        std::erase_if(events, [](const Event& e) { return e.kind != Event::Kind::STOP && e.kind != Event::Kind::REMOVED; });
         event_bytes = 0;
         full = false;
         again = true;
@@ -372,6 +418,13 @@ std::string to_text(const Kept& k)
 {
     std::string t = std::format("{}\nserver {}\nstate {} {} {}\n", FirstLine, k.server, k.state.index, k.state.term, k.state.members.index);
     if (k.taken) t += "taken 1\n";
+    if (k.removed) t += "removed 1\n";
+    if (!k.servers.all.empty()) t += std::format("servers {} {}\n", k.servers_at, k.servers.highest);
+    for (const auto& [id, s]: k.servers.all) {
+        t += std::format("at {} {} {} {}", id, s.goes ? "goes" : "stays", s.port, words_of(s.host));
+        if (!s.name.empty()) t += " " + words_of(s.name);
+        t += '\n';
+    }
     if (k.done) t += std::format("done {}\n", k.done);
     if (k.last_oid) t += std::format("oid {}\n", k.last_oid);
     const auto list = [&](std::string_view name, const std::vector<replication::ServerID>& ids) {
@@ -413,6 +466,19 @@ Expected<Kept> kept_of(std::string_view text)
         if (what == "server") words >> k.server;
         else if (what == "done") words >> k.done;
         else if (what == "taken") words >> k.taken;
+        else if (what == "removed") words >> k.removed;
+        else if (what == "servers") words >> k.servers_at >> k.servers.highest;
+        else if (what == "at") {
+            uint64_t id{};
+            GroupServers::One s;
+            words >> id >> what >> s.port >> s.host;
+            if (words.fail() || !id || id > k.servers.highest || (what != "goes" && what != "stays")) return bad(line);
+            s.goes = what == "goes";
+            s.host = name_of(s.host);
+            if (words >> s.name) s.name = name_of(s.name);
+            else words.clear();
+            k.servers.all[id] = std::move(s);
+        }
         else if (what == "oid") words >> k.last_oid;
         else if (what == "name" || what == "file" || what == "same") {
             uint32_t oid{};

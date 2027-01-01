@@ -90,11 +90,38 @@ struct DatabaseStatement {
     friend bool operator==(const DatabaseStatement&, const DatabaseStatement&) = default;
 };
 
+// The servers of a group as all of them have them: an entry of its log has them all (docs/group-servers-design.md, 3). Each has a number, which the group
+// gives once.
+struct GroupServers {
+    struct One {
+        std::string host;
+        uint16_t port{};
+        std::string name{};                         // its certificate's; none: the host
+        bool goes{};                                // it is to leave the group
+        friend bool operator==(const One&, const One&) = default;
+    };
+    std::map<uint64_t, One> all;
+    uint64_t highest{};                             // number that the group ever gave
+    bool removed(uint64_t server) const { return server && server <= highest && !all.contains(server); }
+    // Those that are to be connected. One that goes, and whose address or name another one has by now, is not.
+    GroupServers connected() const;
+    friend bool operator==(const GroupServers&, const GroupServers&) = default;
+};
+// What is to be of them: one comes, one goes, or both.
+struct ServersChange {
+    std::optional<GroupServers::One> comes{};
+    uint64_t goes{};
+};
+
 class Copies {
 public:
     struct Settings {
         uint64_t self{};
-        std::map<uint64_t, std::string> servers;    // all of the group with their names, this one too
+        // All of a new group, this one too. Later the group's own list counts, and these may be none.
+        std::map<uint64_t, GroupServers::One> servers;
+        // Gets the group's list: in start(), and then on the group's thread, which is not to wait, each time that it changes. None: whoever runs this can't
+        // follow it. Then the list is what `servers` says at each start, and does not change.
+        std::function<void (const GroupServers&)> follows;
         std::string directory;                      // group.log and group.state are there
         std::shared_ptr<actors::Links> links;       // none: a group of this server
         std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
@@ -140,6 +167,7 @@ public:
             std::string why;                                    // it is not asked for now: the disk, or the room
         };
         std::map<uint32_t, Waits> waits;
+        bool removed{};                 // from its group: `trouble` says by whose word, its databases have stopped, and it does not start again
         bool settled{};                 // it leads, and all statements on databases that were ever confirmed are done here
     };
 
@@ -202,6 +230,15 @@ public:
     Expected<void> opened_again(uint32_t oid, const std::shared_ptr<Copy>& part);
     // It can't be opened again, or is sick again and again. `useless`: its file is damaged, and may go if the copy needs its room.
     void give_up(uint32_t oid, const std::string& why, bool useless = false);
+    // ---- Servers that come and go (docs/group-servers-design.md)
+    // The list that counts here. On any thread.
+    GroupServers servers() const;
+    // Of the server that leads, in a fiber of any thread: returns when the group has the new list, with the number of the one that comes. 25006 and 40003
+    // as of confirm(); 55000: others still come or go, but one that comes can be taken back; 42710: another server has the address or the name;
+    // 42704: there is no such server.
+    Expected<uint64_t> change_servers(const ServersChange& change);
+    // The server `by` says that this one was removed: it has a list without it. On any thread.
+    void was_removed(uint64_t by);
     // Before the databases' parts are stopped.
     void end_statements();
     Expected<void> start();

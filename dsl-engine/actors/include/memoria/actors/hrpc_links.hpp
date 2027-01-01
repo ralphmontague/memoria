@@ -48,6 +48,11 @@ public:
         uint64_t self{};
         uint64_t shards{};                      // of the directory
         std::map<uint64_t, Address> servers;    // all of them; this one listens at its own
+        // The highest number that the group ever gave a server, each once: whoever has one up to it and is not among `servers` was removed, and is told so.
+        // 0: that is not known here.
+        uint64_t highest{};
+        // The server `by`, which has a certificate of the group if there are any, says that this one was removed. In the reactor's thread, each time.
+        std::function<void(uint64_t by)> removed;
         // PEM files: this server's certificate with what is between it and the authority, its key, and the authorities whose certificates are believed, which
         // are the group's own. All three, or `plain`. The program calls quic::init_tls() first.
         std::string certificate, key, authority;
@@ -78,8 +83,8 @@ public:
     void tell(uint64_t to, uint64_t shard, std::vector<uint8_t> note) override;
     void stop() noexcept override;
     // Other addresses, this server's own as it was. Connections to servers that are not among them, or are elsewhere now, end, and nothing more comes from the
-    // former. In any thread but not in a fiber of the one that has the connections; two calls at once are not for this.
-    Expected<void> set_servers(std::map<uint64_t, Address> servers);
+    // former. `highest` as in Settings. In any thread but not in a fiber of the one that has the connections; two calls at once are not for this.
+    Expected<void> set_servers(std::map<uint64_t, Address> servers, uint64_t highest = 0);
 
     struct Certificate {
         std::chrono::system_clock::time_point from, until;

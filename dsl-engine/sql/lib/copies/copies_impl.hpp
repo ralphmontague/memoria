@@ -54,7 +54,7 @@ struct Piece::With {
 
 // ---- An entry
 
-constexpr uint8_t KIND_PIECES = 1, KIND_DATABASES = 2;
+constexpr uint8_t KIND_PIECES = 1, KIND_DATABASES = 2, KIND_SERVERS = 3;
 
 struct Head {
     uint32_t database{};
@@ -71,15 +71,18 @@ Expected<Heads> heads_of(std::span<const uint8_t> entry);
 // An entry of KIND_DATABASES: the term and one statement.
 std::vector<uint8_t> entry_of(uint64_t term, const DatabaseStatement& s);
 Expected<std::pair<uint64_t, DatabaseStatement>> statement_of(std::span<const uint8_t> entry);
+// An entry of KIND_SERVERS: the term and all servers.
+std::vector<uint8_t> entry_of(uint64_t term, const GroupServers& s);
+Expected<std::pair<uint64_t, GroupServers>> servers_of(std::span<const uint8_t> entry);
 
 // ---- The two threads
 
 struct Event {
-    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, CONFIRMED, COPY, STOP };
+    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, CONFIRMED, COPY, REMOVED, STOP };
     Kind kind{};
     uint64_t number{};              // AGREED: the last transaction's; REACHED, LEAD: the term
     Piece piece;
-    std::string text;               // LEADER
+    std::string text;               // LEADER; REMOVED: why this server is none of the group's any more
 };
 
 // What wakes the group's thread.
@@ -177,6 +180,7 @@ struct Confirmed {
         Heads heads;
         std::span<const uint8_t> bytes;
         bool statement{};                                           // on databases: it has no parts
+        bool servers{};                                             // all servers: likewise
     };
     virtual uint64_t done() const = 0;                              // up to which entry the statements on databases are done
     virtual Expected<std::optional<Entry>> entry(uint64_t index, bool bytes) = 0;       // `bytes`: also those of its own
@@ -197,6 +201,7 @@ struct Feed {
     std::string stopped;
     bool sick() const noexcept { return !stopped.empty() && to->sick; }
     std::string damaged;            // as the channel has it
+    std::shared_ptr<Channel> heard; // the one that was told that this server was removed
     bool replace{};                 // it goes on, and another server is asked for a copy, which takes its place
     bool lost() const noexcept { return replace || (!stopped.empty() && !sick()); }
     // The confirmed transactions that are not on its disk, and where each begins, by their numbers. The last one may have no end yet.
@@ -244,10 +249,15 @@ struct Kept {
     };
     uint64_t server{};
     bool taken{};                           // the state came from another server, and this server's log may end before it
+    bool removed{};                         // this server is none of the group's any more
     replication::State state;
     uint64_t done{};                    // up to which entry the statements on databases are, `databases` is what they left
     std::map<uint32_t, Database> databases;
     uint32_t last_oid{};                    // the highest that a database ever had
+    // By the entry `servers_at`, which may be a later one than that of the state: older ones are passed over. 0: the group began with them. None at all: the
+    // file is of a server that did not know of a list yet.
+    GroupServers servers;
+    uint64_t servers_at{};
 };
 std::string to_text(const Kept& kept);
 Expected<Kept> kept_of(std::string_view text);

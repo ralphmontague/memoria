@@ -179,7 +179,7 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
     }
     sql::Copies::Settings c;
     c.self = settings.self;
-    for (const auto& [n, a]: settings.servers) c.servers[n] = std::format("server {} ({})", n, a.host);
+    for (const auto& [n, a]: settings.servers) c.servers[n] = {a.host, a.port, a.name};
     c.directory = global(data).string();
     c.links = p->links;
     c.keep_bytes = settings.log_mb << 20;
