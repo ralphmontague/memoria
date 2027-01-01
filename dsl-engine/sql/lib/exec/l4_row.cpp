@@ -726,9 +726,16 @@ private:
             [&](const l4ir::Distinct::Ref& n) -> Expected<void> {
                 common(q, n);
                 q.kind = PK::distinct;
-                LOGOS_TRY(q.in, rel(n.input(), n.on().value_or(0) ? std::vector<Want>{} : of_classes(wants, q.types)));
-                q.ndistinct = int(n.on().value_or(0));
                 LOGOS_TRY(q.exprs, list(n.keys()));
+                q.ndistinct = int(n.on().value_or(0));
+                // Under ON what is asked of its columns only: another condition would change which row of a class comes first.
+                auto w = of_classes(wants, q.types);
+                const auto asks_key = [&](const Want& x) {
+                    return std::ranges::any_of(q.exprs, [&](const BExprP& e) { return e->kind == BK::column && e->index == int(x.col); });
+                };
+                if (q.ndistinct) w.clear();
+                else if (!q.exprs.empty()) std::erase_if(w, [&](const Want& x) { return !asks_key(x); });
+                LOGOS_TRY(q.in, rel(n.input(), std::move(w)));
                 return {};
             },
             [&](const l4ir::TopK::Ref& n) -> Expected<void> {

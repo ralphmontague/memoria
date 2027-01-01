@@ -438,3 +438,20 @@ TEST_CASE("sql plan conditions: the law", "[sql][plan_conditions][law]")
     INFO(found);
     CHECK(found > count / 3);
 }
+
+// DISTINCT ON keeps the first row of a class: a condition on another column is asked of that row.
+TEST_CASE("sql plan conditions: above DISTINCT ON", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE t(a int PRIMARY KEY, b int); INSERT INTO t SELECT i, i % 9 FROM generate_series(1, 600) i");
+    const std::string last = "(SELECT DISTINCT ON (b) b, a FROM t ORDER BY b, a DESC) q";
+    CHECK(rows(db, "SELECT * FROM " + last + " WHERE a = 300").empty());
+    CHECK(rows(db, "SELECT * FROM " + last + " WHERE a = 600") == std::vector<std::string>{"6|600"});
+    CHECK(rows(db, "SELECT * FROM " + last + " WHERE b = 3") == std::vector<std::string>{"3|597"});
+    CHECK(rows(db, "SELECT x.i, q.b FROM generate_series(299, 301) x(i) LEFT JOIN " + last + " ON q.a = x.i ORDER BY 1") == std::vector<std::string>{"299|-", "300|-", "301|-"});
+    // On its own column it goes down, and an index finds the class.
+    const std::string q = "SELECT * FROM (SELECT DISTINCT ON (a) b, a FROM t ORDER BY a, b) q WHERE a = 300";
+    INFO(plan(db, q));
+    CHECK(has(plan(db, q), "Index Scan t (a)"));
+    CHECK(rows(db, q) == std::vector<std::string>{"3|300"});
+}
