@@ -1036,7 +1036,9 @@ def renewed():
     g.servers[other_].kill()
     n = wrote[0]
     soon("two of three write", lambda: wrote[0] > n + 20)
+    began = time.time()
     g.start(other_)
+    starts = time.time() - began            # with a sanitizer this is most of a minute
     g.shows(lead, "SELECT count(*) FROM msql_group WHERE connected", [["3"]])
     of_one = "SET timezone = 'UTC'; SELECT certificate_until FROM msql_group WHERE server = %d" % other_
     for n in g.dirs:                # of the connections that were there all the time it is looked up in 10 minutes
@@ -1045,8 +1047,9 @@ def renewed():
     # Ends in some seconds: it is said once by each, connections outlive it, and the others see the next one without being told.
     check(all("for the group ends" not in s.said() for s in g.servers.values()), "nothing ends soon so far")
     g.servers[other_].stop()
-    g.ends[other_] = fresh.sign("db%d" % other_, "DNS:db%d.lab" % other_, till=9)
-    gone = time.time() + 9
+    life = 9 + int(2 * starts)
+    g.ends[other_] = fresh.sign("db%d" % other_, "DNS:db%d.lab" % other_, till=life)
+    gone = time.time() + life
     g.start(other_)
     of_it = lambda n: "the certificate of %s for the group" % ("this server" if n == other_ else "server %d" % other_)
     for n in g.dirs:
