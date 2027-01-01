@@ -127,7 +127,7 @@ bool same_each_run(const Plan& p, bool framed = false)
         case PK::kept: return (framed || !p.keyed || p.keyed->keys.empty()) && (p.all || same_each_run(*p.inputs[0]));
         case PK::one: case PK::values: case PK::range: case PK::scan: case PK::filter: case PK::project: case PK::extend: case PK::sort: case PK::distinct:
         case PK::aggregate: case PK::window: case PK::limit: case PK::join: case PK::bind_join: case PK::setop: case PK::lateral: break;
-        case PK::program: return !p.question;            // it runs once
+        case PK::program: return true;            // it runs once
         case PK::relation: case PK::lookup: if (p.inputs.empty()) return false; break;       // of a recursion that is done, not of one that runs
         default: return false;
     }
@@ -156,7 +156,6 @@ bool found_by(const Plan& p, const std::function<bool(const BExprP&)>& by)
                        std::ranges::any_of(p.part->eqs, [&](const auto& e) { return by(e.second); });
             }
             return p.index && !p.gin && std::ranges::any_of(p.exprs, by);
-        case PK::program: return p.question && std::ranges::any_of(p.exprs, by);
         case PK::relation: return std::ranges::any_of(p.exprs, by);
         case PK::filter: case PK::project: case PK::sort: case PK::distinct: case PK::aggregate: case PK::project_set: case PK::window: case PK::limit:
         case PK::bind_join: case PK::lateral: case PK::apply:

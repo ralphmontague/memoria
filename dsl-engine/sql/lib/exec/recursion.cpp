@@ -26,11 +26,16 @@ constexpr size_t CompileRows = 4096;
 
 Expected<void> run_rule(const Plan& p, size_t i, Recursion& r, Ctx& ctx)
 {
-    Relation& to = *r.rels[p.recursion->rules[i].to];
+    const size_t at = p.recursion->rules[i].to;
+    const auto& choice = p.recursion->rels[at].choice;
+    Relation& to = *r.rels[at];
     LOGOS_TRY(const bool all, run(*p.inputs[i], ctx, [&](RowRef t) -> Expected<bool> {
         if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
-        LOGOS_TRY(const bool fresh, to.insert(t));
-        (void)fresh;
+        if (!choice.empty()) {
+            LOGOS_TRY(const bool free, r.take(choice, at, t));
+            if (!free) return true;
+        }
+        LOGOS_TRY_VOID(to.insert(t));
         return true;
     }));
     (void)all;
@@ -69,14 +74,38 @@ Expected<void> go_on(const Plan& p, Recursion& r, Ctx& ctx)
 
 }
 
+Recursion::Recursion(const RecursionSpec& s)
+{
+    for (const auto& rel: s.rels) {
+        rels.push_back(std::make_unique<Relation>(rel.types));
+        auto& sets = taken.emplace_back();
+        for (const auto& key: rel.choice) {
+            std::vector<SqlType> types;
+            for (const int c: key) types.push_back(rel.types[size_t(c)]);
+            sets.emplace_back(types);
+        }
+    }
+}
+
+Expected<bool> Recursion::take(const std::vector<std::vector<int>>& choice, size_t rel, RowRef row)
+{
+    keys.resize(std::max(keys.size(), choice.size()));
+    for (size_t k = 0; k < choice.size(); k++) {
+        keys[k].clear();
+        for (const int c: choice[k]) keys[k].push_back(row[size_t(c)]);
+        if (taken[rel][k].find(keys[k]) >= 0) return false;
+    }
+    for (size_t k = 0; k < choice.size(); k++) { LOGOS_TRY_VOID(taken[rel][k].insert(keys[k])); }
+    return true;
+}
+
 Expected<Relation*> relation_of(const Plan& p, Ctx& ctx)
 {
     if (p.rel) return p.rel;
     auto at = ctx.recursions.find(p.recursion.get());
     if (at == ctx.recursions.end()) {
         if (p.inputs.empty()) return sql_error("XX000", "a rule of a recursion is run outside it");
-        auto r = std::make_shared<Recursion>();
-        for (const auto& rel: p.recursion->rels) r->rels.push_back(std::make_unique<Relation>(rel.types));
+        auto r = std::make_shared<Recursion>(*p.recursion);
         ctx.recursions.emplace(p.recursion.get(), r);
         const Plan& rules = *p.inputs[0];
         for (size_t i = 0; i < rules.inputs.size(); i++) {

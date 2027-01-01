@@ -148,10 +148,6 @@ private:
         for (const auto& in: p->inputs) add(in);
         if (p->kind == PK::recursion) bytes_ += 128 * (p->recursion->rels.size() + p->recursion->rules.size());
         bytes_ += p->program.size();
-        if (p->question) {
-            bytes_ += 16 * p->program.size();           // its rules, about
-            for (const auto& r: p->question->reads) add(r.plan);
-        }
     }
 };
 

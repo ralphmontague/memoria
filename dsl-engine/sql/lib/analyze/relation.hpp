@@ -79,6 +79,8 @@ struct Let {
     // UNION ALL of rules, reads all of them by `worktable`.
     RExpr step;
     std::optional<int> group;
+    bool whole{};                               // computed once, for all who read it
+    std::vector<std::vector<int>> choice;       // keys: one row at most has the values of one
 };
 RExpr with(const std::vector<Let>& lets, RExpr body);
 

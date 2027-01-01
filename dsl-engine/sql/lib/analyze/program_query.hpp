@@ -49,8 +49,7 @@ public:
         std::function<int()> work;              // a number for a relation that is read twice
     };
 
-    // How many atoms read each relation that `output` rests on, if the program can be a query: nothing that counts in the order
-    // of the run (`ord`, `autoinc`, choice-domain, records).
+    // How many atoms read each relation that `output` rests on, if the program can be a query: one that is not too deep.
     static std::optional<std::vector<int>> reads(const ee::Analysed& a, int output, const std::set<int>& inputs);
 
     ProgramQuery(StoreAccess& st, const ee::Analysed& a, std::vector<int> reads, std::vector<Input> inputs, Ops ops);
@@ -72,6 +71,7 @@ private:
     std::vector<make::Let> lets_;                         // the relations that are read twice, each after those that it reads
     std::map<int, int> works_;                            // their numbers
     int within_{};                                        // so many aggregates
+    std::optional<int> counter_;                          // autoinc's, this program's own
 
     static SqlType type_of(ee::Kind k) noexcept;
     static SqlType column_type(const ee::Attr& a);
@@ -91,6 +91,8 @@ private:
     Expected<SAgg> aggregation(const ee::Expr& e, Body& in, std::vector<int>& shown);
     Expected<std::optional<make::Groups>> groups(const ee::Expr& e, const std::set<int>& vars, const Body& b);
     Expected<SExpr> range(const ee::Expr& e, Body& b);
+    static void computed(Written& x, Body& b);
+    static void asked(Written& x, Body& b);
     Expected<void> assign(int var, const ee::ExprPtr& e, Body& b);
     Expected<void> body(const std::vector<ee::Literal>& ls, Body& b);
     Expected<void> absent(const ee::Atom& a, Body& b);
@@ -104,7 +106,9 @@ private:
     std::vector<std::string> names_of(int rel) const;
     std::vector<SqlType> types_of(int rel) const;
     bool recursive(int rel) const;
-    bool read_as_binding(int rel) const { return reads_[size_t(rel)] > 1 || recursive(rel); }
+    bool whole(int rel) const;
+    bool by_itself(int rel) const { return recursive(rel) || whole(rel); }
+    bool read_as_binding(int rel) const { return reads_[size_t(rel)] > 1 || by_itself(rel); }
     RExpr binding(int rel) const;
     struct Parts;
     Expected<void> rules(const std::vector<const ee::Rule*>& rs, int rel, Parts& p);

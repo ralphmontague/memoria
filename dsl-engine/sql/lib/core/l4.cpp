@@ -443,7 +443,13 @@ private:
                     if (b.merge() == 2) return fail("a binding of merge lattice (not supported: A8)", ba);
                     if (b.merge() > 2) return fail(std::format("a binding of merge {}", b.merge()), ba);
                     if (!b.init()) return fail("a binding without its first rows", ba);
-                    if (b.group() && (!b.step() || !lr.body())) return fail("a binding of a group without a step, or without a body to read it", ba);
+                    if (b.group() && ((!b.step() && !b.whole()) || !lr.body())) return fail("a binding of a group without a step, or without a body to read it", ba);
+                    if (const auto cs = b.choice()) {
+                        if (!b.whole() || cs->size() == 0 || (*cs)[cs->size() - 1] != -1) return fail("a binding's choice without its keys", ba);
+                        for (size_t c = 0; c < cs->size(); c++) {
+                            if ((*cs)[c] < -1 || (*cs)[c] >= int32_t(width(b.init()))) return fail(std::format("a binding's choice by column {}", (*cs)[c]), ba);
+                        }
+                    }
                     if (b.step() && !b.group()) bindings_[b.work()] = width(b.init());
                     else if (!b.step() && !lr.body()) return fail("a binding without a step, and no body", ba);
                 }
@@ -457,10 +463,12 @@ private:
                             for (; end < bs.size() && bs[end].group() == g; end++) {
                                 const std::string x = std::format("bindings[{}]", end);
                                 LOGOS_TRY(const size_t n, input(bs[end].init(), x + ".init"));
-                                if (const size_t s = width(*bs[end].step()); s != n) return fail(std::format("a binding's first rows of {} columns, its step's {}", n, s), at + "." + x);
+                                if (const size_t s = bs[end].step() ? width(*bs[end].step()) : n; s != n) return fail(std::format("a binding's first rows of {} columns, its step's {}", n, s), at + "." + x);
                             }
                             for (size_t j = i; j < end; j++) bindings_[bs[j].work()] = width(bs[j].init());
-                            for (size_t j = i; j < end; j++) { LOGOS_TRY_VOID(input(*bs[j].step(), std::format("bindings[{}].step", j))); }
+                            for (size_t j = i; j < end; j++) {
+                                if (bs[j].step()) { LOGOS_TRY_VOID(input(*bs[j].step(), std::format("bindings[{}].step", j))); }
+                            }
                             i = end - 1;
                             continue;
                         }
@@ -825,6 +833,8 @@ private:
                     auto b = lr.bindings()[i];
                     s += std::format("{} {}{}{} {}", i ? "," : "", b.work(), b.name() ? " " : "", b.name().value_or(""), b.merge() == 0 ? "set" : b.merge() == 1 ? "bag" : "lattice");
                     if (b.group()) s += std::format(" of group {}", *b.group());
+                    if (b.whole()) s += " whole";
+                    for (size_t c = 0; b.choice() && c < b.choice()->size(); c++) s += (*b.choice())[c] < 0 ? ";" : std::format("{}{}", c == 0 || (*b.choice())[c - 1] < 0 ? " key " : ",", (*b.choice())[c]);
                 }
                 return s;
             },

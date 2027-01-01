@@ -189,6 +189,29 @@ struct Doc {
         if (body) ok(l.set_body(*body));
         return l;
     }
+    // The relation 5, a group of its own: `whole`, and a choice by the columns of its keys, each key's ended by -1.
+    l4ir::Rel once(l4ir::Rel init, bool whole, std::optional<std::vector<int32_t>> choice, std::optional<l4ir::Rel> step = {})
+    {
+        auto b = ok(l4ir::Binding::make(doc));
+        ok(b.set_work(5));
+        ok(b.set_merge(0));
+        ok(b.set_init(init));
+        ok(b.set_group(1));
+        if (whole) ok(b.set_whole(1));
+        if (step) ok(b.set_step(*step));
+        if (choice) {
+            auto cs = ok(logos::idl::Seq<int32_t>::make(doc));
+            for (const int32_t c: *choice) ok(cs.push_back(c));
+            ok(b.set_choice(cs));
+        }
+        auto bs = ok(logos::idl::Seq<l4ir::Binding>::make(doc));
+        ok(bs.push_back(b));
+        auto l = ok(l4ir::LetRec::make(doc));
+        ok(l.set_types(l4_types(init)));
+        ok(l.set_bindings(bs));
+        ok(l.set_body(work(5, {I4, I4})));
+        return l;
+    }
     static logos::idl::Seq<int64_t> l4_types(const l4ir::Rel& r)
     {
         return r.visit([](const auto& n) { return n.types(); });
@@ -402,6 +425,28 @@ TEST_CASE("sql l4: the verifier's rules, each with its message", "[sql][l4]")
         CHECK(error_of(l4::verify(d.let({five, t}, five).idl_borrow())) == "L4: Get of binding 5, not in scope (at LetRec.bindings[0].init:Get)");
         CHECK(error_of(l4::verify(d.let({six, t}, five).idl_borrow())) == "L4: Get of binding 6, not in scope (at LetRec.bindings[0].init:Get)");
         CHECK(error_of(l4::verify(d.let({t}, {}).idl_borrow())) == "L4: a binding without a step, and no body (at LetRec.bindings[0])");
+    }
+    SECTION("a relation that is computed once, and a choice by its keys")
+    {
+        Doc d;
+        auto t = d.table(0, {I4, I4});
+        auto step = d.filter(d.work(5, {I4, I4}), d.call(8, {d.col(0), d.col(1)}));
+        auto l = d.once(t, true, {{1, -1, 0, 1, -1}});
+        CHECK(l4::verify(l.idl_borrow()));
+        CHECK(l4::print(l.idl_borrow()) ==
+              "LetRec 5 set of group 1 whole key 1; key 0,1; -> (integer, integer)\n"
+              "  5 init: Get t0 -> (integer, integer)\n"
+              "  body: Get work 5 -> (integer, integer)\n");
+        CHECK(l4::verify(d.once(t, true, {}).idl_borrow()));
+        CHECK(l4::verify(d.once(t, false, {}, step).idl_borrow()));
+        CHECK(error_of(l4::verify(d.once(t, false, {}).idl_borrow())) == "L4: a binding of a group without a step, or without a body to read it (at LetRec.bindings[0])");
+        const auto refused = [&](bool whole, std::vector<int32_t> choice) { return error_of(l4::verify(d.once(t, whole, choice, step).idl_borrow())); };
+        const std::string no_keys = "L4: a binding's choice without its keys (at LetRec.bindings[0])";
+        CHECK(refused(false, {0, -1}) == no_keys);
+        CHECK(refused(true, {}) == no_keys);
+        CHECK(refused(true, {0, 1}) == no_keys);
+        CHECK(refused(true, {-2, -1}) == "L4: a binding's choice by column -2 (at LetRec.bindings[0])");
+        CHECK(refused(true, {2, -1}) == "L4: a binding's choice by column 2 (at LetRec.bindings[0])");
     }
     SECTION("a statement's snapshot is read without a binding")
     {

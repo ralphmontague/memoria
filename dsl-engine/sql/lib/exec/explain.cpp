@@ -51,15 +51,14 @@ std::string external_line(const Plan& p)
     return std::format("External {} by ({})", e.name, cols);
 }
 
+// Whether a rule of it reads what the others make.
+bool rounds(const RecursionSpec& s) { return std::ranges::any_of(s.rules, [](const auto& r) { return r.fresh >= 0; }); }
+
 std::string line(const Plan& p)
 {
     switch (p.kind) {
         case PK::one: return "Result";
-        case PK::program: {
-            std::string s = std::format("Datalog Program ({} table{})", p.inputs.size(), p.inputs.size() == 1 ? "" : "s");
-            for (size_t i = 0; p.question && i < p.bind_cols.size(); i++) s += (i ? ", " : " asked by (") + p.names[p.bind_cols[i]];
-            return p.question ? s + ")" : s;
-        }
+        case PK::program: return std::format("Datalog Program ({} table{})", p.inputs.size(), p.inputs.size() == 1 ? "" : "s");
         case PK::scan: {
             if (!p.table) return std::string("Scan ?");
             if (p.part) {
@@ -137,12 +136,12 @@ std::string line(const Plan& p)
             if (p.inputs.empty()) return std::format("{} {}", p.round == Round::fresh ? "New Rows of" : "Relation", name);
             std::string by;
             for (const uint32_t c: p.bind_cols) by += (by.empty() ? p.asked < 0 ? "; by " : "; asked by " : ", ") + (c < p.names.size() ? p.names[c] : std::to_string(c + 1));
-            return std::format("Relation {} (recursive{})", name, by);
+            return std::format("Relation {} ({}{})", name, rounds(*p.recursion) ? "recursive" : "computed once", by);
         }
         case PK::recursion: {
             std::string s;
-            for (const auto& r: p.recursion->rels) s += (s.empty() ? "" : ", ") + r.name;
-            return std::format("Recursion ({})", s);
+            for (const auto& r: p.recursion->rels) s += (s.empty() ? "" : ", ") + r.name + (r.choice.empty() ? "" : " by choice");
+            return std::format("{} ({})", rounds(*p.recursion) ? "Recursion" : "Rows once", s);
         }
         case PK::recursive: return std::format("Recursive Union{}", p.all ? " All" : "");
         case PK::worktable: return "WorkTable Scan";
@@ -180,12 +179,7 @@ void walk(const Plan& p, int depth, std::vector<std::string>& out, std::set<cons
         out.push_back(std::string(size_t(depth) * 6, ' ') + "  ->  " + std::format("{}{}", p.recursion->rels[r.to].name, r.fresh < 0 ? ", first rows" : ""));
         walk(*p.inputs[i], depth + 2, out, kept);
     }
-    for (size_t i = 0; p.kind != PK::recursion && i < p.inputs.size(); i++) {
-        if (!p.question || p.question->whole[i]) walk(*p.inputs[i], depth + 1, out, kept);
-    }
-    if (p.question) {
-        for (const auto& r: p.question->reads) walk(*r.plan, depth + 1, out, kept);
-    }
+    for (size_t i = 0; p.kind != PK::recursion && i < p.inputs.size(); i++) walk(*p.inputs[i], depth + 1, out, kept);
 }
 
 }

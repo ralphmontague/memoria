@@ -26,7 +26,7 @@ namespace memoria::sql {
 
 // The row engine stands below the engine of Datalog and runs its programs by this (V-a).
 namespace {
-constexpr ProgramEngine programs{&DatalogEngine::run_program, &DatalogEngine::program_question};
+constexpr ProgramEngine programs{&DatalogEngine::run_program};
 const bool programs_set = (set_program_engine(&programs), set_view_keeping(&circuit_keeping), true);
 }
 

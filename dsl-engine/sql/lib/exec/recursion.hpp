@@ -32,6 +32,7 @@ struct RecursionSpec {
     struct Rel {
         std::string name;
         std::vector<SqlType> types;
+        std::vector<std::vector<int>> choice;       // keys: a row goes in when no row has its values of one
     };
     struct Rule {
         size_t to{};
@@ -44,6 +45,12 @@ struct RecursionSpec {
 // What a statement has of it. Of one that is made for questions (Plan::asked) each new question is a new row, and the rounds go on.
 struct Recursion {
     std::vector<std::unique_ptr<Relation>> rels;
+    std::vector<std::vector<RowSet>> taken;         // the values of each key of a choice that rows have
+    std::vector<Row> keys;                          // `take`'s: a row's values of each
+
+    explicit Recursion(const RecursionSpec& s);
+    // Whether no row has the row's values of a key: they are its own then.
+    Expected<bool> take(const std::vector<std::vector<int>>& choice, size_t rel, RowRef row);
 };
 
 // The relation that a PK::relation or a PK::lookup reads; a reader outside has the recursion run first.

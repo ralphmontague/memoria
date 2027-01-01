@@ -165,7 +165,9 @@ TEST_CASE("program query: a rule is the join that it says", "[sql][program-query
     has(of("r(x) :- y(b: x, c: 1)."), {"!Distinct"});
     has(of("r(x, z) :- y(b: x, c: y), z = y."), {"!Distinct"});
     has(of("r(x + 1) :- t(a: x)."), {"Distinct", "!Filter"});
-    has(of("r(x / 2) :- t(a: x)."), {"Distinct", "Filter"});
+    // A quotient by a constant is there for every number, but by 0, and by -1 of the least one.
+    for (const char* q: {"r(x / 2) :- t(a: x).", "r(x % 2) :- t(a: x).", "r(x / -2) :- t(a: x)."}) has(of(q), {"Distinct", "!Filter"});
+    for (const char* q: {"r(bits(x, 3)) :- t(a: x).", "r(x / 0) :- t(a: x).", "r(x % -1) :- t(a: x).", "r(2 / x) :- t(a: x)."}) has(of(q), {"Distinct", "Filter"});
     exec(*db, "CREATE TABLE parts(a int NOT NULL) PARTITION BY LIST (a); CREATE TABLE parts1 PARTITION OF parts FOR VALUES IN (1)");
     exec(*db, "CREATE UNIQUE INDEX ON ONLY parts(a)");           // not there yet in the partition
     exec(*db, "INSERT INTO parts VALUES (1), (1)");
@@ -224,11 +226,15 @@ TEST_CASE("program query: a rule is the join that it says", "[sql][program-query
     CHECK(same(*db, of(nest(40), "ORDER BY a")));
     CHECK_FALSE(same(*db, of(nest(2000), "ORDER BY a")));
 
-    // What keeps its own engine.
+    // What counts in the order of the run, and what has a term for a column.
     has(of("r(a, b) :- t(a: a, b: b). r(a, c) :- r(a, b), t(a: b, b: c)."), {"Recursion (r)", "!Datalog Program"});
-    has(of(".decl r(a: number, b: number) choice-domain b .output r r(a, b) :- t(a: a, b: b)."), {"Datalog Program"});
-    has(of("r(a, autoinc()) :- u(a)."), {"Datalog Program"});
-    has(of("r(ord(c)) :- t(c: c)."), {"Datalog Program"});
+    has(of(".decl r(a: number, b: number) choice-domain b .output r r(a, b) :- t(a: a, b: b)."), {"Rows once (r by choice)", "!Datalog Program"});
+    // A rule that counts, wherever in it that is.
+    for (const char* q: {"r(a, autoinc()) :- u(a).", "r(a, autoinc() + 1) :- u(a).", "r(a, i) :- u(a), i = autoinc().", "r(a) :- u(a), t(a: autoinc()).",
+                         "r(n) :- n = count : { t(a: autoinc()) }.", "r(n) :- n = sum x : { u(_), x = autoinc() }."}) {
+        has(of(q), {"Relation r (computed once)", "Rows once (r)", "!Datalog Program"});
+    }
+    has(of("r(ord(c)) :- t(c: c)."), {"Distinct", "!Datalog Program"});
 }
 
 TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
@@ -254,15 +260,47 @@ TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
         INFO(program);
         CHECK(same(*db, of(program, rest + " ORDER BY p")));
     };
-    // Columns that are records are the engine's.
-    const auto by_engine = [&](const std::string& program) {
-        INFO(program);
-        CHECK_FALSE(same(*db, of(program, " ORDER BY p")));
-    };
     // Atoms: equal variables, constants, expressions, `_`, every type.
     query("r(i, s, b, rr, f, x, v) :- n(i, s, b, rr, f, x, v).");
     query("r(i, f, r) :- n(i: i, f: f, r: r).");
     query("r(i, r * 2.0) :- n(i: i, r: r).");
+    // A value that is compared is there; one beside it is not for that, nor for a comparison of what it is made of.
+    query("r(i, y) :- n(i: i, s: s), y = 100 / s, y > 4.");
+    query("r(i, y) :- n(i: i, s: s), y = 100 / s, s < 15.");
+    query("r(i, y, z) :- n(i: i, s: s, b: b), y = 100 / s, z = 7 / b, y != 10.");
+    query("r(i, s / -1, s % 3) :- n(i: i, s: s).");
+    // The condition of a view that there is no value is its own.
+    exec(*db, "CREATE VIEW without_b AS SELECT i, b FROM n WHERE b IS NULL");
+    query("r(i) :- without_b(i: i, b: x), x < 5.");
+    CHECK(rows(*db, of("r(i) :- without_b(i: i, b: x), x < 5.")) == "");
+    const auto asked_for_value = [&](const std::string& program) {
+        struct Seen {
+            Seen() { Binder::check_l4 = true; }
+            ~Seen()
+            {
+                Binder::plan_seen = nullptr;
+                Binder::check_l4 = false;
+            }
+        } seen;
+        int n = 0;
+        const auto in_expr = [&](this const auto& self, const BExpr& e) -> void {
+            n += e.kind == BK::is_null && e.negated;
+            for (const auto& x: e.args) self(*x);
+        };
+        const auto in_plan = [&](this const auto& self, const Plan& p) -> void {
+            if (p.pred) in_expr(*p.pred);
+            if (p.in) self(*p.in);
+            if (p.in2) self(*p.in2);
+            for (const auto& x: p.inputs) self(*x);
+        };
+        Binder::plan_seen = [&](const Plan& p) { in_plan(p); };
+        rows(*db, of(program));
+        return n;
+    };
+    CHECK(asked_for_value("r(i, y) :- n(i: i, s: s), y = 100 / s.") == 1);
+    CHECK(asked_for_value("r(i, y) :- n(i: i, s: s), y = 100 / s, y > 4.") == 0);
+    CHECK(asked_for_value("r(i, y) :- n(i: i, s: s), y = 100 / s, s < 15.") == 1);
+    CHECK(asked_for_value("r(i, y) :- n(i: i, s: s), y = 100 / s, y + 1 > 4.") == 1);
     query("r(i, b) :- n(i: i, b: null), b = 1.");
     query("r(i) :- n(i: i, s: 3000000000).");
     query("r(i) :- n(i: i, s: -40000).");
@@ -379,8 +417,8 @@ TEST_CASE("program query: Q1, one of each", "[sql][program-query]")
     query("r(x) :- n(i: x), yes(). yes().");
     query("r(x) :- n(i: x), !yes(). yes() :- n(i: 7).");
     query("r(x, y) :- a(x), b(y). a(x) :- e(x, _, 1). b(y) :- e(_, y, 2), y != 3.");
-    by_engine(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v). r(a, v) :- q([a, v]), match(\"o.*\", v), q([_, w]), match(\"t.*\", w).");
-    by_engine(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v), match(\"(o|t).*\", v). r(a, v) :- q([a, v]).");
+    query(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v). r(a, v) :- q([a, v]), match(\"o.*\", v), q([_, w]), match(\"t.*\", w).");
+    query(".type P = [a: number, v: symbol] .decl q(p: P) .decl r(a: number, v: symbol) .output r q([i, v]) :- n(i: i, v: v), match(\"(o|t).*\", v). r(a, v) :- q([a, v]).");
     query(".decl q(x: number) .decl r(x: number) .output r r(x) :- q(x). r(x) :- n(i: x), !q(x).");
     query(".table e(a, b, w) .decl r(a: number, b: number) .output r r(a, b) :- e(a, b, _). e(7, 7, 7).");
     query(".table e(a, b) .decl r(a: number, n: number) .output r r(a, n) :- e(a, _), n = count : { e(a, _) }. e(3, 300). e(a, 400) :- n(i: a).");
@@ -962,6 +1000,103 @@ TEST_CASE("program query: questions through aggregates", "[sql][program-query]")
     const std::string once = ".output r r(v) :- p(1, v), s2(1). p(x, x) :- s2(x). s2(x) :- d(x: x), x < 50. " + grows.substr(grows.find("p(x, v)"));
     CHECK(rows(*db, of(once, "ORDER BY p")) == "1 5 13");
     CHECK(!plan(*db, of(once)).contains("(kept)"));
+}
+
+// Records are numbers that the statement gives them, `ord` and `autoinc` are its counters, a choice keeps what came first.
+TEST_CASE("program query: what counts in the order of the run", "[sql][program-query]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, b int NOT NULL, c text NOT NULL, d date NOT NULL)");
+    exec(*db, "INSERT INTO t SELECT g, g % 4, 'c' || g % 3, date '2026-01-01' + g % 5 FROM generate_series(1, 24) g");
+    exec(*db, "CREATE TABLE q(v bigint); INSERT INTO q VALUES (2), (2), (NULL), (5), (40)");
+
+    const char* const programs[] = {
+        ".type P = [x: number, y: symbol] .decl p(r: P) p([a, c]) :- t(a: a, b: 2, c: c). q(a, c) :- p([a, c]), p([a, _]). .output q",
+        // Nothing, in a field that is read and in one that is not; equal ones are one.
+        ".type P = [x: number, y: number] .decl p(k: number, r: P) p(a, [b, b]) :- t(a: a, b: b), b > 1. p(a, nil) :- t(a: a, b: 1). "
+        ".decl q(k: number, n: number) q(a, n) :- p(a, r), n = count : { p(_, r) }. q(a, x) :- p(a, [x, _]). q(a, 0) :- p(a, nil). .output q",
+        // Lists, made and taken apart in a recursion.
+        ".type L = [h: number, t: L] .decl l(x: L, n: number) l(nil, 0). l([n, x], n + 1) :- l(x, n), n < 9. "
+        ".decl has(x: L, h: number) has(x, h) :- l(x, _), x = [h, _]. has(x, h) :- l(x, _), x = [_, y], has(y, h). "
+        ".decl q(n: number, h: number) q(n, h) :- l(x, n), has(x, h). .output q",
+        ".type L = [h: number, t: L] .decl path(a: number, b: number, by: L) path(a, b, [a, [b, nil]]) :- t(a: a, b: b), b < a. path(a, c, [a, l]) :- t(a: a, b: b), b < a, path(b, c, l). "
+        ".decl q(a: number, b: number) q(a, x) :- path(a, _, [_, [x, _]]). .output q",
+        // Types with branches.
+        ".type S = C { r: number } | R { w: number, h: number } .decl s(k: number, x: S) s(a, $C(b)) :- t(a: a, b: b), b < 2. s(a, $R(b, a)) :- t(a: a, b: b), b >= 2. "
+        ".decl q(k: number, v: number) q(k, r) :- s(k, $C(r)). q(k, w * h) :- s(k, $R(w, h)). .output q",
+        // A date in a record, compared with the column that it came from.
+        ".type P = [x: number, y: symbol] .decl p(r: P) p([a, c]) :- t(a: a, c: c). .decl q(a: number, b: number) q(a, b) :- p([a, c]), p([b, c]), t(a: a, d: d), t(a: b, d: d). .output q",
+        // One of two texts: whichever, they are told apart.
+        ".decl q(n: number, one: number) q(n, 1) :- n = count : { t(c: x), t(c: y), ord(x) < ord(y) }. q(n, 2) :- n = count : { t(c: x), t(c: y), ord(x) = ord(y) }. .output q",
+    };
+    for (const std::string program: programs) {
+        INFO(program);
+        const std::string in = "(DATALOG $$" + program + "$$) p(x, y)";
+        CHECK(rows(*db, "SELECT count(*) FROM " + in) != "0");
+        CHECK(same(*db, "SELECT * FROM " + in + " ORDER BY p"));
+        for (const char* c: {"x = 5", "x = 6", "y::text = '3'", "x = 7 AND y::text = '1'", "x > 20"}) CHECK(same(*db, "SELECT * FROM " + in + " WHERE " + c + " ORDER BY p"));
+        CHECK(same(*db, "SELECT q.v, p.y FROM q LEFT JOIN " + in + " ON p.x = q.v ORDER BY 1, 2"));
+        CHECK(same(*db, "SELECT v, (SELECT count(*) || ' ' || max(y) FROM " + in + " WHERE p.x = q.v) FROM q ORDER BY 1, 2"));
+    }
+    CHECK(plan(*db, of(programs[3], "WHERE a = 5")).contains("asked by a"));
+
+    // A number for each row, those of a program from 0, and the same ones for all who read them.
+    const std::string numbered = ".decl r(a: number, i: number, j: number) r(a, i, i * 2) :- t(a: a), i = autoinc(). .output r";
+    const std::string counts = "count(*), count(DISTINCT i), min(i), max(i), bool_and(j = i * 2)";
+    CHECK(rows(*db, "SELECT " + counts + " FROM (DATALOG $$" + numbered + "$$) r") == "24,24,0,23,t");
+    CHECK(rows(*db, "SELECT min(r.i), max(r.i), min(s.i), max(s.i) FROM (DATALOG $$" + numbered + "$$) r, (DATALOG $$" + numbered + "$$) s") == "0,23,0,23");
+    CHECK(rows(*db, "SELECT count(DISTINCT (SELECT i FROM (DATALOG $$" + numbered + "$$) r WHERE r.a = t.a)) FROM t") == "24");
+    CHECK(rows(*db, "SELECT count(*) FROM (DATALOG $$.decl r(a: number, i: number) r(a, autoinc()) :- t(a: a). .decl s(a: number, b: number) s(a, b) :- r(a, i), r(b, i). .output s$$) s") == "24");
+    // (For each row of what the rule reads, and not one for all.)
+    CHECK(rows(*db, "SELECT count(*), max(i) FROM (DATALOG $$.decl r(b: number, i: number) r(b, autoinc()) :- t(b: b), t(a: b). .output r$$) r") == "18,17");
+    CHECK(rows(*db, "SELECT count(*) FROM (DATALOG $$.decl n(a: number) n(1). n(a + 1) :- n(a), a < 9. .decl r(a: number, i: number) r(a, autoinc()) :- n(a). r(a, i) :- r(a, i), i > 99. .output r$$) r") == "9");
+
+    // One value, however often the rule uses it; one counter of a program; a number for each pair of two tables.
+    CHECK(rows(*db, "SELECT count(*), count(DISTINCT x), bool_and(x = y) FROM (DATALOG $$.decl r(a: number, x: number, y: number) r(a, x, x) :- t(a: a), x = autoinc() + 1. .output r$$) r") == "24,24,t");
+    CHECK(rows(*db, "SELECT count(*), count(DISTINCT i), max(i) FROM (DATALOG $$.decl r(a: number, i: number) r(a, autoinc()) :- t(a: a). r(-a, autoinc()) :- t(a: a). .output r$$) r") == "48,48,47");
+    CHECK(rows(*db, "SELECT count(*), count(DISTINCT i), max(i) FROM (DATALOG $$.decl r(a: number, b: number, i: number) r(a, b, i) :- t(a: a), t(a: b), i = autoinc(). .output r$$) r") == "576,576,575");
+    // (A relation of the catalog is read after what needs nothing.)
+    CHECK(rows(*db, "SELECT count(*) > 3, count(*) = count(DISTINCT i) FROM (DATALOG $$.decl r(n: number, i: number) r(n, i) :- pg_type(typlen: n), i = autoinc(). .output r$$) r") == "t,t");
+    CHECK(rows(*db, "SELECT count(*), max(x), min(x), sum(x) = (SELECT sum(100 / g) FROM generate_series(1, 23) g) FROM (DATALOG $$.decl r(a: number, x: number) r(a, 100 / autoinc()) :- t(a: a). .output r$$) r") == "23,100,4,t");
+    CHECK(rows(*db, of("r(n) :- n = count : { t(a: a), !t(a: 100 / autoinc()) }.")) == rows(*db, "SELECT count(*) FROM generate_series(1, 23) g WHERE 100 / g > 24"));
+    for (const char* q: {"r(range(1, 3)) :- t(a: _).", "r(a) :- t(a: a), a < range(1, 3).", "r(a) :- t(a: a), t(a: range(1, 3))."}) {
+        CHECK(rows(*db, of(q)) == "42601: range(...) gives several values: it is allowed only as `X = range(...)`");
+    }
+
+    // A choice: a row for each key that there is, one that the rules give.
+    const auto chosen = [&](const std::string& program, const std::string& check) {
+        const std::string q = "SELECT " + check + " FROM (DATALOG $$" + program + "$$) c(x, y)";
+        INFO(q);
+        CHECK(a_query(*db, q));
+        const std::string by_query = rows(*db, q);
+        ByEngine e;
+        return std::pair(by_query, rows(*db, q + " -- by the engine"));
+    };
+    const auto both = [&](const std::string& program, const std::string& check, const std::string& is) {
+        const auto [now, then] = chosen(program, check);
+        CHECK(now == is);
+        CHECK(then == is);
+    };
+    const std::string given = ", bool_and(EXISTS (SELECT FROM t WHERE t.a = x AND t.b = y))";
+    both(".decl c(a: number, b: number) choice-domain b c(a, b) :- t(a: a, b: b). .output c", "count(*), count(DISTINCT y)" + given, "4,4,t");
+    // A key of two columns.
+    both(".decl c(a: number, b: number, k: number) choice-domain (b, k) c(a, b, k) :- t(a: a, b: b), k = a % 3. .decl d(a: number, b: number) d(a, b) :- c(a, b, _). .output d", "count(*), count(DISTINCT (y, x % 3))" + given, "12,12,t");
+    // Two keys: pairs of a's and b's, each in one.
+    both(".decl c(a: number, b: number) choice-domain a, b c(a, b) :- t(a: a, b: b). .output c", "count(DISTINCT x) = count(*), count(DISTINCT y)" + given, "t,4,t");
+    // A row that another one's key keeps out takes none itself.
+    both(".decl f(a: number, b: number) f(1, 1). f(3, 1). f(3, 5). f(1, 7). f(4, 7). .decl c(a: number, b: number) choice-domain a, b c(a, b) :- f(a, b). .output c",
+         "string_agg(x || ' ' || y, ', ' ORDER BY x)", "1 1, 3 5, 4 7");
+    // A tree that reaches all: each node has one parent, and the recursion reads what was chosen.
+    exec(*db, "CREATE TABLE e(a int NOT NULL, b int NOT NULL); INSERT INTO e SELECT a, b FROM generate_series(1, 12) a, generate_series(1, 12) b WHERE a <> b AND (a + b) % 3 > 0");
+    const std::string tree = ".decl c(a: number, b: number) choice-domain b c(0, 1). c(a, b) :- c(_, a), e(a: a, b: b), b != 1. .output c";
+    both(tree, "count(*), count(DISTINCT y), bool_and(x = 0 OR EXISTS (SELECT FROM e WHERE e.a = x AND e.b = y))", "12,12,t");
+    // One who knows a key's value has the row that was chosen of all.
+    const std::string one = ".decl c(a: number, b: number) choice-domain b c(a, b) :- t(a: a, b: b). .output c";
+    CHECK(rows(*db, of(one, "WHERE b = 2")) == rows(*db, "SELECT * FROM (SELECT * FROM (DATALOG $$" + one + "$$) c OFFSET 0) c WHERE b = 2"));
+    CHECK(rows(*db, "SELECT count(*) FROM t JOIN (DATALOG $$" + one + "$$) c ON c.b = t.b AND c.a = t.a") == "4");
+    CHECK(!plan(*db, of(tree, "WHERE b = 2")).contains("asked by"));
+    CHECK(plan(*db, of(one)).contains("Rows once (c by choice)"));
 }
 
 // The rows of a recursion's relation by values: none has the value NULL of a reader.

@@ -3403,16 +3403,6 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
         case PK::with: case PK::recursion: break;
 
         case PK::program: {
-            if (p.question) {
-                Row values(p.exprs.size());
-                for (size_t i = 0; i < values.size(); i++) {
-                    LOGOS_TRY(values[i], eval(*p.exprs[i], RowRef{}, ctx));
-                    if (values[i].null) return true;
-                }
-                auto& answers = ctx.answers[&p];
-                if (!answers) { LOGOS_TRY(answers, p.question->start(p, ctx)); }
-                return answers->give(values, ctx, sink);
-            }
             auto& kept = ctx.programs[&p];   // a reference to an entry stays as others come
             if (!kept) {
                 const ProgramEngine* const engine = program_engine();

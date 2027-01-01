@@ -859,11 +859,9 @@ join. It is tried on all views of Soufflé's corpus (`tests/datalog/as_views.py`
 |---|---|
 | `Want`, `wants_of`, `found_by_frame`, a join by values | `exec/row_planner.cpp` |
 | the way down | `Lowerer` in `exec/l4_row.cpp` |
-| the rewriting of a program | `ask_program` in `datalog/asked.cpp`, over `circuit::on_demand` |
-| the run: `Impl::more`, `Answers` | `datalog/datalog_engine.cpp` |
-| the border: `ProgramQuestion`, `ProgramAnswers`, `ProgramEngine` | `exec/exec.hpp` |
+| the rewriting of a program, and its run | `Lowerer::asked` in `exec/l4_row.cpp`, since QC3c of [query-core-design.md](query-core-design.md): a program is a query's plan (until then `datalog/asked.cpp`) |
 
-The rewriting is done when the query is planned, so a prepared statement does it once. `EXPLAIN` says `Datalog Program (1 table) asked by (a)` and shows how each table is read.
+The rewriting is done when the query is planned, so a prepared statement does it once. `EXPLAIN` says `Relation reach[a] (recursive; asked by a)` and shows how each table is read.
 
 **Costs** (instructions; `views_bench memory 100000 ask`; the tables have indexes on `roads(a)` and `orders(customer)`). `one` is a query with a constant, planned and run. `again` is a prepared one. `hundred` is a join with 100 values.
 `each` asks for every value (for `reach`, the first tenth of them) by a correlated subquery.

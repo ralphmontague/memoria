@@ -34,7 +34,8 @@ struct TextHash {
 };
 
 struct DlState {
-    int64_t autoinc{};
+    // autoinc's counters: of an engine's program (0), and of each that is a query of the statement.
+    std::unordered_map<int64_t, int64_t> counters;
 
     // match's patterns, compiled once; nullopt for a malformed one.
     std::unordered_map<std::string, std::optional<std::regex>, TextHash, std::equal_to<>> regexes;

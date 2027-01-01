@@ -215,7 +215,8 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
     switch (e.dl) {
         case DlFn::true_: return Value::of_bool(true);
         case DlFn::false_: return Value::of_bool(false);
-        case DlFn::autoinc: return Value::of_int(TypeId::int8, ctx.dl->autoinc++);
+        // Its number, and then what it is to be computed after: nobody reads that.
+        case DlFn::autoinc: return Value::of_int(TypeId::int8, ctx.dl_state().counters[e.args.empty() ? 0 : e.args[0]->val.i]++);
         default: break;
     }
 
@@ -260,14 +261,14 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
         case DlFn::value: return e.type.id == TypeId::int8 ? Value::of_int(TypeId::int8, a[0].i) : from_datalog(e.type.id, a[0]);
 
         case DlFn::pack: {
-            if (n <= 3) return Value::of_int(TypeId::int8, ctx.dl->pack(a, n));
+            if (n <= 3) return Value::of_int(TypeId::int8, ctx.dl_state().pack(a, n));
             std::vector<Value> all(a, a + 3);
             all.insert(all.end(), more.begin(), more.end());
-            return Value::of_int(TypeId::int8, ctx.dl->pack(all.data(), n));
+            return Value::of_int(TypeId::int8, ctx.dl_state().pack(all.data(), n));
         }
         case DlFn::rec_field: {
             // A field of nil, or of a record of another arity, fails the tuple.
-            auto v = ctx.dl->field(a[0].i, size_t(a[1].i));
+            auto v = ctx.dl_state().field(a[0].i, size_t(a[1].i));
             if (!v || v->type != e.type.id) return fail();
             return *v;
         }
@@ -282,7 +283,7 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
             return text_value(std::move(r), ctx.pool);
         }
         case DlFn::strlen: return Value::of_int(TypeId::int8, int64_t(a[0].s.size()));
-        case DlFn::ord: return Value::of_int(TypeId::int8, ctx.dl->ordinal(a[0].s));
+        case DlFn::ord: return Value::of_int(TypeId::int8, ctx.dl_state().ordinal(a[0].s));
         case DlFn::substr: {
             const std::string_view t = a[0].s;
             const int64_t from = a[1].i, len = a[2].i;

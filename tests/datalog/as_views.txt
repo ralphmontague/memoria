@@ -13,7 +13,7 @@ aggregates7: equal, 7 views; kept; asked 15/19
 aggregates_complex: equal, 1 view; kept; asked 0/3
 aggregates_nested: equal, 10 views; kept; asked 0/24
 aggregates_non_materialised: equal, 1 view; kept; asked 0/3
-aliases: equal, 2 views; kept; asked 1/4, a program 1
+aliases: equal, 2 views; kept; asked 0/4
 arithm: equal, 1 view; kept; asked 0/7
 average: equal, 3 views; kept; asked 0/3
 bad_regex: equal, 1 view; kept; asked 0/1
@@ -31,11 +31,11 @@ components: equal, 1 view; kept; asked 1/1
 components1: not taken: .output of 'A', which is not declared
 components2: equal, 1 view; kept; asked 0/1
 components3: not taken: .output of 'edge', which is not declared
-components_generic: equal, 1 view; kept; asked 1/1, a program 1
+components_generic: equal, 1 view; kept; asked 1/1
 contains: equal, 1 view; kept; asked 0/3
-count: equal, 3 views; kept; asked 1/3, a program 1
-count_sccs1: equal, 1 view; 0 kept: ord() is a number that a symbol has while the program runs: an incremental view cannot keep it; asked 0/3, a program 3
-counter: equal, 1 view; 0 kept: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back; asked 0/3, a program 3
+count: equal, 3 views; kept; asked 0/3
+count_sccs1: equal, 1 view; 0 kept: ord() is a number that a symbol has while the program runs: an incremental view cannot keep it; asked 0/3
+counter: equal, 1 view; 0 kept: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back; asked 0/3
 cprog1: not taken: the view's output 'Res' has no attributes
 cprog2: not taken: the view's output 'Res' has no attributes
 cprog3: not taken: the view's output 'R' has no attributes
@@ -64,7 +64,7 @@ inline_functors: equal, 1 view; kept; asked 0/1
 inline_negation1: equal, 1 view; kept; asked 0/1
 inline_negation2: equal, 1 view; kept; asked 0/3
 inline_nqueens: not taken: slow
-inline_records: equal, 1 view; kept; asked 1/1, a program 1
+inline_records: equal, 1 view; kept; asked 0/1
 inline_underscore: equal, 1 view; kept; asked 0/1
 inline_unification: equal, 1 view; kept; asked 0/3
 issue2160: equal, 1 view; kept; asked 0/1
@@ -85,12 +85,12 @@ magic_infbinding: not taken: the view's output 'query' has no attributes
 magic_lrg_attr_id: not taken: no output
 magic_movies: equal, 3 views; kept; asked 0/7
 magic_names1: equal, 1 view; kept; asked 3/3
-magic_negignored: equal, 1 view; 0 kept: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back; asked 0/1, a program 1
+magic_negignored: equal, 1 view; 0 kept: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back; asked 0/1
 magic_neglabel: equal, 1 view; kept; asked 0/1
 magic_perfect_numbers: equal, 1 view; kept; asked 0/1
 magic_posignored: equal, 1 view; kept; asked 0/1
 magic_poslabel: equal, 1 view; kept; asked 0/1
-magic_records4: equal, 1 view; kept; asked 8/8, a program 8
+magic_records4: equal, 1 view; kept; asked 0/8
 magic_strategies: not taken: .output of 'link', which is not declared
 magic_string_substr: equal, 2 views; kept; asked 0/2
 magic_turing1: equal, 3 views; kept; asked 0/21
@@ -116,13 +116,13 @@ neg6: equal, 2 views; kept; asked 0/2
 number_constants: equal, 1 view; kept; asked 0/1
 numeric_binary_constraint_op: not taken: attribute 'x' of the view's output 'Unsigned' is unsigned, for which SQL has no type
 numeric_conversions: not taken: attribute 'x' of the view's output 'NumbersToUnsignedToNumbers' is unsigned, for which SQL has no type
-ordinals: equal, 1 view; 0 kept: ord() is a number that a symbol has while the program runs: an incremental view cannot keep it; asked 0/1, a program 1
+ordinals: equal, 1 view; 0 kept: ord() is a number that a symbol has while the program runs: an incremental view cannot keep it; asked 0/1
 plus: equal, 1 view; kept; asked 0/7
 range: equal, 4 views; kept; asked 0/4
 rangeop: not taken: attribute 'X' of the view's output 'out5' is unsigned, for which SQL has no type
-rec_lists: equal, 1 view; kept; asked 1/1, a program 1
-rec_lists2: equal, 1 view; kept; asked 1/1, a program 1
-rec_underscore: equal, 1 view; kept; asked 1/1, a program 1
+rec_lists: equal, 1 view; kept; asked 0/1
+rec_lists2: equal, 1 view; kept; asked 0/1
+rec_underscore: equal, 1 view; kept; asked 0/1
 recursion: equal, 1 view; kept; asked 1/1
 relop: equal, 6 views; kept; asked 0/10
 rmut: equal, 5 views; kept; asked 4/5
@@ -131,14 +131,14 @@ set_ops: equal, 1 view; kept; asked 0/1
 set_ops_output: equal, 5 views; kept; asked 0/7
 simple: equal, 1 view; kept; asked 0/1
 singleton: equal, 1 view; kept; asked 0/1
-subsumption: equal, 1 view; kept; asked 3/3, a program 3
+subsumption: equal, 1 view; kept; asked 0/3
 subtype: equal, 1 view; kept; asked 0/1
 subtype2: equal, 1 view; kept; asked 1/1
 sum-aggregate: equal, 2 views; kept; asked 0/2
 sum-aggregate2: equal, 1 view; kept; asked 0/1
 symbol_operations: equal, 1 view; kept; asked 0/1
 term: equal, 3 views; kept; asked 16/17
-unpacking: equal, 1 view; kept; asked 2/3, a program 3
+unpacking: equal, 1 view; kept; asked 2/3
 unsigned_operations: not taken: attribute 'x' of the view's output 'BinaryNegation' is unsigned, for which SQL has no type
 unused_constraints: equal, 3 views; kept; asked 0/5
 x9: equal, 2 views; kept; asked 3/6

@@ -1063,6 +1063,17 @@ RExpr with(const std::vector<Let>& lets, RExpr body)
         if (x.step) must(b.set_step(typed(x.step)));
         must(b.set_name(x.name));
         if (x.group) must(b.set_group(int32_t(*x.group)));
+        if (x.whole) must(b.set_whole(1));
+        if (!x.choice.empty()) {
+            size_t n = x.choice.size();
+            for (const auto& k: x.choice) n += k.size();
+            auto cs = must(Seq<int32_t>::make(m.d->writ(), n));
+            for (const auto& k: x.choice) {
+                for (const int c: k) must(cs.push_back(int32_t(c)));
+                must(cs.push_back(-1));
+            }
+            must(b.set_choice(cs));
+        }
         must(bs.push_back(b));
     }
     must(m.n.set_bindings(bs));

@@ -208,7 +208,15 @@ private:
         p->recursion = spec;
         const size_t from = readings_.size();
         for (const auto& b: g.bindings) {
-            spec->rels.push_back({std::string(b.name().value_or("")), types_of_rel(b.init())});
+            spec->rels.push_back({std::string(b.name().value_or("")), types_of_rel(b.init()), {}});
+            auto& choice = spec->rels.back().choice;
+            bool begins = true;
+            for (size_t i = 0; b.choice() && i < b.choice()->size(); i++) {
+                const int c = (*b.choice())[i];
+                if (begins) choice.emplace_back();
+                if (c >= 0) choice.back().push_back(c);
+                begins = c < 0;
+            }
         }
         for (size_t to = 0; to < g.bindings.size(); to++) {
             std::vector<l4ir::Rel::Ref> rules;
@@ -221,7 +229,7 @@ private:
         }
         for (size_t to = 0; to < g.bindings.size(); to++) {
             std::vector<l4ir::Rel::Ref> rules;
-            rules_of(*g.bindings[to].step(), rules);
+            if (const auto step = g.bindings[to].step()) rules_of(*step, rules);
             for (const auto& r: rules) {
                 std::vector<std::pair<const void*, int>> atoms;
                 atoms_of(r, g, atoms);
@@ -318,8 +326,8 @@ private:
             known.push_back(types[c]);
         }
         name += "]";
-        a.spec->rels.push_back({name, types});
-        a.spec->rels.push_back({"?" + name, std::move(known)});
+        a.spec->rels.push_back({name, types, {}});
+        a.spec->rels.push_back({"?" + name, std::move(known), {}});
         a.forms.push_back({at, std::move(cols)});
         return a.forms.size() - 1;
     }
@@ -328,7 +336,7 @@ private:
     Expected<PlanP> asked(Group& g, int at, const std::vector<uint32_t>& cols)
     {
         const auto [known, fresh] = g.asked.try_emplace({at, cols});
-        if (!fresh) return known->second;
+        if (!fresh || std::ranges::any_of(g.bindings, [](const auto& b) { return bool(b.whole()); })) return known->second;
         auto p = std::make_shared<Plan>();
         p->kind = PK::recursion;
         Asking a{g, std::make_shared<RecursionSpec>(), *p, {}};
@@ -1535,26 +1543,6 @@ private:
                 for (size_t i = 0; i < n.inputs().size(); i++) {
                     LOGOS_TRY(auto x, in(n.inputs()[i]));
                     q.inputs.push_back(std::move(x));
-                }
-                const ProgramEngine* const engine = program_engine();
-                if (!engine) return {};
-                auto asked = wants;
-                std::erase_if(asked, [](const Want& w) { return !w.equal(); });
-                if (asked.empty()) return {};
-                std::ranges::stable_sort(asked, {}, &Want::col);
-                for (const Want& w: asked) {
-                    if (!q.bind_cols.empty() && q.bind_cols.back() == w.col) continue;
-                    q.bind_cols.push_back(w.col);
-                    q.exprs.push_back(w.val);
-                }
-                LOGOS_TRY(q.question, engine->question(q, [&](size_t table, const std::vector<uint32_t>& cols) -> Expected<PlanP> {
-                    std::vector<std::pair<uint32_t, SqlType>> values;
-                    for (const uint32_t c: cols) values.emplace_back(c, q.inputs[table]->types[c]);
-                    return by_values(n.inputs()[table], q.inputs[table]->types, values, {});
-                }));
-                if (!q.question) {
-                    q.bind_cols.clear();
-                    q.exprs.clear();
                 }
                 return {};
             },
