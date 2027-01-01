@@ -339,7 +339,13 @@ def run(suite, names, jobs, title):
             bad.append(name)
             text[name] = (c.findtext("system-out") or "").strip()
         elif st != "run":
-            skipped.append(name)
+            s = c.find("skipped")
+            if s is not None and "Unable to find executable" in (s.get("message") or ""):
+                # Not skipped: ctest tells no command of such a test, so nothing was built for it.
+                bad.append(name)
+                text[name] = (c.findtext("system-out") or "").strip() + "\nbuild it: ninja in the build directory"
+            else:
+                skipped.append(name)
     bad += [n for n in names if n not in ran]
     kn = known()
     new = [n for n in bad if n not in kn]
