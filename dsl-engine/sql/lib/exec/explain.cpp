@@ -136,7 +136,7 @@ std::string line(const Plan& p)
             const auto& name = p.recursion->rels[size_t(p.cte)].name;
             if (p.inputs.empty()) return std::format("{} {}", p.round == Round::fresh ? "New Rows of" : "Relation", name);
             std::string by;
-            for (const uint32_t c: p.bind_cols) by += (by.empty() ? "; by " : ", ") + (c < p.names.size() ? p.names[c] : std::to_string(c + 1));
+            for (const uint32_t c: p.bind_cols) by += (by.empty() ? p.asked < 0 ? "; by " : "; asked by " : ", ") + (c < p.names.size() ? p.names[c] : std::to_string(c + 1));
             return std::format("Relation {} (recursive{})", name, by);
         }
         case PK::recursion: {

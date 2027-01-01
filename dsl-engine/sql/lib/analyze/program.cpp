@@ -243,7 +243,7 @@ Expected<RExpr> Binder::program(RangeRef written)
     }
     const std::vector<std::string> names = t.program_cols().strings();
     std::optional<std::vector<int>> reads;
-    if (rules && !programs_whole && !programs_by_engine.load(std::memory_order_relaxed)) reads = ProgramQuery::reads(*rules, output, {tables.begin(), tables.end()}, recursion_by_query.load(std::memory_order_relaxed));
+    if (rules && !programs_whole && !programs_by_engine.load(std::memory_order_relaxed)) reads = ProgramQuery::reads(*rules, output, {tables.begin(), tables.end()});
     if (reads) {
         std::vector<ProgramQuery::Input> in;
         for (size_t i = 0; i < tables.size(); i++) {

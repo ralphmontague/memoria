@@ -20,8 +20,9 @@
 # Law V2 (section 12) as well: the same views incremental, made when half of the facts are there.
 # The others come, some go, all go and come again, and each time a kept view has a computed one's rows.
 # And a computed view that is asked (section 16): by the values of some of its columns, as constants, from a correlated query and
-# from a join, it gives what the materialized one has. "asked 3/4": of 4 sets of columns, 3 are asked of the program, by the 4th it
-# is run whole. "a query 2": of 2 sets the view is a query as any other, that the condition goes into (docs/query-core-design.md, 8).
+# from a join, it gives what the materialized one has. "asked 3/4": of 4 sets of columns, 3 are asked of a recursion, and by the 4th
+# the condition goes into the tables that are read, or nothing of it does. "a program 2": by 2 sets the view is still the engine of
+# programs' (docs/query-core-design.md, 9).
 #
 #   as_views.py --deem PATH --msql PATH [--update] [--keep DIR] [NAME...]
 
@@ -277,8 +278,8 @@ def asked(name, work, script, shapes):
     if errors or len(lines) != 4 * questions or any(not l.endswith("|0") for l in lines):
         return "", f"asked: {errors[:1]} {[l for l in lines if not l.endswith('|0')][:3]} {len(lines)} of {4 * questions}"
     plans = r.stdout.split("-- question\n")[1:]
-    queries = sum("Datalog Program" not in p for p in plans)
-    return f"asked {sum('asked by' in p for p in plans)}/{questions - queries}" + (f", a query {queries}" if queries else ""), None
+    programs = sum("Datalog Program" in p for p in plans)
+    return f"asked {sum('asked by' in p for p in plans)}/{questions}" + (f", a program {programs}" if programs else ""), None
 
 
 def incremental(name, work, script, outs, body, reads):

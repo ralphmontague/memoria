@@ -218,7 +218,7 @@ ProgramQuery::ProgramQuery(StoreAccess& st, const Analysed& a, std::vector<int> 
     for (const Rule& r: a_.program.rules) rules_[size_t(r.head.rel_id)].push_back(&r);
 }
 
-std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int output, const std::set<int>& inputs, bool recursion)
+std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int output, const std::set<int>& inputs)
 {
     const ee::Program& p = a.program;
     std::vector<int> reads(p.rels.size()), depth(p.rels.size());
@@ -230,7 +230,6 @@ std::optional<std::vector<int>> ProgramQuery::reads(const Analysed& a, int outpu
         const auto of = [&](int rel) { return std::ranges::contains(s.rels, rel); };
         if (s.recursive && std::ranges::any_of(s.rels, [&](int rel) { return wanted[size_t(rel)]; })) {
             // Each of them rests on all.
-            if (!recursion) return std::nullopt;
             int deepest = 0;
             for (const int rel: s.rels) deepest = std::max(deepest, depth[size_t(rel)]);
             for (const int rel: s.rels) {

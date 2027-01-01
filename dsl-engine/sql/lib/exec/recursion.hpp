@@ -41,7 +41,7 @@ struct RecursionSpec {
     std::vector<Rule> rules;
 };
 
-// What a statement has of it.
+// What a statement has of it. Of one that is made for questions (Plan::asked) each new question is a new row, and the rounds go on.
 struct Recursion {
     std::vector<std::unique_ptr<Relation>> rels;
 };

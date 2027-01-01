@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3 begun (section 9). The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3a and QC3b built 2027-01-01 (section 9). The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -364,8 +364,8 @@ be on disk, with an index that grows by each round. That is a step of its own (Q
 
 ### Steps
 
-1. **QC3a.** The recursion in L4, the operator, readers by index. A switch, `Binder::recursion_by_query`, off: a question to a recursion would read more than it does now.
-2. **QC3b.** Questions. The switch goes, and law Q1 covers recursive programs: the corpus and random ones.
+1. **QC3a** (built). The recursion in L4, the operator, readers by index. Off by a switch until QC3b: a question to a recursion would have read more than before.
+2. **QC3b** (built). Questions. The switch goes, and law Q1 covers recursive programs: the corpus and random ones.
 3. **QC3c.** Choice, counters, records. The `Program` node is then only what an incremental view is given by (until QC4). `asked.cpp` and the running of
    programs in `lib/datalog` go from SQL. `DatalogEngine` stays for `deem`.
 4. **QC3d.** SQL's `WITH RECURSIVE .. UNION` by the same operator, where its step reads it in a FROM: questions from outside go into it then. Memory.
@@ -393,3 +393,55 @@ programs' engine takes. It compiles the plans of a long recursion, so the operat
 
 The chain is the worst case: what a round costs to begin (about 9000 instructions, a third of them memory for its rows), and a table that is read whole by its index,
 which the engine copies first.
+
+### QC3b, how it is built
+
+`Lowerer::asked`, `derive` and `add_rule` (`lib/exec/l4_row.cpp`) make the recursion for a question, one for each relation and set of known columns that the
+statement asks by. EXPLAIN shows `Relation path[a] (recursive; asked by a)`, and `?path[a]` is the relation of its questions.
+
+- **The order** in which a rule's values become known: the question's, then a table's with a column among them, and only then an atom of the group. So an
+  atom is asked by as much as can be known.
+- **Questions end.** A value that a rule computes from the group's rows is not asked (`p(x) :- p(x + 1), r(x)` would ask for 2, 3, 4 ..): a question has
+  values of tables and of other questions. Where nothing else is known, all rows are computed, as without a question.
+- **An aggregate of the rule** (a LATERAL of its block) is in the rule that asks where a condition on a table there reads it: `size(c: c, y: y),
+  c = count : { .. }, p(y, v)` asks for the `y` of this count alone.
+- **An atom that is asked what the rule was asked** (the left-linear `path(x, z) :- path(x, y), edge(y, z)` by `x`) has the rows of questions alone that were
+  asked. The rule does not look at the question again.
+- **A round of a question is taken for few rows** (16), so tables are read by their indexes. Of a recursion without a question nothing is known, 1000 rows, as
+  elsewhere.
+- **All rows that are there** answer by their index: an atom beside another one that reads the whole relation is not asked.
+- A condition above a relation of the program goes to it as it does to a subquery. It went to the planner as one on a table did, which took the index of all rows.
+
+- **A condition that is computed once** (`!g(_)`, a One-Time Filter) stopped the set from going down (`as_a_set`), since a subquery is not taken for the
+  same each time. It is asked once whatever the rows are, so the set goes past it. The corpus's `existential` took two minutes, and takes 0.3 s.
+
+Millions of instructions of the same probes:
+
+| probe | query | engine |
+|---|---|---|
+| `rule-asked`: what is above one of 100 000 nodes of a tree | 0.29 | 1.26 |
+| `rule-asked-by-row`: the same for each of 1000 rows outside | 222 | 325 |
+
+The corpus gives the same rows as before: 111 programs of 144 are equal as views. The programs' engine is left with those that have records, `autoinc`, `ord`,
+choices or subsumption, which QC3c takes.
+
+### QC3c: what counts in the order of the run
+
+Five things keep a program from being a query, and each has a place in one:
+
+- **Records.** A record is a number that the run gives to its fields (`DlFn::pack`, `rec_field`). The statement has the table of them, so a record that is made
+  in one plan is equal to the same one made in another. A field of `nil`, or of a record of another arity, is no value, and the row goes. A record never leaves
+  the program: an output with one is refused, as before.
+- **`ord(s)`** numbers a text when it is first asked for. The engine gave numbers to a program's facts first. What a program may count on is the same: one number
+  for a text, another one for each, as long as the statement runs.
+- **`autoinc()`** counts for each program of a statement from 0, so it has the program's number as a constant argument. It is volatile (`steady_expr`): its rows are not taken by the
+  first match, and no condition goes below it. The relation whose rule has it is a binding that is computed once, by whoever reads it, and is not asked.
+- **`choice-domain`.** A tuple goes in when no tuple has its values of a key. It is a property of the relation, so such a relation is a group of its own in
+  L4 (`Binding.choice`, the columns of each key) even if it does not read itself, and the operator of recursions asks before it adds a row. A question
+  would change which tuple comes first, so its group is computed whole.
+- **Nesting.** A program of more than 64 relations, each over the one before, would be a plan as deep. It stays with the engine, without questions, until QC4.
+
+`lib/datalog/asked.cpp` and `ProgramQuestion`, `ProgramAnswers` in `lib/exec/exec.hpp` go: what they did is `Lowerer::asked`.
+
+**Laws.** Q1 for records, and for `ord` and `autoinc` where the rows do not depend on the numbers. For a choice, whose rows depend on the order: each key has one
+tuple, each tuple is one that the rules give without the choice, and none is missing that no key forbids.

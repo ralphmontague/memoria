@@ -263,6 +263,7 @@ struct Plan {
     Round round{};
     // relation, lookup, recursion: the recursion, the same one in all nodes of a plan that are of it.
     std::shared_ptr<const RecursionSpec> recursion;
+    int asked{-1};                  // relation: the relation of its questions, into which the values `exprs` go before it is read
     LookupMode mode{};
     std::vector<uint32_t> key_cols;
     std::vector<uint32_t> take;

@@ -337,7 +337,7 @@ TEST_CASE("sql plan conditions: ranges through what makes rows of classes", "[sq
     {
         const std::string q = "SELECT * FROM (DATALOG $$.output r r(c) :- t(c: c), r0(c). r0(c) :- t(c: c). r0(c) :- r(c).$$) q";
         INFO(plan(db, q));
-        CHECK(has(plan(db, q), "Datalog Program"));
+        CHECK(has(plan(db, q), "Recursion (r, r0)"));
         CHECK(rows(db, q + " WHERE c COLLATE ci = 'C7' ORDER BY 1") == rows(db, "SELECT c FROM t WHERE c IN ('c7', 'C7') ORDER BY 1"));
     }
     exec(db, "DELETE FROM t WHERE a = 1001");

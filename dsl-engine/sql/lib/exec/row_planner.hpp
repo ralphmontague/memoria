@@ -99,6 +99,9 @@ PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, Joi
 // table read whole.
 bool counts_rows(const Plan& aggregation);
 
+// Whether `e` is an equality that is the keys' (the bytes'): a nondeterministic collation's is not (G15b).
+bool by_key(const BExpr& e);
+
 // Whether a value of `val`'s type keys an index of a `col` column alike: the
 // same type, or integers.
 bool key_compatible(SqlType col, SqlType val);

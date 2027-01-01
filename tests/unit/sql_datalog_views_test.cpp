@@ -362,11 +362,10 @@ TEST_CASE("datalog views: a condition is asked of the program", "[sql][datalog-v
     const auto plan = [&](const std::string& q) { return rows(*db, "EXPLAIN " + q); };
 
     // By a constant, a parameter, a value from around it, a join's few rows.
-    CHECK(plan("SELECT * FROM reach WHERE a = 7").contains("Datalog Program (1 table) asked by (a)"));
+    CHECK(plan("SELECT * FROM reach WHERE a = 7").contains("asked by a)"));
     CHECK(plan("SELECT * FROM reach WHERE a = 7").contains("Index Scan roads (a)"));
-    CHECK(plan("SELECT * FROM reach WHERE a = 7 AND b = 3").contains("asked by (a, b)"));
-    CHECK(plan("SELECT * FROM reach WHERE b = 7").contains("Scan roads"));
-    CHECK_FALSE(plan("SELECT * FROM reach WHERE b = 7").contains("Index"));
+    CHECK(plan("SELECT * FROM reach WHERE a = 7 AND b = 3").contains("asked by a, b)"));
+    CHECK(plan("SELECT * FROM reach WHERE b = 7").contains("asked by b)"));
     CHECK(rows(*db, "SELECT count(*), min(b), max(b) FROM reach WHERE a = 7") == "10,1,10");
     CHECK(rows(*db, "SELECT count(*), min(a), max(a) FROM reach WHERE b = 4999") == "10,4991,5000");
     CHECK(rows(*db, "SELECT count(*) FROM reach WHERE a = 7 AND b = 11") == "0");
@@ -395,11 +394,11 @@ TEST_CASE("datalog views: a condition is asked of the program", "[sql][datalog-v
 
     // SQL's views on the way, and tables under them.
     exec(*db, "CREATE VIEW ends AS SELECT a AS src, count(*) AS n FROM reach GROUP BY a UNION ALL SELECT a, 0 FROM roads");
-    CHECK(plan("SELECT * FROM ends WHERE src = 5").contains("asked by (a)"));
+    CHECK(plan("SELECT * FROM ends WHERE src = 5").contains("asked by a)"));
     CHECK(plan("SELECT * FROM ends WHERE src = 5").contains("Index Scan roads (a)"));
     CHECK(rows(*db, "SELECT * FROM ends WHERE src = 5 ORDER BY n") == "5,0 5,10");
     exec(*db, "CREATE VIEW twice AS DATALOG $$ .table ends(src not null, n or 0) .decl t(a: number, n: number) .output t t(a, n + 1) :- ends(a, n), n > 0. $$");
-    CHECK(plan("SELECT * FROM twice WHERE a = 5").contains("Datalog Program (1 table) asked by (a)"));
+    CHECK(plan("SELECT * FROM twice WHERE a = 5").contains("asked by a)"));
     CHECK(rows(*db, "SELECT * FROM twice WHERE a = 5") == "5,11");
 
     // Strata that a question would tie together, and what has to be there whole.
@@ -414,7 +413,7 @@ TEST_CASE("datalog views: a condition is asked of the program", "[sql][datalog-v
         CHECK(rows(*db, std::format("SELECT * FROM stuck WHERE a = {} ORDER BY b", a)) == rows(*db, std::format("SELECT * FROM stuck_all WHERE a = {} ORDER BY b", a)));
         CHECK(rows(*db, std::format("SELECT * FROM stuck WHERE b = {} ORDER BY a", a)) == rows(*db, std::format("SELECT * FROM stuck_all WHERE b = {} ORDER BY a", a)));
     }
-    CHECK(plan("SELECT * FROM stuck WHERE a = 1").contains("asked by (a)"));
+    CHECK(plan("SELECT * FROM stuck WHERE a = 1").contains("asked by a)"));
     // A value that is computed is not asked of its own recursion: this would go on to 2, 3, 4 ..
     exec(*db, "CREATE VIEW down AS DATALOG $$ .table moves(a, b) .decl r(x: number) .decl p(x: number) .output p r(x) :- moves(x, _). "
               "p(x) :- moves(_, x), x = 4. p(x) :- p(x + 1), r(x). $$");

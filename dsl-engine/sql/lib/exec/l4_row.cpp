@@ -26,6 +26,7 @@
 #include <format>
 #include <map>
 #include <ranges>
+#include <span>
 #include <set>
 #include <unordered_map>
 
@@ -120,9 +121,15 @@ private:
     // A recursion of several relations (docs/query-core-design.md, 9).
     struct Group {
         std::vector<l4ir::Binding::Ref> bindings;
-        std::shared_ptr<RecursionSpec> spec;
-        PlanP plan;
-        std::map<const void*, Round> rounds;        // what the atoms of the rule being lowered read, by their `Get`s
+        PlanP plan;                     // all rows of all of them
+        std::map<std::pair<int, std::vector<uint32_t>>, PlanP> asked;           // one of them by the values of some columns; null: that takes all
+        struct Atom {
+            std::shared_ptr<const RecursionSpec> of;
+            int at{};
+            Round round{};
+            int64_t est{-1};
+        };
+        std::map<const void*, Atom> atoms;          // what the atoms of the rule being lowered read, by their `Get`s
     };
     std::map<int32_t, Let> lets_;
     // Who reads the plan of which, in the order they were lowered: a plan that is given up reads nothing. Those within the plan
@@ -197,23 +204,18 @@ private:
     {
         auto p = std::make_shared<Plan>();
         p->kind = PK::recursion;
-        g.spec = std::make_shared<RecursionSpec>();
-        p->recursion = g.spec;
+        const auto spec = std::make_shared<RecursionSpec>();
+        p->recursion = spec;
         const size_t from = readings_.size();
         for (const auto& b: g.bindings) {
-            const auto init = b.init();
-            std::vector<SqlType> types;
-            const auto ts = std::visit(overloaded{[](std::monostate) { return std::optional<logos::idl::SeqRef<int64_t>>{}; },
-                                                  [](const auto& x) { return std::optional<logos::idl::SeqRef<int64_t>>(x.types()); }}, init.idl_v_);
-            for (size_t i = 0; ts && i < ts->size(); i++) types.push_back(l4::unpack((*ts)[i]));
-            g.spec->rels.push_back({std::string(b.name().value_or("")), std::move(types)});
+            spec->rels.push_back({std::string(b.name().value_or("")), types_of_rel(b.init())});
         }
         for (size_t to = 0; to < g.bindings.size(); to++) {
             std::vector<l4ir::Rel::Ref> rules;
             rules_of(g.bindings[to].init(), rules);
             for (const auto& r: rules) {
                 LOGOS_TRY(auto x, rel(r));
-                g.spec->rules.push_back({to, -1});
+                spec->rules.push_back({to, -1});
                 p->inputs.push_back(std::move(x));
             }
         }
@@ -225,41 +227,414 @@ private:
                 atoms_of(r, g, atoms);
                 if (atoms.empty()) return lower_error("a step of a recursion that reads nothing of it");
                 for (size_t fresh = 0; fresh < atoms.size(); fresh++) {
-                    g.rounds.clear();
-                    for (size_t i = 0; i < atoms.size(); i++) {
-                        g.rounds[atoms[i].first] = i < fresh ? Round::all : i == fresh ? Round::fresh : Round::before;
-                    }
-                    // The plans of one rule's variants differ: nothing of them is another's.
-                    auto plans = std::exchange(rels_, {});
+                    g.atoms.clear();
+                    for (size_t i = 0; i < atoms.size(); i++) g.atoms[atoms[i].first] = {spec, atoms[i].second, round_of(i, fresh)};
                     const bool step = std::exchange(in_step_, true);
-                    auto x = rel_body(r);
+                    auto x = apart([&] { return rel_body(r); });
                     in_step_ = step;
-                    rels_ = std::move(plans);
                     if (!x) return Unexpected(std::move(x).error());
-                    g.spec->rules.push_back({to, atoms[fresh].second});
+                    spec->rules.push_back({to, atoms[fresh].second});
                     p->inputs.push_back(std::move(*x));
                 }
             }
         }
-        g.rounds.clear();
+        g.atoms.clear();
         for (size_t i = from; i < readings_.size(); i++) readings_[i].within = true;
         for (auto& x: p->inputs) x = as_a_set(x);
         g.plan = std::move(p);
         return {};
     }
 
-    Expected<PlanP> relation(const Let& x, const void* reader, const std::vector<Want>& wants)
+    // The plans of one rule's variants differ: nothing of them is another's.
+    Expected<PlanP> apart(const auto& lower)
+    {
+        auto plans = std::exchange(rels_, {});
+        auto x = lower();
+        rels_ = std::move(plans);
+        return x;
+    }
+
+    static std::vector<SqlType> types_of_rel(l4ir::Rel::Ref r)
+    {
+        std::vector<SqlType> types;
+        const auto ts = std::visit(overloaded{[](std::monostate) { return std::optional<logos::idl::SeqRef<int64_t>>{}; },
+                                              [](const auto& x) { return std::optional<logos::idl::SeqRef<int64_t>>(x.types()); }}, r.idl_v_);
+        for (size_t i = 0; ts && i < ts->size(); i++) types.push_back(l4::unpack((*ts)[i]));
+        return types;
+    }
+
+    static std::string name_of_column(l4ir::Rel::Ref r, size_t c)
+    {
+        const auto ns = std::visit(overloaded{[](std::monostate) { return std::optional<std::string>{}; },
+                                              [&](const auto& x) { return x.names() && c < x.names()->size() ? std::optional<std::string>((*x.names())[c]) : std::nullopt; }}, r.idl_v_);
+        return ns.value_or(std::to_string(c + 1));
+    }
+
+    // In the plan for the new rows of the atom `fresh`: the atoms before it read all rows, those after it the ones that were there
+    // before the last round, so that two new rows meet once.
+    static Round round_of(size_t atom, size_t fresh) noexcept { return atom < fresh ? Round::all : atom == fresh ? Round::fresh : Round::before; }
+
+    static BExprP equal(BExprP a, BExprP b)
+    {
+        auto e = std::make_shared<BExpr>();
+        e->kind = BK::call;
+        e->fn = Fn::eq;
+        e->type = SqlType{TypeId::boolean};
+        e->args = {std::move(a), std::move(b)};
+        set_key(*e);
+        return e;
+    }
+
+    // ---- a question to a recursion (docs/query-core-design.md, 9): magic sets
+
+    // A relation of the group with the values of some columns known: in the recursion that is made for the question the relation 2n has
+    // its rows, and 2n + 1 its questions.
+    struct Form {
+        int at{};
+        std::vector<uint32_t> cols;
+    };
+    static constexpr size_t MaxForms = 64;
+    // A round of it has few rows, or the question would not have been put: the tables are read by their indexes.
+    static constexpr int64_t AskedRows = 16;
+
+    struct Asking {
+        Group& g;
+        std::shared_ptr<RecursionSpec> spec;
+        Plan& plan;
+        std::vector<Form> forms;
+    };
+
+    static size_t form(Asking& a, int at, std::vector<uint32_t> cols)
+    {
+        for (size_t i = 0; i < a.forms.size(); i++) {
+            if (a.forms[i].at == at && a.forms[i].cols == cols) return i;
+        }
+        const auto init = a.g.bindings[size_t(at)].init();
+        const auto types = types_of_rel(init);
+        std::string name = std::string(a.g.bindings[size_t(at)].name().value_or("")) + "[";
+        std::vector<SqlType> known;
+        for (const uint32_t c: cols) {
+            name += (known.empty() ? "" : ", ") + name_of_column(init, c);
+            known.push_back(types[c]);
+        }
+        name += "]";
+        a.spec->rels.push_back({name, types});
+        a.spec->rels.push_back({"?" + name, std::move(known)});
+        a.forms.push_back({at, std::move(cols)});
+        return a.forms.size() - 1;
+    }
+
+    // The recursion that finds the rows of a relation by the values of `cols`; null: it would derive all of some relation.
+    Expected<PlanP> asked(Group& g, int at, const std::vector<uint32_t>& cols)
+    {
+        const auto [known, fresh] = g.asked.try_emplace({at, cols});
+        if (!fresh) return known->second;
+        auto p = std::make_shared<Plan>();
+        p->kind = PK::recursion;
+        Asking a{g, std::make_shared<RecursionSpec>(), *p, {}};
+        p->recursion = a.spec;
+        const size_t from = readings_.size();
+        const bool step = std::exchange(in_step_, true);
+        form(a, at, cols);
+        bool all = false;
+        for (size_t f = 0; f < a.forms.size() && !all; f++) {
+            std::vector<l4ir::Rel::Ref> rules;
+            rules_of(g.bindings[size_t(a.forms[f].at)].init(), rules);
+            rules_of(*g.bindings[size_t(a.forms[f].at)].step(), rules);
+            for (const auto& r: rules) {
+                LOGOS_TRY(const bool made, derive(a, f, r));
+                all = all || !made || a.forms.size() > MaxForms;
+                if (all) break;
+            }
+        }
+        in_step_ = step;
+        g.atoms.clear();
+        if (all) {
+            give_up(from, readings_.size());
+            return PlanP{};
+        }
+        for (size_t i = from; i < readings_.size(); i++) readings_[i].within = true;
+        for (auto& x: p->inputs) x = as_a_set(x);
+        return known->second = std::move(p);
+    }
+
+    // A rule as a form of its head has it: the block's inputs, and the form's questions as the last one.
+    struct Asked {
+        struct In {
+            l4ir::Rel::Ref rel;
+            int lo{}, hi{};
+            int atom{-1};               // of the group: the relation
+            std::vector<int> needs;     // of a LATERAL: the columns that it reads
+            bool lateral{};
+            bool placed{};
+            size_t form{};
+            bool own{};                 // its rows are those of the question that the rule is for: the form's own, by the same values
+        };
+        std::vector<In> ins;
+        std::vector<BExprP> conds, head;
+        int width{}, all{};             // without the questions' columns, and with them
+        std::vector<int> same;          // a column: the least one that it is equal to
+        std::vector<bool> known;        // a column of what is placed
+
+        // A column of what is placed that has the value of `c`, first one of the question; -1: none.
+        int known_as(int c) const
+        {
+            for (int i = width; i < all; i++) {
+                if (same[size_t(i)] == same[size_t(c)]) return i;
+            }
+            for (int i = 0; i < width; i++) {
+                if (known[size_t(i)] && same[size_t(i)] == same[size_t(c)]) return i;
+            }
+            return -1;
+        }
+        BExprP known_as(const BExprP& e) const
+        {
+            std::vector<int> slots, map(size_t(all), 0);
+            slots_of(*e, slots);
+            for (const int s: slots) {
+                map[size_t(s)] = known_as(s);
+                if (map[size_t(s)] < 0) return {};
+            }
+            return steady_expr(e) ? remap(e, map) : BExprP{};
+        }
+        // Whether `e` has no more values than the tables have rows, and the questions. Another one may ask without an end: for x + 1, for
+        // x + 2, ..
+        bool bounded(const BExprP& e) const
+        {
+            const auto given = [&](int s) {
+                return std::ranges::any_of(ins, [&](const In& in) { return in.atom < 0 && !in.lateral && s >= in.lo && s < in.hi; });
+            };
+            std::vector<int> slots;
+            slots_of(*e, slots);
+            if (std::ranges::all_of(slots, given)) return true;
+            return plain_column(e) && (slots[0] >= width || std::ranges::any_of(ins, [&](const In& in) { return in.atom >= 0 && slots[0] >= in.lo && slots[0] < in.hi; }));
+        }
+        // The columns of an input whose values are known.
+        std::map<uint32_t, BExprP> known_of(const In& in) const
+        {
+            std::map<uint32_t, BExprP> r;
+            for (const auto& c: conds) {
+                if (!by_key(*c)) continue;
+                for (const size_t side: {0u, 1u}) {
+                    const BExpr* const col = plain_column(c->args[side]);
+                    if (!col || col->index < in.lo || col->index >= in.hi || !key_compatible(col->type, c->args[1 - side]->type)) continue;
+                    if (auto x = known_as(c->args[1 - side])) r.try_emplace(uint32_t(col->index - in.lo), std::move(x));
+                }
+            }
+            return r;
+        }
+    };
+
+    // The rules of a form from one rule of its relation. False: an atom of the group has no column that is known.
+    Expected<bool> derive(Asking& a, size_t f, l4ir::Rel::Ref r)
+    {
+        const Form of = a.forms[f];
+        const std::vector<SqlType> types = types_of_rel(r);
+        Asked rule;
+        std::vector<std::pair<const void*, int>> atoms;
+        atoms_of(r, a.g, atoms);
+        const auto m = r.get_if<l4ir::Map::Ref>();
+        std::optional<l4ir::Join::Ref> j;
+        if (m) j = unplanned_join(m->input());
+        std::vector<l4ir::Rel::Ref> ins;
+        if (j && !j->pair() && (JoinKind(j->kind()) == JoinKind::inner || JoinKind(j->kind()) == JoinKind::cross)) {
+            LOGOS_TRY(rule.head, list(m->scalars()));
+            LOGOS_TRY(rule.conds, list(j->preds()));
+            const auto is = j->inputs();
+            for (size_t i = 0; i < is.size(); i++) ins.push_back(is[i]);
+        }
+        else {
+            ins.push_back(r);
+            for (size_t i = 0; i < types.size(); i++) rule.head.push_back(column_at(int(i), types[i]));
+        }
+        size_t found = 0;
+        for (const auto& x: ins) {
+            Asked::In in{x, rule.width, rule.width + int(l4::width(x)), -1, {}, is_apply(x), false, 0};
+            if (const Let* const l = let_of(x); l && l->group.get() == &a.g) {
+                in.atom = l->at;
+                found++;
+            }
+            if (const auto ap = x.get_if<l4ir::Apply::Ref>()) {
+                LOGOS_TRY(const auto corr, list(ap->corr()));
+                for (const auto& e: corr) slots_of(*e, in.needs);
+                if (ap->groups()) {
+                    LOGOS_TRY(const auto vals, list(ap->vals()));
+                    for (const auto& e: vals) slots_of(*e, in.needs);
+                }
+            }
+            rule.width = in.hi;
+            rule.ins.push_back(std::move(in));
+        }
+        if (found != atoms.size()) return lower_error("a recursion's relation is read elsewhere than in a rule's own block");
+        rule.all = rule.width + int(of.cols.size());
+        for (size_t i = 0; i < of.cols.size(); i++) {
+            rule.conds.push_back(equal(rule.head[of.cols[i]], column_at(rule.width + int(i), types[of.cols[i]])));
+        }
+        rule.same.resize(size_t(rule.all));
+        for (int i = 0; i < rule.all; i++) rule.same[size_t(i)] = i;
+        for (const auto& c: rule.conds) {
+            if (!by_key(*c)) continue;
+            const auto &x = c->args[0], &y = c->args[1];
+            if (x->kind != BK::column || y->kind != BK::column || !key_compatible(x->type, y->type)) continue;
+            const int p = rule.same[size_t(x->index)], q = rule.same[size_t(y->index)];
+            for (int& s: rule.same) {
+                if (s == std::max(p, q)) s = std::min(p, q);
+            }
+        }
+        rule.known.assign(size_t(rule.all), false);
+
+        // In the order of what is known: what is not of the group first, as it makes more known.
+        const auto place = [&](Asked::In& in) {
+            in.placed = true;
+            std::fill(rule.known.begin() + in.lo, rule.known.begin() + in.hi, true);
+        };
+        for (bool more = true; more;) {
+            more = false;
+            for (auto& in: rule.ins) {
+                if (in.placed || in.atom >= 0) continue;
+                if (in.lateral ? !std::ranges::all_of(in.needs, [&](int s) { return rule.known[size_t(s)]; }) : rule.known_of(in).empty()) continue;
+                place(in);
+                more = true;
+            }
+            if (more) continue;
+            for (auto& in: rule.ins) {
+                if (in.placed || in.atom < 0) continue;
+                auto values = rule.known_of(in);
+                std::erase_if(values, [&](const auto& v) { return !rule.bounded(v.second); });
+                if (values.empty()) continue;
+                std::vector<uint32_t> cols;
+                std::vector<BExprP> question;
+                bool own = true;
+                for (const auto& [col, value]: values) {
+                    own = own && value->kind == BK::column && value->index == rule.width + int(cols.size());
+                    cols.push_back(col);
+                    question.push_back(value);
+                }
+                in.form = form(a, in.atom, std::move(cols));
+                in.own = own && in.form == f;
+                // (One that asks for what was asked says nothing.)
+                if (!in.own) { LOGOS_TRY_VOID(add_rule(a, f, rule, 2 * in.form + 1, question, a.spec->rels[2 * in.form + 1].types, true)); }
+                place(in);
+                more = true;
+                break;
+            }
+        }
+        if (std::ranges::any_of(rule.ins, [](const auto& in) { return in.atom >= 0 && !in.placed; })) return false;
+        LOGOS_TRY_VOID(add_rule(a, f, rule, 2 * f, rule.head, types, false));
+        return true;
+    }
+
+    // `head` over the rule's inputs, for the relation `to`. `asks`: over those that are placed alone, and of the LATERAL ones
+    // those that a condition on what is placed reads, or another one of them.
+    Expected<void> add_rule(Asking& a, size_t f, const Asked& rule, size_t to, const std::vector<BExprP>& head, const std::vector<SqlType>& types, bool asks)
+    {
+        std::vector<bool> in(rule.ins.size(), true);
+        if (asks) {
+            std::vector<int> read;
+            for (const auto& c: rule.conds) {
+                std::vector<int> slots;
+                slots_of(*c, slots);
+                if (std::ranges::all_of(slots, [&](int s) { return s >= rule.width || rule.known[size_t(s)]; })) read.append_range(slots);
+            }
+            std::ranges::fill(in, false);
+            for (bool more = true; more;) {
+                more = false;
+                for (size_t i = 0; i < in.size(); i++) {
+                    const auto& x = rule.ins[i];
+                    if (in[i] || !x.placed || (x.lateral && std::ranges::none_of(read, [&](int s) { return s >= x.lo && s < x.hi; }))) continue;
+                    in[i] = more = true;
+                    read.append_range(x.needs);         // another LATERAL's, it may be
+                }
+            }
+        }
+        std::vector<int> map(size_t(rule.all), -1);
+        std::vector<l4ir::Rel::Ref> ins;
+        std::vector<const Asked::In*> atoms;
+        int width = 0;
+        for (size_t i = 0; i < in.size(); i++) {
+            if (!in[i]) continue;
+            for (int s = rule.ins[i].lo; s < rule.ins[i].hi; s++) map[size_t(s)] = width++;
+            ins.push_back(rule.ins[i].rel);
+            if (rule.ins[i].atom >= 0) atoms.push_back(&rule.ins[i]);
+        }
+        // A row of the form's own says that its question was asked.
+        const auto own = std::ranges::find_if(atoms, &Asked::In::own);
+        const std::vector<uint32_t> asked = a.forms[f].cols;
+        for (size_t i = 0; i < asked.size(); i++) map[size_t(rule.width) + i] = own == atoms.end() ? width++ : map[size_t((*own)->lo) + asked[i]];
+        std::vector<BExprP> conds;
+        // (The last ones, the head's `column = the question's`, follow from the others where the question is read from a row of its own.)
+        for (const auto& c: std::span(rule.conds).first(rule.conds.size() - (own == atoms.end() ? 0 : asked.size()))) {
+            std::vector<int> slots;
+            slots_of(*c, slots);
+            if (std::ranges::all_of(slots, [&](int s) { return map[size_t(s)] >= 0; })) conds.push_back(remap(c, map));
+        }
+        for (size_t fresh = own == atoms.end() ? 0 : 1; fresh <= atoms.size(); fresh++) {
+            a.g.atoms.clear();
+            for (size_t i = 0; i < atoms.size(); i++) a.g.atoms[atoms[i]->rel.id()] = {a.spec, int(2 * atoms[i]->form), round_of(i + 1, fresh), AskedRows};
+            a.g.atoms.try_emplace(nullptr);          // (a rule of it is being lowered, with no atom of it as well)
+            PlanP q;
+            if (own == atoms.end()) {
+                q = std::make_shared<Plan>();
+                q->kind = PK::relation;
+                q->recursion = a.spec;
+                q->cte = int(2 * f + 1);
+                q->round = round_of(0, fresh);
+                q->est = AskedRows;
+                q->types = a.spec->rels[2 * f + 1].types;
+                for (const uint32_t c: asked) q->names.push_back(name_of_column(a.g.bindings[size_t(a.forms[f].at)].init(), c));
+            }
+            LOGOS_TRY(auto x, apart([&] { return block(ins, conds, {}, std::move(q), &map); }));
+            auto p = std::make_shared<Plan>();
+            p->kind = PK::project;
+            p->in = std::move(x);
+            p->types = types;
+            p->names.resize(types.size());
+            for (const auto& e: head) p->exprs.push_back(remap(e, map));
+            a.spec->rules.push_back({to, fresh ? int(2 * atoms[fresh - 1]->form) : int(2 * f + 1)});
+            a.plan.inputs.push_back(std::move(p));
+        }
+        return {};
+    }
+
+    Expected<PlanP> relation(Let& x, const void* reader, const std::vector<Want>& wants)
     {
         Group& g = *x.group;
         auto p = std::make_shared<Plan>();
         p->kind = PK::relation;
         p->cte = x.at;
-        if (!g.rounds.empty()) {
-            const auto at = g.rounds.find(reader);
-            if (at == g.rounds.end()) return lower_error("a recursion's relation is read elsewhere than in a rule's own block");
-            p->round = at->second;
+        p->types = types_of_rel(x.binding.init());
+        std::map<uint32_t, BExprP> by;
+        for (const Want& w: wants) {
+            if (w.equal()) by.try_emplace(w.col, w.val);
         }
-        else {
+        const auto bind = [&] {
+            for (const auto& [col, val]: by) {
+                p->bind_cols.push_back(col);
+                p->exprs.push_back(val);
+            }
+        };
+        if (!g.atoms.empty()) {
+            const auto at = g.atoms.find(reader);
+            if (at == g.atoms.end()) return lower_error("a recursion's relation is read elsewhere than in a rule's own block");
+            p->round = at->second.round;
+            p->recursion = at->second.of;
+            p->cte = at->second.at;
+            p->est = at->second.est;
+            if (p->round != Round::fresh) bind();
+            return p;
+        }
+        bind();
+        if (!by.empty()) {
+            LOGOS_TRY(auto q, asked(g, x.at, p->bind_cols));
+            if (q) {
+                p->recursion = q->recursion;
+                p->cte = 0;
+                p->asked = 1;
+                p->inputs = {std::move(q)};
+                return p;
+            }
+        }
+        {
             if (!g.plan) {
                 const bool step = std::exchange(in_step_, false);
                 LOGOS_TRY_VOID(recursion(g));
@@ -267,13 +642,7 @@ private:
             }
             p->inputs = {g.plan};
         }
-        p->recursion = g.spec;
-        p->types = g.spec->rels[size_t(x.at)].types;
-        for (const Want& w: wants) {
-            if (p->round == Round::fresh || !w.equal() || std::ranges::contains(p->bind_cols, w.col)) continue;
-            p->bind_cols.push_back(w.col);
-            p->exprs.push_back(w.val);
-        }
+        p->recursion = g.plan->recursion;
         return p;
     }
 
@@ -447,7 +816,7 @@ private:
             return lower_under(*x->body(), std::move(conds), std::move(wants));
         }
         const int w = int(l4::width(r));
-        if (auto g = r.get_if<l4ir::Get::Ref>(); g && !g->dl()) {
+        if (auto g = r.get_if<l4ir::Get::Ref>(); g && !g->dl() && !let_of(r)) {
             for (const Want& x: wants) conds.push_back(x.cond);
             LOGOS_TRY(auto p, rel(r));
             return plan_block(*env_.st, {Unit{{std::move(p), 0, w}, {}}}, std::move(conds), w);
@@ -555,7 +924,10 @@ private:
     }
 
     // An inner join of `ins`, its conjuncts `cs` over their columns side by side.
-    Expected<PlanP> block(std::vector<l4ir::Rel::Ref> ins, std::vector<BExprP> cs, const std::vector<Want>& wants)
+    // `last`: one more input, lowered already. `frames`: what the LATERAL ones read, over the block that they were written for, is there in
+    // this one.
+    Expected<PlanP> block(std::vector<l4ir::Rel::Ref> ins, std::vector<BExprP> cs, const std::vector<Want>& wants, PlanP last = {},
+                          const std::vector<int>* frames = nullptr)
     {
         for (const Want& w: wants) cs.push_back(w.cond);
         // An input that is an inner join itself, or an outer one that need not be: its inputs are this one's.
@@ -598,13 +970,18 @@ private:
             if ((x.get_if<l4ir::Get::Ref>() && !let_of(x)) || x.get_if<l4ir::Apply::Ref>()) {
                 const size_t from = readings_.size();
                 LOGOS_TRY(auto u, rel(x));
+                if (frames && is_lateral_unit(u)) {
+                    u = std::make_shared<Plan>(*u);
+                    for (auto& e: u->exprs) e = remap(e, *frames);
+                }
                 units.push_back(Unit{{std::move(u), at, at + w}, {}, {}});
                 if (const auto a = x.get_if<l4ir::Apply::Ref>(); a && a->groups()) {
-                    units.back().groups = [this, a = *a, from, to = readings_.size()]() -> Expected<Groups> {
+                    units.back().groups = [this, a = *a, from, to = readings_.size(), frames]() -> Expected<Groups> {
                         give_up(from, to);
                         Groups g;
                         LOGOS_TRY(g.rows, rel(*a.groups()));
                         LOGOS_TRY(g.vals, list(a.vals()));
+                        for (auto& e: g.vals) e = frames ? remap(e, *frames) : e;
                         LOGOS_TRY(g.none, list(a.none()));
                         return g;
                     };
@@ -631,6 +1008,11 @@ private:
                 by = [this, x, types = u->types, own, asked](const std::vector<std::pair<uint32_t, SqlType>>& cols) { return by_values(x, types, cols, own, asked); };
             }
             units.push_back(Unit{{std::move(u), at, at + w}, std::move(by), {}});
+            at += w;
+        }
+        if (last) {
+            const int w = int(last->types.size());
+            units.push_back(Unit{{std::move(last), at, at + w}, {}, {}});
             at += w;
         }
         return plan_block(*env_.st, std::move(units), std::move(cs), at);
@@ -1334,6 +1716,7 @@ public:
         D(cte)
         D(rel)
         D(round)
+        D(asked)
         if (bool(a->recursion) != bool(b->recursion)) return at + ".recursion";
         D(mode)
         D(key_cols)

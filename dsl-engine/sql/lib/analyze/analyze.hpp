@@ -443,8 +443,6 @@ public:
     // and in the tests of the law that both give the same.
     bool programs_whole{};
     static inline std::atomic<bool> programs_by_engine{std::getenv("MEMORIA_SQL_PROGRAMS") && std::string_view(std::getenv("MEMORIA_SQL_PROGRAMS")) == "engine"};
-    // QC3a: recursive programs too. Off until a question from outside goes into a recursion (QC3b).
-    static inline std::atomic<bool> recursion_by_query{std::getenv("MEMORIA_SQL_PROGRAMS") && std::string_view(std::getenv("MEMORIA_SQL_PROGRAMS")) == "query"};
     // X1: the first temporary function the statement calls (a view calling one
     // is temporary: PostgreSQL's isQueryUsingTempRelation by its dependencies).
     const Function* temp_function{};

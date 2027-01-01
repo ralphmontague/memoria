@@ -411,6 +411,8 @@ bool counts_rows(const Plan& p)
            && !p.in->part && std::ranges::all_of(p.aggs, [](const AggSpec& s) { return s.fn == AggFn::count_star && !s.filter; });
 }
 
+bool by_key(const BExpr& e) { return e.kind == BK::call && e.fn == Fn::eq && !collate_nondeterministic(e.coll); }
+
 bool key_compatible(SqlType col, SqlType val)
 {
     const auto of_text = [](TypeId t) { return t == TypeId::text || t == TypeId::varchar; };
@@ -664,7 +666,7 @@ std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred)
     walk(pred);
     for (const auto& c: cs) {
         // G15b: a nondeterministic collation's equality is not the keys' (bytes').
-        if (c->kind != BK::call || c->fn != Fn::eq || collate_nondeterministic(c->coll)) continue;
+        if (!by_key(*c)) continue;
         for (int side = 0; side < 2; side++) {
             const BExpr* const col = plain_column(c->args[size_t(side)]);
             const BExprP& val = c->args[size_t(1 - side)];
@@ -825,7 +827,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         joined |= UnitSet::bit(u);
     };
     auto is_equi = [&](const Conj& c, size_t u) {
-        if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) return false;
+        if (!by_key(*c.e)) return false;
         std::vector<int> sa, sb;
         slots_of(*c.e->args[0], sa);
         slots_of(*c.e->args[1], sb);
@@ -856,7 +858,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     auto ext_eqs = [&](size_t u, bool over_joined) {
         std::vector<std::pair<uint32_t, BExprP>> r;
         for (auto& c: cs) {
-            if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
+            if (!by_key(*c.e)) continue;
             for (int side = 0; side < 2; side++) {
                 const BExprP& col = c.e->args[size_t(side)];
                 const BExprP& val = c.e->args[size_t(1 - side)];
@@ -927,7 +929,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     auto tab_eqs = [&](size_t u, bool over_joined) {
         std::vector<std::pair<uint32_t, BExprP>> r;
         for (auto& c: cs) {
-            if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
+            if (!by_key(*c.e)) continue;
             for (int side = 0; side < 2; side++) {
                 const BExpr* const col = plain_column(c.e->args[size_t(side)]);
                 const BExprP& val = c.e->args[size_t(1 - side)];
@@ -964,7 +966,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         std::vector<int> local(size_t(row_width), 0);
         for (int i = units[u].lo; i < units[u].hi; i++) local[size_t(i)] = i - units[u].lo;
         for (auto& c: cs) {
-            if (c.units != UnitSet::bit(u) || c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
+            if (c.units != UnitSet::bit(u) || !by_key(*c.e)) continue;
             for (int side = 0; side < 2; side++) {
                 const BExprP& key = c.e->args[size_t(side)];
                 const BExprP& val = c.e->args[size_t(1 - side)];
@@ -995,7 +997,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             // By no key, when to read them is less than to compute them.
             const Plan* rows = of.get();
             while ((rows->kind == PK::project || rows->kind == PK::filter) && rows->in) rows = rows->in.get();
-            if (rows->kind == PK::scan || rows->kind == PK::range || rows->kind == PK::kept || rows->kind == PK::program) return;
+            if (rows->kind == PK::scan || rows->kind == PK::range || rows->kind == PK::kept || rows->kind == PK::program || rows->kind == PK::relation) return;
             // A frame's block is one that reads it.
             if (!std::ranges::any_of(cs, [](const Conj& c) { return reads_frame(c.e); }) && !std::ranges::any_of(units, [](const Unit& x) { return reads_frame(*x.plan); })) return;
             r = std::make_shared<KeyedRead>();
@@ -1040,6 +1042,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     for (size_t u = 0; u < units.size(); u++) {
         const Plan* rows = units[u].plan.get();
         while (rows->kind == PK::project && rows->in) rows = rows->in.get();
+        if (rows->kind == PK::relation && rows->est >= 0) est[u] = rows->est;
         if (rows->kind == PK::values) est[u] = std::max<int64_t>(1, int64_t(rows->rows.size()));
         if (!is_tab(u)) {
             if (of_recursion(u)) relation_by_keys(u);
@@ -1305,9 +1308,9 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         }
         if (bound) continue;
 
-        // A relation of a recursion, by its index.
-        for (size_t u = 0; u < units.size() && !bound; u++) {
-            if (joined.test(u) || !of_recursion(u) || units[u].plan->round == Round::fresh) continue;
+        // A relation of a recursion, by its index: one that is computed for others here, another one when it is not asked.
+        const auto by_its_index = [&](size_t u) {
+            if (joined.test(u) || !of_recursion(u) || units[u].plan->round == Round::fresh || units[u].plan->asked >= 0) return false;
             const Plan& rel = *units[u].plan;
             auto j = std::make_shared<Plan>();
             j->key_cols = rel.bind_cols;
@@ -1327,7 +1330,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
                     break;
                 }
             }
-            if (by.empty()) continue;
+            if (by.empty()) return false;
             for (Conj* const c: by) c->used = true;
             j->kind = PK::lookup;
             j->in = plan;
@@ -1350,8 +1353,13 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             }
             if (!ready.empty()) j->pred = and_all(ready);
             plan = std::move(j);
-            bound = true;
-        }
+            return true;
+        };
+        // (All rows of a recursion are there already when another input reads them.)
+        const auto all_there = [&](size_t u) {
+            return std::ranges::any_of(units, [&](const Unit& x) { return &x != &units[u] && x.plan->kind == PK::relation && x.plan->asked < 0 && x.plan->recursion == units[u].plan->recursion; });
+        };
+        for (size_t u = 0; u < units.size() && !bound; u++) bound = of_recursion(u) && (units[u].plan->inputs.empty() || all_there(u)) && by_its_index(u);
         if (bound) continue;
 
         // V-f: a view or a subquery by the values of the rows joined before, these few beside its tables'.
@@ -1389,6 +1397,9 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             plan = j;
             bound = true;
         }
+        if (bound) continue;
+
+        for (size_t u = 0; u < units.size() && !bound; u++) bound = by_its_index(u);
         if (bound) continue;
 
         size_t next = 0;
@@ -1535,7 +1546,7 @@ bool found_by_index(const Plan& j)
     std::vector<BExprP> cs;
     if (j.pred) conjuncts_of(j.pred, cs);
     return std::ranges::all_of(cs, [&](const BExprP& c) {
-        if (c->kind != BK::call || c->fn != Fn::eq || collate_nondeterministic(c->coll)) return false;
+        if (!by_key(*c)) return false;
         for (const size_t side: {0u, 1u}) {
             const BExpr* const col = plain_column(c->args[side]);
             for (size_t i = 0; col && i < s.exprs.size(); i++) {
@@ -1573,7 +1584,8 @@ PlanP as_a_set(const PlanP& p, std::vector<bool> need)
             return r;
         }
         case PK::filter: {
-            if (!steady_expr(p->pred)) return p;
+            // (One that is computed once reads no row, and is the same for any number of them.)
+            if (!p->once && !steady_expr(p->pred)) return p;
             if (!p->once) reads(p->pred, need);
             auto r = std::make_shared<Plan>(*p);
             r->in = input(p->in, std::move(need));
@@ -1630,7 +1642,7 @@ Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP 
     const int lw = int(lp->types.size());
     for (auto& c: cs) {
         bool key = false;
-        if (c->kind == BK::call && c->fn == Fn::eq && !collate_nondeterministic(c->coll)) {
+        if (by_key(*c)) {
             std::vector<int> sa, sb;
             slots_of(*c->args[0], sa);
             slots_of(*c->args[1], sb);
@@ -1677,7 +1689,7 @@ Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP 
         std::vector<std::pair<uint32_t, BExprP>> eqs;
         std::vector<ColumnBound> ranges;
         for (auto& c: cs) {
-            if (c->kind == BK::call && c->fn == Fn::eq && !collate_nondeterministic(c->coll)) {
+            if (by_key(*c)) {
                 for (int side = 0; side < 2; side++) {
                     const BExpr* const col = plain_column(c->args[size_t(side)]);
                     const BExprP& val = c->args[size_t(1 - side)];

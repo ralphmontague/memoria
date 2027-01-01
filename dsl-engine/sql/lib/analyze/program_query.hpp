@@ -50,8 +50,8 @@ public:
     };
 
     // How many atoms read each relation that `output` rests on, if the program can be a query: nothing that counts in the order
-    // of the run (`ord`, `autoinc`, choice-domain, records), and no recursion without `recursion`.
-    static std::optional<std::vector<int>> reads(const ee::Analysed& a, int output, const std::set<int>& inputs, bool recursion);
+    // of the run (`ord`, `autoinc`, choice-domain, records).
+    static std::optional<std::vector<int>> reads(const ee::Analysed& a, int output, const std::set<int>& inputs);
 
     ProgramQuery(StoreAccess& st, const ee::Analysed& a, std::vector<int> reads, std::vector<Input> inputs, Ops ops);
 
