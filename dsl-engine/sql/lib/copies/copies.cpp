@@ -60,7 +60,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     };
     struct Done {
         Given what;
-        Made made;
+        std::vector<std::pair<uint32_t, Copy*>> made;       // whoever waits for the answer has them
         std::string failed;
         Answer answer;
     };
@@ -123,7 +123,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     // Databases that were opened again, or can't be.
     struct Again {
         uint32_t oid{};
-        std::shared_ptr<Copy> part;     // none: why not
+        Copy* part{};                   // none: why not. Whoever waits for the answer has it: its store is closed on the thread that opened it, which is not the group's
         std::string why;
         Answer answer;
         bool useless{};
@@ -693,7 +693,7 @@ void Copies::Impl::take_state(Done& d)
     }
     kept = std::move(**now);
     std::map<uint32_t, Feed> old = std::exchange(databases, {});
-    std::map<uint32_t, std::shared_ptr<Copy>> made(d.made.begin(), d.made.end());
+    const std::map<uint32_t, Copy*> made(d.made.begin(), d.made.end());
     names.clear();
     for (const auto& [oid, k]: kept.databases) {
         names[oid] = k.name;
@@ -1163,7 +1163,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach_again(uint32_t oid, const memoria
 Expected<void> Copies::opened_again(uint32_t oid, const std::shared_ptr<Copy>& part)
 {
     Impl& m = *impl_;
-    Impl::Again a{oid, part, {}, {}, false};
+    Impl::Again a{oid, part.get(), {}, {}, false};
     auto later = a.answer.get_future();
     {
         const std::lock_guard guard(m.statements_lock);
@@ -1235,7 +1235,8 @@ std::optional<Copies::Given> Copies::next()
 bool Copies::done(const Given& what, Made made, const std::string& failed)
 {
     Impl& m = *impl_;
-    Impl::Done d{what, std::move(made), failed, {}};
+    Impl::Done d{what, {}, failed, {}};
+    for (const auto& [oid, c]: made) d.made.emplace_back(oid, c.get());
     auto later = d.answer.get_future();
     {
         const std::lock_guard guard(m.statements_lock);

@@ -357,6 +357,7 @@ struct Server {
         o.db.emplace(must(Copies::open_database(dir.file(oid))));
         auto c = must(copies->attach_again(oid, *o.db, hooks(o)));
         auto r = copies->opened_again(oid, c);
+        CHECK(c.use_count() == 1);          // the group's thread is not to be the one that closes its store
         if (r) {
             o.copy = std::move(c);
             places(o);
