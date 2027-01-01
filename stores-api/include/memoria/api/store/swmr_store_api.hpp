@@ -382,6 +382,9 @@ struct OLTPCacheBounds {
 
 template <typename Profile>
 struct ISWMRStore: IBasicSWMRStore<Profile> {
+    // Why it takes no writers until it is opened again: a write to the device failed, and what is
+    // on the disk is not known. Empty: it takes them.
+    virtual std::string writers_refused() const = 0;
     using Base = IBasicSWMRStore<Profile>;
 
     using ProfileT = Profile;

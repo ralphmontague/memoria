@@ -1343,6 +1343,7 @@ public:
         if (!e_.domains || !e_.domains->copies) return {};
         return e_.domains->copies();
     }
+    std::vector<HealthRow> health() const override { return e_.domains && e_.domains->health ? e_.domains->health() : std::vector<HealthRow>(); }
     std::optional<LogPlace> place() const override { return e_.domains && e_.domains->place ? e_.domains->place() : std::nullopt; }
     std::vector<Database::WorkerRow> workers() const override
     {

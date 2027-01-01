@@ -24,6 +24,7 @@
 
 #include <cerrno>
 #include <climits>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -31,6 +32,18 @@
 #include <thread>
 
 namespace memoria::store {
+
+namespace {
+
+// MEMORIA_SWMR_RING=0: none, so the files are read and written by calls, which a library that stands for a bad disk sees (tests/msqld/disk_shim.cpp).
+const bool rings = [] {
+    const char* const v = std::getenv("MEMORIA_SWMR_RING");
+    return !v || v[0] != '0';
+}();
+
+io::IoRing* ring_here() noexcept { return rings ? io::IoRing::current() : nullptr; }
+
+}
 
 struct RingDriver::Op final: io::RingOp {
     RingDriver* driver{};
@@ -167,7 +180,7 @@ struct RingDriver::Discarder final: io::RingOp {
         }
         outstanding -= finished.size();
         if (outstanding) {
-            if (io::IoRing* ring = io::IoRing::current()) {
+            if (io::IoRing* ring = ring_here()) {
                 arm(*ring);
                 ring->submit();
             }
@@ -221,7 +234,7 @@ void wake_idle_reaper(void* arg) noexcept
 // pending (a completion held until the timer).
 bool reap_bound_ring(int64_t timeout_ns) noexcept
 {
-    io::IoRing* ring = io::IoRing::current();
+    io::IoRing* ring = ring_here();
     if (!ring || ring->in_flight() == 0) {
         return false;
     }
@@ -288,12 +301,12 @@ RingDriver::~RingDriver() noexcept
 }
 
 bool RingDriver::synchronous() const noexcept {
-    return !io::IoRing::current();
+    return !ring_here();
 }
 
 bool RingDriver::can_chain(std::span<const std::unique_ptr<IoTransfer>> transfers)
 {
-    io::IoRing* ring = io::IoRing::current();
+    io::IoRing* ring = ring_here();
     if (!ring || (transfers.size() > 2 && device_.parallel_writes())) {
         return false;
     }
@@ -319,7 +332,7 @@ bool RingDriver::can_chain(std::span<const std::unique_ptr<IoTransfer>> transfer
 
 void RingDriver::start(IoTransfer& t)
 {
-    io::IoRing* ring = io::IoRing::current();
+    io::IoRing* ring = ring_here();
     if (!ring) {
         t.complete(execute_transfer(device_, limits_, t));
         return;
@@ -437,7 +450,7 @@ void RingDriver::flush_starts()
     discards_unsubmitted_ = 0;
     if (started_) {
         started_ = false;
-        if (io::IoRing* ring = io::IoRing::current()) {
+        if (io::IoRing* ring = ring_here()) {
             ring->submit();
         }
     }
@@ -459,7 +472,7 @@ void RingDriver::finished(Op* op) noexcept
             else {
                 discards_unsubmitted_--;
             }
-            io::IoRing* ring = io::IoRing::current();
+            io::IoRing* ring = ring_here();
             if (err == EINVAL) {
                 // This range only (an unaligned one on a partition, M-R5:
                 // it turned ring discards off for good): by the helper's
@@ -568,7 +581,7 @@ void RingDriver::finished(Op* op) noexcept
 
 bool RingDriver::reap(bool wait)
 {
-    io::IoRing* ring = io::IoRing::current();
+    io::IoRing* ring = ring_here();
     if (!ring || in_flight_ == 0) {
         return false;
     }
@@ -581,7 +594,7 @@ bool RingDriver::waiter_reaps() const noexcept
 {
     // A fiber suspends (the event loop reaps); the thread's main context is
     // the event loop.
-    if (!io::IoRing::current()) {
+    if (!ring_here()) {
         return false;
     }
     fibers::Scheduler* s = fibers::Scheduler::current_if_any();

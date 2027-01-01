@@ -181,6 +181,8 @@ public:
 
     const std::string& loss() const noexcept { return log_->loss(); }
     uint64_t begin() const noexcept { return log_->begin(); }
+    // The entries from this one on are Settings::keep_bytes: with others those before it go as soon as the state has them.
+    uint64_t keeps_from() const noexcept { return log_->last(settings_.keep_bytes); }
     uint64_t end() const noexcept { return log_->end(); }
     bool alone() const noexcept;
     bool only_voter() const noexcept;       // nobody else could lead

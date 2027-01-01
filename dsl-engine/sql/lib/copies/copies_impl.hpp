@@ -127,6 +127,7 @@ struct Channel {
     // While it is led here in the term `shows_in`: no session was shown a later transaction than `shows`. It is told before that, `shown` after it.
     uint64_t shows_in{}, shows{};
     std::string stopped;
+    std::atomic<bool> sick{};           // it stopped, and its disk is the cause: to be opened again. The group's thread takes it back when that is no use
     std::optional<SWMRPlace> doubt;     // the last commit, of which nobody knows yet whether it is confirmed
     struct Copied {
         std::string path;
@@ -149,7 +150,7 @@ struct Channel {
     void told(const SWMRPlace& shown, const SWMRPlace& on_disk);
     void about_to_show(uint64_t term, uint64_t number);
     void may_show_all();            // that is confirmed: from now on it is not told what is shown
-    void stop(std::string why);
+    void stop(std::string why, bool sick = false);
     void resign(std::string why);
     std::string copy_wanted();      // not made yet
     void told_copied(Copied c);
@@ -190,6 +191,7 @@ struct Feed {
     SWMRPlace on_disk;
     uint64_t seen{};                // the number of the last transaction that its sessions see, on its disk or not
     std::string stopped;
+    bool sick() const noexcept { return !stopped.empty() && to->sick; }
     // The confirmed transactions that are not on its disk, and where each begins, by their numbers. The last one may have no end yet.
     struct Transaction {
         uint64_t number{}, entry{};

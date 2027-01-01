@@ -2995,6 +2995,19 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
         }
         return r;
     }));
+    LOGOS_TRY_VOID(add(PgCatalogOid, "msql_health",
+                       {{"datname", CT::name}, {"state", CT::text}, {"why", CT::text}, {"since", CT::tstz}, {"tries", CT::i8}, {"next_try", CT::tstz},
+                        {"healed", CT::i8}, {"healed_at", CT::tstz}},
+                       [](StoreAccess&, const SessionCatalog::Contents&) {
+        CRows r;
+        if (!tls_session) return r;
+        const auto of = [](const std::optional<int64_t>& n) { return n ? Cell{*n} : Cell{}; };
+        for (auto& h: tls_session->health()) {
+            r.push_back({h.name.empty() ? Cell{} : Cell{std::move(h.name)}, std::move(h.state), h.why.empty() ? Cell{} : Cell{std::move(h.why)}, of(h.since), h.tries,
+                         of(h.next_try), h.healed, of(h.healed_at)});
+        }
+        return r;
+    }));
     // A server's threads (P5): sessions, busy fraction, admission.
     LOGOS_TRY_VOID(add(PgCatalogOid, "msql_workers",
                        {{"cpu", CT::i4}, {"domain", CT::i4}, {"home", CT::boolean}, {"sessions", CT::i4},

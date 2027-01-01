@@ -558,6 +558,7 @@ struct Storage::StoreHost {
         uint64_t sure{};             // the lead is lost: the last commit that was confirmed
         size_t waits{};              // COMMITs in wait_agreed(): one that lost its lead has to see that before the next lead
         bool doubt{};                // since the open: is the last point confirmed?
+        std::string disk;            // a confirmed commit could not be shown, since the file can't be written: why
         std::shared_ptr<const LeadProof> proof;      // read by any thread that has found `proves` set
         std::atomic<uint64_t> proves{};              // the term that this server leads in, if it has a proof of that
         // A commit that changed the catalog is waited for: what shows its catalog, with its point.
@@ -1420,6 +1421,7 @@ struct Storage::Impl {
             const StoreHost::Copied::Commit shows = *of;            // maybe an earlier one than this
             if (auto r = show(shows); !r) {
                 const std::string why = std::format("this server can't write to its database: {}", to_string(r.error()));
+                if (const auto code = error_code(r.error()); c.disk.empty() && (code == ErrorCode::IO || code == ErrorCode::OUT_OF_SPACE)) c.disk = to_string(r.error());
                 if (shows.seq < seq) return outcome_unknown(why);
                 // Not 58030, which is told of a transaction that is not there.
                 return sql_error_detail_hint("40003", std::format("the transaction is committed, but {}", why),
@@ -1562,7 +1564,8 @@ struct Storage::Impl {
                 if (!r) {
                     std::lock_guard lk(sh->fiber_mutex);
                     sh->fiber_cv.notify_all();
-                    return sql_error("58030", std::format("could not make the commit durable: {}", to_string(r.error())));
+                    return sql_error_detail("58030", std::format("could not make the commit durable: {}", to_string(r.error())),
+                                            "The transaction may be there when the database is opened again.");
                 }
                 continue;
             }

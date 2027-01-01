@@ -218,6 +218,8 @@ public:
     // `joining`: a store hosted, not yet served (B-R2: it was served with
     // the default bounds, its share 0, until the division after).
     void divide_caches(const std::shared_ptr<Hosted>& joining = nullptr);
+    // Before leave_group() and close_all(), when stop() was called.
+    void end_healing();
     std::vector<sql::Database::CacheRow> cache_rows() const;
     void checkpoint_now();
     void stop();
@@ -336,7 +338,9 @@ private:
         const std::lock_guard lk(cluster_mutex_);
         return (h.copy && !h.copy->usable()) || (group_ && !(cluster_copy_ && cluster_copy_->usable()));
     }
-    Expected<void> attach_cluster(bool again);
+    // How a database joins the group: at the server's start, when another server or a statement gave it, or opened again after an error of its disk.
+    enum class Attach { start, given, again };
+    Expected<void> attach_cluster(Attach how);
     void run_copy(const std::shared_ptr<Hosted>& h);        // null: the system database's
     void take_state(const sql::Copies::Given& given);
     std::string group_file(uint32_t oid, const std::string& name) const;
@@ -352,7 +356,7 @@ private:
     void not_here(uint32_t oid, const std::string& name);       // no name: it is here, or is no more
     void run_statements();
     Expected<std::shared_ptr<Hosted>> do_statement(const sql::DatabaseStatement& s);
-    Expected<std::shared_ptr<Hosted>> host_copy(const std::string& name, const std::string& path, uint32_t oid);
+    Expected<std::shared_ptr<Hosted>> host_copy(const std::string& name, const std::string& path, uint32_t oid, Attach how = Attach::given);
     void unhost_copy(const std::shared_ptr<Hosted>& h, const std::string& why);
     // The new database's file, as each server makes it: global/MARK.made.
     Expected<std::string> make_file(const sql::DatabaseStatement& s, const Hosted* from);
@@ -364,6 +368,43 @@ private:
     // Till a statement's database is served here.
     Expected<void> wait_hosted(uint32_t oid);
     sql::Copy::Hooks copy_hooks(const std::shared_ptr<Hosted>& h);
+    // healing.cpp: a database whose disk failed is opened again when the disk works (docs/self-healing-design.md, 4).
+    struct Sick {
+        std::string why;                                // empty: it is well
+        std::string name, path;
+        bool closed{};                                  // it is not hosted, and is to be
+        int tries{};
+        int opens{};                                    // how many of them failed to open it, one after another
+        int again{};                                    // how often it was sick soon after it was healed
+        int healed{};
+        std::chrono::seconds pause{};
+        std::chrono::system_clock::time_point since{}, healed_at{};
+        std::chrono::steady_clock::time_point sick_from{}, next{}, well_from{};
+        void begin(std::string what);
+    };
+    std::map<uint32_t, Sick> sick_;                     // by OID, under dbs_mutex_; a healed one stays for msql_health
+    std::atomic<bool> heals_{};
+    fibers::fiber healer_;                              // on the main thread, one at a time
+    std::map<std::string, std::chrono::steady_clock::time_point> told_;     // errors of disks in the log, under dbs_mutex_
+    void look_after_disks();
+    std::vector<uint32_t> whose_time_has_come() const;
+    std::string called(uint32_t oid, const std::string& name) const;
+    std::unique_lock<fibers::mutex> without_sessions(const std::vector<std::shared_ptr<Hosted>>& these);
+    void later(uint32_t oid, const std::string& why);
+    void is_well(uint32_t oid);
+    void has_come(uint32_t oid);                        // from another server, or it is dropped
+    bool gives_up(uint32_t oid, const std::string& why, bool anyhow);
+    Expected<std::shared_ptr<Hosted>> open_again(const std::string& name, std::string path, uint32_t oid);
+    void heal(uint32_t oid);
+    void heal_system();
+    void close_sick(const std::shared_ptr<Hosted>& h);
+    void serve_again(const std::shared_ptr<Hosted>& h);
+    void close_cluster();
+    std::string closed_file(uint32_t oid) const;        // of one that is not hosted till its disk works; else empty
+    bool is_closed(std::string_view name) const;        // for a login: it is, or will be there again
+    Expected<void> not_closed(const std::string& name) const;       // for a statement on a database
+    std::vector<sql::HealthRow> health_rows() const;
+    void tell_disk(const std::string& whose, const Error& e);
     void end_all(Hosted& h, const std::string& why);
     std::vector<sql::CopyRow> copy_rows() const;
 public:
@@ -436,7 +477,6 @@ private:
     std::atomic<size_t> count_{0};
     std::atomic<int32_t> next_pid_{1000};
     std::atomic<bool> stopping_{false};
-    std::atomic<int64_t> disk_told_{-1};   // the second of the last line about an error of the disk
     // P3.4: the domains in force; a change's caches are new (their keys).
     fibers::mutex domains_change_;                    // the home thread's changes, one at a time
     mutable std::mutex domains_mutex_;

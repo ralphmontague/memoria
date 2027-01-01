@@ -178,6 +178,16 @@ if (MSQLD_PYTHON)
       set_tests_properties(msqld.copies.named PROPERTIES LABELS msqld TIMEOUT 300)
     endif()
   endif()
+  # Databases whose disk fails for a while, under a library that stands for it (docs/self-healing-design.md). A sanitizer's runtime is to be the first library.
+  if(NOT (USE_ASAN OR USE_USAN OR USE_TSAN))
+    add_library(msqld_disk_shim MODULE disk_shim.cpp)
+    target_link_libraries(msqld_disk_shim PRIVATE ${CMAKE_DL_LIBS})
+    foreach(kind alone swmr group)
+      add_test(NAME msqld.healing.${kind}
+        COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/healing_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/healing_${kind} $<TARGET_FILE:msqld_disk_shim> ${kind})
+      set_tests_properties(msqld.healing.${kind} PROPERTIES LABELS msqld TIMEOUT 300)
+    endforeach()
+  endif()
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/fuzz 80)

@@ -245,10 +245,11 @@ void Channel::may_show_all()
     shows = ~uint64_t{0};
 }
 
-void Channel::stop(std::string why)
+void Channel::stop(std::string why, bool of_disk)
 {
     {
         const std::lock_guard guard(lock);
+        if (stopped.empty()) sick = of_disk;
         if (stopped.empty()) stopped = why.empty() ? "unknown" : std::move(why);
     }
     bell->ring();

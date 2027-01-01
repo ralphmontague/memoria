@@ -255,6 +255,7 @@ struct Server {
     int states{};                       // how many came
     std::set<uint32_t> stayed;          // the last time
     bool holds{};                       // they are not taken: the next start does it
+    int healed{};                       // databases that were opened again after an error of their disks
     std::function<std::shared_ptr<Running> (Server&)> before_reopen;       // what a session does at the last moment
     std::function<void (Running&)> after_reopen;        // it is closed: what the session was told
 
@@ -337,6 +338,37 @@ struct Server {
             closing = false;
         }
     }
+    // What a session or the group meets when the disk of a database fails (docs/self-healing-design.md, 4).
+    void sicken(uint32_t oid) { CopyAccess::of(*dbs.at(oid).copy).stop("the disk is gone", true); }
+    // What msqld does then, when nobody has a session. False: another server's state comes, or the database can't be opened here.
+    bool heal(uint32_t oid, const std::function<void ()>& meanwhile = {})
+    {
+        if (!until([&] { return !busy || closing; }) || closing) return false;
+        busy++;
+        One& o = dbs.at(oid);
+        o.copy->stop();
+        (void)o.runs.join();
+        o.copy.reset();
+        o.db.reset();
+        if (meanwhile) meanwhile();
+        o.stopped.clear();
+        o.db.emplace(must(Copies::open_database(dir.file(oid))));
+        auto c = must(copies->attach_again(oid, *o.db, hooks(o)));
+        auto r = copies->opened_again(oid, c);
+        if (r) {
+            o.copy = std::move(c);
+            places(o);
+            o.runs = fibers::fiber([c = o.copy] { c->run(); });
+            healed++;
+        }
+        else {
+            UNSCOPED_INFO(to_string(r.error()));
+            c.reset();
+            o.db.reset();
+        }
+        busy--;
+        return bool(r);
+    }
     void end_takes()
     {
         ends_ = true;
@@ -359,6 +391,7 @@ struct Server {
         s.cache_mb = 4;
         s.point_every = 2ms;
         s.disk_every = 30ms;
+        s.heals = true;
         if (with) with(s);
         LOGOS_TRY(copies, Copies::open(std::move(s)));
         for (const uint32_t oid: oids) {
@@ -2210,6 +2243,120 @@ TEST_CASE("copies: a database that is gone or differs comes from the server that
     g.same(A);
 }
 
+TEST_CASE("copies: a database whose disk failed is opened again, and no server sends it", "[sql][copies]")
+{
+    const bool system = GENERATE(false, true);
+    Group g(3, system ? std::vector<uint32_t>{System, A} : std::vector<uint32_t>{A, B}, "", 5);
+    const uint32_t sick = system ? uint32_t(System) : A;
+    std::map<int, std::string> told;
+    int next = 1;
+    const auto write = [&](int n) {
+        for (; n; n--) {
+            Server& l = g.led(A);
+            told[next] = tried(l.db(A), std::format("insert into t values ({}, 'x')", next));
+            next++;
+        }
+    };
+    write(10);
+    for (int i = 0; i < 12; i++) {
+        Server& l = g.led(sick);
+        Server& bad = i % 2 ? l : *g.servers[l.id % 3];
+        INFO("round " << i << ", server " << bad.id << (i % 2 ? " led" : " followed"));
+        {
+            // A commit that is on its way when the disk goes.
+            std::optional<Running> last;
+            if (!system && i % 2) {
+                last.emplace(bad, A, std::format("insert into t values ({}, 'late')", next));
+                for (int k = i; k; k--) fibers::this_fiber::yield();
+            }
+            bad.sicken(sick);
+            if (last) {
+                REQUIRE(last->ends());
+                told[next++] = last->result;
+            }
+        }
+        if (i % 2) g.another(sick, bad);
+        if (i % 3 == 0) write(20);              // the others go on
+        pass(30ms);
+        // With the system database the others lose their sessions of it, as msqld does it.
+        if (system) {
+            Server::One& o = bad.dbs.at(A);
+            o.copy->stop();
+            (void)o.runs.join();
+            o.copy.reset();
+            o.db.reset();
+        }
+        REQUIRE(bad.heal(sick));
+        if (system) {
+            Server::One& o = bad.dbs.at(A);
+            o.db.emplace(must(Copies::open_database(bad.dir.file(A))));
+            must(o.db->set_cluster(bad.db(System)));
+            o.copy = must(bad.copies->attach_again(A, *o.db, bad.hooks(o)));
+            must(bad.copies->opened_again(A, o.copy));
+            bad.places(o);
+            o.runs = fibers::fiber([c = o.copy] { c->run(); });
+        }
+        write(3);
+        g.same(sick);
+        g.same(A);
+    }
+    for (auto& s: g.servers) CHECK(s->states == 0);
+    // All three may lead again.
+    for (auto& s: g.servers) g.make_lead(sick, *s);
+    write(1);
+    g.same(A);
+    for (const auto& [id, what]: told) {
+        INFO("transaction " << id << " was told " << what);
+        const auto there = ask(g.servers[0]->db(A), std::format("select count(*) from t where id = {}", id));
+        if (what == "ok") CHECK(there == "1");
+        else if (what != "40003" && what != "58030") CHECK(there == "0");
+    }
+}
+
+TEST_CASE("copies: a database that can't be opened again is asked of the server that leads", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 6);
+    CHECK(tried(g.led(A).db(A), "insert into t values (1, 'x')") == "ok");
+    g.same(A);
+    Server& bad = *g.servers[g.led(A).id % 3];
+    SECTION("whoever runs it says so") {
+        bad.sicken(A);
+        pass(100ms);
+        CHECK(bad.states == 0);
+        bad.copies->give_up(A, "the file is damaged");
+    }
+    SECTION("its file has less than it had") {
+        Dir old(bad.dir);
+        bad.stop();
+        old = Dir(bad.dir);
+        must(bad.open());
+        for (int i = 2; i < 30; i++) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, 'x')", i)) == "ok");
+        g.same(A);
+        REQUIRE(until([&] { return bad.copies->status().kept; }));
+        pass(200ms);
+        bad.sicken(A);
+        pass(50ms);
+        CHECK_FALSE(bad.heal(A, [&] { fs::copy_file(old.file(A), bad.dir.file(A), fs::copy_options::overwrite_existing); }));
+        bad.copies->give_up(A, "it has less than it had");
+    }
+    SECTION("the log has no more what it lacks") {
+        for (auto& s: g.servers) {
+            s->stop();
+            s->with = [](Copies::Settings& x) { x.keep = 5, x.keep_bytes = 2000; };
+            must(s->open());
+        }
+        g.led(A);
+        bad.sicken(A);
+        for (int i = 2; i < 60; i++) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, repeat('y', 500))", i)) == "ok");
+    }
+    const bool came = until([&] { return bad.states && bad.sound(A); });
+    INFO("states: " << bad.states << "\n" << g.tell(A));
+    REQUIRE(came);
+    CHECK(tried(g.led(A).db(A), "insert into t values (100, 'after')") == "ok");
+    g.same(A);
+    g.same(B);
+}
+
 TEST_CASE("copies: with the system database all others are opened again", "[sql][copies]")
 {
     Group g(3, {System, A, B}, "");
@@ -2821,7 +2968,18 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     while (Clock::now() < end || (few() && Clock::now() < end + 60s)) {
         pass(std::chrono::milliseconds(20 + pick(150)));
         Server& s = *g.servers[pick(3)];
-        switch (pick(4)) {
+        switch (pick(5)) {
+            case 4: {
+                const uint32_t oid = pick(2) ? A : B;
+                if (!s.sound(oid) || s.closing) break;
+                s.quiets = true;
+                s.sicken(oid);
+                pass(std::chrono::milliseconds(pick(200)));
+                // One that lacks more than the others have gets their state.
+                if (s.closing || !s.dbs.at(oid).copy || !s.heal(oid)) s.copies->give_up(oid, "it can't be opened again");
+                s.quiets = false;
+                break;
+            }
             case 0: {
                 s.quiets = true;
                 REQUIRE(until([&] { return !s.reading; }));

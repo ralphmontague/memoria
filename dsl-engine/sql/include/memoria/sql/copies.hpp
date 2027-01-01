@@ -53,6 +53,7 @@ public:
         bool doubt{};                   // nobody knows yet whether its last commit is confirmed; nobody is to read it
         uint64_t term{}, number{};      // the last commit's place
         uint64_t shown{};               // the number of the last commit that other sessions see
+        bool sick{};                    // it stopped, its disk is the cause, and the log still has what it lacks: see Copies::Settings::heals
     };
     ~Copy();
 
@@ -111,6 +112,9 @@ public:
         uint64_t keep_bytes{uint64_t(1) << 30};
         // A database that stopped here is asked of the server that leads. Else it stays as it is, to be looked at.
         bool asks{true};
+        // Whoever runs this opens a database again that is Copy::Status::sick, by opened_again(), or says that it can't be, by give_up(). Nobody is asked
+        // for one meanwhile, and the log keeps what it lacks, up to keep_bytes. Else a sick one is as any other that stopped.
+        bool heals{};
         uint64_t chance{};                          // replication::Group's
         // Tests': where the log is, instead of a file.
         std::function<Expected<store::BlockDevicePtr> (const std::string& path, bool make)> device;
@@ -177,6 +181,12 @@ public:
     static Expected<std::optional<std::vector<std::string>>> names_in(const std::string& directory);
     static Expected<void> put_incoming(const std::string& directory, const std::function<std::string (uint32_t oid, const std::string& name)>& path);
     Expected<std::shared_ptr<Copy>> attach_new(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
+    // A database whose file was closed and opened again, by nobody's word (docs/self-healing-design.md, 4): attach_again(), then opened_again(), which
+    // returns when the group gives it what it lacks, then run(). Not while a Given is done. An error: it is of no use, and another server gives it.
+    Expected<std::shared_ptr<Copy>> attach_again(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
+    Expected<void> opened_again(uint32_t oid, const std::shared_ptr<Copy>& part);
+    // It can't be opened again, or is sick again and again.
+    void give_up(uint32_t oid, const std::string& why);
     // Before the databases' parts are stopped.
     void end_statements();
     Expected<void> start();

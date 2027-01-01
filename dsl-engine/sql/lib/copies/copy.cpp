@@ -85,14 +85,14 @@ void Copy::Impl::show()
             // A COMMIT that failed may be the last thing that the store did.
             if (auto why = stopped.empty() && st().copy_role() == CopyRole::leads ? st().writers_refused() : std::string(); !why.empty()) {
                 lk.unlock();
-                stop(std::format("the database can't be written: {}", why));
+                stop(std::format("the database can't be written: {}", why), true);
                 lk.lock();
             }
             continue;
         }
         lk.unlock();
         auto r = st().show_agreed();
-        if (!r) stop(std::format("a commit can't be written: {}", to_string(r.error())));
+        if (!r) stop("a commit can't be written: ", r.error());
         else if (!st().all_shown()) fibers::this_fiber::sleep_for(1ms);
         lk.lock();
     }
@@ -128,7 +128,7 @@ void Copy::Impl::points()
         }
         lk.unlock();
         auto r = st().make_point();
-        if (!r) stop(std::format("the database can't be written: {}", to_string(r.error())));
+        if (!r) stop("the database can't be written: ", r.error());
         else {
             again = !*r && st().point_lags();
             if (!again) much = false;
@@ -317,7 +317,13 @@ void Copy::Impl::make_copy(const std::string& path)
     to->told_copied(std::move(c));
 }
 
-void Copy::Impl::stop(std::string why)
+void Copy::Impl::stop(std::string_view what, const Error& why)
+{
+    const auto state = sqlstate(why);
+    stop(std::string(what) + to_string(why), state == "58030" || state == "53100" || !st().writers_refused().empty());
+}
+
+void Copy::Impl::stop(std::string why, bool sick)
 {
     if (!stopped.empty()) return;
     stopped = std::move(why);
@@ -326,7 +332,7 @@ void Copy::Impl::stop(std::string why)
     begun.reset();
     st().abandon();
     st().set_leader("");
-    to->stop(stopped);
+    to->stop(stopped, sick);
     if (hooks.stopped) hooks.stopped(stopped);
 }
 
@@ -335,7 +341,7 @@ void Copy::Impl::run()
     fibers::fiber shower(fibers::attributes{"copies: show", Stack}, [this] { show(); });
     fibers::fiber pointer(fibers::attributes{"copies: points", Stack}, [this] { points(); });
     if (stopped.empty() && !st().doubt()) {
-        if (auto r = follows(); !r) stop(to_string(r.error()));
+        if (auto r = follows(); !r) stop("", r.error());
     }
     while (!ends) {
         if (dirty && stopped.empty()) {
@@ -344,14 +350,14 @@ void Copy::Impl::run()
             const auto wanted = [&] { return to->place < to->wanted; };
             while (std::chrono::steady_clock::now() < at && !wanted() && to->nothing_new()) fibers::this_fiber::sleep_for(1ms);
             if (std::chrono::steady_clock::now() >= at || (wanted() && to->nothing_new())) {
-                if (auto r = show_applied(); !r) stop(std::format("what was applied can't be written: {}", to_string(r.error())));
+                if (auto r = show_applied(); !r) stop("what was applied can't be written: ", r.error());
             }
         }
         if (!dirty || !stopped.empty() || !to->nothing_new()) {
             for (Event& e: to->take()) {
                 if (!stopped.empty() && e.kind != Event::Kind::STOP) continue;
                 auto r = take(e);
-                if (!r) stop(to_string(r.error()));
+                if (!r) stop("", r.error());
                 else if (!*r) break;
             }
         }
@@ -367,10 +373,10 @@ void Copy::Impl::run()
     (void)pointer.join();
     // What is not confirmed yet comes by the log, if it is one day.
     if (stopped.empty() && st().copy_role() == CopyRole::leads) {
-        if (auto r = go_back(); !r) stop(to_string(r.error()));
+        if (auto r = go_back(); !r) stop("", r.error());
     }
     if (stopped.empty() && !st().doubt()) {
-        if (auto r = last_point(); !r) stop(to_string(r.error()));
+        if (auto r = last_point(); !r) stop("", r.error());
     }
     {
         const std::lock_guard lk(mutex);
@@ -391,7 +397,7 @@ Copy::Status Copy::status() const
     const auto& m = *impl_;
     const SWMRPlace last = m.st().last_place();
     const auto role = m.st().copy_role();
-    return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number};
+    return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number, m.to->sick};
 }
 
 LogPlace Copy::place() const

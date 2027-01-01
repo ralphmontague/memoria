@@ -39,7 +39,7 @@ Between servers with copies:
 
 ## Known, and left
 
-- **A database whose store takes no writers stays so till msqld is started again.** Readers go on. msqld could open the store again by itself; that is not done. In a group it comes whole from the leader. The design of both is [self-healing-design.md](self-healing-design.md).
+- A database whose store took no writers stayed so till msqld was started again, and in a group it came whole from the leader. Since SH-a of [self-healing-design.md](self-healing-design.md) msqld opens it again when the disk works.
 - If the flush of a directory fails after a DROP or a RENAME, a power cut may bring the old name back. msqld's log says so.
 - What an actor sends to an actor of another shard is not limited, so a turn can be larger than 8 MiB by it. It goes in parts.
 - A power cut was not made on a real disk.

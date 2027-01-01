@@ -182,6 +182,7 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
     c.directory = global(data).string();
     c.links = p->links;
     c.keep_bytes = settings.log_mb << 20;
+    c.heals = true;
     LOGOS_TRY(p->copies, sql::Copies::open(std::move(c)));
     return p;
 }

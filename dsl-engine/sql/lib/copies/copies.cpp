@@ -90,7 +90,10 @@ struct Copies::Impl final: Confirmed, StateOf {
     uint32_t next_database{};           // whose pieces go first
     std::string leader;                 // that the databases were told
     std::string trouble;
-    bool yields{};
+    bool yields{}, asks_state{};
+    std::optional<Clock::time_point> broken_from;
+    std::string said;                   // the last trouble that the log has, and when
+    Clock::time_point said_at{};
     Clock::time_point state_at{}, try_at{};
 
     // Statements on databases
@@ -106,6 +109,15 @@ struct Copies::Impl final: Confirmed, StateOf {
     std::optional<Done> was_done;
     uint64_t unlisted{};                // the entry of the statement whose database is not served yet as it says, 0: none
     bool no_statements{}, nobody{};     // nobody: the group's thread has ended
+
+    // Databases that were opened again, or can't be.
+    struct Again {
+        uint32_t oid{};
+        std::shared_ptr<Copy> part;     // none: why not
+        std::string why;
+        Answer answer;
+    };
+    std::deque<Again> again;            // with statements_lock
 
     FreshReads fresh_reads;
     Bounds bounds;
@@ -134,6 +146,9 @@ struct Copies::Impl final: Confirmed, StateOf {
     uint64_t done() const override { return statements_done; }
     Expected<void> statements();
     void take_done();
+    void take_again();
+    Expected<void> goes_on(uint32_t oid, Copy& part);
+    void opened(uint32_t oid, Copy& part);
     void take_state(Done& d);
     void begin_taking();
     void offer_state();
@@ -155,6 +170,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     void tell_leader();
     Expected<void> keep(bool now);
     void broken(const Error& why);
+    void close_group(std::string_view why);
     void show_status();
     void tell_fresh(bool tick);
     void leave();
@@ -189,7 +205,7 @@ Expected<void> Copies::Impl::open_group(bool make)
     own.clear();
     own_term = 0;
     open_bytes = 0;
-    yields = false;
+    yields = asks_state = false;
     return {};
 }
 
@@ -354,15 +370,16 @@ void Copies::Impl::take_done()
     }
     else if (!d->made.empty()) {
         auto& i = CopyAccess::of(*d->made.front().second);
-        const auto old = databases.find(oid);
-        Feed f;
-        f.to = i.to;
-        // One that was opened again may have had something in its queue: it passes over what it has.
-        f.cursor = old == databases.end() ? d->what.entry : old->second.needs();
-        f.has({}, i.place);
-        f.after = group ? group->end() - 1 : 0;
-        databases[oid] = std::move(f);
-        (void)i.to->give({.kind = Event::Kind::LEADER, .text = leader});
+        if (databases.contains(oid)) opened(oid, *d->made.front().second);
+        else {
+            Feed f;
+            f.to = i.to;
+            f.cursor = d->what.entry;
+            f.has({}, i.place);
+            f.after = group ? group->end() - 1 : 0;
+            databases[oid] = std::move(f);
+            (void)i.to->give({.kind = Event::Kind::LEADER, .text = leader});
+        }
     }
     if (taking) {
         // The state's file is written when the files that came are in their places.
@@ -371,6 +388,62 @@ void Copies::Impl::take_done()
     }
     kept_answer = std::move(d->answer);
     tell(d->what.entry, d->failed.empty() ? Expected<void>{} : sql_error("58030", d->failed));
+}
+
+void Copies::Impl::take_again()
+{
+    std::deque<Again> now;
+    {
+        const std::lock_guard guard(statements_lock);
+        now = std::exchange(again, {});
+    }
+    for (auto& a: now) {
+        if (a.part) {
+            a.answer.set_value(goes_on(a.oid, *a.part));
+            continue;
+        }
+        if (const auto d = databases.find(a.oid); d != databases.end()) {
+            Feed& f = d->second;
+            f.stopped = a.why;
+            f.to->sick = false;
+            say(set.self, std::format("database {} is asked of the server that leads: {}", names[a.oid], a.why));
+        }
+        a.answer.set_value(Expected<void>{});
+    }
+}
+
+// It has what its file has. All after that comes once more, also what it had applied and not made durable.
+Expected<void> Copies::Impl::goes_on(uint32_t oid, Copy& part)
+{
+    const auto it = databases.find(oid);
+    if (it == databases.end()) return make_error(ErrorCode::CONFLICT, "the group has no database {} any more", oid);
+    Feed& old = it->second;
+    if (const auto why = old.look(); !why.empty() && old.led && group) broken(make_error(ErrorCode::CONFLICT, "this server gives up the lead: {}", why).error());
+    if (!old.stopped.empty() && !old.sick()) return make_error(ErrorCode::CONFLICT, "it comes from another server: {}", old.stopped);
+    auto& i = CopyAccess::of(part);
+    if (i.place.number < old.on_disk.number) {
+        return make_error(ErrorCode::CORRUPT_DATA, "its file has the transactions up to {}, and had those up to {}", i.place.number, old.on_disk.number);
+    }
+    opened(oid, part);
+    return {};
+}
+
+// One that had another channel. It may have had something in its queue, and passes over what it has.
+void Copies::Impl::opened(uint32_t oid, Copy& part)
+{
+    auto& i = CopyAccess::of(part);
+    Feed& old = databases.at(oid);
+    Feed f;
+    f.to = i.to;
+    f.cursor = old.needs();
+    f.has({}, i.to->doubt ? old.on_disk : i.place);
+    f.after = group ? group->end() - 1 : 0;
+    const bool known = i.to->doubt && *i.to->doubt == old.on_disk;
+    // Its last commit may be in no log. That is known when there is a later term, which a server alone begins by opening the group again.
+    yields |= i.to->doubt && !known;
+    old = std::move(f);
+    if (known) (void)i.to->give({.kind = Event::Kind::CONFIRMED});
+    (void)i.to->give({.kind = Event::Kind::LEADER, .text = leader});
 }
 
 // Who proposed the entry, if it was this server in this term.
@@ -407,6 +480,7 @@ void Copies::Impl::no_answers()
     if (was_done) was_done->answer.set_value(not_kept());
     was_done.reset();
     for (auto& a: std::exchange(asked, {})) a.answer.set_value(sql_error("57P01", "the server stops"));
+    for (auto& a: std::exchange(again, {})) a.answer.set_value(sql_error("57P01", "the server stops"));
 }
 
 std::shared_ptr<Channel> Copies::Impl::channel_for() const
@@ -448,7 +522,7 @@ Kept Copies::Impl::what_is_here()
     k.server = set.self;
     k.state.index = std::min(group->confirmed(), looked - given);
     for (const auto& [oid, d]: databases) {
-        if (!d.stopped.empty()) continue;
+        if (!d.stopped.empty()) continue;           // also a sick one: what it lacks may be gone with the next answer
         k.state.index = std::min(k.state.index, d.needs());
         const std::lock_guard guard(d.to->lock);
         k.databases[oid].on_disk = d.to->doubt.value_or(d.on_disk);
@@ -582,8 +656,14 @@ Expected<void> Copies::Impl::keep(bool now)
     k.taken = kept.taken && group->end() - 1 < kept.state.index;
     uint64_t index = std::min(group->confirmed(), looked - given);     // a statement that is not done comes again
     for (const auto& [oid, d]: databases) {
-        if (d.stopped.empty()) index = std::min(index, d.needs());
-        k.databases[oid] = {d.on_disk, d.stopped, names[oid]};
+        if (d.sick() && !group->only_voter() && d.needs() + 1 < group->keeps_from()) {
+            say(set.self, std::format("database {} lacks more than the log is to keep, and is asked of the server that leads: {}", names[oid], d.stopped));
+            d.to->sick = false;
+        }
+        // The next start opens a sick one as any other.
+        const bool on = d.stopped.empty() || d.sick();
+        if (on) index = std::min(index, d.needs());
+        k.databases[oid] = {d.on_disk, on ? std::string() : d.stopped, names[oid]};
     }
     if (index <= kept.state.index) k.state = kept.state;
     else {
@@ -601,15 +681,27 @@ Expected<void> Copies::Impl::keep(bool now)
 void Copies::Impl::broken(const Error& why)
 {
     trouble = to_string(why);
-    say(set.self, std::format("the group is to be opened again: {}", trouble));
+    // A disk that is bad says so each second.
+    const auto now = Clock::now();
+    if (!broken_from) broken_from = now;
+    if (trouble != said || now - said_at > std::chrono::minutes(1)) {
+        say(set.self, std::format("the group is to be opened again: {}", trouble));
+        said = trouble;
+        said_at = now;
+    }
+    close_group(trouble);
+    try_at = now + std::chrono::seconds(1);
+}
+
+void Copies::Impl::close_group(std::string_view why)
+{
     for (auto& [oid, d]: databases) {
         if (d.led) d.lose();
     }
-    unknown(trouble);
+    unknown(why);
     group.reset();
     own.clear();
     open_bytes = 0;
-    try_at = Clock::now() + std::chrono::seconds(1);
 }
 
 Expected<void> Copies::Impl::step(bool tick)
@@ -638,18 +730,25 @@ Expected<void> Copies::Impl::step(bool tick)
     }
     if (group->confirmed() > *confirmed) *confirmed = group->confirmed();       // before a database is told
     LOGOS_TRY_VOID(statements());
-    bool sound = true;
+    bool sound = true, lost = false;
     for (auto& [oid, d]: databases) {
         if (const auto why = d.look(); !why.empty() && d.led) return make_error(ErrorCode::CONFLICT, "this server gives up the lead: {}", why);
+        if (!set.heals) d.to->sick = false;
         sound &= d.stopped.empty();
+        lost |= !d.stopped.empty() && !d.sick();
     }
     // Alone in the group it goes on with the others, since nobody else can lead.
-    if (!sound && !yields && !group->only_voter()) {
+    if (!sound && (!yields || asks_state != lost) && !group->only_voter()) {
         yields = true;
-        group->want_state(set.asks);        // it is a leader till others have its entries, if at all, and Group::leads() is false
+        asks_state = lost;
+        group->want_state(set.asks && lost);        // it is a leader till others have its entries, if at all, and Group::leads() is false
     }
-    // What had stopped is there no more.
-    if (sound && yields) return make_error(ErrorCode::CONFLICT, "all databases are sound");
+    // What had stopped is there no more. Who has given up to lead may do so again only when the group is opened again.
+    if (sound && yields) {
+        close_group("this server opens the group again");
+        try_at = Clock::now();
+        return {};
+    }
     for (auto it = own.lower_bound(open_from); it != own.end() && it->first <= group->confirmed(); ++it) {
         open_bytes -= it->second.bytes;
         open_from = it->first + 1;
@@ -753,11 +852,16 @@ void Copies::Impl::run()
 {
     auto next = Clock::now() + set.tick;
     while (!ends.load()) {
+        take_again();
         if (taking) take_done();
         if (!group && !taking) {
             if (Clock::now() >= try_at) {
                 if (auto r = open_group(false); !r) broken(r.error());
-                else trouble.clear();
+                else {
+                    trouble.clear();
+                    if (broken_from) say(set.self, std::format("the group is open again after {:.1f} s", std::chrono::duration<double>(Clock::now() - *broken_from).count()));
+                    broken_from.reset();
+                }
             }
         }
         const bool tick = Clock::now() >= next;
@@ -875,14 +979,6 @@ Expected<std::shared_ptr<Copy>> Copies::attach_new(uint32_t oid, const memoria::
     return c;
 }
 
-std::optional<std::map<uint32_t, std::string>> Copies::databases() const
-{
-    if (impl_->fresh) return std::nullopt;
-    std::map<uint32_t, std::string> r;
-    for (const auto& [oid, d]: impl_->kept.databases) r.emplace(oid, d.name);
-    return r;
-}
-
 namespace {
 // Of a fiber: what the group's thread will say.
 Expected<void> answer_of(fibers::future<Expected<void>> f)
@@ -891,6 +987,51 @@ Expected<void> answer_of(fibers::future<Expected<void>> f)
     LOGOS_TRY(auto r, f.get());
     return r;
 }
+
+}
+
+Expected<std::shared_ptr<Copy>> Copies::attach_again(uint32_t oid, const memoria::sql::Database& session, Copy::Hooks hooks)
+{
+    Impl& m = *impl_;
+    auto c = CopyAccess::make(oid, session, m.channel_for(), std::move(hooks), m.set.piece_bytes, m.set.point_every, m.set.disk_every);
+    auto& i = CopyAccess::of(*c);
+    if (i.st().copy_role() == CopyRole::alone) return make_error(ErrorCode::INVALID_ARGUMENT, "database {} is not opened by Copies::open_database()", oid);
+    i.place = i.st().last_place();
+    if (i.st().doubt()) i.to->doubt = i.place;
+    return c;
+}
+
+Expected<void> Copies::opened_again(uint32_t oid, const std::shared_ptr<Copy>& part)
+{
+    Impl& m = *impl_;
+    Impl::Again a{oid, part, {}, {}};
+    auto later = a.answer.get_future();
+    {
+        const std::lock_guard guard(m.statements_lock);
+        if (m.nobody) return sql_error("57P01", "the server stops");
+        m.again.push_back(std::move(a));
+    }
+    m.bell->ring();
+    return answer_of(std::move(later));
+}
+
+void Copies::give_up(uint32_t oid, const std::string& why)
+{
+    Impl& m = *impl_;
+    {
+        const std::lock_guard guard(m.statements_lock);
+        if (m.nobody) return;
+        m.again.push_back({oid, nullptr, why.empty() ? "unknown" : why, {}});
+    }
+    m.bell->ring();
+}
+
+std::optional<std::map<uint32_t, std::string>> Copies::databases() const
+{
+    if (impl_->fresh) return std::nullopt;
+    std::map<uint32_t, std::string> r;
+    for (const auto& [oid, d]: impl_->kept.databases) r.emplace(oid, d.name);
+    return r;
 }
 
 Expected<void> Copies::confirm(const DatabaseStatement& statement)

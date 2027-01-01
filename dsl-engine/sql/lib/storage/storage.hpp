@@ -433,7 +433,7 @@ public:
     uint64_t bytes_since_point() const noexcept;    // about
     // Both.
     Expected<void> checkpoint();
-    // Why its store takes no writers any more (IOLTPStore::writers_refused()); empty: it does.
+    // Why its store takes no writers until it is opened again (writers_refused() of the store), or a confirmed commit could not be written; empty: it does.
     std::string writers_refused() const;
     // A database that is to be one of a new group's: what follows from the documents is written anew from them, and no place is left of a
     // group that it was in. An OLTP store's, opened as ever, outside of a transaction.

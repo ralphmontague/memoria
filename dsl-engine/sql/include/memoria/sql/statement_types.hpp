@@ -153,6 +153,17 @@ struct CopyRow {
     std::string stopped;                        // why
     LogPlace place;
 };
+// How a database of the server is, and what the server does about it (msql_health; docs/self-healing-design.md, 9). Times are microseconds from 2000-01-01.
+struct HealthRow {
+    std::string name;                           // empty: the system database
+    std::string state;                          // well; sick: its disk failed, and it is to be opened again; stopped: another server is to give it
+    std::string why;
+    std::optional<int64_t> since;               // of a sick one
+    int64_t tries{};
+    std::optional<int64_t> next_try;
+    int64_t healed{};                           // how often, since the server's start
+    std::optional<int64_t> healed_at;           // the last time
+};
 // CL6 (docs/msqld-cluster-design.md, C5): a line of pg_hba.conf as
 // pg_hba_file_rules shows it (an error line: its file, line and error).
 struct HbaRuleRow {

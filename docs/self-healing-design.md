@@ -1,6 +1,6 @@
 # msqld that heals itself
 
-Status: 2027-01-01, draft; nothing is built. The questions of section 11 have proposals and wait for the user.
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a is built: section 13.
 
 What msqld does when a disk fails for a while, when it is full, and when a file is damaged: today, and what it could do without somebody who starts it again. It is for a server alone and for one of a group ([msqld-copies-design.md](msqld-copies-design.md)). Shards of actors do most of this already ([shard-copies-design.md](shard-copies-design.md)) and are the model.
 
@@ -130,8 +130,25 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 
 ## 12. Steps
 
-- **SH-a.** Opening again, alone and in a group (section 4); the tests' disk; `msql_health`.
+- **SH-a** (built). Opening again, alone and in a group (section 4); the tests' disk; `msql_health`.
 - **SH-b.** Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
 - **SH-c.** `damaged()` of the store, and a leader that gives up the lead for it (section 6).
 - **SH-d.** Starts with damaged files (section 7).
 - **SH-e.** Another server in place of one (section 8), by its own document.
+
+## 13. SH-a, as it is built
+
+`dsl-engine/msqld/healing.cpp`. msqld's tick looks once a second at `writers_refused()` of each database, in a group at `Copy::Status::sick`, and one fiber opens what is sick, one database after another.
+
+- **The disk is asked** by a block that is written beside the database with `O_DIRECT`, flushed, and removed. A partition has nothing beside it: there the opening itself is the question.
+- **Nobody holds the lock of CREATE, DROP and RENAME while sessions end**: one of them may be waiting for it. It is taken afterwards, and it is looked whether the database is still the same.
+- **The pauses** are 1, 2, 4 s and so on, up to a minute. A database that is sick again within a minute after it was healed waits 1 s before the first try, the next time 2 s, and so on.
+- **A database that can't be opened** stays closed and is tried again. Logins get 57P03, and CREATE, DROP and RENAME of its name get 58030. A file that is not there is not made anew.
+- **The system database**: all databases are closed and opened with it, in the order of a start. While it is sick a server alone goes on reading; one of a group lets nobody in, since its roles may be old, and only its log tells of it.
+- **In a group** the part says whether its disk is the cause (`Copy::Status::sick`), and the group asks nobody for a state while only sick databases are there (`Copies::Settings::heals`). The database goes on with `attach_again()` and `opened_again()`: the entries after its last point come once more. A state is asked for when the log is not to keep what it lacks, when its file is damaged or has less than it had, and after three tries in a row that did not open it or did not last; but not for want of room, since a copy would need more.
+- **What one sees**: `msql_health` has the states `well`, `sick` and `stopped` (another server is to give it). A database that is closed meanwhile is `sick`. `damaged` comes with SH-c.
+- A store in memory with an image (`--store memory`) is not looked at: it keeps its rows when the image can't be written, and writes it again with the next checkpoint.
+
+`MEMORIA_SWMR_RING=0` has the stores write by calls, for the tests' disk (`tests/msqld/disk_shim.cpp`).
+
+**Measured and tried (2027-01-01).** A server alone, and three in a group, whose disks fail for 1.5 s or more while clients write and others make and drop databases: well 2 to 3 s after the error, within the pause that was running when the disk worked again. In the group the files stay the same ones, so nobody sent a copy (SH4). Nobody lost what was told to be committed (SH1), and sessions of other databases went on (SH5). A COMMIT of one row by a server alone takes 1.28 million instructions of the program before and after; the runs differ by 1.5%. Tests: `ctest -R msqld.healing` (`alone`, `swmr`, `group`), and in one process `copies: a database whose disk failed is opened again, and no server sends it`, `copies: a database that can't be opened again is asked of the server that leads`, and a disk that fails in `copies: whatever happens to servers and messages`; the same under ThreadSanitizer.

@@ -218,7 +218,13 @@ Expected<void> Storage::go_back()
     return {};
 }
 
-std::string Storage::writers_refused() const { return impl_->sh->oltp ? impl_->sh->oltp->writers_refused() : std::string(); }
+std::string Storage::writers_refused() const
+{
+    const auto& sh = *impl_->sh;
+    std::string why = sh.oltp ? sh.oltp->writers_refused() : sh.swmr ? sh.swmr->writers_refused() : std::string();
+    if (const auto* c = impl_->copied(); c && why.empty()) why = c->disk;
+    return why;
+}
 
 void Storage::follow() noexcept
 {

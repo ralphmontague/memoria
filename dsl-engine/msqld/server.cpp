@@ -790,14 +790,8 @@ void Session::error(const Error& e)
         return;
     }
     auto n = pgwire::error_fields("ERROR", sql::sqlstate(e), sql::sql_message(e));
-    // Who runs the server hears of a disk that fails, not its clients alone: once a second at most.
-    if (const auto state = sql::sqlstate(e); (state == "58030" || state == "XX001") && host_) [[unlikely]] {
-        const int64_t now = std::chrono::steady_clock::now().time_since_epoch() / std::chrono::seconds(1);
-        if (srv_.disk_told_.exchange(now) != now) {
-            const std::string why = sql::sql_detail(e);
-            std::fprintf(stderr, "msqld: database %s: %s (SQLSTATE %s)%s%s\n", host_->name.c_str(), sql::sql_message(e).c_str(), state.c_str(), why.empty() ? "" : ": ", why.c_str());
-        }
-    }
+    // Who runs the server hears of a disk that fails, not its clients alone.
+    if (const auto state = sql::sqlstate(e); (state == "58030" || state == "XX001") && host_) [[unlikely]] srv_.tell_disk(host_->name, e);
     if (auto d = sql::sql_detail(e); !d.empty()) n.set('D', std::move(d));
     if (auto h = sql::sql_hint(e); !h.empty()) n.set('H', std::move(h));
     if (auto q = sql::sql_internal_query(e); !q.empty()) {
@@ -1137,6 +1131,11 @@ Expected<bool> Session::startup()
         host_ = srv_.attach(pid, dbname);
         if (!host_ && (srv_.takes_state_ || srv_.is_not_here(dbname))) {
             fatal_detail("57P03", "the database system is not ready to accept connections", "This server gets its databases from another one of the group.");
+            return false;
+        }
+        if (!host_ && srv_.is_closed(dbname)) {
+            fatal_detail("57P03", "the database system is not ready to accept connections",
+                         "The database is being opened again after an error of its disk: msql_health and the server's log say more.");
             return false;
         }
         if (!host_) {
@@ -2451,7 +2450,7 @@ Expected<void> Server::open_group()
     for (const auto& h: hosts()) {
         LOGOS_TRY(h->copy, on(h->home, [&] { return group_->copies->attach(h->oid, *h->db, copy_hooks(h), h->name); }));
     }
-    LOGOS_TRY_VOID(attach_cluster(false));
+    LOGOS_TRY_VOID(attach_cluster(Attach::start));
     // It waits for threads, this one among them.
     LOGOS_TRY_VOID(reactor::engine().run_in_thread_pool([&] { return group_->copies->start(); }));
     for (const auto& h: hosts()) run_copy(h);
@@ -2467,7 +2466,7 @@ Expected<void> Server::open_group()
     return {};
 }
 
-Expected<void> Server::attach_cluster(bool again)
+Expected<void> Server::attach_cluster(Attach how)
 {
     sql::Copy::Hooks hooks;
     hooks.stopped = [this](const std::string& why) {
@@ -2475,7 +2474,10 @@ Expected<void> Server::attach_cluster(bool again)
         for (const auto& h: hosts()) end_all(*h, "terminating connection: the copy of the roles on this server has stopped");
     };
     return on(main_, [&]() -> Expected<void> {
-        LOGOS_TRY(auto c, again ? group_->copies->attach_new(SystemDatabase, *cluster_, std::move(hooks)) : group_->copies->attach(SystemDatabase, *cluster_, std::move(hooks)));
+        auto& copies = *group_->copies;
+        LOGOS_TRY(auto c, how == Attach::start   ? copies.attach(SystemDatabase, *cluster_, std::move(hooks))
+                          : how == Attach::given ? copies.attach_new(SystemDatabase, *cluster_, std::move(hooks))
+                                                 : copies.attach_again(SystemDatabase, *cluster_, std::move(hooks)));
         const std::lock_guard lk(cluster_mutex_);
         cluster_copy_ = std::move(c);
         return {};
@@ -2513,18 +2515,7 @@ void Server::take_state(const sql::Copies::Given& given)
     const bool system = given.serves.contains(SystemDatabase);
     if (system && cluster_) {
         // No database has a session of it any more.
-        cluster_copy_->stop();
-        if (cluster_copying_.joinable()) (void)cluster_copying_.join();
-        for (int cpu = 0; cpu < cpus_; cpu++) reactor::engine().run_at_v(cpu, [&] { cluster_->close_thread_reads_of(); });
-        std::shared_ptr<sql::Copy> copy;
-        std::shared_ptr<sql::Database> store;
-        {
-            const std::lock_guard lk(cluster_mutex_);
-            copy.swap(cluster_copy_);
-            store.swap(cluster_);
-        }
-        copy.reset();           // it has a session
-        store.reset();
+        close_cluster();
     }
     sql::Copies::Made made;
     std::vector<std::shared_ptr<Hosted>> opened;
@@ -2533,7 +2524,7 @@ void Server::take_state(const sql::Copies::Given& given)
     });
     if (r && system) {
         r = open_cluster();
-        if (r) r = attach_cluster(true);
+        if (r) r = attach_cluster(Attach::given);
         if (r) made.emplace_back(SystemDatabase, cluster_copy_);
     }
     std::string failed = r ? "" : sql::sql_message(r.error());
@@ -2561,6 +2552,11 @@ void Server::take_state(const sql::Copies::Given& given)
         const std::lock_guard lk(dbs_mutex_);
         std::erase_if(not_here_, [&](const auto& d) { return !given.serves.contains(d.first) || std::ranges::contains(opened, d.first, &Hosted::oid); });
         for (const auto& h: opened) dbs_[h->name] = h;
+    }
+    for (const auto& [oid, name]: given.serves) has_come(oid);
+    {
+        const std::lock_guard lk(dbs_mutex_);
+        std::erase_if(sick_, [&](const auto& s) { return s.second.closed && !given.serves.contains(s.first) && !given.stays.contains(s.first); });
     }
     for (const auto& h: opened) divide_caches(h);
     takes_state_ = false;
@@ -2679,7 +2675,7 @@ Expected<void> Server::wait_hosted(uint32_t oid)
     return sql_failure("58030", "the database is not served yet");
 }
 
-Expected<std::shared_ptr<Hosted>> Server::host_copy(const std::string& name, const std::string& path, uint32_t oid)
+Expected<std::shared_ptr<Hosted>> Server::host_copy(const std::string& name, const std::string& path, uint32_t oid, Attach how)
 {
     LOGOS_TRY(auto h, host(name, path, 0));
     if (h->oid != oid) {
@@ -2687,7 +2683,9 @@ Expected<std::shared_ptr<Hosted>> Server::host_copy(const std::string& name, con
         unhost(*h);
         return make_error(ErrorCode::CORRUPT_DATA, "{} has the OID {}, and not {}", path, has, oid);
     }
-    auto c = on(h->home, [&] { return group_->copies->attach_new(oid, *h->db, copy_hooks(h)); });
+    auto c = on(h->home, [&] {
+        return how == Attach::again ? group_->copies->attach_again(oid, *h->db, copy_hooks(h)) : group_->copies->attach_new(oid, *h->db, copy_hooks(h));
+    });
     if (!c) {
         unhost(*h);
         return std::unexpected(std::move(c.error()));
@@ -2864,6 +2862,7 @@ Expected<std::shared_ptr<Hosted>> Server::do_statement(const sql::DatabaseStatem
                 file = unknown->second;
                 unknown_files_.erase(unknown);
             }
+            else file = closed_file(s.oid);
             if (!file.empty()) {
                 // It goes when the group's state says that it is dropped. A server that is killed before that needs it: it would lack a database, and
                 // if all of them did, none could lead and tell the others to drop it.
@@ -2872,13 +2871,14 @@ Expected<std::shared_ptr<Hosted>> Server::do_statement(const sql::DatabaseStatem
                 LOGOS_TRY_VOID(names_changed());
                 dropped_file_ = file + Dropped;
             }
+            has_come(s.oid);
             return nullptr;
         }
         case What::RENAME: {
-            if (!there) return make_error(ErrorCode::CORRUPT_DATA, "it is not here");
-            if (there->name == s.name) return nullptr;           // done before a crash
-            const std::string old = there->path, name = there->name;
-            unhost_copy(there, gone);
+            const std::string old = there ? there->path : closed_file(s.oid);
+            if (old.empty()) return make_error(ErrorCode::CORRUPT_DATA, "it is not here");
+            if (there && there->name == s.name) return nullptr;           // done before a crash
+            if (there) unhost_copy(there, gone);
             Expected<void> r{};
             if (fs::exists(path, ec)) r = make_error(ErrorCode::CONFLICT, "file {} already exists", path);
             else {
@@ -2887,7 +2887,9 @@ Expected<std::shared_ptr<Hosted>> Server::do_statement(const sql::DatabaseStatem
                 else r = names_changed();
             }
             if (!r) return std::unexpected(std::move(r.error()));
-            return host_copy(s.name, path, s.oid);
+            LOGOS_TRY(auto h, host_copy(s.name, path, s.oid));
+            has_come(s.oid);
+            return h;
         }
     }
     return make_error(ErrorCode::CORRUPT_DATA, "no such statement on a database");
@@ -2941,16 +2943,17 @@ std::vector<sql::CopyRow> Server::copy_rows() const
         if (!there) return false;
         auto& [s, place] = *there;
         if (s.leads) place.behind_ms.reset();       // it is behind nobody
-        r.push_back({.name = name, .state = !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
+        r.push_back({.name = name, .state = s.sick ? "sick" : !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
                      .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped, .place = place});
         return true;
     };
     add({}, main_, cluster_copy_);
     // Both as they are at one time: a database goes from one to the other.
     std::vector<std::shared_ptr<Hosted>> here;
-    std::map<uint32_t, std::string> missing;
+    std::map<uint32_t, std::string> missing, closed;
     {
         const std::lock_guard lk(dbs_mutex_);
+        for (const auto& [oid, s]: sick_) if (s.closed) closed[oid] = s.why;
         if (single_) here.push_back(single_);
         for (const auto& [name, h]: dbs_) here.push_back(h);
         missing = not_here_;
@@ -2964,6 +2967,10 @@ std::vector<sql::CopyRow> Server::copy_rows() const
         if (const auto it = not_here_.find(h->oid); it != not_here_.end()) missing.insert(*it);
     }
     for (const auto& [oid, name]: missing) {
+        if (const auto c = closed.find(oid); c != closed.end()) {
+            r.push_back({.name = name, .state = "sick", .stopped = c->second});
+            continue;
+        }
         r.push_back({.name = name, .state = "stopped", .stopped = "this server has no file of it that can be used, and gets it from another one"});
     }
     return r;
@@ -2995,7 +3002,7 @@ Expected<void> Server::open_cluster()
         return false;
     };
     auto c = options_.group.there() ? sql::Copies::open_database(path) : sql::Database::open_cluster(path, decided);
-    if (!c) return make_error(ErrorCode::IO, "{}: {}", path, to_string(c.error()));
+    if (!c) return make_error(error_code(c.error()) == ErrorCode::CORRUPT_DATA ? ErrorCode::CORRUPT_DATA : ErrorCode::IO, "{}: {}", path, to_string(c.error()));
     tell_dropped_point("the cluster's system database", c->dropped_point());
     {
         auto store = std::make_shared<sql::Database>(std::move(*c));
@@ -3193,7 +3200,7 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
     if (!r) {
         std::lock_guard lk(dbs_mutex_);
         homes_[size_t(h->home)]--;
-        return make_error(ErrorCode::IO, "{}: {}", h->path, to_string(r.error()));
+        return make_error(error_code(r.error()) == ErrorCode::CORRUPT_DATA ? ErrorCode::CORRUPT_DATA : ErrorCode::IO, "{}: {}", h->path, to_string(r.error()));
     }
     set_hooks(h);
     return h;
@@ -3206,6 +3213,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
         .list = [this] { return domain_rows(); },
         .workers = [this] { return worker_rows(); },
         .caches = [this] { return cache_rows(); },
+        .health = [this] { return health_rows(); },
         .thread = [] { return reactor::engine().cpu(); },
         .set = [this](std::string_view spec) { return set_domains(spec); },
         .signal = [this](int32_t pid, bool terminate) { return signal(pid, terminate); },
@@ -3362,8 +3370,8 @@ std::vector<sql::Database::DatabaseRow> Server::database_rows() const
 std::shared_ptr<Hosted> Server::attach(int32_t pid, const std::string& name)
 {
     std::lock_guard lk(dbs_mutex_);
-    std::shared_ptr<Hosted> h = single_;
-    if (!h) {
+    std::shared_ptr<Hosted> h = single_ && !single_->closed ? single_ : nullptr;
+    if (many()) {
         if (auto it = dbs_.find(name); it != dbs_.end() && !it->second->closed) h = it->second;
     }
     if (h) h->pids.insert(pid);
@@ -3759,6 +3767,8 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
     LOGOS_TRY_VOID(settled(from, "CREATE DATABASE"));
+    LOGOS_TRY_VOID(not_closed(name));
+    LOGOS_TRY_VOID(not_closed(templ));
     if (!templ.empty()) wait_others(templ, pid);
     std::shared_ptr<Hosted> src;
     uint32_t oid = FirstNormalOid;
@@ -3862,6 +3872,7 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
     LOGOS_TRY_VOID(settled(from, "DROP DATABASE"));
+    LOGOS_TRY_VOID(not_closed(name));
     if (!force) wait_others(name, pid);
     std::shared_ptr<Hosted> h;
     std::vector<int32_t> pids;
@@ -3954,6 +3965,8 @@ Expected<void> Server::rename_database(const Hosted& from, const std::string& na
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
     LOGOS_TRY_VOID(settled(from, "ALTER DATABASE .. RENAME"));
+    LOGOS_TRY_VOID(not_closed(name));
+    LOGOS_TRY_VOID(not_closed(target));
     // The current database is refused at once (below); another's sessions
     // are waited for.
     if (bool other = [&] {
@@ -4301,6 +4314,7 @@ void Server::checkpoint_if_due(Hosted& h, bool force)
     // waits for a writer (an active snapshot); a reader does not hold it back.
     if (!h.shared && db->writing()) return;
     if (!force && std::chrono::steady_clock::now() - h.last_checkpoint < options_.checkpoint_interval) return;
+    if (!db->writers_refused().empty()) return;         // it is told of (look_after_disks()), and opened again
     if (auto r = db->checkpoint(); !r) {
         std::fprintf(stderr, "msqld: %s not written: %s\n", h.path.c_str(), to_string(r.error()).c_str());
         return;
@@ -4488,6 +4502,7 @@ void Server::end_clock(Hosted& h)
 void Server::tick()
 {
     if (group_) group_->look_at_certificates();
+    look_after_disks();
     // Not while a CREATE, DROP or RENAME runs (it divides at its end).
     if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) {
         if (std::unique_lock closes(replacing_, std::try_to_lock); closes) divide_caches();

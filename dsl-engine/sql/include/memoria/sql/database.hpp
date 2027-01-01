@@ -209,6 +209,8 @@ public:
     // process or the machine stopped, or it was damaged later, and then a
     // commit is lost that its client was told of.
     std::string dropped_point() const;
+    // A write to its file failed, and nobody writes to the database until it is opened again: why. Empty: it is well. On its thread.
+    std::string writers_refused() const;
     // A new session of the same database (P1, docs/msqld-parallelism-design.md):
     // its own transactions, settings, search path, temporary schema, prepared
     // statements and cursors, over the same store and committed catalog. It
@@ -319,6 +321,7 @@ public:
         // The group of servers that this one is of, and its databases there (docs/msqld-copies-design.md).
         std::function<std::vector<GroupRow>()> group;
         std::function<std::vector<CopyRow>()> copies;
+        std::function<std::vector<HealthRow>()> health;
         // Of the calling session's database and the system database together: what both show. None: the database is not one of a group.
         std::function<std::optional<LogPlace>()> place;
         // Returns when these two show all that was confirmed when it was called (docs/replica-reads-design.md, 7): Copies::fresh().

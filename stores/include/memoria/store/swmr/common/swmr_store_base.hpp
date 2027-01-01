@@ -1648,7 +1648,7 @@ public:
         }
     }
 
-    const std::string& writers_refused() const noexcept { return writer_refusal_; }
+    std::string writers_refused() const override { return writer_refusal_; }
 
     // Of a writer that is open already: refused as a new one is.
     void check_writers_taken()

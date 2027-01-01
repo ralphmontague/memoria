@@ -64,7 +64,7 @@ struct Copy::Impl {
     std::string stopped;
     std::atomic<bool> usable{};
     bool ends{};
-    SWMRPlace place;                    // of a new one, when it was attached
+    SWMRPlace place;                    // of a new one, or one that was opened again, when it was attached
     std::optional<std::pair<SWMRPlace, SWMRPlace>> told;    // what the group knows to be shown, and to be on the disk
     fibers::mutex mutex;
     fibers::condition_variable shows;   // something was agreed on
@@ -94,7 +94,8 @@ struct Copy::Impl {
     void make_copy(const std::string& path);
     fibers::fiber copier;
     bool copying{};
-    void stop(std::string why);
+    void stop(std::string why, bool sick = false);
+    void stop(std::string_view what, const Error& why);     // sick, if the store's disk is the cause
 
     static constexpr size_t Stack = size_t(8) << 20;                    // of a fiber that writes to the store
     static constexpr std::chrono::milliseconds LooksEvery{500};         // whether the store takes writers

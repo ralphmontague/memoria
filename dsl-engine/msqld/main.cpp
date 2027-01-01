@@ -553,6 +553,7 @@ int serve()
     }
     workers_stop = true;
     while (workers.load() > 0) fibers::this_fiber::sleep_for(std::chrono::milliseconds(10));
+    server.end_healing();
     server.leave_group();
     server.checkpoint_now();
     server.close_all();
