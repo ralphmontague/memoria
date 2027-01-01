@@ -167,4 +167,4 @@ With rules that came as texts (`taught`, `learnt` of the same benchmark): an ent
 4. **RD4.** Built. Section 6: `memoria_unit_tests "[texts]"`. R1 and R3 by chance, half of the programs with rules that come, change and are refused while they run, budgets, traces and suppositions among them.
 5. **RD5.** Built. Section 7: `memoria_unit_tests "[called]"`. R5 by 60 programs made by chance.
 
-After them [reeve-brief.md](reeve-brief.md), what a model is given to write Reeve by, gets a page on this, and `examples/reeve` a program: an actor that watches a house, with an open state, exceptions between its rules, `time.Held`, and an answer to why.
+After them, built: [reeve-brief.md](reeve-brief.md), what a model is given to write Reeve by, has a section on this, "Exceptions, and what is not known", and a seventh program, [house.sql](../examples/reeve/house.sql): an actor that watches a house, with an open state, exceptions between its rules, `time.Held`, and an answer to why.

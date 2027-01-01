@@ -16,6 +16,7 @@
 // captured values, relations as values (R1), sets of rules (R2), tasks, a module's own tests,
 // its messages, a reopen of a file store.
 
+#include <memoria/deem/library.hpp>
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
@@ -528,13 +529,14 @@ TEST_CASE("reeve: the brief's programs", "[reeve]")
     all << in.rdbuf();
     const std::string s = all.str();
     auto db = memory();
+    db.set_library(deem::library());
     size_t n = 0;
     for (size_t at = s.find("```\nmodule "); at != std::string::npos; at = s.find("```\nmodule ", at + 1)) {
         const size_t from = at + 4, to = s.find("```", from);
         module(db, s.substr(from, to - from));
         n++;
     }
-    CHECK(n == 6);
+    CHECK(n == 7);
     exec(db, "create table orders (id int, customer text, note text); create table lines (order_id int, sku text, qty int, price numeric); create table stock (sku text, amount int)");
     CHECK(rows(db, "select * from orders.test()") == "an order without stock leaves nothing|t|null");
     exec(db, "insert into stock values ('A1', 5)");
@@ -559,6 +561,7 @@ TEST_CASE("reeve: the examples", "[reeve]")
         INFO(f.path().filename().string());
         const std::string s = read(f.path());
         auto db = memory();
+        db.set_library(deem::library());
         const size_t at = s.find("create module ") + 14, body = s.find("$reeve$", at) + 8, end = s.rfind("$reeve$;") + 8;
         exec(db, s.substr(0, end));
         const std::string name = s.substr(at, s.find(' ', at) - at);
@@ -578,8 +581,8 @@ TEST_CASE("reeve: the examples", "[reeve]")
         }
         exec(db, s.substr(end));   // the calls after the module
     }
-    CHECK(n == 30);
-    CHECK(tests == 34);
+    CHECK(n == 31);
+    CHECK(tests == 36);
 }
 
 TEST_CASE("reeve: rows taken stand in FROM as they were", "[reeve]")

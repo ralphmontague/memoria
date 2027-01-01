@@ -18,11 +18,12 @@ build/release/dsl-engine/msql -f examples/reeve/orders.sql
 | [parts.opus.sql](parts.opus.sql) | rules for "contains, to any depth", a table by its name |
 | [archive.opus.sql](archive.opus.sql) | a `task`: each batch is a transaction of its own |
 | [shop.sql](shop.sql) | an actor: events, a timer, rules, an action, and a test that passes four days |
+| [house.sql](house.sql) | an actor whose rules have exceptions, know what they do not know, use the library, and answer "why" |
 | [assistant.sql](assistant.sql) | a service's stream read in an action, a stop, and a test whose stub breaks off |
 
 Files with a model's name (`parts.haiku.sql`) were written by that model from the brief alone, before the language had a compiler: [the two trials](../../docs/reeve-trial.md). They are as they were written, so one task can be compared in several hands. Programs that the compiler refuses are not here.
 
-Actors live in msqld, in a database that is a file, and in a module's tests. `shop`, `payouts`, `rooms` and `assistant` have such tests, where `stub` takes the place of a service and `pass` moves the clock. `library`, `machine` and `robot` have none and are checked when they are defined. In msqld an action calls the service that the administrator has set up by `CREATE SERVER` ([reeve-services-design.md](../../docs/reeve-services-design.md)); until then it fails.
+Actors live in msqld, in a database that is a file, and in a module's tests. `shop`, `house`, `payouts`, `rooms` and `assistant` have such tests, where `stub` takes the place of a service and `pass` moves the clock. `library`, `machine` and `robot` have none and are checked when they are defined. In msqld an action calls the service that the administrator has set up by `CREATE SERVER` ([reeve-services-design.md](../../docs/reeve-services-design.md)); until then it fails.
 
 ```
 build/release/dsl-engine/msqld --data DIR &

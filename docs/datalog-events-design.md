@@ -68,7 +68,7 @@ once, and holds.
 ## 3. Phases
 
 `.phase name` puts the rules after it into that phase; the phases' order is that of their first
-appearance. A program without the word has one phase; rules before the first word are in the first.
+appearance. A program without the word has one phase; rules before the first word are in the first that is named, together with the rules after that word. So two phases need the word twice.
 
 - **A derived relation is of one phase**, that of its rules. Later phases read it as it is there. A rule for
   it in another phase is refused, and so is reading it from an earlier one: what must go back in

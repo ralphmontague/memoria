@@ -38,12 +38,21 @@ Reeve is a small dynamic language inside a database. It joins control flow, SQL 
 - `rules reach(road: relation) { r(a, b) :- road(a, b).  r(a, c) :- r(a, b), road(b, c). }`. A call gives its relations: `reach(q).r`. Arguments go by position; the columns have the names of the variables in the first head. `reach(sql { .. })` takes any query; a null in it is an error. A `numeric` in rules is only equal or not, and loses its zeros at the end; compare, add and round in SQL before or after.
 - `!p(x)` is negation, `x != y` compares, `n = sum s : { p(_, s) }` and `n = count : { p(x, _) }` count, `cat(a, b)` joins texts, `to_string(n)` makes one of a number. `$name` and `${expr}` are the program's values; a parameter may be a plain value, too: `rules r(road: relation, from: text)`, then `$from`.
 
+## Exceptions, and what is not known
+
+- **One row for each key.** `.decl care(room: text, what: text) key room` and rules with names: `usual: care(r, "call") :- rooms(r, _).`, `sauna: care(r, "leave") :- rooms(r, "sauna").`, and `.over sauna usual`: where both give a row for a room, that of `sauna` counts. If none is over the other, neither row is certain, and both may be. `.decl far(a: text, km: int) least km` keeps the smallest.
+- **Certain and possible.** In a body `may r(x)` is what may be so, `gap r(x)` what may be so and is not certain. A rule that orders an action takes what is certain only, unless it says `may` or `gap`.
+- **An open state** of an actor, `state hot(room: text) open;`, can know that a row is not so. Rules write `+hot(r)` (it is so), `+!hot(r)` (it is not), `-hot(r)` (not known any more), and `!hot(r)` in a body is true only where that is known. `may hot(r) :- rooms(r, _).` tells what can be so at all; without it nothing more than what is known. For handlers it is two tables, `hot` and `not_hot`.
+- **The library.** `.use time` at the start of the rules, then `.init heat = time.Held<text>(hot)`: what `hot` was without a break. `heat.span($long).` asks for a length of time, a `const long = interval("10 minutes")`, and `heat.came(r, _)` is there in the step in which a row has been there so long. Its text, and what else the component has, is in `select name, text from m.library()` once the module is made.
+- A module's `rules f(..)` can do this too, without open states and without what lasts over time: `.use tree` and `tree.Tree<text>(..)` work there, `time.Held` is for actors.
+- **Why.** `select reeve_actor_why(id, 'care("bath", _)')` gives the reasons of a row of an actor, or what is missing for it, as a text. `select reeve_actor_would(id, 'told("bath", "true").')` gives what a message would change, and changes nothing. For a module's rules: `select reeve_why('m.care(sql select * from room).care', '{"room": "bath"}')`.
+
 ## Actors
 
 An actor is an instance with a state and one queue of messages. It takes them one by one; taking one is a **step**, a transaction of its own.
 
 - `pub event e(..);` a message, which others can send because of the `pub`; an event for the actor's own use has none. `state s(..);` rows that stay, a set; with `pub` others can SELECT them from `module.actor_s`, with a first column `actor`. `timer t(at: timestamptz, ..);` a row put in waits, and at its time it is there for one step like an event.
-- `rules { .. }`: `+s(x) :- ..` puts a row into a state or a timer, `-s(x) :- ..` takes it out. `now(t)` is the step's time. An action is ordered by its name in the head: `mail(x) :- e(x).` In a body `+s(x)` means that the row has just come, `-s(x)` that it has just gone. A rule that orders an action or sets a timer needs something momentary in its body: an event, a timer, `now`, `+s` or `-s`. Changes made by rules are seen by rules after the next `.phase name`, or in the next step. A row wished in and out at once is in.
+- `rules { .. }`: `+s(x) :- ..` puts a row into a state or a timer, `-s(x) :- ..` takes it out. `now(t)` is the step's time. An action is ordered by its name in the head: `mail(x) :- e(x).` In a body `+s(x)` means that the row has just come, `-s(x)` that it has just gone. A rule that orders an action or sets a timer needs something momentary in its body: an event, a timer, `now`, `+s` or `-s`. Changes made by rules are seen in the next step, or in the next phase: `.phase know` and, further down, `.phase act` put the rules after them into two. Both have to be named, since rules that stand before the first `.phase` belong to it. A row wished in and out at once is in.
 - `on e(x) { .. }` is a handler of an event, a timer, or an action's outcome (`on mail.failed(x, why)`), with all its columns; `return` leaves it. It reads and writes states and timers by SQL; `now()` is the step's time; it orders an action by `do mail(x);`. Handlers run before the rules, and the rules see their changes, also as `+s(x)`. `on new(a, b)` gets the arguments of `clerk.new(a, b)`. `next_id()` gives a new number. `reject("why")` refuses the message and undoes the step.
 - Steps (`rules` and `on`) have no access to the database's tables, to services or to `random()`, in SQL neither. A step may take 10 seconds; what takes long is an action.
 - A state is looked for by its first column: `where id = $id` is cheap. That column holds no more than some 1,700 bytes. Without `order by` the rows come in an order that means nothing.
@@ -67,7 +76,7 @@ A module is a service too, for the modules of other databases: its `pub` functio
 
 `test "name" { .. }` runs and is rolled back. `assert(cond, "message")`. `error_of(fn() { .. })` gives the error or null and undoes what was written. For actors: `stub mail { fn send(m) { return @{ok: true}; } }` in place of the service (a method that gives a stream: `return stream(@[..], result);`; one that gives an object: a document of functions, `return @{at: fn() { return 5; }};`), and `pass(interval("3 days"));` delivers what was sent (a `call` does so too), moves the clock and makes all that is due on the way. In a test `call` and tasks are allowed.
 
-# Six programs
+# Seven programs
 
 ## 1. Orders
 
@@ -341,5 +350,77 @@ test "an answer comes in parts, and once, though the line breaks" {
     pass(interval("1 hour"));
     assert(value(sql select answer from talks) == "It is noon.");
     assert(value(sql select words from assistant.talk_answer where actor = $t) == "It is noon.");
+}
+```
+
+## 7. A house
+
+What a sensor says is known, what a silent one said is not. A rule with an exception, a library for time, and a question that is answered with reasons.
+
+```
+module house;
+const long = interval("10 minutes");
+
+pub actor watcher {
+    pub event room(name: text, kind: text);
+    pub event told(room: text, hot: bool);
+    pub event silent(room: text);
+    state rooms(name: text, kind: text);
+    pub state hot(room: text) open;
+
+    rules {
+        .use time
+        .phase know
+        +rooms(r, k) :- room(r, k).
+
+        // Hot, not hot, or not known: a silent sensor takes back what it said.
+        +hot(r) :- told(r, "true").
+        +!hot(r) :- told(r, "false").
+        -hot(r) :- silent(r).
+        may hot(r) :- rooms(r, _).
+
+        // One word for each room; where two rules say different ones, the one that is over the other counts.
+        .decl care(room: text, what: text) key room
+        usual: care(r, "call") :- rooms(r, _).
+        sauna: care(r, "leave") :- rooms(r, "sauna").
+        .over sauna usual
+
+        .init heat = time.Held<text>(hot)
+        heat.span($long).
+        warn(r, "hot for ten minutes") :- heat.came(r, _), care(r, "call").
+
+        .phase look
+        warn(r, "the sensor is silent, have a look") :- silent(r), gap hot(r), care(r, "call").
+    }
+
+    do warn(room: text, why: text) retry 3 { sql insert into call values ($room, $why); }
+}
+
+test "a hot kitchen is told of, a hot sauna is not" {
+    let w = watcher.new();
+    send w.room("kitchen", "room");
+    send w.room("bath", "sauna");
+    send w.told("kitchen", true);
+    send w.told("bath", true);
+    pass(interval("9 minutes"));
+    assert(count(sql select from call) == 0);
+    pass(interval("2 minutes"));
+    assert(rows(sql select room, why from call) == @[@{room: "kitchen", why: "hot for ten minutes"}]);
+    let why = value(sql select reeve_actor_why($w, 'care("bath", _)'));
+    assert(strpos(why, "'sauna' is over 'usual'") > 0, why);
+}
+
+test "silence is not cold" {
+    let w = watcher.new();
+    send w.room("hall", "room");
+    send w.told("hall", true);
+    pass(interval("5 minutes"));
+    send w.silent("hall");
+    pass(interval("1 hour"));
+    assert(value(sql select why from call) == "the sensor is silent, have a look");
+    send w.told("hall", false);
+    pass(interval("1 minute"));
+    let why = value(sql select reeve_actor_why($w, 'hot("hall")'));
+    assert(strpos(why, "!hot(\"hall\")") > 0, why);
 }
 ```
