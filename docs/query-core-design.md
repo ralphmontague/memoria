@@ -351,6 +351,7 @@ plan goes down by what is read of each side.
 - A left side that nothing is read of is one row: a `Limit` above it.
 - The readers are the rules of a recursion, `DISTINCT` and the set operations without `ALL`, those of SQL's queries too.
 - It changes nothing where an expression may differ from one time to another (`random()`), nor below an aggregate, a sort or a right join.
+  Nor does it pass by an input that has such an expression in it, though nobody reads what it gives: a function that writes is called for each row.
 
 - Where such a join reads a table by an index, and the index's columns are all of the condition (integers, texts, dates), the entry is the answer: the
   table's row is not read, `Index Only Scan` in EXPLAIN.

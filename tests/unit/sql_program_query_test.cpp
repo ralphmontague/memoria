@@ -1238,6 +1238,17 @@ TEST_CASE("program query: one match is enough where rows are a set", "[sql][prog
     // What may differ from one time to another is computed for each row.
     CHECK(!plan(*db, "SELECT DISTINCT few.x + 0 * random() FROM few JOIN i ON i.a = few.x").contains("(first match)"));
     CHECK(!plan(*db, "SELECT DISTINCT few.x FROM few JOIN i ON i.a = few.x AND random() > i.b").contains("(first match)"));
+    // A function that writes is called for each row, though nobody reads what it gives.
+    exec(*db, "CREATE TABLE calls(i int); CREATE FUNCTION noted(i int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO calls VALUES (i); RETURN i; END $$");
+    for (const char* q: {"SELECT DISTINCT 1 FROM (SELECT noted(i) FROM generate_series(1, 10) i) x",
+                         "SELECT DISTINCT g FROM generate_series(1, 2) g, LATERAL (SELECT noted(i + g) FROM generate_series(1, 5) i) x",
+                         "SELECT DISTINCT g FROM generate_series(1, 2) g LEFT JOIN LATERAL (SELECT noted(i + g) FROM generate_series(1, 5) i) x ON true",
+                         "SELECT g FROM generate_series(1, 2) g, LATERAL (SELECT noted(i + g) FROM generate_series(1, 5) i) x UNION SELECT 7"}) {
+        INFO(q);
+        exec(*db, "TRUNCATE calls");
+        exec(*db, q);
+        CHECK(rows(*db, "SELECT count(*) FROM calls") == "10");
+    }
     CHECK(!plan(*db, "SELECT DISTINCT few.x FROM few LEFT JOIN i ON i.a = few.x WHERE random() > 0.5").contains("(first match)"));
     // Larger than work_mem.
     exec(*db, "SET work_mem = '64kB'");

@@ -1559,8 +1559,22 @@ bool found_by_index(const Plan& j)
     });
 }
 
+// Whether a plan has an expression in it that may do more than give a value: a function that writes is called for each row, whoever
+// reads what it gives. (Plans share their inputs.)
+struct Volatile {
+    std::unordered_map<const Plan*, bool> known;
+
+    bool operator()(const Plan& p)
+    {
+        if (const auto at = known.find(&p); at != known.end()) return at->second;
+        bool r = any_own(p, [](const BExprP& e) { return !steady_expr(e); }) || (p.in && (*this)(*p.in)) || (p.in2 && (*this)(*p.in2));
+        for (const auto& x: p.inputs) r = r || (x && (*this)(*x));
+        return known[&p] = r;
+    }
+};
+
 // `need`: the columns that are read.
-PlanP as_a_set(const PlanP& p, std::vector<bool> need)
+PlanP as_a_set(const PlanP& p, std::vector<bool> need, Volatile& is_volatile)
 {
     const auto reads = [](const BExprP& e, std::vector<bool>& to) {
         if (!e) return;
@@ -1569,9 +1583,9 @@ PlanP as_a_set(const PlanP& p, std::vector<bool> need)
         for (const int s: slots) to[size_t(s)] = true;
     };
     const auto steady = [](const std::vector<BExprP>& es) { return std::ranges::all_of(es, steady_expr); };
-    const auto input = [](const PlanP& in, std::vector<bool> read) {
-        const bool none = std::ranges::find(read, true) == read.end();
-        auto r = as_a_set(in, std::move(read));
+    const auto input = [&](const PlanP& in, std::vector<bool> read) {
+        const bool none = std::ranges::find(read, true) == read.end() && !is_volatile(*in);
+        auto r = as_a_set(in, std::move(read), is_volatile);
         return none ? first_row(std::move(r)) : r;
     };
     switch (p->kind) {
@@ -1605,7 +1619,7 @@ PlanP as_a_set(const PlanP& p, std::vector<bool> need)
             if (!steady(p->exprs) || !steady(p->exprs2) || (p->pred && !steady_expr(p->pred))) return p;
             const size_t w = p->in->types.size();
             auto r = std::make_shared<Plan>(*p);
-            r->first = std::find(need.begin() + ptrdiff_t(w), need.end(), true) == need.end();
+            r->first = std::find(need.begin() + ptrdiff_t(w), need.end(), true) == need.end() && !(p->in2 && is_volatile(*p->in2));
             reads(p->pred, need);
             need.resize(w);
             for (const auto& e: p->exprs) reads(e, need);
@@ -1625,7 +1639,11 @@ PlanP as_a_set(const PlanP& p, std::vector<bool> need)
 
 }   // namespace
 
-PlanP as_a_set(const PlanP& p) { return as_a_set(p, std::vector<bool>(p->types.size(), true)); }
+PlanP as_a_set(const PlanP& p)
+{
+    Volatile is_volatile;
+    return as_a_set(p, std::vector<bool>(p->types.size(), true), is_volatile);
+}
 
 Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width)
 {
