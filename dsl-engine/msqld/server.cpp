@@ -2501,7 +2501,9 @@ void Server::take_state(const sql::Copies::Given& given)
     static const std::string why = "terminating connection: this server gets the database from another one";
     takes_state_ = true;
     for (const auto& h: hosts()) {
-        if (!given.stays.contains(h->oid)) unhost_copy(h, why);
+        if (given.stays.contains(h->oid)) continue;
+        if (const auto it = given.serves.find(h->oid); it != given.serves.end()) not_here(h->oid, it->second);     // msql_copies goes on telling of it
+        unhost_copy(h, why);
     }
     // Of statements that the state has, or that come again.
     for (const auto& [oid, path]: std::exchange(unknown_files_, {})) {
@@ -2552,20 +2554,15 @@ void Server::take_state(const sql::Copies::Given& given)
     if (!r) std::fprintf(stderr, "msqld: the state of another server is not in its place, start msqld again: %s\n", sql::sql_message(r.error()).c_str());
     group_->copies->done(given, std::move(made), failed);
     if (!failed.empty()) return;            // nobody logs in
+    if (system) run_copy(nullptr);
+    for (const auto& h: opened) run_copy(h);
     {
-        // What was not here has come, or is no more.
+        // What was not here has come, or is no more. At once: a database that is neither here nor missing would be none (msql_copies).
         const std::lock_guard lk(dbs_mutex_);
         std::erase_if(not_here_, [&](const auto& d) { return !given.serves.contains(d.first) || std::ranges::contains(opened, d.first, &Hosted::oid); });
+        for (const auto& h: opened) dbs_[h->name] = h;
     }
-    if (system) run_copy(nullptr);
-    for (const auto& h: opened) {
-        run_copy(h);
-        {
-            std::lock_guard lk(dbs_mutex_);
-            dbs_[h->name] = h;
-        }
-        divide_caches(h);
-    }
+    for (const auto& h: opened) divide_caches(h);
     takes_state_ = false;
 }
 
@@ -2647,7 +2644,7 @@ void Server::run_statements()
             group_->copies->done(*given, {}, why);
             continue;
         }
-        not_here(given->statement.oid, {});
+        if (!*h) not_here(given->statement.oid, {});
         sql::Copies::Made made;
         if (*h) made.emplace_back((*h)->oid, (*h)->copy);
         const std::string dropped = std::exchange(dropped_file_, {});
@@ -2668,6 +2665,7 @@ void Server::run_statements()
         while (!ready() && !group_->copies->takes_state() && std::chrono::steady_clock::now() < till) fibers::this_fiber::sleep_for(std::chrono::milliseconds(1));
         divide_caches(*h);
         std::lock_guard lk(dbs_mutex_);
+        not_here_.erase((*h)->oid);
         dbs_[(*h)->name] = *h;
     }
 }
@@ -2940,16 +2938,32 @@ std::vector<sql::CopyRow> Server::copy_rows() const
     const auto add = [&](const std::string& name, int home, const std::shared_ptr<sql::Copy>& copy) {
         // On its thread alone: with the state of another server it goes, and comes anew.
         auto there = on(home, [&] { return copy ? std::optional(std::pair(copy->status(), copy->place())) : std::nullopt; });
-        if (!there) return;
+        if (!there) return false;
         auto& [s, place] = *there;
         if (s.leads) place.behind_ms.reset();       // it is behind nobody
         r.push_back({.name = name, .state = !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
                      .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped, .place = place});
+        return true;
     };
     add({}, main_, cluster_copy_);
-    for (const auto& h: hosts()) add(h->name, h->home, h->copy);
-    const std::lock_guard lk(dbs_mutex_);
-    for (const auto& [oid, name]: not_here_) {
+    // Both as they are at one time: a database goes from one to the other.
+    std::vector<std::shared_ptr<Hosted>> here;
+    std::map<uint32_t, std::string> missing;
+    {
+        const std::lock_guard lk(dbs_mutex_);
+        if (single_) here.push_back(single_);
+        for (const auto& [name, h]: dbs_) here.push_back(h);
+        missing = not_here_;
+    }
+    for (const auto& h: here) {
+        if (add(h->name, h->home, h->copy)) {
+            missing.erase(h->oid);
+            continue;
+        }
+        const std::lock_guard lk(dbs_mutex_);       // it went meanwhile
+        if (const auto it = not_here_.find(h->oid); it != not_here_.end()) missing.insert(*it);
+    }
+    for (const auto& [oid, name]: missing) {
         r.push_back({.name = name, .state = "stopped", .stopped = "this server has no file of it that can be used, and gets it from another one"});
     }
     return r;
