@@ -1,6 +1,6 @@
 # Shards on several servers
 
-Status: 2026-12-29, draft (RP4 of [replication-design.md](replication-design.md)). SC-a to SC-e are built: shards on several servers, connected by HRPC over TCP, any server takes a call, one that was away for too long or whose state is wrong gets the leader's, the lead is handed over, and servers come and go (section 10). QUIC between the servers is to come. Q1 to Q3 of section 11 are decided (user, 2026-12-28).
+Status: 2026-12-29, draft (RP4 of [replication-design.md](replication-design.md)). SC-a to SC-e are built: shards on several servers, connected by HRPC over TCP, any server takes a call, one that was away for too long or whose state is wrong gets the leader's, the lead is handed over, and servers come and go (section 10). QUIC between the servers is to come: [group-links-design.md](group-links-design.md). Q1 to Q3 of section 11 are decided (user, 2026-12-28).
 
 A directory of shards ([actors-shard-design.md](actors-shard-design.md)) is kept by 3 or 5 servers. Each shard is a group of its own, with a leader. If a server is lost, its shards go on elsewhere with everything that anybody was told.
 
