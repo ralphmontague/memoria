@@ -278,14 +278,14 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 
 **The stop.** The sessions end first, then the databases' parts, then the group, then the stores are closed. A leader gives the lead to a server that lacks nothing before it goes (`Group::lacks()`, `Group::hand_over()`), so the others do not wait for an election. While that is under way `Group::propose()` is a CONFLICT, which `Copies::Impl::propose()` has to expect then: it proposes nothing while the lead is given away. `Copies::Settings::leave` bounds the wait, 2 s.
 
-**A store that takes no writers.** After a failed write to the device a store refuses writers until it is opened again (docs/msqld-disk-review.md). A leader like that would keep the lead and commit nothing. `Copy` asks the store twice a second (`IOLTPStore::writers_refused()`) and stops the database's part: the server gives its lead away and the others go on. The database is served here again after a restart.
+**A store that takes no writers.** After a failed write to the device a store refuses writers until it is opened again (docs/msqld-disk-review.md). A leader like that would keep the lead and commit nothing. `Copy` asks the store twice a second (`IOLTPStore::writers_refused()`) and stops the database's part: the server gives its lead away and the others go on. The database is served here again when it has come from the leader, whole (section 16.3; until MC-d it took a restart). [self-healing-design.md](self-healing-design.md) has what that costs and what is to replace it.
 
 **Tests.** `tests/msqld/copies_test.py` with three servers: a write on the leader is read on the others, a client with three hosts finds the leader, the table above, SIGKILL of the leader while clients write, a server that comes back, a server that is stopped as asked. Each writer notes what it was told, as in the random test of MC-b. A leader that is stood still (SIGSTOP) and goes on is there for the sessions that are open when the lead is lost.
 
 ## 14. What is left
 
 1. MC-c, section 13.
-2. MC-d, section 16. Of it is left: a server whose `global/catalog.mdb` is damaged does not start (a database's file that is damaged is asked of the others). Copy that file from another server while both are stopped.
+2. MC-d, section 16. Of it is left: a server whose `global/catalog.mdb` is damaged does not start (a database's file that is damaged is asked of the others). Copy that file from another server while both are stopped. [self-healing-design.md](self-healing-design.md), 7.
 3. A comparison of whole databases between servers from time to time: only rows that a transaction touches are compared (section 11).
 4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
 5. Connections with certificates: QUIC for `HrpcLinks`, [group-links-design.md](group-links-design.md). Built: `--copies-cert`, `--copies-key`, `--copies-ca`.

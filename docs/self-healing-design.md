@@ -1,0 +1,137 @@
+# msqld that heals itself
+
+Status: 2027-01-01, draft; nothing is built. The questions of section 11 have proposals and wait for the user.
+
+What msqld does when a disk fails for a while, when it is full, and when a file is damaged: today, and what it could do without somebody who starts it again. It is for a server alone and for one of a group ([msqld-copies-design.md](msqld-copies-design.md)). Shards of actors do most of this already ([shard-copies-design.md](shard-copies-design.md)) and are the model.
+
+## 1. In short
+
+- **A failed write is no reason for a restart.** msqld opens the database again by itself, as soon as the disk can be written. In a group it goes on with its own file and the entries of the log that it lacks.
+- **A whole copy from another server is the last means**, for a file that is damaged or differs. Today it is the only one: one failed write costs the whole database over the network, and that again and again while the disk is bad.
+- **A server whose file is damaged does not lead**, if another one can. Today it leads on, and clients get errors for rows that the other servers have.
+- **One damaged file does not keep the other databases from being served.**
+- **What a server promised to the group is never made up.** If that is lost the server is replaced by one with a new number.
+
+## 2. What happens today
+
+*Tried on 2027-01-01: three servers in a group and one alone, files in memory, a library under msqld that stands for the disk and lets its calls fail for about three seconds. The database has 36 MB.*
+
+| | a server alone | one of a group |
+|---|---|---|
+| a write or a flush of a database fails | no writes till msqld is started again, 58030; reads go on, and so do other databases | the lead goes to another server in about 2 s. The database stops here and comes **whole** from the leader. While the disk was bad for 3 s it came three times. Well again 0.3 to 0.6 s after the disk was |
+| the same of the system database | the same for roles and databases | the same by the code; not tried, since nothing wrote to it meanwhile |
+| a write or a flush of `group.log` fails | | the group is opened again each second till it works, and well 1 s after the disk is. A line in the log each second |
+| the disk is full | 53100 for what needs room, smaller writes go on; well as soon as there is room | `group.log`: as a failed write, tried. A database: by the code a follower stops and asks for a whole copy, for which there is even less room |
+| blocks of a database are damaged, and read | XX001 for each query that needs them, for good | a follower that applies to them stops and gets the database whole, in 1.5 s. **The leader leads on, and its clients get XX001 for good** |
+| a database's file is damaged at a start | **msqld does not start, for any database** | the database comes whole |
+| `global/catalog.mdb` is damaged | msqld does not start | **msqld does not start** |
+| `global/catalog.mdb` is gone | **a new one is made and nothing is said**: roles, passwords, owners and settings are gone | msqld does not start |
+| `group.log`, `group.state` or `group.id` is gone or damaged | | msqld does not start. There is no way back but a new group |
+| files that came from another server can't be put in their places | | **nobody logs in** till msqld is started again; by the code |
+
+So the part for a group that [msqld-copies-design.md](msqld-copies-design.md), 13 left to a restart has been done since MC-d by a whole copy. That is right for a small database. One of 100 GB takes 80 s at the 1.2 GB/s that a connection gives at most ([group-links-design.md](group-links-design.md)), and the room for a second one on both servers; and a disk that fails once a minute would keep the leader copying for ever.
+
+## 3. Three means
+
+| | what it costs | what it is for |
+|---|---|---|
+| **Open again**: the database's file, and in a group the entries after its last point | its sessions end; less than a second, and what it missed | the disk failed and works again |
+| **A copy** of the database from the server that leads | the whole file, and the room for it twice | the file is damaged, or differs from the leader's, or the log does not have any more what it lacks |
+| **Another server** in place of this one | all databases, and an operator | the promises to the group are lost, or the machine is |
+
+Each is taken when the one before can't help, and no one is taken while the disk can't be written. That is asked first: a small file is written beside the database, flushed, and removed. Nobody is disturbed for a try that can't succeed.
+
+## 4. Opening again
+
+**When.** The store takes no writers (`IOLTPStore::writers_refused()`), or a commit could not be written. The session that meets this says so, and a fiber of the server does the rest. Nothing is asked on the way of a good commit. In a group `Copy` looks twice a second, as today.
+
+**How.**
+
+1. The disk is asked. If it does not work: again after 1 s, 2 s, 4 s and so on, up to a minute.
+2. No session gets in (57P03). Those that are there end with 57P01, "the database is opened again after an error of its disk".
+3. The store is closed and opened, as at a start. In a group this is what a RENAME does already on a server that follows: `unhost_copy`, `host_copy`, `attach_new`.
+4. Sessions get in.
+
+**What is there then** is what a start would find, and the client of the COMMIT that failed can't know it: its transaction may be there. *Seen in the trial: it was.* So 58030 of a COMMIT gets a DETAIL that says this. Nothing else changes: whoever was told that a COMMIT is done finds it, since a point that is whole goes before.
+
+**The kernel's memory.** After a failed flush Linux may hold blocks that are not on the disk, and take them for written. A store that read those at its opening would rest on them. Database files are opened with `O_DIRECT`, so the store reads the disk itself. Where the file system has no `O_DIRECT`, and is not one in memory, the server alone does not open again and waits for a restart, as today, and in a group a copy comes.
+
+**In a group**: the database goes on from its own last point, and the log gives it the rest. For that two things change:
+
+- A database that is *sick* is told apart from one that *stopped*. The state's file waits for a sick one as for a sound one, as long as the entries that it lacks are within `keep_bytes` (1 GiB). After that it has stopped and needs a copy.
+- The server gives up the lead, as today, but asks for no state (`Group::want_state(false)`) while it only has sick databases.
+
+**Sessions of readers end too.** That is the price of closing the store, and it is paid only when the disk works again. *Not taken: that the store begins anew under its readers.* Each has a snapshot and blocks in the cache, and which of those can be believed is just what is not known.
+
+**The actors of a database** stop and start with it, as for a RENAME. Their shards have files of their own and mend themselves.
+
+## 5. Copies, and how often
+
+- **Not while the disk is bad** (section 3). Today that is the circle: the copy comes, the first write fails, the next copy is asked for.
+- **With pauses**: the first at once, the next after 10 s, then twice as long each time, up to 10 minutes. After an hour without trouble it begins anew.
+- **A database that differs** (an entry can't be applied, another term for a number) and has had a copy within the hour stays out till that hour is over, as shards do (`state_again`): then the program is the cause and not the disk, and copying does not help.
+- **If there is no room** for the copy beside the old file, that is said and nothing is fetched. A file that can't be opened at all is of no use and makes room first.
+- **Files that can't be put in their places** are tried again with the pauses of section 4, and not at the next start only. Databases that got no file are served meanwhile, unless the system database is among those that came.
+
+## 6. Damage where the lead is
+
+**The store says it**: a block whose bytes do not match its seal, or that can't be read, is read once more from the disk. If it is still bad the store notes the first such block, and `damaged()` has it beside `writers_refused()`. It is not taken from the session's SQLSTATE, since a user's function may raise XX001 too.
+
+**The server that leads** then hands the lead to one that lacks nothing (`Group::lacks()`, `hand_over()`), stops its database and asks for a copy. **If no other can lead it goes on** and says so: a leader with a bad block is better than none.
+
+**A server alone** has nothing to heal with. It says which block of which database it is, and serves the rest.
+
+*Not taken: to fetch the one bad block.* The databases of two servers have the same rows, but each has written its own file, so there is no such block elsewhere. *Not taken: one table by itself.* It could be done later with the same commands that DDL uses.
+
+Damage in a place that nobody reads is not found by this. A walk over whole databases is what the comparison between servers needs too ([msqld-copies-design.md](msqld-copies-design.md), 14.3), and belongs there.
+
+## 7. A start with damaged files
+
+**A database of a server alone.** The others are served. A login to this one ends with 58030 and the reason, also in the log and in `msql_health`. Its name is taken, so CREATE DATABASE refuses it, and what the system database has for its OID stays. That it has an owner or settings there is the only way to know its OID, so a database made meanwhile may get the same one; the start that finds both gives the later one another, as today. DROP DATABASE works. An error of the disk is tried again as in section 4, damage is not.
+
+**The system database of one of a group** is asked of the others like any database. Until it is there nobody logs in, since nobody knows who may.
+
+**The system database of a server alone**: msqld does not start, as today, but says what is wrong. Today it says "is not an OLTP store".
+
+**No `catalog.mdb`, but `global/` and databases are there**: refused, with the way out: put the file back, or remove `global/` to begin without roles. A directory from the time before there was a system database has no `global/` and is taken as today. At the first start the directory gets its name when the database in it is whole, so a crash in between does not look like this.
+
+## 8. Lost promises
+
+`group.state` and `group.log` have what this server promised: for whom it voted, and which entries it confirmed. A server that forgot this and goes on could vote twice in one term, and the group would have two leaders; or it is counted for a commit that it does not have. So nothing of it is made up, and msqld refuses such a directory, as today.
+
+**The way out is another server**: the old number leaves the group, and a new one joins it with an empty directory and gets everything. The same is wanted when a machine is lost. The group's core can do it (`Group::Settings::joins`, built for shards, SC-e2). msqld can't: its servers are those of `--copies`. This needs a design of its own: who says it, where the list is kept, and what the command line means after that.
+
+*Not taken: that it comes back with its old number.* It is possible if all other servers answer and say what they know of its votes. But that is a new rule of the core, and it does not help when a machine is lost.
+
+## 9. What one sees
+
+- `msql_health`, a row for each database, on a server alone too: its state (`well`, `sick`, `damaged`, `closed`), why, since when, how often it was tried, when the next try is, and how often it was healed since the start. In a group `msql_copies` has the state `sick` too.
+- The log: a line at the first error, one a minute at most while it lasts, and one when it is over, with how long it took and by which means. Today a sick `group.log` writes a line a second.
+
+## 10. Laws and tests
+
+- **SH1. What a client was told is there** after each healing, as after a crash.
+- **SH2. Healing never makes it worse**: a file that could be opened is replaced only when another is whole beside it.
+- **SH3. A disk that is well ends every sickness** within a minute, without an operator.
+- **SH4. A bad disk costs the other servers nothing** but the work of the one that is missing: no copy is made for it.
+- **SH5. A database does not suffer from another one's file**, the system database excepted.
+- **SH6. Votes and confirmed entries are never made up.**
+
+Tests: a library under msqld that stands for the disk becomes part of the tree (`tests/msqld/disk_shim.cpp`, with errors and a full disk for chosen files). The stores write by io_uring, which such a library does not see, so a test needs a way to have them write by calls; the trials used a build that was linked otherwise. `tests/msqld/healing_test.py`: each row of section 2, alone and in a group, with clients that write meanwhile and note what they were told. In one process: `[copied]` with devices that fail, where the number of copies is counted (SH4). Costs: instructions of a COMMIT before and after, with the aim of no difference.
+
+## 11. Questions
+
+- **HQ1. May msqld end the sessions of a database to open it again?** *Proposed: yes, only after the disk was asked, and with 57P01, on which clients connect again.* The other way is as today: readers go on, and writers wait for an operator.
+- **HQ2. Should it do so without an option?** *Proposed: yes, always, no option.* The pauses are fixed.
+- **HQ3. A leader with a damaged block gives up the lead and gets the whole database anew, for one block?** *Proposed: yes, if another server can lead.*
+- **HQ4. Should a server alone start when a database can't be opened?** *Proposed: yes, with the others, and say so.* PostgreSQL does the same: an error for that database alone.
+- **HQ5. No `catalog.mdb` in a directory that had one: refuse the start?** *Proposed: yes.* Today all roles and passwords are gone and nobody is told.
+- **HQ6. Another server in place of one that is lost**: here or apart? *Proposed: a document of its own after SH-d.*
+
+## 12. Steps
+
+- **SH-a.** Opening again, alone and in a group (section 4); the tests' disk; `msql_health`.
+- **SH-b.** Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
+- **SH-c.** `damaged()` of the store, and a leader that gives up the lead for it (section 6).
+- **SH-d.** Starts with damaged files (section 7).
+- **SH-e.** Another server in place of one (section 8), by its own document.
