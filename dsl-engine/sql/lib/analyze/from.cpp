@@ -243,7 +243,7 @@ Expected<RExpr> Binder::cte_plan(CteDef& c)
         r = make::project(r, std::move(cols), a->get_names(), a->get_types());
     }
     const int cte = std::exchange(c.work_id, 0);
-    return make::recursive(a, r, q.all(), cte, c.work_names);
+    return make::recursive(a, r, q.all(), cte, c.name, c.work_names);
 }
 
 // A relation of FROM: a table, a view, a CTE, a subquery. Its plan's rows are

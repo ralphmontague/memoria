@@ -1034,13 +1034,14 @@ RExpr setop(SetOp op, bool all, RExpr l, RExpr r, std::vector<SqlType> types, st
     return m.done();
 }
 
-RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, std::vector<std::string> names)
+RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, const std::string& name, std::vector<std::string> names)
 {
     Made<l4ir::LetRec> m(doc());
     must(m.n.set_types(as<AnyRel>(anchor).types().idl_own()));
     m.names(names);
     auto b = must(l4ir::Binding::make(m.d->writ()));
     must(b.set_work(int32_t(cte)));
+    must(b.set_name(name));
     must(b.set_merge(uint8_t(all ? 1 : 0)));
     must(b.set_init(typed(anchor)));
     must(b.set_step(typed(term)));

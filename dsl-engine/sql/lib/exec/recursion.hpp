@@ -40,6 +40,7 @@ struct RecursionSpec {
     };
     std::vector<Rel> rels;
     std::vector<Rule> rules;
+    bool streams{};             // it is asked by one reader, which gives each row on as it comes and may want no more
 };
 
 // What a statement has of it. Of one that is made for questions (Plan::asked) each new question is a new row, and the rounds go on.

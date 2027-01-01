@@ -24,26 +24,31 @@ namespace {
 constexpr int CompileAt = 3;
 constexpr size_t CompileRows = 4096;
 
-Expected<void> run_rule(const Plan& p, size_t i, Recursion& r, Ctx& ctx)
+// Who asks, and gives on each row of the relation that it asks, as it comes: those of other questions too, which the reader refuses.
+struct Asking {
+    size_t rel;
+    const Sink& sink;
+};
+
+// False: nobody wants more rows.
+Expected<bool> run_rule(const Plan& p, size_t i, Recursion& r, Ctx& ctx, const Asking* to_whom = nullptr)
 {
     const size_t at = p.recursion->rules[i].to;
     const auto& choice = p.recursion->rels[at].choice;
     Relation& to = *r.rels[at];
-    LOGOS_TRY(const bool all, run(*p.inputs[i], ctx, [&](RowRef t) -> Expected<bool> {
+    return run(*p.inputs[i], ctx, [&](RowRef t) -> Expected<bool> {
         if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
         if (!choice.empty()) {
             LOGOS_TRY(const bool free, r.take(choice, at, t));
             if (!free) return true;
         }
-        LOGOS_TRY_VOID(to.insert(t));
-        return true;
-    }));
-    (void)all;
-    return {};
+        LOGOS_TRY(const bool fresh, to.insert(t));
+        return fresh && to_whom && to_whom->rel == at ? give(to_whom->sink, t, ctx) : Expected<bool>(true);
+    });
 }
 
-// Round after round, until one has nothing new.
-Expected<void> go_on(const Plan& p, Recursion& r, Ctx& ctx)
+// Round after round, until one has nothing new. False: nobody wants more rows, in the middle of a round.
+Expected<bool> go_on(const Plan& p, Recursion& r, Ctx& ctx, const Asking* to_whom = nullptr)
 {
     const RecursionSpec& s = *p.recursion;
     static const JitMode jit = jit_mode_from_env();
@@ -57,7 +62,7 @@ Expected<void> go_on(const Plan& p, Recursion& r, Ctx& ctx)
             rows += rel->hi;
             more = more || rel->hi > rel->mark;
         }
-        if (!more) return {};
+        if (!more) return true;
         if (round == CompileAt && jit == JitMode::auto_ && rows >= CompileRows) {
             std::vector<Plan*> rules;
             for (size_t i = 0; i < s.rules.size(); i++) {
@@ -67,7 +72,9 @@ Expected<void> go_on(const Plan& p, Recursion& r, Ctx& ctx)
         }
         for (size_t i = 0; i < s.rules.size(); i++) {
             const int of = s.rules[i].fresh;
-            if (of >= 0 && r.rels[size_t(of)]->hi > r.rels[size_t(of)]->mark) { LOGOS_TRY_VOID(run_rule(p, i, r, ctx)); }
+            if (of < 0 || r.rels[size_t(of)]->hi == r.rels[size_t(of)]->mark) continue;
+            LOGOS_TRY(const bool all, run_rule(p, i, r, ctx, to_whom));
+            if (!all) return false;
         }
     }
 }
@@ -118,12 +125,16 @@ Expected<Relation*> relation_of(const Plan& p, Ctx& ctx)
 }
 
 // The rows that answer are there then: those of a question that was asked before are there already. (Each rule reads a question or what
-// one has brought, so a round begins with the new one.)
-static Expected<void> ask(const Plan& p, RowRef question, Ctx& ctx)
+// one has brought, so a round begins with the new one.) Or, where they stream, they have been given: null, and whether more are wanted.
+static Expected<std::optional<bool>> ask(const Plan& p, RowRef question, Ctx& ctx, const Sink& sink)
 {
     const auto r = ctx.recursions.at(p.recursion.get());
     LOGOS_TRY(const bool fresh, r->rels[size_t(p.asked)]->insert(question));
-    return fresh ? go_on(*p.inputs[0], *r, ctx) : Expected<void>{};
+    if (!fresh) return std::nullopt;
+    const Asking to{size_t(p.cte), sink};
+    LOGOS_TRY(const bool all, go_on(*p.inputs[0], *r, ctx, p.recursion->streams ? &to : nullptr));
+    if (!all) ctx.recursions.erase(p.recursion.get());        // it stands in the middle of a round
+    return p.recursion->streams ? std::optional(all) : std::nullopt;
 }
 
 Expected<bool> run_relation(const Plan& p, Ctx& ctx, const Sink& sink)
@@ -134,7 +145,10 @@ Expected<bool> run_relation(const Plan& p, Ctx& ctx, const Sink& sink)
         if (key[i].null) return true;
     }
     LOGOS_TRY(Relation* const rel, relation_of(p, ctx));
-    if (p.asked >= 0) { LOGOS_TRY_VOID(ask(p, key, ctx)); }
+    if (p.asked >= 0) {
+        LOGOS_TRY(const auto given, ask(p, key, ctx, sink));
+        if (given) return *given;
+    }
     const auto [from, to] = rows_of_round(*rel, p.round);
     Row out(p.types.size());
     Expected<bool> more = true;

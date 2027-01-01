@@ -123,6 +123,9 @@ private:
         std::vector<l4ir::Binding::Ref> bindings;
         PlanP plan;                     // all rows of all of them
         std::map<std::pair<int, std::vector<uint32_t>>, PlanP> asked;           // one of them by the values of some columns; null: that takes all
+        // Of a WITH RECURSIVE that is asked: what it has of no question is not read from it.
+        bool sql{};
+        std::vector<std::string> names;
         struct Atom {
             std::shared_ptr<const RecursionSpec> of;
             int at{};
@@ -132,6 +135,7 @@ private:
         std::map<const void*, Atom> atoms;          // what the atoms of the rule being lowered read, by their `Get`s
     };
     std::map<int32_t, Let> lets_;
+    std::set<int32_t> few_;             // work tables of recursions that begin with the few rows that are asked for
     // Who reads the plan of which, in the order they were lowered: a plan that is given up reads nothing. Those within the plan
     // of another stay with it.
     struct Reading {
@@ -322,7 +326,7 @@ private:
         std::string name = std::string(a.g.bindings[size_t(at)].name().value_or("")) + "[";
         std::vector<SqlType> known;
         for (const uint32_t c: cols) {
-            name += (known.empty() ? "" : ", ") + name_of_column(init, c);
+            name += (known.empty() ? "" : ", ") + (a.g.sql ? a.g.names[c] : name_of_column(init, c));
             known.push_back(types[c]);
         }
         name += "]";
@@ -357,6 +361,9 @@ private:
         }
         in_step_ = step;
         g.atoms.clear();
+        // What a question has found stays for the next one, and one that SQL asks gives its rows as they come.
+        a.spec->streams = g.sql;
+        if (g.sql && !std::ranges::all_of(p->inputs, [&](const PlanP& x) { return same_each_run(*x, a.spec.get()); })) all = true;
         if (all) {
             give_up(from, readings_.size());
             return PlanP{};
@@ -473,7 +480,7 @@ private:
             rule.width = in.hi;
             rule.ins.push_back(std::move(in));
         }
-        if (found != atoms.size()) return lower_error("a recursion's relation is read elsewhere than in a rule's own block");
+        if (found != atoms.size()) return false;
         rule.all = rule.width + int(of.cols.size());
         for (size_t i = 0; i < of.cols.size(); i++) {
             rule.conds.push_back(equal(rule.head[of.cols[i]], column_at(rule.width + int(i), types[of.cols[i]])));
@@ -589,7 +596,7 @@ private:
                 q->round = round_of(0, fresh);
                 q->est = AskedRows;
                 q->types = a.spec->rels[2 * f + 1].types;
-                for (const uint32_t c: asked) q->names.push_back(name_of_column(a.g.bindings[size_t(a.forms[f].at)].init(), c));
+                for (const uint32_t c: asked) q->names.push_back(a.g.sql ? a.g.names[c] : name_of_column(a.g.bindings[size_t(a.forms[f].at)].init(), c));
             }
             LOGOS_TRY(auto x, apart([&] { return block(ins, conds, {}, std::move(q), &map); }));
             auto p = std::make_shared<Plan>();
@@ -642,6 +649,7 @@ private:
                 return p;
             }
         }
+        if (g.sql) return PlanP{};
         {
             if (!g.plan) {
                 const bool step = std::exchange(in_step_, false);
@@ -652,6 +660,44 @@ private:
         }
         p->recursion = g.plan->recursion;
         return p;
+    }
+
+    // The rows of SQL's `WITH RECURSIVE .. UNION` that answer `wants`, by questions; null: it is not asked.
+    Expected<PlanP> asked_union(l4ir::Binding::Ref b, const std::vector<std::string>& names, const std::vector<Want>& wants)
+    {
+        if (!env_.st) return PlanP{};
+        auto g = std::make_shared<Group>();
+        g->bindings = {b};
+        g->sql = true;
+        g->names = names;
+        const auto at = lets_.emplace(b.work(), Let{b, {}, 0, g, 0}).first;
+        // The step reads it once, and in its own block.
+        std::vector<std::pair<const void*, int>> atoms;
+        atoms_of(*b.step(), *g, atoms);
+        Expected<PlanP> p{PlanP{}};
+        if (!atoms.empty()) p = relation(at->second, nullptr, wants);
+        lets_.erase(b.work());
+        return p;
+    }
+
+    // The column of the rows of `work` that the column `c` of a step's rows is; -1: it is another value. (The binder refuses a step that
+    // reads `work` on the padded side of an outer join.)
+    Expected<int> passed_on(l4ir::Rel::Ref r, int c, int32_t work)
+    {
+        if (const auto g = r.get_if<l4ir::Get::Ref>()) return g->work() == work ? c : -1;
+        if (const auto m = r.get_if<l4ir::Map::Ref>()) {
+            LOGOS_TRY(const auto exprs, list(m->scalars()));
+            const auto& e = exprs[size_t(c)];
+            return e->kind == BK::column ? passed_on(m->input(), e->index, work) : -1;
+        }
+        if (const auto j = unplanned_join(r)) {
+            for (const auto in: j->inputs()) {
+                const int w = int(l4::width(in));
+                if (c < w) return passed_on(in, c, work);
+                c -= w;
+            }
+        }
+        return -1;
     }
 
     Expected<PlanP> let(Let& x, const void* reader, std::vector<Want> wants)
@@ -1296,6 +1342,7 @@ private:
                 else if (auto w = n.work()) {
                     q.kind = PK::worktable;
                     q.cte = *w;
+                    if (few_.contains(*w)) q.est = AskedRows;
                 }
                 else {
                     return lower_error("a Get of no source");
@@ -1528,8 +1575,31 @@ private:
                 q.kind = PK::recursive;
                 q.cte = b.work();
                 q.all = b.merge() == 1;
-                LOGOS_TRY(q.in, in(b.init()));
-                LOGOS_TRY(q.in2, in(*b.step()));
+                const auto asked = q.all ? wants : of_classes(wants, q.types);
+                if (!q.all) {
+                    LOGOS_TRY(auto found, asked_union(b, q.names, asked));
+                    if (found) {
+                        found->names = q.names;
+                        p = std::move(found);
+                        return {};
+                    }
+                }
+                // A column that the step passes on has the value of the first row that the row came from.
+                std::vector<Want> first;
+                for (const Want& w: asked) {
+                    LOGOS_TRY(const int of, passed_on(*b.step(), int(w.col), b.work()));
+                    if (of == int(w.col)) first.push_back(w);
+                }
+                const bool few = std::ranges::any_of(first, &Want::equal);
+                LOGOS_TRY(q.in, rel(b.init(), std::move(first)));
+                if (few) {
+                    few_.insert(b.work());
+                    LOGOS_TRY(q.in2, apart([&] { return in(*b.step()); }));         // not the plan for all rows, which there may be as well
+                    few_.erase(b.work());
+                }
+                else {
+                    LOGOS_TRY(q.in2, in(*b.step()));
+                }
                 if (!q.all) {
                     q.in = as_a_set(q.in);
                     q.in2 = as_a_set(q.in2);

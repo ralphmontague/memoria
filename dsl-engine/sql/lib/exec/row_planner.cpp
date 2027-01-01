@@ -120,19 +120,19 @@ bool reads_frame(const Plan& p)
 namespace {
 
 // Whether each run of `p` in one statement gives the same rows: it reads neither a frame (`framed`: but for the one that it
-// is given) nor a recursion's rows, and nothing of it is volatile.
-bool same_each_run(const Plan& p, bool framed = false)
+// is given) nor a recursion's rows (but those of `of`), and nothing of it is volatile.
+bool same_rows(const Plan& p, bool framed, const RecursionSpec* of)
 {
     switch (p.kind) {
-        case PK::kept: return (framed || !p.keyed || p.keyed->keys.empty()) && (p.all || same_each_run(*p.inputs[0]));
+        case PK::kept: return (framed || !p.keyed || p.keyed->keys.empty()) && (p.all || same_rows(*p.inputs[0], false, of));
         case PK::one: case PK::values: case PK::range: case PK::scan: case PK::filter: case PK::project: case PK::extend: case PK::sort: case PK::distinct:
         case PK::aggregate: case PK::window: case PK::limit: case PK::join: case PK::bind_join: case PK::setop: case PK::lateral: break;
         case PK::program: return true;            // it runs once
-        case PK::relation: case PK::lookup: if (p.inputs.empty()) return false; break;       // of a recursion that is done, not of one that runs
+        case PK::relation: case PK::lookup: if (p.inputs.empty() && p.recursion.get() != of) return false; break;       // of a recursion that is done, not of one that runs
         default: return false;
     }
     if (any_own(p, [&](const BExprP& e) { return (!framed && reads_frame(e)) || !steady_expr(e); })) return false;
-    return (!p.in || same_each_run(*p.in, framed)) && (!p.in2 || same_each_run(*p.in2, framed || p.kind == PK::lateral));
+    return (!p.in || same_rows(*p.in, framed, of)) && (!p.in2 || same_rows(*p.in2, framed || p.kind == PK::lateral, of));
 }
 
 // Whether a join's hash table is the same: of the same rows, by the same keys.
@@ -161,6 +161,7 @@ bool found_by(const Plan& p, const std::function<bool(const BExprP&)>& by)
         case PK::bind_join: case PK::lateral: case PK::apply:
             return p.in && found_by(*p.in, by);
         case PK::setop: case PK::join: return found_by(*p.in, by) && found_by(*p.in2, by);
+        case PK::recursive: return found_by(*p.in, by);         // the others come from these
         default: return false;
     }
 }
@@ -176,6 +177,8 @@ bool found_by(const Plan& p, const std::vector<Want>& wants)
 {
     return found_by(p, [&](const BExprP& e) { return std::ranges::any_of(wants, [&](const Want& w) { return w.equal() && w.val->key == e->key; }); });
 }
+
+bool same_each_run(const Plan& p, const RecursionSpec* of) { return same_rows(p, false, of); }
 
 int64_t plan_rows(StoreAccess& st, const Plan& p)
 {
@@ -1041,7 +1044,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     for (size_t u = 0; u < units.size(); u++) {
         const Plan* rows = units[u].plan.get();
         while (rows->kind == PK::project && rows->in) rows = rows->in.get();
-        if (rows->kind == PK::relation && rows->est >= 0) est[u] = rows->est;
+        if ((rows->kind == PK::relation || rows->kind == PK::worktable) && rows->est >= 0) est[u] = rows->est;
         if (rows->kind == PK::values) est[u] = std::max<int64_t>(1, int64_t(rows->rows.size()));
         if (!is_tab(u)) {
             if (of_recursion(u)) relation_by_keys(u);

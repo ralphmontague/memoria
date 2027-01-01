@@ -67,7 +67,7 @@ RExpr window(RExpr in, std::vector<SWin> wins, const char* name);
 RExpr setop(SetOp op, bool all, RExpr l, RExpr r, std::vector<SqlType> types, std::vector<bool> coll_explicit = {});
 
 // WITH RECURSIVE: the anchor, and the term over the work table `cte`.
-RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, std::vector<std::string> names);
+RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, const std::string& name, std::vector<std::string> names);
 
 // Relations that several places read by `worktable(work)`: the ones after each, and `body`. Computed once for all that do not
 // ask for some of the rows by an index.

@@ -92,6 +92,9 @@ const std::vector<std::pair<std::string, std::string>> queries = {
     {"distinct", "SELECT count(*) FROM (SELECT DISTINCT substr(s, 1, 6) FROM a) t"},
     {"except", "SELECT count(*) FROM (SELECT g FROM a EXCEPT ALL SELECT w FROM b) t"},
     {"recursive", "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 100000) SELECT count(*) FROM r"},
+    {"recursive-asked", "WITH RECURSIVE p(x, y) AS (SELECT id, id / 2 FROM a UNION SELECT p.x, a.id / 2 FROM p JOIN a ON a.id = p.y) SELECT count(*) FROM p WHERE x = 77777"},
+    {"recursive-passed", "WITH RECURSIVE p(x, y) AS (SELECT id, id / 2 FROM a UNION ALL SELECT p.x, a.id / 2 FROM p JOIN a ON a.id = p.y WHERE p.y > 0) SELECT count(*) FROM p WHERE x = 77777"},
+    {"recursive-by-row", "SELECT sum((WITH RECURSIVE p(x, y) AS (SELECT id, id / 2 FROM a UNION SELECT p.x, a.id / 2 FROM p JOIN a ON a.id = p.y) SELECT count(*) FROM p WHERE x = o.id)) FROM a o WHERE o.id <= 1000"},
     {"in", "SELECT count(*) FROM a WHERE id IN (SELECT id FROM b WHERE w = 1)"},
     // H-R10: an IN list's comparisons; a DISTINCT aggregate's sorted duplicates.
     {"in-list", "SELECT count(*) FROM a WHERE g + 0 IN (1, 3, 5, 7)"},

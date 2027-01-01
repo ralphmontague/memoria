@@ -77,6 +77,8 @@ bool reads_frame(const BExprP& e);
 bool found_by_frame(const Plan& p);
 // Or by the values of `wants`.
 bool found_by(const Plan& p, const std::vector<Want>& wants);
+// Whether each run of `p` in one statement gives the same rows. `of`: as far as it is a rule of this recursion, of the same rows of it.
+bool same_each_run(const Plan& p, const RecursionSpec* of = nullptr);
 // The rows of the tables that it reads, estimated as if it read them whole.
 int64_t plan_rows(StoreAccess& st, const Plan& p);
 

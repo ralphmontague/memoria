@@ -1,6 +1,6 @@
 # One query engine
 
-**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3a to QC3c built 2027-01-01 (section 9). The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
+**Status:** draft 2026-12-31, QC1 and QC2a built 2026-12-31, QC2b and QC2c built 2027-01-01, QC3 (a to d) built 2027-01-01 (section 9). The user's direction: SQL and Datalog are two syntaxes of one engine, batch and incremental are two modes of it. SQL's tables are Datalog's relations, and a program needs no declaration of them. It goes on from [sql-architecture-design.md](sql-architecture-design.md) (L4 as the one logical algebra) and replaces the `Program` node of [sql-datalog-views-design.md](sql-datalog-views-design.md).
 
 ## 1. What is one today, and what is two
 
@@ -360,7 +360,11 @@ Found by the corpus: `existential` ran for more than three minutes as a product 
 ### Memory
 
 The rows of a recursion are in memory, as are those that SQL's `UNION` has seen and the rows of the programs' engine. To bound them the set has to
-be on disk, with an index that grows by each round. QC3d measures what that would save.
+be on disk, with an index that grows by each round.
+
+Measured with 2 million rows of two integers, `work_mem` 4 MB: the rows take 125 MB, about 62 bytes each, in SQL's `UNION` and in a program alike. `UNION ALL`, whose rounds go to a
+spill, takes 1 MB. PostgreSQL does not spill the hash table of its `UNION` either. A set on disk is not built: a question makes the sets small, and nobody has asked for a closure
+that memory does not hold.
 
 ### Steps
 
@@ -368,7 +372,7 @@ be on disk, with an index that grows by each round. QC3d measures what that woul
 2. **QC3b** (built). Questions. The switch goes, and law Q1 covers recursive programs: the corpus and random ones.
 3. **QC3c** (built). Choice, counters, records. The `Program` node is then only what an incremental view is given by (until QC4). `asked.cpp` and the running of
    programs in `lib/datalog` go from SQL. `DatalogEngine` stays for `deem`.
-4. **QC3d.** Questions to SQL's `WITH RECURSIVE`. Memory, measured.
+4. **QC3d** (built). Questions to SQL's `WITH RECURSIVE`. Memory, measured.
 
 **Costs** to be met: for the corpus and the probes (transitive closure of a chain, of a random graph, same generation), instructions no more than the
 programs' engine takes. It compiles the plans of a long recursion, so the operator does too.
@@ -473,7 +477,7 @@ outside is asked of the finished rows. A view with the closure of a tree, asked 
 
 - It is taken where the step reads the relation as an atom of its own block. An outer join, a window or a subquery around it keeps the old way.
 - The query must read no frame and have nothing volatile: the answers stay for the next question.
-- **Rows go on as they come.** A reader that asks gives each new row that answers it at once. If nobody wants more, the rounds stop in the middle, and what the recursion has is
+- **Rows go on as they come.** A reader that asks gives each new row of the relation at once; one that answers another question is refused by the reader's own condition. If nobody wants more, the rounds stop in the middle, and what the recursion has is
   dropped. The next question begins it anew. That costs no more than each question by itself.
 - NULL is a value of a row here. It answers no question, and no join by an index finds it.
 
@@ -484,3 +488,17 @@ number of equal rows would change.
 
 **Laws.** The rows of a query over `WITH RECURSIVE` with a condition are those that the same condition gives when it is hidden from the planner, for constants, joins and correlated subqueries. A query with a
 `LIMIT` ends whenever it did.
+
+**How it is built.** `Lowerer::asked_union` and `passed_on` (`lib/exec/l4_row.cpp`); `RecursionSpec::streams` and `ask` (`lib/exec/recursion.cpp`), where the reader of a question is given the
+rows as they are inserted; `same_each_run` says whether the answers may stay. EXPLAIN shows `Relation p[x] (recursive; asked by x)` for a `UNION`, and for a passed column the
+index in the first rows of `Recursive Union All`. Where the same recursion is planned for all rows too, its step has two plans: the one for few rows is lowered apart. The tests are `tests/unit/sql_recursive_test.cpp`: each condition against the same one hidden by `coalesce(x, x)`, random queries too.
+
+Millions of instructions, a tree of 100,000 nodes, what is above one of them (`sql_bench 100000`):
+
+| probe | now | the condition hidden, as it was |
+|---|---|---|
+| `recursive-asked`: a `UNION` | 0.46 | 26,566 |
+| `recursive-passed`: a `UNION ALL` | 0.54 | 25,256 |
+| `recursive-by-row`: the `UNION` for each of 1000 rows outside | 212 | |
+
+A CTE that a statement names twice is still two: each name has its own plan, and its own questions.
