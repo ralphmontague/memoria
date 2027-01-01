@@ -104,7 +104,7 @@ def soon(what, fn, seconds=30):
         if r:
             return r
         if time.time() > till:
-            check(False, "in %d s: %s" % (seconds, what))
+            check(False, "in %d s: %s" % (seconds, what() if callable(what) else what))
             for s in running:
                 sys.stderr.write(s.said())
             sys.exit(1)
@@ -519,23 +519,22 @@ def databases_killed(g, seconds):
     t.join()
     lead = g.leader("app")
     ask(g.servers[lead], "CREATE ROLE after_all")       # all that was confirmed before is done where this is seen
-    # A database that a statement was about is on the list a moment after the statement is done (docs/replica-reads-design.md, 11).
-    want = []
+    # A database that a statement was about is on the list a moment after the statement is done (docs/replica-reads-design.md, 11). So may be one of
+    # which nobody knows, and the leader's list is asked for each time: one that was taken before is not what the others come to.
+    shown = {}
 
-    def listed():
-        want[:] = ask(g.servers[lead], DATABASES)
-        return all(name in want[0][0].split() or name in maybe for name in names)
-    soon("the server that leads shows all databases", listed, 10)
-    there = set(want[0][0].split())
-    for name in names:
-        check(name in there or name in maybe, "database %s is there" % name)
-    for name in there - {"app", "autre", "away", "made", "postgres"}:
+    def settled():
+        shown.clear()
+        shown["leader"] = there = set(ask(g.servers[lead], DATABASES)[0][0].split())
+        for n in g.live():
+            shown[n] = set(ask(g.servers[n], DATABASES)[0][0].split())
+            shown["files of %d" % n] = {f[:-4] for f in os.listdir(g.dirs[n]) if f.endswith(".mdb")}
+        return all(x == there for x in shown.values()) and all(name in there or name in maybe for name in names)
+    soon(lambda: "all servers show all databases %s, and have their files; not known are %s: %s" % (sorted(names), sorted(maybe), shown), settled)
+    for name in shown["leader"] - {"app", "autre", "away", "made", "postgres"}:
         check(name in names or name in maybe, "database %s is not to be there" % name)
     for n in g.live():
-        g.shows(n, DATABASES, want)
         g.shows(n, "SELECT count(*) FROM msql_copies WHERE why IS NOT NULL", [["0"]])
-        files = lambda: {f[:-4] for f in os.listdir(g.dirs[n]) if f.endswith(".mdb")}
-        soon("the files of server %d are those of the databases %s" % (n, sorted(there)), lambda: files() == there, 10)
     good = [w for w, code in done if code is None]
     check(len(good) > 5, "statements that were done: %s" % done[:20])
     others = {}
