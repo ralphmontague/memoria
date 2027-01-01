@@ -19,6 +19,7 @@
 #include <memoria/reactor/socket.hpp>
 #include <memoria/store/device/block_device.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -46,6 +47,13 @@ bool number(std::string_view text, T& to)
     return err == std::errc{} && end == text.data() + text.size();
 }
 
+// Names are the same whatever the case of their letters is.
+bool one_host(std::string_view a, std::string_view b)
+{
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; };
+    return std::ranges::equal(a, b, {}, lower, lower);
+}
+
 }
 
 Expected<GroupSettings> GroupSettings::of(const std::string& servers, uint64_t self, Ways ways)
@@ -71,9 +79,9 @@ Expected<GroupSettings> GroupSettings::of(const std::string& servers, uint64_t s
         }
         a.host = std::string(where);
         if (a.host == "localhost") a.host = "127.0.0.1";
-        if (!reactor::parse_ipv4(U8StringView(a.host))) return bad(std::format("{} is not an IPv4 address", a.host));
+        if (auto r = actors::HrpcLinks::is_host(a.host); !r) return bad(r.error().message());
         if (!number(one.substr(colon + 1), a.port) || !a.port) return bad("a port is a number from 1 to 65535");
-        for (const auto& [other, at]: s.servers) if (at.host == a.host && at.port == a.port) return bad(std::format("servers {} and {} have one address", other, id));
+        for (const auto& [other, at]: s.servers) if (one_host(at.host, a.host) && at.port == a.port) return bad(std::format("servers {} and {} have one address", other, id));
         if (!s.servers.emplace(id, std::move(a)).second) return bad(std::format("server {} is there twice", id));
     }
     if (s.servers.empty()) return bad("it names no server");
@@ -81,6 +89,13 @@ Expected<GroupSettings> GroupSettings::of(const std::string& servers, uint64_t s
     const int files = !s.ways.certificate.empty() + !s.ways.key.empty() + !s.ways.authority.empty();
     if (files && s.ways.plain) return make_error(ErrorCode::INVALID_ARGUMENT, "--copies-plain is without certificates: not with --copies-cert, --copies-key and --copies-ca");
     if (files && files < 3) return make_error(ErrorCode::INVALID_ARGUMENT, "--copies-cert, --copies-key and --copies-ca go together");
+    if (!s.ways.listen.empty() && !reactor::parse_ipv4(U8StringView(s.ways.listen))) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "--copies-listen {}: not an IPv4 address", s.ways.listen);
+    }
+    if (s.servers.size() > 1 && s.ways.plain && s.ways.listen.empty() && !reactor::parse_ipv4(U8StringView(s.servers.at(self).host))) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "--copies-plain: whoever can reach the port is believed, and {} is a name: say with --copies-listen ADDRESS where to "
+                                                       "listen, 0.0.0.0 for all addresses of this machine", s.servers.at(self).host);
+    }
     if (s.servers.size() > 1 && !s.ways.plain && !files) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "--copies: the servers are to know each other by certificates: --copies-cert, --copies-key and --copies-ca. "
                                                        "Without them whoever can reach their ports is believed: say --copies-plain if only they can");
@@ -157,6 +172,7 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
         l.certificate = settings.ways.certificate;
         l.key = settings.ways.key;
         l.authority = settings.ways.authority;
+        l.listen = settings.ways.listen;
         l.cpu = cpu;
         LOGOS_TRY(p->links, actors::HrpcLinks::make(std::move(l)));
     }

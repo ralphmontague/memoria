@@ -1,6 +1,6 @@
 # Certificates and QUIC between the servers of a group
 
-Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). GL-a and GL-b are built: `HrpcLinks` over QUIC with certificates, and msqld with them (`--copies-cert`, `--copies-key`, `--copies-ca`). Names of hosts are to come (GL-c).
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). All of it is built: `HrpcLinks` over QUIC with certificates (GL-a), msqld with them, `--copies-cert`, `--copies-key`, `--copies-ca` (GL-b), and names of hosts, `--copies-listen` (GL-c).
 
 Without certificates the servers of a group talk over TCP, and whoever reaches a port is believed (`HrpcLinks::Settings::plain`, `msqld --copies-plain`). That is for a closed network only. This document says how a server knows who it talks to, and that nobody else reads it. It is for both users of `actors::HrpcLinks`: msqld with copies ([msqld-copies-design.md](msqld-copies-design.md)) and shards of actors on several servers ([shard-copies-design.md](shard-copies-design.md)).
 
@@ -171,7 +171,16 @@ A command of msqld for that is not proposed.
 
 **In the program**: `HrpcLinks::Settings` gets `certificate`, `key` and `authority`, `HrpcLinks::Address` gets `name`, and there are `HrpcLinks::new_certificates()` and `certificates()`. A build without the QUIC library refuses them, as msqld does for `--hrpc-listen quic://`.
 
-**Names of hosts** instead of IPv4 addresses, `1=db1.lab:6000`, are a step of their own (GL-c). The name is asked for at each new connection, in the reactor's pool of threads, as `--service-keys` has it. Then the address may change under a running group, and the certificate's name is the host's.
+**Names of hosts** (GL-c): `1=db1.lab:6000`. The certificate's name is then the host's, and `NAME@` is only for one that is of another name.
+
+- **A name is asked for at each new connection**, in the reactor's pool of threads. So the address of a server may change under a running group. A connection that is there is not touched by that: it ends when its server is gone from the old address, and the next one goes to the new one.
+- **If the name is not known, or the answer takes more than a second, the server is looked for where it was the last time.** The group does not need the servers of names to come back after a broken connection. Certificates say that it is the right server, and over plain TCP the first message does. If no address was known yet, it is tried again each 2 seconds at most, and the log says so once.
+- **If a name has several addresses, they are tried in turn**, and the one that answered is kept.
+- **A server whose own host is a name listens on all its addresses.** Its own name is no help: it may change too, and many systems have it at 127.0.1.1 in `/etc/hosts`, where nobody else can come. Who has no certificate gets nothing there. With `--copies-plain` whoever reaches the port is believed, so there the address has to be said: `--copies-listen ADDRESS` (0.0.0.0 for all). It can be given with certificates too, e.g. behind a translation of addresses.
+- A name is of letters, digits, `-`, `_` and dots, and its last part is no number. So `10.0.0.256` is an error and not a name that nobody knows. IPv6 is not built.
+- *Not taken: to follow the name all the time and go over to a new address at once.* A connection that works needs no other one, and a wrong answer would cut it.
+
+**One thing in `runtimes` was missing for that.** A UDP socket on all addresses answers from the address that the kernel chooses. A client that asked another one of the same machine (a second address, one that moves between machines) drops such an answer. So a port of QUIC on all addresses now answers from the address that it was asked at (`IP_PKTINFO`, `UdpSocketOptions::local_address`). That is for msqld's `--hrpc-listen quic://0.0.0.0` and HTTP/3 too.
 
 ## 9. What is set in QUIC
 
@@ -193,7 +202,7 @@ A command of msqld for that is not proposed.
 |---|---|---|
 | **GL-a**, built | `HrpcLinks` over QUIC, names, the secret, the silence; `TCP_USER_TIMEOUT` for plain ones | `links_test.cpp` over both; every wrong certificate there is: none, another authority's, ended, not yet valid, for servers only, another member's, one with `*`; a proxy between two servers that reads, changes and repeats packets; SIGKILL, SIGSTOP and a cut network |
 | **GL-b**, built | msqld: the options, the checks at a start, SIGHUP, `certificate_until`, the daily line | `msqld.copies.certificates`, all of `msqld.copies` once more; `msqld.copies.renewed`: each start that is refused, certificates and the authority changed under load, a certificate of some seconds, a server that calls itself something else |
-| **GL-c** | names of hosts | an address that changes, a name that is not known for a while |
+| **GL-c**, built | names of hosts, `--copies-listen`, a port on all addresses that answers from the one it was asked at | `links_test.cpp`, "names of hosts", over both: a name that is not known for a while, an address that changes, several addresses, a server of names that is gone or says nothing, a name of another server. `msqld.copies.named`: servers that move while clients write, asked to stop or killed |
 
 The numbers of a COMMIT with both kinds of links are in section 6.
 

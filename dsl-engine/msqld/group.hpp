@@ -40,12 +40,13 @@ struct GroupSettings {
     struct Ways {
         bool plain{};
         std::string certificate, key, authority;                // files
+        std::string listen;                                     // an IPv4 address; none: HrpcLinks::Settings::listen
     };
     Ways ways;
     uint64_t log_mb{1024};                                      // how much of the log is kept for servers that are away
 
     bool there() const noexcept { return !servers.empty(); }
-    // "1=HOST:PORT,2=NAME@HOST:PORT", IPv4 addresses or localhost, NAME what the server's certificate is of if it is not HOST, and the one of them that this
+    // "1=HOST:PORT,2=NAME@HOST:PORT", IPv4 addresses or names of hosts, NAME what the server's certificate is of if it is not HOST, and the one of them that this
     // server is.
     static Expected<GroupSettings> of(const std::string& servers, uint64_t self, Ways ways);
 };

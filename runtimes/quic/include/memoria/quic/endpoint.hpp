@@ -160,6 +160,12 @@ public:
 
 class QuicServerConnection;
 
+// Where a packet came to and from, or goes from and to.
+struct QuicPath {
+    const reactor::SocketAddress& local;
+    const reactor::SocketAddress& peer;
+};
+
 // The UDP socket of one CPU and what arrives on it: a receiver fiber reads
 // batches and hands each packet to its connection by the destination
 // connection ID. A packet for a connection of another CPU is forwarded
@@ -177,6 +183,9 @@ class QuicEndpoint {
     std::unique_ptr<CidCipher> cipher_;
     reactor::UdpSocket socket_;
     reactor::SocketAddress local_;
+    // Bound to all addresses of the machine: it answers from the address that
+    // a packet came to.
+    const bool any_address_;
     int cpu_;
     QuicStats stats_;
 
@@ -252,24 +261,24 @@ public:
     void connection_ended(QuicServerConnection* connection, bool handshake_pending) noexcept;
 
     // Sends one datagram, or a GSO buffer of several.
-    Expected<void> send(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn,
-                        std::size_t segment_size);
+    Expected<void> send(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn, std::size_t segment_size);
+    Expected<void> send(std::span<const uint8_t> data, const ngtcp2_path& path, reactor::Ecn ecn, std::size_t segment_size);
 
     // A packet another CPU's socket received for a connection of this CPU
     // (on this CPU, in a fiber of the reactor message).
-    void receive_forwarded(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn);
+    void receive_forwarded(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn);
 
 private:
     void receive_loop();
-    void on_packet(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn, bool forwarded);
-    void on_unknown(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn,
+    void on_packet(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn, bool forwarded);
+    void on_unknown(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn,
                     const ngtcp2_version_cid& vc);
-    void forward(int cpu, std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn);
-    void send_version_negotiation(const ngtcp2_version_cid& vc, const reactor::SocketAddress& peer);
-    void send_retry(const ngtcp2_pkt_hd& hd, const reactor::SocketAddress& peer, std::size_t max_size);
-    void send_stateless_close(const ngtcp2_pkt_hd& hd, const reactor::SocketAddress& peer, uint64_t code);
+    void forward(int cpu, std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn);
+    void send_version_negotiation(const ngtcp2_version_cid& vc, const QuicPath& path);
+    void send_retry(const ngtcp2_pkt_hd& hd, const QuicPath& path, std::size_t max_size);
+    void send_stateless_close(const ngtcp2_pkt_hd& hd, const QuicPath& path, uint64_t code);
     void send_stateless_reset(std::size_t size, const uint8_t* dcid, std::size_t dcid_size,
-                              const reactor::SocketAddress& peer);
+                              const QuicPath& path);
     void link(QuicServerConnection* c) noexcept;
     void unlink(QuicServerConnection* c) noexcept;
 };
@@ -299,6 +308,7 @@ class QuicServerConnection final: public QuicConnection {
     TlsAlpnSelector selector_{};
 
     reactor::SocketAddress peer_;
+    const reactor::SocketAddress first_local_;      // where its first packet came to
     std::vector<CidKey> cids_;          // registered with the endpoint
     std::vector<uint8_t> close_packet_;
     uint32_t close_received_{0};        // packets in the closing period
@@ -319,7 +329,7 @@ class QuicServerConnection final: public QuicConnection {
     friend class QuicEndpoint;
 
 public:
-    QuicServerConnection(QuicEndpoint& endpoint, const reactor::SocketAddress& peer);
+    QuicServerConnection(QuicEndpoint& endpoint, const QuicPath& path);
     ~QuicServerConnection() noexcept override;
 
     // The ngtcp2 connection for a client's first Initial: `odcid` is the
@@ -329,7 +339,7 @@ public:
 
     // A packet from the client (the endpoint's receiver, or a forwarded
     // packet's fiber); no switch.
-    void on_packet(std::span<const uint8_t> data, const reactor::SocketAddress& from, reactor::Ecn ecn) noexcept;
+    void on_packet(std::span<const uint8_t> data, const QuicPath& from, reactor::Ecn ecn) noexcept;
     // ngtcp2 asked for a Retry on the first packet.
     bool wants_retry() const noexcept {return wants_retry_;}
     bool ended() const noexcept {return state_ == State::ENDED;}

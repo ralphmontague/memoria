@@ -17,9 +17,10 @@
 # others show; what a session of a follower may do; the lead given away at a stop, and taken when the leader is killed while clients write:
 # what a client was told is committed is on every server, and what it was told is not, is on none; a server that was away catches up.
 #
-#   copies_test.py MSQLD WORKDIR [plain | certificates | renewed]
+#   copies_test.py MSQLD WORKDIR [plain | certificates | renewed | named SHIM]
 #
 # plain, certificates: all of it, with connections of that kind (docs/group-links-design.md, GL5). renewed: what is about certificates alone.
+# named: servers that are known by the names of their hosts, which SHIM (hosts_shim.cpp) looks up in a file.
 
 import os
 import shutil
@@ -32,6 +33,8 @@ import time
 
 MSQLD, WORK = sys.argv[1], sys.argv[2]
 KIND = sys.argv[3] if len(sys.argv) > 3 else "plain"
+HOSTS = os.path.join(os.path.abspath(WORK), "hosts")
+ENV = dict(os.environ, LD_PRELOAD=os.path.abspath(sys.argv[4]), HOSTS_FILE=HOSTS) if KIND == "named" else None
 
 _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "msqld_test.py")).read()
 _ns = {"__name__": "msqld_copies_client"}
@@ -48,9 +51,9 @@ running = []
 class Server:
     def __init__(self, *args):
         # One for all tells the order; one for each tells who said it.
-        self.log = open(os.path.join(WORK, "log_%d" % len(running) if KIND == "renewed" else "log"), "a+")
+        self.log = open(os.path.join(WORK, "log_%d" % len(running) if KIND in ("renewed", "named") else "log"), "a+")
         self.from_ = self.log.seek(0, 2)
-        self.p = subprocess.Popen([MSQLD, "--listen", "127.0.0.1:0", "--threads", "3", *args], stdout=subprocess.PIPE, stderr=self.log, text=True)
+        self.p = subprocess.Popen([MSQLD, "--listen", "127.0.0.1:0", "--threads", "3", *args], stdout=subprocess.PIPE, stderr=self.log, text=True, env=ENV)
         self.ended = False
         running.append(self)
         line = self.p.stdout.readline()
@@ -184,10 +187,11 @@ class Group:
         socks = [socket.socket(type=socket.SOCK_DGRAM if self.pki else socket.SOCK_STREAM) for _ in self.dirs]
         for x in socks:
             x.bind(("127.0.0.1", 0))
-        self.copies = ",".join("%d=%s127.0.0.1:%d" % (n, "db%d.lab@" % n if self.pki else "", x.getsockname()[1]) for n, x in zip(self.dirs, socks))
+        self.copies = ",".join("%d=%s:%d" % (n, ("db%d.lab" % n if KIND == "named" else "db%d.lab@127.0.0.1" % n) if self.pki else "127.0.0.1", x.getsockname()[1]) for n, x in zip(self.dirs, socks))
         for x in socks:
             x.close()
         self.servers = {}
+        self.listens = {}       # the addresses that are given
 
     # How server `n` is known to the others.
     def ways(self, n):
@@ -197,7 +201,8 @@ class Group:
 
     def start(self, *which):
         for n in which:
-            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), *self.ways(n), "--copies-log", "1")
+            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), *self.ways(n), "--copies-log", "1",
+                                     *(["--copies-listen", self.listens[n]] if n in self.listens else []))
             check(self.servers[n].port, "server %d starts: %s" % (n, self.servers[n].said()))
 
     def live(self):
@@ -264,7 +269,13 @@ def refusals():
                         (("--copies", "1=127.0.0.1:4001,1=127.0.0.1:4002", "--copy", "1"), "server 1 is there twice"),
                         (("--copies", "1=127.0.0.1:4001,2=127.0.0.1:4001", "--copy", "1"), "have one address"),
                         (("--copies", "1=127.0.0.1", "--copy", "1"), "ID=HOST:PORT"),
-                        (("--copies", "1=example:4001", "--copy", "1"), "is not an IPv4 address"),
+                        (("--copies", "1=10.0.0.256:4001", "--copy", "1"), "\"10.0.0.256\" is no IPv4 address and no name of a host"),
+                        (("--copies", "1=[::1]:4001", "--copy", "1"), "IPv6 is not built"),
+                        (("--copies", "1=a.lab:4001,2=b.lab:4001", "--copy", "1", "--copies-plain"), "say with --copies-listen ADDRESS"),
+                        (("--copies", "1=a.lab:4001,2=b.lab:4001", "--copy", "1", "--copies-plain", "--copies-listen", "0.0.0.0"), "is no group's"),
+                        (("--copies", "1=a.lab:4001,2=A.LAB:4001", "--copy", "1"), "have one address"),
+                        ((*two, "--copy", "1", "--copies-plain", "--copies-listen", "a.lab"), "--copies-listen a.lab: not an IPv4 address"),
+                        (("--copies-listen", "0.0.0.0"), "--copies and --copy go together"),
                         (("--copies", "1=@127.0.0.1:4001", "--copy", "1"), "the name of server 1 is missing"),
                         (("--copies", "1=a@127.0.0.1:4001,2=b@127.0.0.1:4001", "--copy", "1"), "have one address"),
                         ((*two, "--copy", "1"), "--copies-cert, --copies-key and --copies-ca"),
@@ -1075,6 +1086,106 @@ def renewed():
     print("renewed: %d writes" % wrote[0])
 
 
+# GL-c: the name of a server that nobody knows yet, servers that move while clients write, and a server of names that is gone.
+def named():
+    known = {}
+
+    def names(**what):
+        known.update(what)
+        with open(HOSTS + ".new", "w") as f:
+            f.write("".join("%s.lab %s\n" % kv for kv in known.items()))
+        os.replace(HOSTS + ".new", HOSTS)
+    names(db1="127.0.0.1", db2="127.0.0.2", db3="")
+    g = Group("n")
+    g.listens = {2: "127.0.0.2", 3: "127.0.0.3"}            # the first one listens at all
+    g.start(1, 2, 3)
+    connected = [["3"]]
+    of_all = "SELECT count(*) FROM msql_group WHERE connected"
+    for n in (1, 2):
+        g.shows(n, of_all, [["2"]])
+        soon("server %d says what it does not know" % n, lambda: "the name \"db3.lab\" is not known" in g.servers[n].said())
+    time.sleep(3)
+    check(all(g.servers[n].said().count("is not known") == 1 for n in (1, 2)), "said once: %s" % g.servers[1].said())
+    names(db3="127.0.0.3")
+    for n in g.dirs:
+        g.shows(n, of_all, connected)
+    check(ask(g.servers[1], "SELECT split_part(address, ':', 1) FROM msql_group ORDER BY server") == [["db1.lab"], ["db2.lab"], ["db3.lab"]], "the names are shown")
+
+    ask(g.servers[g.leader("app")], "CREATE TABLE w(a int PRIMARY KEY)", "app")
+    ends, told, tried = threading.Event(), set(), [0]
+
+    def writes():
+        c = None
+        while not ends.is_set():
+            tried[0] += 1
+            try:
+                if c is None:
+                    c = connect(g.servers[g.leader("app")], "app")
+                _, err = c.query("INSERT INTO w VALUES (%d)" % tried[0])
+                if err is None:
+                    told.add(tried[0])
+                    continue
+            except (PgError, OSError, EOFError):
+                pass
+            c = None
+            time.sleep(0.05)
+        if c:
+            c.terminate()
+    writer = threading.Thread(target=writes, daemon=True)
+    writer.start()
+
+    def goes_on(what):
+        n = len(told)
+        soon(what, lambda: len(told) > n + 20)
+    goes_on("the writer begins")
+    # A server moves, asked to stop or not; whoever leads, and each of the three.
+    for round_ in range(4):
+        n = g.leader("app") if round_ % 2 else g.followers("app")[0]
+        (g.servers[n].kill if round_ >= 2 else g.servers[n].stop)()
+        goes_on("two of three write")
+        for m in g.dirs:
+            if m != n:              # a killed one is missed after 3 seconds
+                g.shows(m, of_all, [["2"]])
+        to = "127.0.%d.%d" % (round_ + 1, n)
+        names(**{"db%d" % n: to})
+        g.listens[n] = to
+        g.start(n)
+        for m in g.dirs:
+            g.shows(m, of_all, connected)
+        goes_on("all three write")
+        g.whole()
+    # Nobody answers where a name is. Who was somewhere is found there, and nobody waits for the answer at a stop.
+    n, *_ = g.followers("app")
+    others = [m for m in g.dirs if m != n]
+    names(**{"db%d" % m: "silent" for m in g.dirs})
+    g.servers[n].kill()
+    for m in others:
+        g.shows(m, of_all, [["2"]])
+    g.start(n)
+    for m in others:
+        g.shows(m, of_all, connected)
+        soon("it is said", lambda m=m: "nobody says yet where \"db%d.lab\" is" % n in g.servers[m].said())
+    goes_on("all three write, and names are not known")
+    for m in (n, others[0]):
+        began = time.time()
+        g.servers[m].stop()
+        check(time.time() - began < 10, "server %d stops in time though it waits for a name: %.1f s" % (m, time.time() - began))
+        g.start(m)
+    names(**{"db%d" % m: g.listens.get(m, "127.0.0.1") for m in g.dirs})
+    for m in g.dirs:
+        g.shows(m, of_all, connected)
+    goes_on("all three write again")
+    ends.set()
+    writer.join()
+    for m in g.dirs:
+        def has(m=m):
+            got = {int(a) for a, in ask(g.servers[m], "SELECT a FROM w", "app")}
+            return told <= got
+        soon("server %d has what was told" % m, has)
+    g.stop()
+    print("named: %d told of %d" % (len(told), tried[0]))
+
+
 def timed(fn, *args):
     t = time.time()
     fn(*args)
@@ -1116,7 +1227,7 @@ def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        timed(renewed) if KIND == "renewed" else everything()
+        {"renewed": lambda: timed(renewed), "named": lambda: timed(named)}.get(KIND, everything)()
     finally:
         for s in running:
             if s.there():

@@ -19,12 +19,15 @@
 #pragma once
 
 #include <memoria/actors/links.hpp>
+#include <memoria/reactor/socket.hpp>
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace memoria::actors {
@@ -35,7 +38,7 @@ std::string build_of_this_program();
 class HrpcLinks final: public Links {
 public:
     struct Address {
-        std::string host;                       // an IPv4 address
+        std::string host;                       // an IPv4 address or the name of a host, which is asked for at each new connection (is_host())
         uint16_t port{};
         std::string name{};                     // what this server's certificate has among its subject alternative names, DNS or IP. None: the host
         bool operator==(const Address&) const = default;
@@ -49,17 +52,24 @@ public:
         // are the group's own. All three, or `plain`. The program calls quic::init_tls() first.
         std::string certificate, key, authority;
         bool checks{true};                      // this server's certificate is refused here if the others would refuse it. Not: for tests of what they do
+        // The address to listen at, 0.0.0.0 for all. None: this server's host, and all if that is a name. With `plain` and a name it has to be said, since
+        // whoever reaches the port is believed.
+        std::string listen;
         bool plain{};                           // TCP: whoever can reach the port is believed. It has to be said
         std::string build;                      // none: build_of_this_program()
         int cpu{};                              // the reactor's thread that has the connections; the program has started it
         size_t batch{1 << 20};                  // bytes that go at once, about
         size_t waiting{64 << 20};               // bytes for one server; what is more is lost, entries and notes first. One message may be larger if it is the only one
+        // The IPv4 addresses of a name, in a thread that may wait. None: the system's (reactor::lookup_ipv4()). For tests
+        std::function<Expected<std::vector<reactor::IPAddress>>(const std::string& host)> lookup;
         std::chrono::milliseconds pause{100};   // before a connection is tried again, at first
         std::chrono::milliseconds longest{2000};
         std::chrono::milliseconds silence{3000};    // another one that says nothing for so long is gone. Over TCP its machine is asked, which answers for a
                                                     // process that stands still
     };
     static Expected<std::shared_ptr<HrpcLinks>> make(Settings settings);
+    // An error: neither an IPv4 address nor a name that a host can have.
+    static Expected<void> is_host(std::string_view host);
     ~HrpcLinks() noexcept override;
 
     // Not in a fiber of the thread that is to have the connections.

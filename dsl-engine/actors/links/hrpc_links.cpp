@@ -75,6 +75,8 @@ constexpr uint64_t WIRE = 3;
 constexpr milliseconds OPENING{5000};
 // The same for QUIC's handshake, where nobody says that a port is not there. It asks at once, after 1 s and after 3 s; then another try is as good.
 constexpr milliseconds HANDSHAKE{3000};
+// For the addresses of a name. Who was somewhere before is looked for there after the shorter time.
+constexpr milliseconds NAMING{5000}, NAMING_AGAIN{1000};
 
 // Bytes of a channel that are under way. One batch is a small part of it.
 constexpr uint64_t WINDOW = 16 << 20;
@@ -201,6 +203,16 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         fibers::mutex mutex;
         fibers::condition_variable wakes;
         PoolSharedPtr<st::Session> session;
+        // Of a host that is a name.
+        struct Asked {
+            bool done{};
+            Expected<std::vector<reactor::IPAddress>> got;
+        };
+        std::shared_ptr<Asked> asked;           // what is not answered yet, or was too late for the last try
+        std::vector<reactor::IPAddress> known;  // the last answer, in order
+        size_t turn{};                          // which one of them is next, and stays while it is good
+        std::string unknown;                    // what was written of the name
+        reactor::IPAddress at;                  // where the last try went
         std::string said;                       // the last refusal that was written
         std::chrono::steady_clock::time_point looked{};         // when its certificate was looked up again
         std::optional<Certificate> shows;       // under `lock`: its certificate
@@ -278,6 +290,10 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     void refusal(std::string& last, uint64_t peer, std::string text)
     {
         refused++;
+        trouble(last, peer, std::move(text));
+    }
+    void trouble(std::string& last, uint64_t peer, std::string text)
+    {
         {
             const std::lock_guard guard(why_lock);
             why = text;
@@ -420,6 +436,57 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
 
     // ---- What goes
 
+    // Where to look for it now. None: nobody knows. Names are asked for in another thread, and who asked does not wait for long: a server of names that is gone
+    // takes half a minute, and the one that is called may be where it was.
+    std::optional<reactor::IPAddress> where_is(const std::shared_ptr<Peer>& of)
+    {
+        Peer& p = *of;
+        const std::string& host = p.address.host;
+        if (const auto ip = reactor::parse_ipv4(U8StringView(host))) {
+            return *ip;
+        }
+        if (!p.asked) {
+            p.asked = std::make_shared<Peer::Asked>();
+            // Nobody waits for this fiber, so it has nothing of this object.
+            fibers::fiber(fibers::attributes{"a server's name"}, [of, a = p.asked, host, lookup = settings.lookup] {
+                a->got = reactor::engine().run_in_thread_pool([&] { return lookup ? lookup(host) : reactor::lookup_ipv4(host); });
+                a->done = true;
+                of->wakes.notify_all();
+            }).detach();
+        }
+        const auto a = p.asked;
+        {
+            std::unique_lock guard(p.mutex);
+            p.wakes.wait_for(guard, p.known.empty() ? NAMING : NAMING_AGAIN, [&] { return a->done || closed || p.gone; });
+        }
+        if (closed || p.gone) {
+            return std::nullopt;
+        }
+        std::string why;
+        if (!a->done) {
+            why = std::format("nobody says yet where \"{}\" is", host);
+        }
+        else {
+            p.asked.reset();
+            if (a->got && !a->got->empty()) {
+                // In an order of their own, since servers of names change it with each answer.
+                p.known = std::move(*a->got);
+                std::ranges::sort(p.known, {}, [](const reactor::IPAddress& ip) { return ntohl(ip.to_in_addr().s_addr); });
+                p.unknown.clear();
+            }
+            else {
+                why = a->got ? std::format("the name \"{}\" has no address", host) : std::string(a->got.error().message());
+            }
+        }
+        if (!why.empty()) {
+            trouble(p.unknown, p.id, p.known.empty() ? why : std::format("{}. It is looked for where it was, at {}", why, p.known[p.turn % p.known.size()].to_string()));
+        }
+        if (p.known.empty()) {
+            return std::nullopt;
+        }
+        return p.known[p.turn % p.known.size()];
+    }
+
     void talk(const std::shared_ptr<Peer>& of)
     {
         Peer& p = *of;
@@ -432,6 +499,9 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             p.session.reset();
             if (good) {
                 p.said.clear();
+            }
+            else {
+                p.turn++;
             }
             {
                 const std::lock_guard guard(p.lock);
@@ -457,13 +527,13 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         o.max_message_bytes = hrpc::MESSAGE_SIZE_LIMIT;
         return o;
     }
-    // A connection to the server that it is for, and nothing said yet.
+    // A connection to the server that it is for, where it was found last, and nothing said yet.
     Expected<PoolSharedPtr<st::Session>> handshake(const std::shared_ptr<Peer>& of)
     {
         Peer& p = *of;
         rh::QuicClientOptions o;
         o.session = quic_options();
-        o.address = *reactor::parse_ipv4(U8StringView(p.address.host));
+        o.address = p.at;
         o.port = p.address.port;
         o.quic.tls = files.as_client;
         o.quic.server_name = name_of(p.address);
@@ -500,7 +570,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         rh::QuicServerConfig c;
         c.session = quic_options();
         c.secret = files.secret;
-        c.quic.address = *reactor::parse_ipv4(U8StringView(own.host));
+        c.quic.address = *reactor::parse_ipv4(U8StringView(settings.listen));
         c.quic.port = own.port;
         c.quic.tls = files.as_server;
         c.quic.idle_timeout = settings.silence;
@@ -553,12 +623,17 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
 #endif
     Expected<PoolSharedPtr<st::Session>> open(const std::shared_ptr<Peer>& of)
     {
+        const auto at = where_is(of);
+        if (!at) {
+            return make_error(ErrorCode::IO, "nobody knows where \"{}\" is", of->address.host);
+        }
+        of->at = *at;
 #ifdef MEMORIA_LINKS_QUIC
         if (!plain(settings)) {
             return open_quic(of);
         }
 #endif
-        auto config = hrpc::TCPClientSocketConfig::of_host(U8StringView(of->address.host), of->address.port);
+        auto config = hrpc::TCPClientSocketConfig::of_host(U8String(at->to_string()), of->address.port);
         config.set_connect_timeout(OPENING);
         config.set_peer_timeout(settings.silence);
         limits(config);
@@ -572,7 +647,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             return quic_server(own);
         }
 #endif
-        auto config = hrpc::TCPServerSocketConfig::of_host(U8StringView(own.host), own.port);
+        auto config = hrpc::TCPServerSocketConfig::of_host(U8StringView(settings.listen), own.port);
         config.set_peer_timeout(settings.silence);
         limits(config);
         LOGOS_TRY(auto s, rh::make_tcp_server(config, endpoints));
@@ -746,8 +821,8 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     static Expected<void> are_addresses(const std::map<uint64_t, Address>& servers)
     {
         for (const auto& [id, address]: servers) {
-            if (!reactor::parse_ipv4(U8StringView(address.host))) {
-                return make_error(ErrorCode::INVALID_ARGUMENT, "the server {} is at \"{}\", which is no IPv4 address", id, address.host);
+            if (auto r = is_host(address.host); !r) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "the server {}: {}", id, r.error().message());
             }
         }
         return {};
@@ -971,14 +1046,52 @@ Expected<std::shared_ptr<HrpcLinks>> HrpcLinks::make(Settings s)
     if (s.build.empty()) {
         s.build = build_of_this_program();
     }
+    LOGOS_TRY_VOID(Impl::are_addresses(s.servers));
+    if (s.listen.empty()) {
+        s.listen = s.servers.at(s.self).host;
+        if (!reactor::parse_ipv4(U8StringView(s.listen))) {
+            if (!files) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "this server's host, \"{}\", is a name, and without certificates whoever can reach its port is believed: "
+                                                               "the address to listen at has to be said, 0.0.0.0 for all", s.listen);
+            }
+            s.listen = "0.0.0.0";
+        }
+    }
+    else if (!reactor::parse_ipv4(U8StringView(s.listen))) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the address to listen at, \"{}\", is no IPv4 address", s.listen);
+    }
     auto impl = std::make_shared<Impl>(std::move(s));
-    LOGOS_TRY_VOID(Impl::are_addresses(impl->settings.servers));
     if (files) {
         LOGOS_TRY_VOID(Impl::are_names(impl->settings.servers));
         LOGOS_TRY_VOID(impl->take_certificates());
     }
     impl->set_servers(impl->settings.servers);
     return std::shared_ptr<HrpcLinks>(new HrpcLinks(std::move(impl)));
+}
+
+Expected<void> HrpcLinks::is_host(std::string_view host)
+{
+    if (reactor::parse_ipv4(U8StringView(std::string(host)))) {
+        return {};
+    }
+    const auto no = [&](std::string_view why) { return make_error(ErrorCode::INVALID_ARGUMENT, "\"{}\" is no IPv4 address and no name of a host{}", host, why); };
+    if (host.contains(':')) {
+        return no(": IPv6 is not built");
+    }
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    std::string_view rest = host, part;
+    while (true) {
+        part = rest.substr(0, rest.find('.'));
+        const bool good = !part.empty() && part.size() <= 63 && part.front() != '-' && part.back() != '-' && std::ranges::all_of(part, [&](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '-' || c == '_';
+        });
+        if (!good || host.size() > 253) return no("");
+        if (part.size() == rest.size()) break;
+        rest.remove_prefix(part.size() + 1);
+    }
+    // What the C library takes for a number, 10.1 or 10.0.0.0x10, is not where one thinks it is.
+    if (std::ranges::all_of(part, digit) || (part.size() > 1 && part[0] == '0' && (part[1] == 'x' || part[1] == 'X'))) return no("");
+    return {};
 }
 
 Expected<void> HrpcLinks::start(Take take, Hear hear) { return impl_->start(std::move(take), std::move(hear)); }

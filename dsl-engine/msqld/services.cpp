@@ -165,17 +165,9 @@ std::expected<reactor::IPAddress, std::string> resolved(const std::string& host)
 {
     if (auto ip = reactor::parse_ipv4(U8StringView(host))) return *ip;
     if (host.contains(':')) return std::unexpected("IPv6 is not built yet");
-    addrinfo hints{};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* all = nullptr;
-    if (const int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &all); rc != 0) return std::unexpected(std::format("the name \"{}\" is not known: {}", host, ::gai_strerror(rc)));
-    char text[INET_ADDRSTRLEN]{};
-    ::inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(all->ai_addr)->sin_addr, text, sizeof(text));
-    ::freeaddrinfo(all);
-    auto ip = reactor::parse_ipv4(U8StringView(text));
-    if (!ip) return std::unexpected(said(ip.error()));
-    return *ip;
+    auto all = reactor::lookup_ipv4(host);
+    if (!all) return std::unexpected(said(all.error()));
+    return all->front();
 }
 
 // A file of --service-keys: there, a file, and a key nobody else's.

@@ -100,6 +100,18 @@ QuicStats& QuicStats::operator+=(const QuicStats& o) noexcept
 
 // ---------------------------------------------------------------- QuicEndpoint
 
+namespace {
+
+bool is_any(const reactor::SocketAddress& address) noexcept
+{
+    if (address.is_v4()) {
+        return reinterpret_cast<const sockaddr_in*>(address.sockaddr_ptr())->sin_addr.s_addr == htonl(INADDR_ANY);
+    }
+    return address.is_v6() && IN6_IS_ADDR_UNSPECIFIED(&reinterpret_cast<const sockaddr_in6*>(address.sockaddr_ptr())->sin6_addr);
+}
+
+}
+
 QuicEndpoint::QuicEndpoint(QuicHost& host, QuicConfig config, QuicRegistry registry, std::shared_ptr<QuicRouter> router,
                            std::unique_ptr<CidCipher> cipher, reactor::UdpSocket socket):
     host_(host),
@@ -109,6 +121,7 @@ QuicEndpoint::QuicEndpoint(QuicHost& host, QuicConfig config, QuicRegistry regis
     cipher_(std::move(cipher)),
     socket_(std::move(socket)),
     local_(socket_.local_address()),
+    any_address_(is_any(local_)),
     cpu_(reactor::engine().cpu()),
     resets_(config_.stateless_reset_burst, config_.stateless_reset_rate)
 {}
@@ -171,6 +184,7 @@ Expected<std::unique_ptr<QuicEndpoint>> QuicEndpoint::start(QuicHost& host, Quic
     options.gro = config.gro;
     options.gso = config.gso;
     options.ecn = true;
+    options.local_address = is_any(reactor::SocketAddress(config.address, config.port));
     options.receive_buffer = config.receive_buffer;
     options.send_buffer = config.send_buffer;
     MEMORIA_TRY_CONTEXT(auto socket, reactor::UdpSocket::create(config.address, config.port, options),
@@ -183,16 +197,16 @@ Expected<std::unique_ptr<QuicEndpoint>> QuicEndpoint::start(QuicHost& host, Quic
     QuicEndpoint* e = ep.get();
     if (e->config_.faults) {
         e->faults_ = std::make_unique<FaultLine>(e->config_.faults,
-            [e](FaultDirection d, std::span<const uint8_t> data, const reactor::SocketAddress&,
+            [e](FaultDirection d, std::span<const uint8_t> data, const reactor::SocketAddress& local,
                 const reactor::SocketAddress& peer, reactor::Ecn ecn) {
                 if (e->closed_) {
                     return;
                 }
                 if (d == FaultDirection::RECEIVE) {
-                    e->on_packet(data, peer, ecn, false);
+                    e->on_packet(data, {local, peer}, ecn, false);
                     return;
                 }
-                reactor::SendDatagram dg{.data = data, .peer = &peer, .ecn = ecn};
+                reactor::SendDatagram dg{.data = data, .peer = &peer, .local = e->any_address_ ? &local : nullptr, .ecn = ecn};
                 (void)e->socket_.send_all(std::span(&dg, 1));
             });
     }
@@ -301,12 +315,13 @@ void QuicEndpoint::receive_loop()
                 stats_.dropped++;
                 continue;
             }
+            const reactor::SocketAddress& local = dg.local.empty() ? local_ : dg.local;
             for_each_segment(dg, [&](std::span<const uint8_t> packet) {
                 if (faults_) [[unlikely]] {
-                    (void)faults_->pass(FaultDirection::RECEIVE, packet, local_, dg.peer, dg.ecn);
+                    (void)faults_->pass(FaultDirection::RECEIVE, packet, local, dg.peer, dg.ecn);
                 }
                 else {
-                    on_packet(packet, dg.peer, dg.ecn, false);
+                    on_packet(packet, {local, dg.peer}, dg.ecn, false);
                 }
                 budget++;
             });
@@ -320,7 +335,7 @@ void QuicEndpoint::receive_loop()
     }
 }
 
-void QuicEndpoint::on_packet(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn, bool forwarded)
+void QuicEndpoint::on_packet(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn, bool forwarded)
 {
     stats_.packets_received++;
     if (data.empty()) {
@@ -330,7 +345,7 @@ void QuicEndpoint::on_packet(std::span<const uint8_t> data, const reactor::Socke
     ngtcp2_version_cid vc;
     int rv = ngtcp2_pkt_decode_version_cid(&vc, data.data(), data.size(), QUIC_CID_LEN);
     if (rv == NGTCP2_ERR_VERSION_NEGOTIATION) {
-        send_version_negotiation(vc, peer);
+        send_version_negotiation(vc, path);
         return;
     }
     if (rv != 0) {
@@ -340,7 +355,7 @@ void QuicEndpoint::on_packet(std::span<const uint8_t> data, const reactor::Socke
 
     auto it = by_cid_.find(CidKey(vc.dcid, vc.dcidlen));
     if (it != by_cid_.end()) {
-        it->second->on_packet(data, peer, ecn);
+        it->second->on_packet(data, path, ecn);
         return;
     }
     if (!forwarded)
@@ -349,14 +364,14 @@ void QuicEndpoint::on_packet(std::span<const uint8_t> data, const reactor::Socke
         // client's new address (a NAT rebinding, a migration) here.
         int owner = cipher_->owner(vc.dcid, vc.dcidlen);
         if (owner >= 0 && owner != cpu_) {
-            forward(owner, data, peer, ecn);
+            forward(owner, data, path, ecn);
             return;
         }
     }
-    on_unknown(data, peer, ecn, vc);
+    on_unknown(data, path, ecn, vc);
 }
 
-void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn,
+void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn,
                               const ngtcp2_version_cid& vc)
 {
     if (!(data[0] & 0x80))
@@ -364,7 +379,7 @@ void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::Sock
         // A short header for no connection: the client still thinks it
         // has one (this server lost it: a restart, an idle timeout).
         if (data.size() >= QUIC_CID_LEN + 22) {
-            send_stateless_reset(data.size(), vc.dcid, vc.dcidlen, peer);
+            send_stateless_reset(data.size(), vc.dcid, vc.dcidlen, path);
         }
         else {
             stats_.dropped++;
@@ -381,10 +396,11 @@ void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::Sock
     }
     if (!accepting_ || connections_ >= config_.max_connections) {
         stats_.refused++;
-        send_stateless_close(hd, peer, NGTCP2_CONNECTION_REFUSED);
+        send_stateless_close(hd, path, NGTCP2_CONNECTION_REFUSED);
         return;
     }
 
+    const reactor::SocketAddress& peer = path.peer;
     ngtcp2_cid odcid{};
     bool validated = false;
     bool retried = false;
@@ -428,7 +444,7 @@ void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::Sock
         else if (verified != NGTCP2_CRYPTO_ERR_UNREADABLE_TOKEN) {
             // Forged, expired, or for another address (RFC 9000, 8.1.3).
             stats_.invalid_tokens++;
-            send_stateless_close(hd, peer, NGTCP2_INVALID_TOKEN);
+            send_stateless_close(hd, path, NGTCP2_INVALID_TOKEN);
             return;
         }
     }
@@ -441,12 +457,12 @@ void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::Sock
         bool retry = config_.retry == QuicConfig::Retry::ALWAYS ||
                      (config_.retry == QuicConfig::Retry::UNDER_LOAD && handshakes_ >= config_.retry_above_handshakes);
         if (retry) {
-            send_retry(hd, peer, data.size() * 3);
+            send_retry(hd, path, data.size() * 3);
             return;
         }
     }
 
-    auto connection = std::make_unique<QuicServerConnection>(*this, peer);
+    auto connection = std::make_unique<QuicServerConnection>(*this, path);
     if (auto init = connection->init(hd, retried ? &odcid : nullptr, token_type); !init) {
         stats_.io_errors++;
         host_.report(init.error());
@@ -460,9 +476,9 @@ void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::Sock
     stats_.max_handshakes = std::max<uint64_t>(stats_.max_handshakes, handshakes_);
     link(c);
 
-    c->on_packet(data, peer, ecn);
+    c->on_packet(data, path, ecn);
     if (c->wants_retry()) {
-        send_retry(hd, peer, data.size() * 3);
+        send_retry(hd, path, data.size() * 3);
     }
     fibers::fiber(fibers::attributes{"quic connection", config_.fiber_stack_bytes},
         [this, conn = std::move(connection)]() mutable {
@@ -473,7 +489,7 @@ void QuicEndpoint::on_unknown(std::span<const uint8_t> data, const reactor::Sock
     ).detach();
 }
 
-void QuicEndpoint::forward(int cpu, std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn)
+void QuicEndpoint::forward(int cpu, std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn)
 {
     if (!router_->begin_forward(cpu)) {
         stats_.dropped++;       // QUIC recovers a lost packet
@@ -484,19 +500,19 @@ void QuicEndpoint::forward(int cpu, std::span<const uint8_t> data, const reactor
     // runs it, and a remote free of the copy: the cost of a client whose
     // packets the kernel hashes to the wrong CPU (docs/http-design.md).
     std::vector<uint8_t> copy(data.begin(), data.end());
-    reactor::engine().run_at_async(cpu, [router = router_, cpu, copy = std::move(copy), peer, ecn]() {
+    reactor::engine().run_at_async(cpu, [router = router_, cpu, copy = std::move(copy), local = path.local, peer = path.peer, ecn]() {
         router->end_forward(cpu);
         if (QuicEndpoint* ep = router->endpoint(cpu)) {
-            ep->receive_forwarded(copy, peer, ecn);
+            ep->receive_forwarded(copy, {local, peer}, ecn);
         }
     });
 }
 
-void QuicEndpoint::receive_forwarded(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn)
+void QuicEndpoint::receive_forwarded(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn)
 {
     forwarded_running_++;
     stats_.forwarded_in++;
-    on_packet(data, peer, ecn, true);
+    on_packet(data, path, ecn, true);
     if (--forwarded_running_ == 0) {
         forwarded_done_.notify_all();
     }
@@ -544,12 +560,22 @@ void QuicEndpoint::connection_ended(QuicServerConnection*, bool handshake_pendin
     host_.connection_ended();
 }
 
-Expected<void> QuicEndpoint::send(std::span<const uint8_t> data, const reactor::SocketAddress& peer, reactor::Ecn ecn,
-                                  std::size_t segment_size)
+Expected<void> QuicEndpoint::send(std::span<const uint8_t> data, const ngtcp2_path& path, reactor::Ecn ecn, std::size_t segment_size)
+{
+    LOGOS_TRY(const reactor::SocketAddress peer, reactor::SocketAddress::of(path.remote.addr, path.remote.addrlen));
+    if (!any_address_) {
+        return send(data, QuicPath{local_, peer}, ecn, segment_size);
+    }
+    LOGOS_TRY(const reactor::SocketAddress local, reactor::SocketAddress::of(path.local.addr, path.local.addrlen));
+    return send(data, QuicPath{local, peer}, ecn, segment_size);
+}
+
+Expected<void> QuicEndpoint::send(std::span<const uint8_t> data, const QuicPath& path, reactor::Ecn ecn, std::size_t segment_size)
 {
     reactor::SendDatagram dg{
         .data = data,
-        .peer = &peer,
+        .peer = &path.peer,
+        .local = any_address_ ? &path.local : nullptr,
         .ecn = ecn,
         .segment_size = static_cast<uint16_t>(segment_size < data.size() ? segment_size : 0),
     };
@@ -558,7 +584,7 @@ Expected<void> QuicEndpoint::send(std::span<const uint8_t> data, const reactor::
         // One datagram at a time through the injector.
         std::size_t segment = dg.segment_size ? dg.segment_size : data.size();
         for (std::size_t at = 0; at < data.size(); at += segment) {
-            (void)faults_->pass(FaultDirection::SEND, data.subspan(at, std::min(segment, data.size() - at)), local_, peer, ecn);
+            (void)faults_->pass(FaultDirection::SEND, data.subspan(at, std::min(segment, data.size() - at)), path.local, path.peer, ecn);
         }
     }
     else {
@@ -569,7 +595,7 @@ Expected<void> QuicEndpoint::send(std::span<const uint8_t> data, const reactor::
     return {};
 }
 
-void QuicEndpoint::send_version_negotiation(const ngtcp2_version_cid& vc, const reactor::SocketAddress& peer)
+void QuicEndpoint::send_version_negotiation(const ngtcp2_version_cid& vc, const QuicPath& path)
 {
     stats_.version_negotiations++;
     // A reserved version (0x?a?a?a?a) first (RFC 9000, 6.3 and 15: greasing),
@@ -589,10 +615,10 @@ void QuicEndpoint::send_version_negotiation(const ngtcp2_version_cid& vc, const 
     if (n <= 0) {
         return;
     }
-    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), peer, reactor::Ecn::NOT_ECT, 0);
+    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), path, reactor::Ecn::NOT_ECT, 0);
 }
 
-void QuicEndpoint::send_retry(const ngtcp2_pkt_hd& hd, const reactor::SocketAddress& peer, std::size_t max_size)
+void QuicEndpoint::send_retry(const ngtcp2_pkt_hd& hd, const QuicPath& path, std::size_t max_size)
 {
     ngtcp2_cid scid;
     if (!cipher_->make_cid(cpu_, scid)) {
@@ -605,7 +631,7 @@ void QuicEndpoint::send_retry(const ngtcp2_pkt_hd& hd, const reactor::SocketAddr
         SslCall call(nullptr);
         ngtcp2_ssize token_size = ngtcp2_crypto_generate_retry_token2(
             token, router_->token_secret().data(), router_->token_secret().size(), hd.version,
-            peer.sockaddr_ptr(), peer.length(), &scid, &hd.dcid, quic_system_now());
+            path.peer.sockaddr_ptr(), path.peer.length(), &scid, &hd.dcid, quic_system_now());
         if (token_size < 0) {
             return;
         }
@@ -616,10 +642,10 @@ void QuicEndpoint::send_retry(const ngtcp2_pkt_hd& hd, const reactor::SocketAddr
         return;
     }
     stats_.retries++;
-    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), peer, reactor::Ecn::NOT_ECT, 0);
+    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), path, reactor::Ecn::NOT_ECT, 0);
 }
 
-void QuicEndpoint::send_stateless_close(const ngtcp2_pkt_hd& hd, const reactor::SocketAddress& peer, uint64_t code)
+void QuicEndpoint::send_stateless_close(const ngtcp2_pkt_hd& hd, const QuicPath& path, uint64_t code)
 {
     uint8_t buf[NGTCP2_MAX_UDP_PAYLOAD_SIZE];
     ngtcp2_ssize n;
@@ -630,11 +656,11 @@ void QuicEndpoint::send_stateless_close(const ngtcp2_pkt_hd& hd, const reactor::
     if (n <= 0) {
         return;
     }
-    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), peer, reactor::Ecn::NOT_ECT, 0);
+    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), path, reactor::Ecn::NOT_ECT, 0);
 }
 
 void QuicEndpoint::send_stateless_reset(std::size_t size, const uint8_t* dcid, std::size_t dcid_size,
-                                        const reactor::SocketAddress& peer)
+                                        const QuicPath& path)
 {
     if (!resets_.take()) {
         stats_.dropped++;
@@ -662,17 +688,18 @@ void QuicEndpoint::send_stateless_reset(std::size_t size, const uint8_t* dcid, s
         return;
     }
     stats_.stateless_resets++;
-    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), peer, reactor::Ecn::NOT_ECT, 0);
+    (void)send(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), path, reactor::Ecn::NOT_ECT, 0);
 }
 
 
 // ---------------------------------------------------------------- QuicServerConnection
 
-QuicServerConnection::QuicServerConnection(QuicEndpoint& endpoint, const reactor::SocketAddress& peer):
-    QuicConnection(endpoint.config().protocol, "quic " + peer.to_string(), &endpoint.registry().first()->info),
+QuicServerConnection::QuicServerConnection(QuicEndpoint& endpoint, const QuicPath& path):
+    QuicConnection(endpoint.config().protocol, "quic " + path.peer.to_string(), &endpoint.registry().first()->info),
     ep_(endpoint),
     config_(endpoint.config()),
-    peer_(peer),
+    peer_(path.peer),
+    first_local_(path.local),
     resets_(endpoint.config().reset_burst, endpoint.config().reset_rate),
     pings_(endpoint.config().ping_burst, endpoint.config().ping_rate)
 {
@@ -745,7 +772,7 @@ Expected<void> QuicServerConnection::init(const ngtcp2_pkt_hd& hd, const ngtcp2_
     }
     params.original_dcid_present = 1;
 
-    ngtcp2_path path = path_of(ep_.local(), peer_);
+    ngtcp2_path path = path_of(first_local_, peer_);
     int rv;
     {
         SslCall call(&tls_stats_);
@@ -860,9 +887,7 @@ void QuicServerConnection::start_draining() noexcept
 
 Expected<void> QuicServerConnection::send_close_packet()
 {
-    const ngtcp2_path* path = ngtcp2_conn_get_path(conn_);
-    LOGOS_TRY(reactor::SocketAddress to, reactor::SocketAddress::of(path->remote.addr, path->remote.addrlen));
-    return ep_.send(close_packet_, to, reactor::Ecn::NOT_ECT, 0);
+    return ep_.send(close_packet_, *ngtcp2_conn_get_path(conn_), reactor::Ecn::NOT_ECT, 0);
 }
 
 void QuicServerConnection::cancel_all(std::string_view reason) noexcept
@@ -872,7 +897,7 @@ void QuicServerConnection::cancel_all(std::string_view reason) noexcept
     }
 }
 
-void QuicServerConnection::on_packet(std::span<const uint8_t> data, const reactor::SocketAddress& from, reactor::Ecn ecn) noexcept
+void QuicServerConnection::on_packet(std::span<const uint8_t> data, const QuicPath& from, reactor::Ecn ecn) noexcept
 {
     switch (state_)
     {
@@ -894,7 +919,7 @@ void QuicServerConnection::on_packet(std::span<const uint8_t> data, const reacto
         return;
     }
 
-    ngtcp2_path path = path_of(ep_.local(), from);
+    ngtcp2_path path = path_of(from.local, from.peer);
     ngtcp2_pkt_info pi{};
     pi.ecn = static_cast<uint8_t>(ecn);
     int rv;
@@ -1041,9 +1066,8 @@ Expected<void> QuicServerConnection::write_all()
         if (n == 0) {
             return {};
         }
-        LOGOS_TRY(reactor::SocketAddress to, reactor::SocketAddress::of(ps.path.remote.addr, ps.path.remote.addrlen));
         std::size_t size = static_cast<std::size_t>(n);
-        LOGOS_TRY_VOID(ep_.send(std::span<const uint8_t>(tx_.data(), size), to, static_cast<reactor::Ecn>(pi.ecn & 0x3), gso_size));
+        LOGOS_TRY_VOID(ep_.send(std::span<const uint8_t>(tx_.data(), size), ps.path, static_cast<reactor::Ecn>(pi.ecn & 0x3), gso_size));
         account(size, config_.yield_after_bytes, &ep_.mutable_stats().budget_yields);
         ts = quic_now();
     }

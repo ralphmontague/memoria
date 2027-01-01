@@ -168,6 +168,15 @@ if (MSQLD_PYTHON)
         COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies_${kind} ${kind})
       set_tests_properties(msqld.copies.${kind} PROPERTIES LABELS msqld TIMEOUT 300)
     endforeach()
+    # Servers that are known by names, which a library looks up in a file (GL-c). A sanitizer's runtime is to be the first library.
+    if(NOT (USE_ASAN OR USE_USAN OR USE_TSAN))
+      add_library(msqld_hosts_shim MODULE hosts_shim.cpp)
+      target_link_libraries(msqld_hosts_shim PRIVATE ${CMAKE_DL_LIBS})
+      add_test(NAME msqld.copies.named
+        COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies_named named
+          $<TARGET_FILE:msqld_hosts_shim>)
+      set_tests_properties(msqld.copies.named PROPERTIES LABELS msqld TIMEOUT 300)
+    endif()
   endif()
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz

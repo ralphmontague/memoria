@@ -438,7 +438,10 @@ TEST_CASE("servers that are not of one group", "[links]")
     CHECK_THAT(bad([](auto& s) { s.plain = false; s.certificate = s.key = s.authority = ""; }), ContainsSubstring("are not protected"));
     CHECK_THAT(bad([](auto& s) { s.self = 7; }), ContainsSubstring("all addresses"));
     CHECK_THAT(bad([](auto& s) { s.group = ""; }), ContainsSubstring("group's name"));
-    CHECK_THAT(bad([](auto& s) { s.servers[2].host = "a.b"; }), ContainsSubstring("no IPv4 address"));
+    CHECK_THAT(bad([](auto& s) { s.servers[2].host = "10.0.0.256"; }), ContainsSubstring("no IPv4 address"));
+    // A name, and nothing says where this server itself listens, though whoever comes is believed.
+    CHECK_THAT(bad([](auto& s) { s.servers[1].host = "a.b"; }), ContainsSubstring(certified ? "no error" : "the address to listen at has to be said"));
+    CHECK_THAT(bad([](auto& s) { s.listen = "a.b"; }), ContainsSubstring("the address to listen at, \"a.b\", is no IPv4 address"));
     // A port that somebody has.
     const auto again = must(HrpcLinks::make(settings(1, at)));
     CHECK_FALSE(again->start(got.take(), got.hear()));
@@ -876,7 +879,7 @@ TEST_CASE("addresses that change", "[links]")
     };
     CHECK_THAT(bad([](auto& a) { a.erase(1); }), ContainsSubstring("the server 1 is to be among the addresses, with its own one"));
     CHECK_THAT(bad([](auto& a) { a[1].port++; }), ContainsSubstring("the server 1 is to be among the addresses, with its own one"));
-    CHECK_THAT(bad([](auto& a) { a[2].host = "a.b"; }), ContainsSubstring("the server 2 is at \"a.b\", which is no IPv4 address"));
+    CHECK_THAT(bad([](auto& a) { a[2].host = "a..b"; }), ContainsSubstring("the server 2: \"a..b\" is no IPv4 address and no name of a host"));
     CHECK(links[0]->connected(2));
     CHECK(comes(0, 1));
     for (const auto& l: links) l->stop();
@@ -887,6 +890,198 @@ TEST_CASE("addresses that change", "[links]")
     CHECK(in(10s, [&] { return connected(0, 1); }));
     CHECK(comes(0, 1));
     for (const size_t i: {0, 1}) links[i]->stop();
+}
+
+TEST_CASE("names that a host can have", "[links]")
+{
+    for (const std::string good: {"127.0.0.1", "db1", "db1.lab", "DB-1.our_group.lab", "1a", "10.0.0.a1", "4.3.2.1.in-addr.arpa", "x0"}) {
+        INFO(good);
+        CHECK(HrpcLinks::is_host(good));
+    }
+    for (const std::string bad: {std::string(""), std::string("."), std::string("db1."), std::string(".lab"), std::string("a..b"), std::string("10.0.0.256"), std::string("10.1"),
+                                 std::string("1"), std::string("10.0.0.0x10"), std::string("-a"), std::string("a-.b"), std::string("a b"), std::string("a/b"), std::string("*.lab"),
+                                 std::string("db\0", 3), std::string(64, 'a'), std::string("::1")}) {
+        INFO(bad);
+        CHECK_FALSE(HrpcLinks::is_host(bad));
+    }
+    std::string longest;
+    while (longest.size() < 250) longest += "abcdefghi.";
+    CHECK(HrpcLinks::is_host(longest + "abc"));
+    CHECK_FALSE(HrpcLinks::is_host(longest + "abcd"));
+    CHECK_THAT(std::string(HrpcLinks::is_host("::1").error().message()), ContainsSubstring("IPv6 is not built"));
+}
+
+namespace {
+
+// A server of names.
+struct Names {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::map<std::string, std::vector<std::string>> all;
+    std::map<std::string, size_t> asked;
+    bool silent{};                              // it does not answer
+    size_t waits{};                             // who waits for it then
+    void set(const std::string& name, std::vector<std::string> at)
+    {
+        const std::lock_guard guard(lock);
+        all[name] = std::move(at);
+    }
+    void answers(bool yes)
+    {
+        const std::lock_guard guard(lock);
+        silent = !yes;
+        changed.notify_all();
+    }
+    size_t times(const std::string& name)
+    {
+        const std::lock_guard guard(lock);
+        return asked[name];
+    }
+    size_t waiting()
+    {
+        const std::lock_guard guard(lock);
+        return waits;
+    }
+    Expected<std::vector<reactor::IPAddress>> lookup(const std::string& name)
+    {
+        std::unique_lock guard(lock);
+        asked[name]++;
+        waits++;
+        changed.wait(guard, [&] { return !silent; });
+        waits--;
+        const auto it = all.find(name);
+        if (it == all.end()) return make_error(ErrorCode::IO, "the name \"{}\" is not known: nobody has heard of it", name);
+        std::vector<reactor::IPAddress> r;
+        for (const auto& a: it->second) r.push_back(*reactor::parse_ipv4(U8StringView(a)));
+        // Each answer begins with another one, and who took them by their places would get the same one again and again.
+        if (!r.empty()) std::ranges::rotate(r, r.end() - ptrdiff_t(asked[name] % r.size()));
+        return r;
+    }
+};
+
+}
+
+// The address of a server changes, its name is not known for a while, has several addresses, or is another one's; and the server of names is gone.
+TEST_CASE("names of hosts", "[links][certificates]")
+{
+    reactor_runs();
+    BOTH_KINDS();
+    const auto port = ports(3);
+    Names names;
+    std::array<Got, 3> got;
+    std::array<std::shared_ptr<HrpcLinks>, 3> links;
+    const auto open = [&](size_t i, const std::string& listen) {
+        auto s = settings(i + 1, port);
+        for (auto& [id, a]: s.servers) a = {std::format("node-{}", id), a.port};
+        s.listen = listen;
+        s.lookup = [&names](const std::string& name) { return names.lookup(name); };
+        links[i] = must(HrpcLinks::make(s));
+        must(links[i]->start(got[i].take(), got[i].hear()));
+    };
+    const auto stop = [&](size_t i) { links[i]->stop(); };
+    const auto both = [&](size_t a, size_t b) { return links[a]->connected(b + 1) && links[b]->connected(a + 1); };
+    const auto comes = [&](size_t from, size_t to) {
+        const size_t had = got[to].size();
+        return in(10s, [&] {                    // what goes just when a connection ends is lost
+            replication::Message m;
+            m.from = from + 1;
+            m.to = to + 1;
+            links[from]->send(0, std::move(m));
+            std::this_thread::sleep_for(5ms);
+            return got[to].size() > had;
+        });
+    };
+    names.set("node-1", {"127.0.0.1"});
+    names.set("node-3", {"127.0.0.3"});
+
+    // Nobody knows the second one. Without a certificate it has to be said that all addresses are meant.
+    open(0, certified ? "" : "0.0.0.0");
+    open(1, "127.0.0.2");
+    REQUIRE(in(10s, [&] { return links[1]->connected(1) && names.times("node-2") > 2; }));
+    CHECK_FALSE(links[0]->connected(2));
+    CHECK_THAT(links[0]->stats().why, ContainsSubstring("nobody has heard of it"));
+    CHECK(links[0]->stats().refused == 0);
+    names.set("node-2", {"127.0.0.2"});
+    REQUIRE(in(10s, [&] { return both(0, 1); }));
+    CHECK(comes(0, 1));
+    CHECK(comes(1, 0));
+
+    // A connection that is there does not ask, and is not touched by what the name says now.
+    const size_t asked = names.times("node-2");
+    names.set("node-2", {"127.0.0.22"});
+    std::this_thread::sleep_for(300ms);
+    CHECK(names.times("node-2") == asked);
+    CHECK(comes(0, 1));
+    // It is there now.
+    stop(1);
+    open(1, "127.0.0.22");
+    REQUIRE(in(10s, [&] { return both(0, 1); }));
+    CHECK(comes(0, 1));
+    CHECK(names.times("node-2") > asked);
+
+    // Several addresses: nobody is at the first ones, or another server.
+    stop(1);
+    names.set("node-2", {"127.0.0.9", "127.0.0.3", "127.0.0.30", "127.0.0.8"});
+    open(2, "127.0.0.3");
+    open(1, "127.0.0.30");
+    REQUIRE(in(20s, [&] { return both(0, 1) && both(0, 2) && both(1, 2); }));
+    CHECK(comes(0, 1));
+
+    // Nobody knows names any more. All are where they were.
+    for (const bool silent: {false, true}) {
+        CAPTURE(silent);
+        if (silent) {
+            names.answers(false);
+        }
+        else {
+            const std::lock_guard guard(names.lock);
+            names.all.clear();
+        }
+        stop(1);
+        {
+            // This one is new and knows nobody, but is found.
+            open(1, "127.0.0.30");
+            REQUIRE(in(10s, [&] { return links[0]->connected(2) && links[2]->connected(2); }));
+            CHECK(comes(0, 1));
+            CHECK_THAT(links[0]->stats().why, ContainsSubstring("It is looked for where it was, at 127.0.0.30"));
+            CHECK_THAT(links[0]->stats().why, silent ? ContainsSubstring("nobody says yet where \"node-2\" is") : ContainsSubstring("nobody has heard of it"));
+            CHECK_FALSE(links[1]->connected(1));
+        }
+        names.set("node-1", {"127.0.0.1"});
+        names.set("node-2", {"127.0.0.30"});
+        names.set("node-3", {"127.0.0.3"});
+        if (silent) {
+            // Nobody waits for it at an end.
+            CHECK(names.waiting() > 0);
+            const auto began = std::chrono::steady_clock::now();
+            stop(1);
+            CHECK(std::chrono::steady_clock::now() - began < 2s);
+            links[1].reset();
+            CHECK(names.waiting() > 0);
+            names.answers(true);
+            open(1, "127.0.0.30");
+        }
+        REQUIRE(in(10s, [&] { return both(0, 1) && both(1, 2); }));
+    }
+
+    // A name that leads to another server, which says so.
+    stop(1);
+    stop(2);
+    {
+        auto s = settings(1, port);
+        for (auto& [id, a]: s.servers) a = {std::format("node-{}", id), id == 2 ? port[2] : a.port};
+        s.listen = "127.0.0.1";
+        s.lookup = [&names](const std::string& name) { return names.lookup(name); };
+        stop(0);
+        links[0] = must(HrpcLinks::make(s));
+        names.set("node-2", {"127.0.0.3"});
+        open(2, "127.0.0.3");
+        must(links[0]->start(got[0].take(), got[0].hear()));
+        REQUIRE(in(10s, [&] { return links[0]->stats().refused > 1; }));
+        CHECK_THAT(links[0]->stats().why, ContainsSubstring(certified ? "hostname mismatch" : "the server 2 is called, and this is the server 3"));
+        CHECK(in(10s, [&] { return links[0]->connected(3); }));
+    }
+    for (const size_t i: {0, 2}) stop(i);
 }
 
 // One that goes while a connection to it is being made, or between two tries.

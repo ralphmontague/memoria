@@ -16,6 +16,7 @@
 
 
 #include <memoria/reactor/linux/linux_socket_impl.hpp>
+#include <memoria/reactor/socket.hpp>
 #include <memoria/core/tools/bzero_struct.hpp>
 #include <memoria/core/error.hpp>
 
@@ -24,6 +25,11 @@
 #endif
 
 
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+
+#include <netdb.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -34,6 +40,30 @@
 
 namespace memoria {
 namespace reactor {
+
+Expected<std::vector<IPAddress>> lookup_ipv4(const std::string& host)
+{
+    if (auto ip = parse_ipv4(U8StringView(host))) {
+        return std::vector{*ip};
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;        // one of each address
+    addrinfo* all = nullptr;
+    if (const int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &all); rc != 0) {
+        const int err = errno;
+        return make_error(ErrorCode::IO, "the name \"{}\" is not known: {}", host, rc == EAI_SYSTEM ? std::strerror(err) : ::gai_strerror(rc));
+    }
+    std::vector<IPAddress> addresses;
+    for (const addrinfo* one = all; one; one = one->ai_next) {
+        const in_addr a = reinterpret_cast<const sockaddr_in*>(one->ai_addr)->sin_addr;
+        if (std::ranges::none_of(addresses, [&](const IPAddress& b) { return b.to_in_addr().s_addr == a.s_addr; })) {
+            addresses.push_back(IPAddress(a));
+        }
+    }
+    ::freeaddrinfo(all);
+    return addresses;
+}
 
 IPAddress::IPAddress()
 {

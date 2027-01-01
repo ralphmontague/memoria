@@ -295,10 +295,11 @@ int serve()
     // Its databases have copies on other servers (docs/msqld-copies-design.md, 13).
     so.makes_group = opts.count("make-group") > 0;
     msqld::GroupSettings::Ways ways{.plain = opts.count("copies-plain") > 0};
-    for (const auto& [name, file]: {std::pair{"copies-cert", &ways.certificate}, {"copies-key", &ways.key}, {"copies-ca", &ways.authority}}) {
+    for (const auto& [name, file]: {std::pair{"copies-cert", &ways.certificate}, {"copies-key", &ways.key}, {"copies-ca", &ways.authority}, {"copies-listen", &ways.listen}}) {
         if (opts.count(name)) *file = opts[name].as<std::string>();
     }
-    if (opts.count("copies") || opts.count("copy") || opts.count("copies-cert") || opts.count("copies-key") || opts.count("copies-ca")) {
+    if (opts.count("copies") || opts.count("copy") || opts.count("copies-cert") || opts.count("copies-key") || opts.count("copies-ca") ||
+        opts.count("copies-listen")) {
         const char* no = !opts.count("copies") || !opts.count("copy") ? "--copies and --copy go together"
                        : so.data.empty()        ? "--copies needs --data"
                        : so.makes_group         ? "--make-group comes first, and --copies when the directory was copied to the other servers"
@@ -631,7 +632,8 @@ int main(int argc, char** argv)
         ("make-group", "the databases of --data are to have copies on other servers: writes what all of them begin with, and ends. The directory is then to be "
          "copied to each of them (docs/msqld-copies-design.md)")
         ("copies", boost::program_options::value<std::string>(),
-         "ID=HOST:PORT,... (IPv4): the servers with the same databases as --data, this one too, and where each listens to the others (UDP; TCP with --copies-plain). "
+         "ID=HOST:PORT,...: the servers with the same databases as --data, this one too, and where each listens to the others (UDP; TCP with --copies-plain). HOST is an "
+         "IPv4 address or a name, which is asked for at each new connection, so its address may change. "
          "ID=NAME@HOST:PORT if a server's certificate is of NAME and not of HOST. One of them leads, and its "
          "sessions write; a COMMIT returns when a majority has it. The sessions of the others read")
         ("copy", boost::program_options::value<uint64_t>(), "ID: which of --copies this server is")
@@ -643,6 +645,8 @@ int main(int argc, char** argv)
         ("copies-key", boost::program_options::value<std::string>(), "its private key (PEM), which nobody else can read")
         ("copies-ca", boost::program_options::value<std::string>(),
          "the authority (PEM) of the certificates of --copies, which is for them alone: whoever it signs a server's name for is that server")
+        ("copies-listen", boost::program_options::value<std::string>(),
+         "the IPv4 address at which this server listens to the others of --copies, 0.0.0.0 for all. By default its HOST there, or all if that is a name")
         ("copies-plain", "the servers of --copies talk over TCP, and whoever can reach their ports is believed: that has to be so")
         ("commit-flushes", boost::program_options::value<int>()->default_value(1),
          "flushes of the disk for each commit of an OLTP store. 1: if the last commit before a crash is damaged, the server goes back to the one "

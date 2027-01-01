@@ -138,6 +138,12 @@ public:
 // ErrorCode::PARSE_ERROR for a text that is not an IPv4 address.
 [[nodiscard]] Expected<IPAddress> parse_ipv4(U8StringView str);
 
+// The IPv4 addresses of a host, each once, in the system's order; of an
+// address itself it alone. Asks the system (getaddrinfo), which may take many
+// seconds and blocks the thread: in a reactor for run_in_thread_pool().
+// ErrorCode::IO if the name is not known.
+[[nodiscard]] Expected<std::vector<IPAddress>> lookup_ipv4(const std::string& host);
+
 // ErrorCode::UNSUPPORTED: not implemented.
 [[nodiscard]] Expected<IPAddress> parse_ipv6(U8StringView str);
 

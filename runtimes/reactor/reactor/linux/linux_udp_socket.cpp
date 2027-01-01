@@ -45,8 +45,9 @@ constexpr std::size_t MAX_GSO_SEGMENTS = 64;
 constexpr std::size_t MAX_UDP_PAYLOAD  = 65535 - 8 - 40;
 
 // Control data of one message: UDP_GRO or UDP_SEGMENT, and IP_TOS or
-// IPV6_TCLASS, each an int; room for both families on a dual-stack socket.
-constexpr std::size_t CONTROL_SIZE = CMSG_SPACE(sizeof(int)) * 4;
+// IPV6_TCLASS, each an int; room for both families on a dual-stack socket. And
+// IP_PKTINFO or IPV6_PKTINFO, the larger one.
+constexpr std::size_t CONTROL_SIZE = CMSG_SPACE(sizeof(int)) * 4 + CMSG_SPACE(sizeof(in6_pktinfo));
 
 struct alignas(cmsghdr) ControlBuffer {
     unsigned char bytes[CONTROL_SIZE];
@@ -266,6 +267,17 @@ Expected<void> UdpSocketImpl::open(const IPAddress& address, uint16_t port)
         }
     }
 
+    if (options_.local_address)
+    {
+        // An IPv6 socket has IPv4 traffic with v4-mapped addresses, here too.
+        if (v6) {
+            LOGOS_TRY_VOID(set_int_option(fd_, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1, "IPV6_RECVPKTINFO"));
+        }
+        else {
+            LOGOS_TRY_VOID(set_int_option(fd_, IPPROTO_IP, IP_PKTINFO, 1, "IP_PKTINFO"));
+        }
+    }
+
     // Offloads the kernel may lack are not errors: GSO is probed, and GRO
     // stays off if the kernel refuses it.
     {
@@ -335,6 +347,18 @@ void UdpSocketImpl::parse_control(const msghdr& hdr, RecvDatagram& datagram) con
             std::memcpy(&tclass, CMSG_DATA(cmsg), sizeof(tclass));
             datagram.ecn = static_cast<Ecn>(tclass & 0x3);
         }
+        else if (cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_PKTINFO && local_.is_v4()) {
+            in_pktinfo info{};
+            std::memcpy(&info, CMSG_DATA(cmsg), sizeof(info));
+            datagram.local = local_;
+            reinterpret_cast<sockaddr_in*>(datagram.local.sockaddr_ptr())->sin_addr = info.ipi_spec_dst;
+        }
+        else if (cmsg->cmsg_level == IPPROTO_IPV6 && cmsg->cmsg_type == IPV6_PKTINFO) {
+            in6_pktinfo info{};
+            std::memcpy(&info, CMSG_DATA(cmsg), sizeof(info));
+            datagram.local = local_;
+            reinterpret_cast<sockaddr_in6*>(datagram.local.sockaddr_ptr())->sin6_addr = info.ipi6_addr;
+        }
     }
 }
 
@@ -360,7 +384,7 @@ Expected<std::size_t> UdpSocketImpl::receive(std::span<RecvDatagram> datagrams, 
             hdr.msg_namelen = SocketAddress::capacity();
             hdr.msg_iov     = &iovs_[c];
             hdr.msg_iovlen  = 1;
-            if (options_.ecn || gro_enabled_) {
+            if (options_.ecn || gro_enabled_ || options_.local_address) {
                 hdr.msg_control    = controls_[c].bytes;
                 hdr.msg_controllen = CONTROL_SIZE;
             }
@@ -379,6 +403,9 @@ Expected<std::size_t> UdpSocketImpl::receive(std::span<RecvDatagram> datagrams, 
                 dg.truncated = (hdr.msg_flags & MSG_TRUNC) != 0;
                 dg.ecn = Ecn::NOT_ECT;
                 dg.segment_size = 0;
+                if (options_.local_address) {
+                    dg.local = SocketAddress();
+                }
                 if (hdr.msg_controllen > 0) {
                     parse_control(hdr, dg);
                 }
@@ -452,6 +479,29 @@ socklen_t UdpSocketImpl::fill_send_control(unsigned char* control, const SendDat
         used += CMSG_SPACE(sizeof(int));
     }
 
+    if (datagram.local && !datagram.local->empty())
+    {
+        auto* cmsg = reinterpret_cast<cmsghdr*>(control + used);
+        if (local_.is_v4()) {
+            in_pktinfo info{};
+            info.ipi_spec_dst = reinterpret_cast<const sockaddr_in*>(datagram.local->sockaddr_ptr())->sin_addr;
+            cmsg->cmsg_level = IPPROTO_IP;
+            cmsg->cmsg_type  = IP_PKTINFO;
+            cmsg->cmsg_len   = CMSG_LEN(sizeof(info));
+            std::memcpy(CMSG_DATA(cmsg), &info, sizeof(info));
+            used += CMSG_SPACE(sizeof(info));
+        }
+        else {
+            in6_pktinfo info{};
+            info.ipi6_addr = reinterpret_cast<const sockaddr_in6*>(datagram.local->sockaddr_ptr())->sin6_addr;
+            cmsg->cmsg_level = IPPROTO_IPV6;
+            cmsg->cmsg_type  = IPV6_PKTINFO;
+            cmsg->cmsg_len   = CMSG_LEN(sizeof(info));
+            std::memcpy(CMSG_DATA(cmsg), &info, sizeof(info));
+            used += CMSG_SPACE(sizeof(info));
+        }
+    }
+
     return used;
 }
 
@@ -459,6 +509,10 @@ Expected<void> UdpSocketImpl::validate(const SendDatagram& datagram, std::size_t
 {
     if (!datagram.peer && !connected_) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "UDP socket {}: datagram {} has no destination and the socket is not connected", local_.to_string(), idx);
+    }
+    if (datagram.local && !datagram.local->empty() && datagram.local->family() != local_.family()) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "UDP socket {}: datagram {} is to go from {}, an address of another family",
+                          local_.to_string(), idx, datagram.local->to_string());
     }
     if (datagram.segment_size && datagram.data.size() > datagram.segment_size)
     {

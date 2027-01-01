@@ -110,6 +110,13 @@ struct UdpSocketOptions {
     // IPV6_RECVTCLASS) and set it per sent datagram.
     bool ecn{false};
 
+    // Report the address that a datagram was sent to (IP_PKTINFO /
+    // IPV6_RECVPKTINFO), RecvDatagram::local. A socket bound to all addresses
+    // has to answer from that one (SendDatagram::local): the kernel would take
+    // the address of the route back, and the peer does not know it if the
+    // machine has several.
+    bool local_address{false};
+
     // IPV6_V6ONLY for an IPv6 socket; off: the socket also takes IPv4
     // traffic as v4-mapped addresses.
     bool v6_only{true};
@@ -130,6 +137,7 @@ struct RecvDatagram {
 
     std::size_t size{};
     SocketAddress peer;
+    SocketAddress local;        // with UdpSocketOptions::local_address
     Ecn ecn{Ecn::NOT_ECT};
 
     // With GRO: `size` bytes are several datagrams of `segment_size` bytes,
@@ -146,6 +154,10 @@ struct SendDatagram {
 
     // The destination; nullptr on a connected socket.
     const SocketAddress* peer{};
+
+    // The address to send from, one of this machine; its port does not
+    // matter. nullptr or an empty one: the socket's, or the kernel's choice.
+    const SocketAddress* local{};
 
     Ecn ecn{Ecn::NOT_ECT};
 

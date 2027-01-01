@@ -446,6 +446,72 @@ auto udp_errors_test = register_test_in_suite<FnTest<TestState>>("ReactorSuite",
 });
 
 
+// A socket on all addresses says which one a datagram came to, and answers
+// from it: a connected peer takes nothing else. IPv4, and v4-mapped on a
+// dual-stack socket.
+auto udp_local_address_test = register_test_in_suite<FnTest<TestState>>("ReactorSuite", "UdpLocalAddressTest", [](auto& state){
+    for (bool v6: {false, true})
+    {
+        const uint8_t none[16]{};
+        auto made = UdpSocket::create(v6 ? IPAddress(none, false) : IPAddress(), 0, {.ecn = true, .local_address = true, .v6_only = false});
+        if (v6 && !made) {
+            continue;       // a machine without IPv6
+        }
+        UdpSocket server = assert_ok(std::move(made));
+        for (uint8_t last: {1, 2, 77})
+        {
+            UdpSocket client = assert_ok(UdpSocket::create(LOOPBACK, 0));
+            const SocketAddress to(IPAddress(127, 0, 0, last), server.local_address().port());
+            assert_ok(client.connect(to));
+            auto data = payload(last, 100);
+            SendDatagram ask{.data = data};
+            assert_ok(client.send_all(std::span(&ask, 1)));
+
+            RecvBuffers in(1, 200);
+            assert_equals(size_t{1}, assert_ok(server.receive(in.datagrams, UdpSocket::Clock::now() + std::chrono::seconds(5))), "asked");
+            const RecvDatagram& got = in.datagrams[0];
+            assert_equals(server.local_address().port(), got.local.port(), "the socket's port");
+            if (v6) {
+                const uint8_t mapped[16]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, last};
+                const IPAddress local = got.local.address();
+                assert_true(!local.is_v4() && std::equal(mapped, mapped + 16, local.to_in6_addr().s6_addr), "the mapped address that was asked");
+            }
+            else {
+                assert_equals("127.0.0." + std::to_string(last), got.local.address().to_string(), "the address that was asked");
+            }
+
+            // In segments, and with an ECN codepoint: all the control data there is.
+            auto answer = payload(9, 150);
+            SendDatagram back{.data = answer, .peer = &got.peer, .local = &got.local, .ecn = Ecn::ECT_0, .segment_size = 100};
+            assert_ok(server.send_all(std::span(&back, 1)));
+            RecvBuffers out(2, 200);
+            size_t n = 0, bytes = 0;
+            while (n < 2) {
+                size_t more = assert_ok(client.receive(std::span(out.datagrams).subspan(n), UdpSocket::Clock::now() + std::chrono::seconds(5)));
+                assert_true(more > 0, "the answer comes from the address that was asked");
+                for (size_t c = n; c < n + more; c++) {
+                    bytes += out.datagrams[c].size;
+                }
+                n += more;
+            }
+            assert_equals(size_t{150}, bytes, "the answer");
+            assert_ok(client.close());
+        }
+        assert_ok(server.close());
+    }
+
+    // An address of another family is no source.
+    UdpSocket s = assert_ok(UdpSocket::create(LOOPBACK, 0));
+    const uint8_t none[16]{};
+    const SocketAddress other(IPAddress(none, false), 1);
+    auto data = payload(1, 10);
+    SendDatagram dg{.data = data, .peer = &s.local_address(), .local = &other};
+    auto r = s.send(std::span(&dg, 1));
+    assert_true(!r && error_code(r.error()) == ErrorCode::INVALID_ARGUMENT, "an IPv6 source on an IPv4 socket");
+    assert_ok(s.close());
+});
+
+
 // Sockets release their fds, also when they are dropped without close().
 auto udp_fd_release_test = register_test_in_suite<FnTest<TestState>>("ReactorSuite", "UdpFdReleaseTest", [](auto& state){
     {

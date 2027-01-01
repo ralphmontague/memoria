@@ -213,13 +213,14 @@ regardless of the libraries:
   `for_each_segment` cuts it), `UDP_SEGMENT` for GSO when the kernel has it (the socket cuts a
   buffer itself when it does not, when the option is off, or after an `EIO` from a device
   without checksum offload), ECN read and set per datagram on both families, buffer sizes,
-  `IPV6_V6ONLY`, the batch size;
+  `IPV6_V6ONLY`, the batch size, and since 2027-01-01 `local_address`, which address a datagram
+  came to (`IP_PKTINFO`). `SendDatagram::local` is the address that an answer goes from: a QUIC
+  endpoint on a wildcard address answers from the one that it was asked at;
 - readers and writers wait in separate FIFO queues of the scheduler; a timed wait leaves its
   queue when the deadline passes; `close()` wakes every waiter, which then returns 0.
 
-Its tests are in tests-rr (`udp_socket_test.cpp`, always built). Not done: `IP_PKTINFO` (the
-local address of a datagram on a socket bound to a wildcard, which QUIC needs on a multihomed
-server), `IP_RECVERR` (ICMP errors, path MTU), `SO_TXTIME` pacing.
+Its tests are in tests-rr (`udp_socket_test.cpp`, always built). Not done: `IP_RECVERR`
+(ICMP errors, path MTU), `SO_TXTIME` pacing.
 
 
 ## The server (`runtimes/http`)
@@ -1103,7 +1104,7 @@ drain time).
   HTTP/3's endpoint per CPU, the connection-ID router and cross-CPU forwarding, Retry, Version
   Negotiation, stateless resets, the closing and draining periods, stream dispatch bounded by
   the stream credit, flow control, cancellation, GOAWAY on stop, its flood limits, the client.
-- IPv6 TCP sockets; `IP_PKTINFO` on UDP (HTTP/3 on a wildcard address of a multihomed host).
+- IPv6 TCP sockets.
 - Session ticket key rotation and certificate reload (a new `TlsContext` for new connections).
 - A stack cache per size in the fiber scheduler for the handlers' small stacks.
 - NEW_TOKEN for returning QUIC clients; `SO_ATTACH_REUSEPORT_EBPF` to route by connection ID in

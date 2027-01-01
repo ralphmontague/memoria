@@ -290,15 +290,16 @@ struct Server {
     std::vector<fibers::fiber> loops;
     fibers::fiber acceptor;
 
-    explicit Server(std::shared_ptr<quic::TlsContext> tls, std::string secret = {})
+    explicit Server(std::shared_ptr<quic::TlsContext> tls, std::string secret = {}, reactor::IPAddress address = {127, 0, 0, 1}, uint16_t port = 0,
+                    quic::QuicConfig::Retry retry = quic::QuicConfig::Retry::NEVER)
     {
         auto endpoints = st::EndpointRepository::make();
         endpoints->add_handler(WHOAMI, whoami_handler);
         QuicServerConfig config;
-        config.quic.address = reactor::IPAddress(127, 0, 0, 1);
-        config.quic.port = 0;
+        config.quic.address = address;
+        config.quic.port = port;
         config.quic.tls = std::move(tls);
-        config.quic.retry = quic::QuicConfig::Retry::NEVER;
+        config.quic.retry = retry;
         config.secret = std::move(secret);
         server = require_value(reactor::hrpc::make_quic_server(std::move(config), endpoints));
         require_value(server->listen());
@@ -574,6 +575,27 @@ TEST_CASE( "QUIC mTLS: a server takes another certificate while it runs", "[mtls
     }
     CHECK(eventually([&] { return kept.expired(); }));
     CHECK(connect("node-1.cluster"));
+}
+
+
+// The client takes packets only from the address that it called. 127.0.0.2 is none that the kernel would choose by itself.
+TEST_CASE( "QUIC mTLS: a server on all addresses answers from the one that was called", "[mtls]" ) {
+    if (skip_unless_quic()) {
+        SKIP("--transport quic only");
+    }
+    using Retry = quic::QuicConfig::Retry;
+    for (const auto retry: {Retry::NEVER, Retry::ALWAYS})
+    {
+        Server server(cluster_server_tls(), {}, reactor::IPAddress(0, 0, 0, 0), 0, retry);
+        for (const uint8_t last: {2, 1, 9}) {
+            auto options = client_options(server.port(), client_tls(pki().cluster_ca, pki().node3), "node-1.cluster");
+            options.address = reactor::IPAddress(127, 0, 0, last);
+            Client client(require_value(reactor::hrpc::open_quic_session(std::move(options), st::EndpointRepository::make())));
+            seen = {};
+            require_value(require_value(client.session->call(WHOAMI, Request::make()))->wait());
+            CHECK(seen.name == "node-3.cluster");
+        }
+    }
 }
 
 
