@@ -240,6 +240,12 @@ public:
     virtual uint16_t port() const = 0;
     // The endpoint's counters; empty on a shared port.
     virtual quic::QuicStats stats() const = 0;
+    // New certificates while it runs: another TLS context (a server's, with
+    // ALPN hrpc/1) for the connections that come from now on. Those that are
+    // there go on with theirs. On the server's CPU. ErrorCode::
+    // INVALID_ARGUMENT, and nothing changes, for a context that is not one,
+    // before listen() and on a shared port, whose endpoint it is not.
+    [[nodiscard]] virtual Expected<void> set_tls(std::shared_ptr<quic::TlsContext> tls) = 0;
     // Refuses new sessions and drains the open ones (SESSION_DRAIN on the
     // control stream; calls that arrive later are reset with HRPC_REFUSED;
     // a session closes with HRPC_NO_ERROR when its calls have ended); after

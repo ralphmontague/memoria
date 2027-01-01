@@ -377,6 +377,8 @@ public:
     // (pg_hba_file_rules).
     Expected<void> load_hba();
     bool reload_hba();
+    // SIGHUP and pg_reload_conf(): pg_hba.conf and the group's certificates.
+    void reload();
     std::shared_ptr<const pgwire::HbaFile> hba() const;
     std::vector<sql::Database::HbaRuleRow> hba_rules() const;
 private:

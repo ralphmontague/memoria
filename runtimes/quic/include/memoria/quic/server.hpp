@@ -73,6 +73,8 @@ public:
 
     uint16_t port() const noexcept {return endpoint_->port();}
     const QuicStats& stats() const noexcept {return endpoint_->stats();}
+    // QuicEndpoint::set_tls().
+    [[nodiscard]] Expected<void> set_tls(std::shared_ptr<TlsContext> tls) {return endpoint_->set_tls(std::move(tls));}
     const std::shared_ptr<QuicRouter>& router() const noexcept {return router_;}
 
     // Refuses new connections, drains the open ones (each application's

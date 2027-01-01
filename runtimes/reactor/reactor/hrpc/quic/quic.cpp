@@ -2360,6 +2360,8 @@ public:
         identity.names = std::move(id->names);
         identity.fingerprint = std::move(id->fingerprint);
         identity.common_name = std::move(id->common_name);
+        identity.not_before = id->not_before;
+        identity.not_after = id->not_after;
         peer_ = conn_->peer_text() + " " + identity.display_name();
         identity_ = std::move(identity);
     }
@@ -2761,6 +2763,14 @@ public:
     uint16_t port() const override {return server_ ? server_->port() : 0;}
 
     quic::QuicStats stats() const override {return server_ ? server_->stats() : quic::QuicStats{};}
+
+    Expected<void> set_tls(std::shared_ptr<quic::TlsContext> tls) override
+    {
+        if (!server_) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "HRPC: this QUIC server has no port of its own that listens");
+        }
+        return server_->set_tls(std::move(tls));
+    }
 
     Expected<void> stop(std::chrono::milliseconds drain) override
     {

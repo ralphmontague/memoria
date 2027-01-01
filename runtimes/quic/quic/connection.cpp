@@ -72,15 +72,16 @@ QuicConnection::~QuicConnection() noexcept
     }
 }
 
-Expected<void> QuicConnection::init_ssl(const TlsContext& context)
+Expected<void> QuicConnection::init_ssl(std::shared_ptr<TlsContext> context)
 {
+    tls_ = std::move(context);
     std::string_view with = is_server() ? "with" : "to";
     SslCall call(&tls_stats_);
     if (ngtcp2_crypto_ossl_ctx_new(&ossl_, nullptr) != 0) {
         ossl_ = nullptr;
         return make_error(ErrorCode::TLS, "{} {} {}: ngtcp2_crypto_ossl_ctx_new failed", protocol_, with, peer_text_);
     }
-    ssl_ = SSL_new(context.get());
+    ssl_ = SSL_new(tls_->get());
     if (!ssl_) {
         return make_error(ErrorCode::TLS, "{} {} {}: SSL_new: {}", protocol_, with, peer_text_, call.errors());
     }

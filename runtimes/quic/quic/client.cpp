@@ -283,7 +283,7 @@ Expected<void> QuicClientConnection::init_tls(const std::string& name)
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} client: the TLS context must be a client context (ALPN \"{}\")",
                           protocol_, own_info_.alpn);
     }
-    LOGOS_TRY_VOID(init_ssl(*config_.tls));
+    LOGOS_TRY_VOID(init_ssl(config_.tls));
     SslCall call(&tls_stats_);
     if (config_.resumption)
     {

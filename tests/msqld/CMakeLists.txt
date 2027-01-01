@@ -161,6 +161,14 @@ if (MSQLD_PYTHON)
   add_test(NAME msqld.copies
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies)
   set_tests_properties(msqld.copies PROPERTIES LABELS msqld TIMEOUT 300)
+  if(TARGET HRPCQuicLib)
+    # The same over connections with certificates, and the certificates by themselves (docs/group-links-design.md, GL-b).
+    foreach(kind certificates renewed)
+      add_test(NAME msqld.copies.${kind}
+        COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies_${kind} ${kind})
+      set_tests_properties(msqld.copies.${kind} PROPERTIES LABELS msqld TIMEOUT 300)
+    endforeach()
+  endif()
   # Malformed clients and binary parameters (docs/system-review.md, X-R6).
   add_test(NAME msqld.fuzz
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/fuzz 80)

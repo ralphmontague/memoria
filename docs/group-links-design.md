@@ -1,8 +1,8 @@
 # Certificates and QUIC between the servers of a group
 
-Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). GL-a is built: `HrpcLinks` over QUIC with certificates, so shards of actors can use it. msqld can't yet (GL-b).
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). GL-a and GL-b are built: `HrpcLinks` over QUIC with certificates, and msqld with them (`--copies-cert`, `--copies-key`, `--copies-ca`). Names of hosts are to come (GL-c).
 
-The servers of a group talk over TCP, and whoever reaches a port is believed (`HrpcLinks::Settings::plain`, `msqld --copies-plain`). That is for a closed network only. This document says how a server knows who it talks to, and that nobody else reads it. It is for both users of `actors::HrpcLinks`: msqld with copies ([msqld-copies-design.md](msqld-copies-design.md)) and shards of actors on several servers ([shard-copies-design.md](shard-copies-design.md)).
+Without certificates the servers of a group talk over TCP, and whoever reaches a port is believed (`HrpcLinks::Settings::plain`, `msqld --copies-plain`). That is for a closed network only. This document says how a server knows who it talks to, and that nobody else reads it. It is for both users of `actors::HrpcLinks`: msqld with copies ([msqld-copies-design.md](msqld-copies-design.md)) and shards of actors on several servers ([shard-copies-design.md](shard-copies-design.md)).
 
 ## 1. In short
 
@@ -57,7 +57,7 @@ Files on a server's disk are not encrypted by this, and its keys are as safe as 
 
 *Not taken: the number in the certificate*, as a URI of ours. Tools that give certificates give DNS names and addresses, and not all give URIs.
 
-**A certificate for one use only** is let in one way. One that is for servers only can be called and can't call. A start of msqld refuses it (section 5); `HrpcLinks` by itself does not.
+**A certificate for one use only** would be let in one way: one that is for servers only can be called and can't call. So a server refuses to start with one of its own (section 5).
 
 **A key that was stolen.** The server gets a new certificate with another name, and the list gets this name. The old certificate is nobody's then. In msqld the list is read at a start, so the servers are restarted one after another, as for any change of the list. Lists of revoked certificates are not read.
 
@@ -65,11 +65,12 @@ Files on a server's disk are not encrypted by this, and its keys are as safe as 
 
 This is how such groups break in practice: everything runs for a year, the certificates end, nobody sees it, and at the next restart no server finds another one.
 
-- **New files are taken at SIGHUP and `pg_reload_conf()`**, as `pg_hba.conf` is. They are checked first. If something is wrong with them, the old ones stay and the log says why. New connections use the new files. Those that are there go on.
+- **New files are taken at SIGHUP and `pg_reload_conf()`**, as `pg_hba.conf` is. They are checked first, as at a start. If something is wrong with them, the old ones stay and the log says why. New connections use the new files. Those that are there go on. The port's secret (section 7) stays that of the start.
 - **A new authority**: the file may have several. First both are in it on all servers, then the servers get new certificates, then the old authority goes out.
 - **A connection that is there is not cut when a certificate ends.** That would stop a group that works. A new one is refused, as TLS has it.
-- **It is said in time.** From 30 days before the end, or from the last third of its life if that is shorter, the log has a line each day, about the server's own certificate and those of the servers that it is connected to. `msql_group` gets a column `certificate_until`.
-- **A start is refused** if the server's own certificate has ended, does not have its own name, is not for both uses, is not of the authority, or if others can read the key. All of it is known before the first connection, so the error comes where the mistake was made.
+- **It is said in time.** From 30 days before the end, or from the last third of its life if that is shorter, the log has a line each day, about the server's own certificate and those of the servers that it is connected to. When it ends, that is said at once. `msql_group` has a column `certificate_until`.
+- **What another server shows now is looked up**, by a handshake and nothing more, each 10 minutes, and sooner if its certificate ends soon. The connection that is there has the certificate that it began with. Without that a server whose certificate was replaced long ago would be warned of each day.
+- **A start is refused** if the server's own certificate has ended, does not have its own name, is not for both uses, is not of the authority, or if others can read the key. For the key it is PostgreSQL's rule: it is the user's own and nobody else can read it, or it is root's and a group may. All of it is known before the first connection, so the error comes where the mistake was made.
 
 The date that a server has matters here: one that is a year off finds all certificates ended.
 
@@ -100,6 +101,18 @@ The date that a server has matters here: one that is a year off finds all certif
 | one waits, ms (half of them; 99 %) | 0.62; 2.62 | 0.81; 1.65 |
 
 So at most a tenth less with one client and a fifth less with 64, where everything waits for the processor. On a disk, 64 clients got 1,339 and 1,259 answers a second over TCP, 1,224 and 1,177 over QUIC. With one client the disk's own swings were larger than any difference.
+
+**A COMMIT of msqld**, `benchmarks/msqld_copies_bench.py` on the same day: three servers on one machine, the databases in memory, so that no flush hides the links. Two runs each:
+
+| | Clients | TCP, plain: commits a second | median, ms | QUIC: commits a second | median, ms |
+|---|---|---|---|---|---|
+| INSERT of a row | 1 | 3,658; 3,672 | 0.27; 0.26 | 3,252; 3,362 | 0.30; 0.29 |
+| | 8 | 9,285; 9,554 | 0.83; 0.79 | 8,597; 9,702 | 0.90; 0.76 |
+| | 32 | 8,466; 8,688 | 3.71; 3.57 | 8,670; 8,890 | 3.54; 3.51 |
+| INSERT of 1000 rows | 1 | 521; 511 | 1.79; 1.82 | 462; 458 | 1.99; 2.05 |
+| | 8 | 130; 138 | 61.8; 58.4 | 146; 146 | 55.5; 55.6 |
+
+One client waits 0.03 ms longer for a row, and gets a tenth less done. With more clients the two are the same within what the runs differ by. A flush of a disk takes longer than all of this.
 
 **Where QUIC's time goes**, for large messages: encryption 41 %, the QUIC library 26 %, the kernel 14 %, our code 9 %. It is about 1.1 µs for a packet on each side, and 750 packets for a MiB.
 
@@ -156,7 +169,7 @@ openssl x509 -req -in db1.csr -CA ca.crt -CAkey ca.key -days 365 -extfile db1.ex
 
 A command of msqld for that is not proposed.
 
-**In the program**: `HrpcLinks::Settings` gets `certificate`, `key` and `authority`, `HrpcLinks::Address` gets `name`, and there is `HrpcLinks::new_certificates()`. A build without the QUIC library refuses them, as msqld does for `--hrpc-listen quic://`.
+**In the program**: `HrpcLinks::Settings` gets `certificate`, `key` and `authority`, `HrpcLinks::Address` gets `name`, and there are `HrpcLinks::new_certificates()` and `certificates()`. A build without the QUIC library refuses them, as msqld does for `--hrpc-listen quic://`.
 
 **Names of hosts** instead of IPv4 addresses, `1=db1.lab:6000`, are a step of their own (GL-c). The name is asked for at each new connection, in the reactor's pool of threads, as `--service-keys` has it. Then the address may change under a running group, and the certificate's name is the host's.
 
@@ -166,7 +179,7 @@ A command of msqld for that is not proposed.
 - **Who connects waits for the other side's word** that it took the certificate (`wait_confirmed`). Then a refusal is an error of TLS with its reason, and not a connection that ends somehow.
 - One stream for a link, as now. Large entries go in parts between the others. *Not taken: a stream of its own for large ones.* It would only pay where packets are lost, and the plain way would need the parts all the same.
 - The window is 16 MiB and the limit of a message HRPC's largest, as with TCP.
-- A change of the certificate needs one thing of `runtimes`: a server of QUIC that takes another `TlsContext` while it runs. Connections keep the one that they began with.
+- A change of the certificate needed one thing of `runtimes`: a server of QUIC that takes another `TlsContext` while it runs (`QuicServer::set_tls()`). Connections keep the one that they began with.
 
 ## 10. Laws and steps
 
@@ -179,10 +192,10 @@ A command of msqld for that is not proposed.
 | Step | | Tests |
 |---|---|---|
 | **GL-a**, built | `HrpcLinks` over QUIC, names, the secret, the silence; `TCP_USER_TIMEOUT` for plain ones | `links_test.cpp` over both; every wrong certificate there is: none, another authority's, ended, not yet valid, for servers only, another member's, one with `*`; a proxy between two servers that reads, changes and repeats packets; SIGKILL, SIGSTOP and a cut network |
-| **GL-b** | msqld: the options, the checks at a start, SIGHUP, `certificate_until`, the daily line | `msqld.copies` with certificates; certificates changed under load, the authority changed one server after another, certificates of some seconds |
+| **GL-b**, built | msqld: the options, the checks at a start, SIGHUP, `certificate_until`, the daily line | `msqld.copies.certificates`, all of `msqld.copies` once more; `msqld.copies.renewed`: each start that is refused, certificates and the authority changed under load, a certificate of some seconds, a server that calls itself something else |
 | **GL-c** | names of hosts | an address that changes, a name that is not known for a while |
 
-After GL-b the numbers of a COMMIT with both kinds of links.
+The numbers of a COMMIT with both kinds of links are in section 6.
 
 ## 11. Questions
 

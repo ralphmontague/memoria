@@ -3075,6 +3075,12 @@ Expected<void> Server::load_hba()
     return {};
 }
 
+void Server::reload()
+{
+    (void)reload_hba();
+    if (group_) group_->new_certificates();
+}
+
 bool Server::reload_hba()
 {
     const std::string path = hba_path();
@@ -3205,7 +3211,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
         .signal = [this](int32_t pid, bool terminate) { return signal(pid, terminate); },
     };
     hooks.serves_modules = !options_.served.listen.empty();
-    hooks.reload_conf = [this] { (void)reload_hba(); return true; };   // PostgreSQL's: true (the signal sent)
+    hooks.reload_conf = [this] { reload(); return true; };   // PostgreSQL's: true (the signal sent)
     hooks.hba_file_rules = [this] { return hba_rules(); };
     // A branch, a point of history, a database in memory or on a raw device has no actors.
     const auto no_group_yet = [](const char* what) { return sql_failure("0A000", std::format("{} is not possible yet on a server that is one of a group", what)); };
@@ -4481,6 +4487,7 @@ void Server::end_clock(Hosted& h)
 
 void Server::tick()
 {
+    if (group_) group_->look_at_certificates();
     // Not while a CREATE, DROP or RENAME runs (it divides at its end).
     if (std::unique_lock ddl(ddl_, std::try_to_lock); ddl) {
         if (std::unique_lock closes(replacing_, std::try_to_lock); closes) divide_caches();

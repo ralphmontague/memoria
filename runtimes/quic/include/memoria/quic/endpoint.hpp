@@ -215,6 +215,12 @@ public:
     const QuicStats& stats() const noexcept {return stats_;}
     uint32_t live_connections() const noexcept {return connections_;}
 
+    // Another TLS context (new certificates) for the connections that come
+    // from now on; those that are there keep theirs. On the endpoint's CPU;
+    // does not switch. ErrorCode::INVALID_ARGUMENT as start(), and nothing
+    // changes then.
+    [[nodiscard]] Expected<void> set_tls(std::shared_ptr<TlsContext> tls);
+
     // stop() began: new connections are refused.
     void stop_accepting() noexcept {accepting_ = false;}
     // The owner's timer: the applications' deadlines. Does not switch.

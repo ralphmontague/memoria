@@ -525,6 +525,79 @@ TEST_CASE( "QUIC mTLS: certificates of another CA, expired, or not for clients a
 }
 
 
+TEST_CASE( "QUIC mTLS: a server takes another certificate while it runs", "[mtls]" ) {
+    if (skip_unless_quic()) {
+        SKIP("--transport quic only");
+    }
+    Server server(cluster_server_tls());
+    auto connect = [&](const char* name) {
+        return reactor::hrpc::open_quic_session(client_options(server.port(), client_tls(pki().cluster_ca, pki().node3), name),
+                                                st::EndpointRepository::make());
+    };
+    auto asks = [](Client& client) {
+        seen = {};
+        require_value(require_value(client.session->call(WHOAMI, Request::make()))->wait());
+        return seen.name;
+    };
+    Client before(require_value(connect("node-1.cluster")));
+    CHECK(asks(before) == "node-3.cluster");
+    CHECK(before.session->peer_identity()->fingerprint == pki().node1_fingerprint);
+    const auto left = before.session->peer_identity()->not_after - std::chrono::system_clock::now();
+    CHECK((left > 23h && left <= 24h));
+
+    quic::TlsServerConfig sc;
+    sc.certificate = pki().node3;
+    sc.alpn = {std::string(reactor::hrpc::HRPC_QUIC_ALPN)};
+    sc.min_version = quic::TlsVersion::TLS_1_3;
+    sc.client_ca_file = pki().cluster_ca;
+    auto next = require_value(quic::TlsContext::server(sc));
+    std::weak_ptr<quic::TlsContext> kept = next;
+    require_value(server.server->set_tls(std::move(next)));
+    CHECK(asks(before) == "node-3.cluster");            // it goes on
+    CHECK(before.session->peer_identity()->fingerprint == pki().node1_fingerprint);
+    CHECK(!connect("node-1.cluster"));
+    {
+        Client after(require_value(connect("node-3.cluster")));
+        CHECK(asks(after) == "node-3.cluster");
+        CHECK(after.session->peer_identity()->fingerprint == pki().node3_fingerprint);
+
+        // What can't be changes nothing.
+        sc.alpn = {"h3"};
+        CHECK(code_of(server.server->set_tls(require_value(quic::TlsContext::server(sc)))) == to_string(ErrorCode::INVALID_ARGUMENT));
+        CHECK(code_of(server.server->set_tls(client_tls(pki().cluster_ca))) == to_string(ErrorCode::INVALID_ARGUMENT));
+        CHECK(code_of(server.server->set_tls(nullptr)) == to_string(ErrorCode::INVALID_ARGUMENT));
+        CHECK(!kept.expired());
+        // A handshake that runs keeps what it began with, and nobody keeps it longer.
+        require_value(server.server->set_tls(cluster_server_tls()));
+        CHECK(!kept.expired());
+        CHECK(asks(after) == "node-3.cluster");
+    }
+    CHECK(eventually([&] { return kept.expired(); }));
+    CHECK(connect("node-1.cluster"));
+}
+
+
+TEST_CASE( "QUIC mTLS: how a context's own certificate looks to the others", "[mtls]" ) {
+    if (skip_unless_quic()) {
+        SKIP("--transport quic only");
+    }
+    using Use = quic::TlsContext::Use;
+    auto verify = [](const quic::TlsCertificate& c, Use use) {
+        auto r = client_tls(pki().cluster_ca, c)->verify_own(use);
+        return r ? std::string("good") : std::string(r.error().message());
+    };
+    CHECK(verify(pki().node3, Use::SERVER) == "good");
+    CHECK(verify(pki().node3, Use::CLIENT) == "good");
+    CHECK(verify(pki().server_only, Use::SERVER) == "good");
+    CHECK(contains(verify(pki().server_only, Use::CLIENT), "purpose"));
+    CHECK(contains(verify(pki().expired, Use::CLIENT), "expired"));
+    CHECK(verify(pki().stranger, Use::CLIENT) != "good");
+    CHECK(contains(verify({}, Use::CLIENT), "no certificate"));
+    CHECK(client_tls(pki().cluster_ca, pki().expired)->own_identity()->names == std::vector<std::string>{"DNS:node-old.cluster"});
+    CHECK(!client_tls(pki().cluster_ca)->own_identity());
+}
+
+
 TEST_CASE( "QUIC mTLS: a public port without client certificates beside the cluster port", "[mtls]" ) {
     if (skip_unless_quic()) {
         SKIP("--transport quic only");

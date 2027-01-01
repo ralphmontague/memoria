@@ -48,6 +48,7 @@ public:
         // PEM files: this server's certificate with what is between it and the authority, its key, and the authorities whose certificates are believed, which
         // are the group's own. All three, or `plain`. The program calls quic::init_tls() first.
         std::string certificate, key, authority;
+        bool checks{true};                      // this server's certificate is refused here if the others would refuse it. Not: for tests of what they do
         bool plain{};                           // TCP: whoever can reach the port is believed. It has to be said
         std::string build;                      // none: build_of_this_program()
         int cpu{};                              // the reactor's thread that has the connections; the program has started it
@@ -69,6 +70,19 @@ public:
     // Other addresses, this server's own as it was. Connections to servers that are not among them, or are elsewhere now, end, and nothing more comes from the
     // former. In any thread but not in a fiber of the one that has the connections; two calls at once are not for this.
     Expected<void> set_servers(std::map<uint64_t, Address> servers);
+
+    struct Certificate {
+        std::chrono::system_clock::time_point from, until;
+        // 30 days before its end, or in the last third of its time if that is shorter. Also when it has ended.
+        bool ends_soon(std::chrono::system_clock::time_point now = std::chrono::system_clock::now()) const noexcept;
+        bool operator==(const Certificate&) const = default;
+    };
+    // This server's, and those of the servers that it is connected to. None over plain TCP. A server that has a new one goes on with the connections that are
+    // there, so it is looked up by a handshake of its own each 10 minutes, and sooner if it ends soon.
+    std::map<uint64_t, Certificate> certificates() const;
+    // Reads the files again. Connections that are made from now on use them, and those that are there go on. An error: everything is as it was. It reads files,
+    // so it is not for a reactor's thread.
+    Expected<void> new_certificates();
 
     struct Stats {
         uint64_t messages{}, batches{}, bytes{}, lost{};        // to others

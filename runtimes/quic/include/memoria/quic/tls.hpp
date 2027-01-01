@@ -191,6 +191,7 @@ struct TlsPeerIdentity {
     std::vector<std::string> names;
     std::string fingerprint;            // SHA-256 of the DER form, lowercase hex
     std::string common_name;            // the subject's only CN, UTF-8; empty: it has none, or several
+    std::chrono::system_clock::time_point not_before, not_after;
 };
 
 // None when the peer presented no certificate or it did not verify. Does
@@ -262,6 +263,15 @@ public:
     // that presents one.
     bool requires_client_certificate() const noexcept;
     bool has_certificate() const noexcept;
+    // What a certificate may be for (extended key usage).
+    enum class Use {SERVER, CLIENT};
+    // This context's own certificate as a peer with the same trust anchors
+    // would look at it, which takes it for a server or for a client:
+    // ErrorCode::TLS with OpenSSL's reason if that peer would refuse it (it
+    // has ended, another authority's, not for this use).
+    [[nodiscard]] Expected<void> verify_own(Use use) const;
+    // What is in it, whether good or not. None: the context has none.
+    std::optional<TlsPeerIdentity> own_identity() const;
     // A client context's certificate, as a key for its tickets: the SHA-256
     // of the leaf's DER form in hex, "" without one. A ticket resumes the
     // identity it was made with, so a store keeps tickets apart by it.

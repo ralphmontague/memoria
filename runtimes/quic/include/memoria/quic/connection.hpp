@@ -83,6 +83,7 @@ public:
 
 protected:
     ngtcp2_conn* conn_{};
+    std::shared_ptr<TlsContext> tls_;
     SSL* ssl_{};
     ngtcp2_crypto_ossl_ctx* ossl_{};
     ngtcp2_crypto_conn_ref conn_ref_{};
@@ -111,7 +112,9 @@ protected:
     QuicConnection(std::string protocol, std::string peer_text, const QuicApplicationInfo* info);
 
     // The SSL object of the connection (after conn_ is made).
-    Expected<void> init_ssl(const TlsContext& context);
+    // Keeps the context, whose callbacks the handshake uses: the endpoint may
+    // get another one meanwhile.
+    Expected<void> init_ssl(std::shared_ptr<TlsContext> context);
 
     // The CONNECTION_CLOSE is no error (the application's no-error code, or
     // the transport's NO_ERROR).

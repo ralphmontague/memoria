@@ -70,6 +70,8 @@ struct PeerIdentity {
     // The subject's CN as UTF-8, if it has one and no more; else "". For
     // authorization by it: a subject's text has to be read with care.
     std::string common_name;
+    // From when till when the certificate is good.
+    std::chrono::system_clock::time_point not_before, not_after;
 
     // For messages: the first DNS name, else the subject's CN, else the
     // fingerprint's first 16 digits.

@@ -2971,14 +2971,15 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     // The group of servers whose databases are copies of each other, and this one's databases in it (docs/msqld-copies-design.md, 13).
     LOGOS_TRY_VOID(add(PgCatalogOid, "msql_group",
                        {{"server", CT::i8}, {"address", CT::text}, {"here", CT::boolean}, {"leads", CT::boolean}, {"connected", CT::boolean},
-                        {"term", CT::i8}, {"confirmed", CT::i8}, {"last", CT::i8}, {"kept", CT::i8}, {"trouble", CT::text}},
+                        {"term", CT::i8}, {"confirmed", CT::i8}, {"last", CT::i8}, {"kept", CT::i8}, {"trouble", CT::text},
+                        {"certificate_until", CT::tstz}},
                        [](StoreAccess&, const SessionCatalog::Contents&) {
         CRows r;
         if (!tls_session) return r;
         const auto of = [](const std::optional<int64_t>& n) { return n ? Cell{*n} : Cell{}; };
         for (auto& g: tls_session->group()) {
             r.push_back({g.server, std::move(g.address), g.here, g.leads, g.connected, of(g.term), of(g.confirmed), of(g.last), of(g.kept),
-                         g.trouble.empty() ? Cell{} : Cell{std::move(g.trouble)}});
+                         g.trouble.empty() ? Cell{} : Cell{std::move(g.trouble)}, of(g.certificate_until)});
         }
         return r;
     }));

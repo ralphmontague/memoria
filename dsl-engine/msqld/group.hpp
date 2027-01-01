@@ -21,6 +21,7 @@
 #include <memoria/core/error.hpp>
 #include <memoria/sql/copies.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -35,12 +36,18 @@ constexpr uint32_t SystemDatabase = 1;
 struct GroupSettings {
     std::map<uint64_t, actors::HrpcLinks::Address> servers;     // none: it is no group's
     uint64_t self{};
-    bool plain{};
+    // How they know each other (docs/group-links-design.md): by certificates, or `plain`, whoever reaches a port is believed.
+    struct Ways {
+        bool plain{};
+        std::string certificate, key, authority;                // files
+    };
+    Ways ways;
     uint64_t log_mb{1024};                                      // how much of the log is kept for servers that are away
 
     bool there() const noexcept { return !servers.empty(); }
-    // "1=HOST:PORT,2=HOST:PORT", IPv4 addresses or localhost, and the one of them that this server is.
-    static Expected<GroupSettings> of(const std::string& servers, uint64_t self, bool plain);
+    // "1=HOST:PORT,2=NAME@HOST:PORT", IPv4 addresses or localhost, NAME what the server's certificate is of if it is not HOST, and the one of them that this
+    // server is.
+    static Expected<GroupSettings> of(const std::string& servers, uint64_t self, Ways ways);
 };
 
 // What the file says.
@@ -63,6 +70,18 @@ struct GroupPart {
     // `cpu`: the reactor's thread that has the connections.
     static Expected<std::unique_ptr<GroupPart>> open(const GroupSettings& settings, const GroupID& id, const std::string& data, int cpu);
     std::vector<sql::GroupRow> rows() const;
+    // The certificates' files are read again. What is wrong with them is said in the log, and the old ones stay. Any reactor's thread.
+    void new_certificates();
+    // Each second, in one thread: what ends soon is said once a day, and when it ends.
+    void look_at_certificates();
+
+private:
+    struct Said {
+        std::chrono::system_clock::time_point until;
+        bool ended{};
+        std::chrono::steady_clock::time_point at;
+    };
+    std::map<uint64_t, Said> said_;
 };
 
 }

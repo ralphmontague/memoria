@@ -35,7 +35,10 @@
 #include <openssl/evp.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -199,12 +202,22 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         fibers::condition_variable wakes;
         PoolSharedPtr<st::Session> session;
         std::string said;                       // the last refusal that was written
+        std::chrono::steady_clock::time_point looked{};         // when its certificate was looked up again
+        std::optional<Certificate> shows;       // under `lock`: its certificate
     };
 
     Settings settings;
 #ifdef MEMORIA_LINKS_QUIC
-    std::shared_ptr<quic::TlsContext> as_server, as_client;
-    std::string secret;                         // of the port
+    // What the files say.
+    struct Files {
+        std::shared_ptr<quic::TlsContext> as_server, as_client;
+        std::string secret;                     // of the port, made of the key
+        Certificate is;
+    };
+    Files files;                                // after the start the reactor's thread, but for `is`, which is under why_lock
+    std::mutex reads_files;
+    PoolSharedPtr<rh::QuicServer> port;
+    fibers::condition_variable looks;
     std::optional<std::chrono::steady_clock::time_point> handshake_said;    // the reactor's thread
 #endif
     // Both are changed in the reactor's thread only, `peers` under the lock.
@@ -227,7 +240,9 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     fibers::mutex mutex;
     fibers::condition_variable ended;
 
-    explicit Impl(Settings s): settings(std::move(s)) {}
+    const std::string own_name;
+
+    explicit Impl(Settings s): settings(std::move(s)), own_name(name_of(settings.servers.at(settings.self))) {}
 
     // In a fiber of the reactor's thread, from any other thread; waits for it.
     template <typename Fn>
@@ -442,14 +457,15 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         o.max_message_bytes = hrpc::MESSAGE_SIZE_LIMIT;
         return o;
     }
-    Expected<PoolSharedPtr<st::Session>> open_quic(const std::shared_ptr<Peer>& of)
+    // A connection to the server that it is for, and nothing said yet.
+    Expected<PoolSharedPtr<st::Session>> handshake(const std::shared_ptr<Peer>& of)
     {
         Peer& p = *of;
         rh::QuicClientOptions o;
         o.session = quic_options();
         o.address = *reactor::parse_ipv4(U8StringView(p.address.host));
         o.port = p.address.port;
-        o.quic.tls = as_client;
+        o.quic.tls = files.as_client;
         o.quic.server_name = name_of(p.address);
         o.quic.idle_timeout = settings.silence;
         o.quic.handshake_timeout = HANDSHAKE;
@@ -459,17 +475,23 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         o.quic.gives_up = [this, of] { return closed || of->gone; };
         auto s = rh::open_quic_session(std::move(o), endpoints);
         if (!s) {
-            if (error_code(s.error()) == ErrorCode::TLS) {
-                refusal(p.said, p.id, to_string(s.error()));
-            }
             return s;
         }
         // The name was looked at by TLS, which takes patterns too.
-        if (const Who who = (*s)->peer_identity(); !is_it(p.id, who)) {
-            auto why = another(p.id, who);
-            refusal(p.said, p.id, why);
+        const Who who = (*s)->peer_identity();
+        if (!is_it(p.id, who)) {
             (void)(*s)->close();
-            return make_error(ErrorCode::TLS, "{}", why);
+            return make_error(ErrorCode::TLS, "{}", another(p.id, who));
+        }
+        const std::lock_guard guard(p.lock);
+        p.shows = Certificate{who->not_before, who->not_after};
+        return s;
+    }
+    Expected<PoolSharedPtr<st::Session>> open_quic(const std::shared_ptr<Peer>& of)
+    {
+        auto s = handshake(of);
+        if (!s && error_code(s.error()) == ErrorCode::TLS) {
+            refusal(of->said, of->id, to_string(s.error()));
         }
         return s;
     }
@@ -477,10 +499,10 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     {
         rh::QuicServerConfig c;
         c.session = quic_options();
-        c.secret = secret;
+        c.secret = files.secret;
         c.quic.address = *reactor::parse_ipv4(U8StringView(own.host));
         c.quic.port = own.port;
-        c.quic.tls = as_server;
+        c.quic.tls = files.as_server;
         c.quic.idle_timeout = settings.silence;
         c.quic.handshake_timeout = HANDSHAKE;
         c.quic.max_stream_window = WINDOW;
@@ -501,7 +523,32 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         };
         LOGOS_TRY(auto s, rh::make_quic_server(std::move(c), endpoints));
         LOGOS_TRY_VOID(s->listen());
+        port = s;
         return PoolSharedPtr<st::Server>(s);
+    }
+    // What the others show now (certificates()). That also tells whether a new connection would be taken.
+    void look_again()
+    {
+        std::unique_lock guard(mutex);
+        while (!looks.wait_for(guard, std::chrono::seconds(1), [&] { return closed; })) {
+            guard.unlock();
+            std::vector<std::shared_ptr<Peer>> all;
+            for (const auto& [id, p]: peers) all.push_back(p);
+            for (const auto& p: all) {
+                const auto shows = [&] {
+                    const std::lock_guard one(p->lock);
+                    return p->shows;
+                }();
+                const auto now = std::chrono::system_clock::now();
+                if (closed || p->gone || !p->connected || !shows) continue;
+                const auto left = std::chrono::abs(std::chrono::duration_cast<std::chrono::seconds>(shows->until - now));
+                const auto wait = std::clamp<std::chrono::seconds>(left / 10, std::chrono::seconds(5), std::chrono::minutes(10));
+                if (std::chrono::steady_clock::now() - p->looked < wait) continue;
+                if (auto s = handshake(p)) (void)(*s)->close();
+                p->looked = std::chrono::steady_clock::now();
+            }
+            guard.lock();
+        }
     }
 #endif
     Expected<PoolSharedPtr<st::Session>> open(const std::shared_ptr<Peer>& of)
@@ -558,6 +605,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         (*call)->on_complete([of](auto&&...) { of->wakes.notify_all(); });      // maybe when this is over
         const auto to = (*call)->output_channel(0);
         bool good = bool(to->push(wire::message(hello(p.id).bytes())));
+        p.looked = std::chrono::steady_clock::now();
         p.connected = good;
         const auto pack = [](circuit::PackWriter& w, const Waits& one) {
             if (const auto* const m = std::get_if<replication::Message>(&one.what)) {
@@ -704,23 +752,68 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         }
         return {};
     }
+#ifdef MEMORIA_LINKS_QUIC
+    // As PostgreSQL has it: a key that others can read is none. One of root's may be for a group.
+    static Expected<void> is_secret(const std::string& key)
+    {
+        struct ::stat s{};
+        if (::stat(key.c_str(), &s) != 0) {
+            return make_error(ErrorCode::IO, "{}: {}", key, std::strerror(errno));
+        }
+        if (s.st_uid != 0 && s.st_uid != ::geteuid()) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "the key {} belongs to another user", key);
+        }
+        if (s.st_mode & (s.st_uid == ::geteuid() ? 077 : 037)) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "others can read the key {}, so it may be known: chmod 600", key);
+        }
+        return {};
+    }
+    // As the others will look at it.
+    Expected<void> is_good(const quic::TlsContext& client) const
+    {
+        for (const auto use: {quic::TlsContext::Use::SERVER, quic::TlsContext::Use::CLIENT}) {
+            if (auto r = client.verify_own(use); !r) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "the other servers would refuse the certificate {}: {}. It has to be of an authority in {}, and for "
+                                                               "servers and for clients (extendedKeyUsage = serverAuth,clientAuth)",
+                                  settings.certificate, r.error().message(), settings.authority);
+            }
+        }
+        st::PeerIdentity who;
+        who.names = client.own_identity()->names;
+        if (!has_name(who, own_name)) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "the other servers would refuse the certificate {}: it is of {}, and this server, {}, has the name \"{}\"",
+                              settings.certificate, names_of(who), settings.self, own_name);
+        }
+        return {};
+    }
+#endif
     // The files are read here, so not in the reactor's thread.
     Expected<void> take_certificates()
     {
 #ifdef MEMORIA_LINKS_QUIC
+        const std::lock_guard one(reads_files);
+        Files fresh;
+        if (settings.checks) {
+            LOGOS_TRY_VOID(is_secret(settings.key));
+        }
         quic::TlsServerConfig s;
         s.certificate = {settings.certificate, settings.key};
         s.client_ca_file = settings.authority;
         s.alpn = {std::string(rh::HRPC_QUIC_ALPN)};
         s.min_version = quic::TlsVersion::TLS_1_3;
         s.ticket_rotation = milliseconds(0);    // a resumed connection does not look at the certificate again
-        LOGOS_TRY(as_server, quic::TlsContext::server(s));
+        LOGOS_TRY(fresh.as_server, quic::TlsContext::server(s));
         quic::TlsClientConfig c;
         c.certificate = s.certificate;
         c.ca_file = settings.authority;
         c.alpn = s.alpn;
         c.min_version = s.min_version;
-        LOGOS_TRY(as_client, quic::TlsContext::client(c));
+        LOGOS_TRY(fresh.as_client, quic::TlsContext::client(c));
+        if (settings.checks) {
+            LOGOS_TRY_VOID(is_good(*fresh.as_client));
+        }
+        const auto is = fresh.as_client->own_identity();
+        fresh.is = {is->not_before, is->not_after};
         // The port's secret is the same after a restart, so the others hear from it that their connections are gone.
         std::ifstream in(settings.key, std::ios::binary);
         std::string key((std::istreambuf_iterator<char>(in)), {});
@@ -733,8 +826,20 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         if (!good) {
             return make_error(ErrorCode::IO, "{} can't be read again", settings.key);
         }
-        secret.assign(reinterpret_cast<const char*>(mac), sizeof(mac));
-        return {};
+        fresh.secret.assign(reinterpret_cast<const char*>(mac), sizeof(mac));
+        Expected<void> st{};
+        const auto take_them = [&] {
+            if (port) {
+                st = port->set_tls(fresh.as_server);
+                fresh.secret = files.secret;    // the port's till the next start, as the connections that are there know it
+            }
+            if (st) {
+                const std::lock_guard guard(why_lock);
+                files = std::move(fresh);
+            }
+        };
+        runs ? there(take_them) : take_them();
+        return st;
 #else
         return make_error(ErrorCode::UNSUPPORTED, "this program was built without QUIC, which the certificates need");
 #endif
@@ -804,6 +909,11 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
                 endpoints->add_handler(endpoint(), [this](PoolSharedPtr<st::Context> ctx) { return serve(ctx); });
                 LOGOS_TRY(server, listens());
                 fiber([this] { accept(); });
+#ifdef MEMORIA_LINKS_QUIC
+                if (!plain(settings)) {
+                    fiber([this] { look_again(); });
+                }
+#endif
                 for (const auto& [id, p]: peers) {
                     fiber([this, p] { talk(p); });
                 }
@@ -820,6 +930,9 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         }
         there([&] {
             closed = true;
+#ifdef MEMORIA_LINKS_QUIC
+            looks.notify_all();
+#endif
             (void)server->stop(milliseconds(0));
             for (const auto& [at, s]: std::vector<std::pair<const st::Session*, PoolSharedPtr<st::Session>>>(sessions.begin(), sessions.end())) {
                 s->terminate("the server stops");
@@ -830,6 +943,9 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             std::unique_lock guard(mutex);
             ended.wait(guard, [&] { return fibers == 0; });
             server.reset();
+#ifdef MEMORIA_LINKS_QUIC
+            port.reset();
+#endif
             endpoints.reset();
             take = {};
             hear = {};
@@ -893,6 +1009,37 @@ HrpcLinks::Stats HrpcLinks::stats() const
 {
     const std::lock_guard guard(impl_->why_lock);
     return {impl_->messages, impl_->batches, impl_->bytes, impl_->lost, impl_->came, impl_->refused, impl_->why, impl_->connections};
+}
+
+bool HrpcLinks::Certificate::ends_soon(std::chrono::system_clock::time_point now) const noexcept
+{
+    return until - now < std::min<std::chrono::system_clock::duration>(std::chrono::days(30), (until - from) / 3);
+}
+
+std::map<uint64_t, HrpcLinks::Certificate> HrpcLinks::certificates() const
+{
+    std::map<uint64_t, Certificate> all;
+#ifdef MEMORIA_LINKS_QUIC
+    if (plain(impl_->settings)) return all;
+    {
+        const std::lock_guard guard(impl_->why_lock);
+        all.emplace(impl_->settings.self, impl_->files.is);
+    }
+    const std::shared_lock peers(impl_->peers_lock);
+    for (const auto& [id, p]: impl_->peers) {
+        const std::lock_guard guard(p->lock);
+        if (p->connected && p->shows) all.emplace(id, *p->shows);
+    }
+#endif
+    return all;
+}
+
+Expected<void> HrpcLinks::new_certificates()
+{
+    if (plain(impl_->settings)) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "these servers have no certificates, by Settings::plain");
+    }
+    return impl_->take_certificates();
 }
 
 bool HrpcLinks::connected(uint64_t server) const noexcept

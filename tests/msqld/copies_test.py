@@ -17,7 +17,9 @@
 # others show; what a session of a follower may do; the lead given away at a stop, and taken when the leader is killed while clients write:
 # what a client was told is committed is on every server, and what it was told is not, is on none; a server that was away catches up.
 #
-#   copies_test.py MSQLD WORKDIR
+#   copies_test.py MSQLD WORKDIR [plain | certificates | renewed]
+#
+# plain, certificates: all of it, with connections of that kind (docs/group-links-design.md, GL5). renewed: what is about certificates alone.
 
 import os
 import shutil
@@ -29,6 +31,7 @@ import threading
 import time
 
 MSQLD, WORK = sys.argv[1], sys.argv[2]
+KIND = sys.argv[3] if len(sys.argv) > 3 else "plain"
 
 _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "msqld_test.py")).read()
 _ns = {"__name__": "msqld_copies_client"}
@@ -44,7 +47,8 @@ running = []
 
 class Server:
     def __init__(self, *args):
-        self.log = open(os.path.join(WORK, "log"), "a+")
+        # One for all tells the order; one for each tells who said it.
+        self.log = open(os.path.join(WORK, "log_%d" % len(running) if KIND == "renewed" else "log"), "a+")
         self.from_ = self.log.seek(0, 2)
         self.p = subprocess.Popen([MSQLD, "--listen", "127.0.0.1:0", "--threads", "3", *args], stdout=subprocess.PIPE, stderr=self.log, text=True)
         self.ended = False
@@ -124,8 +128,44 @@ def one_line(*args):
     return r.returncode, r.stdout + r.stderr
 
 
+# Certificates, as docs/group-links-design.md (8) says that they are made.
+class Authority:
+    KEY = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes")
+
+    def __init__(self, at, name):
+        os.makedirs(at, exist_ok=True)
+        self.at, self.file, self.key = at, os.path.join(at, name + ".crt"), os.path.join(at, name + ".key")
+        self.openssl("req", "-x509", *self.KEY, "-subj", "/CN=" + name, "-days", "2", "-keyout", self.key, "-out", self.file)
+
+    @staticmethod
+    def openssl(*args):
+        r = subprocess.run(["openssl", *args], capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError("openssl %s: %s" % (args, r.stderr))
+
+    # Files BASE.crt and BASE.key; those that are there are replaced. `till`: seconds from now. Returns when it ends, as SQL shows it.
+    def sign(self, base, names, till=24 * 3600, uses="serverAuth,clientAuth"):
+        at = lambda end: os.path.join(self.at, "%s.%s" % (base, end))
+        self.openssl("req", *self.KEY, "-subj", "/CN=" + base, "-keyout", at("key.new"), "-out", at("csr"))
+        with open(at("ext"), "w") as f:
+            f.write("subjectAltName=%s\nextendedKeyUsage=%s\n" % (names, uses))
+        when = lambda t: time.strftime("%Y%m%d%H%M%SZ", time.gmtime(t))
+        ends = int(time.time()) + till
+        self.openssl("x509", "-req", "-in", at("csr"), "-CA", self.file, "-CAkey", self.key, "-not_before", when(time.time() - 3600), "-not_after", when(ends),
+                     "-extfile", at("ext"), "-out", at("crt.new"))
+        for end in ("key", "crt"):
+            os.replace(at(end + ".new"), at(end))
+        return time.strftime("%Y-%m-%d %H:%M:%S+00", time.gmtime(ends))
+
+
 class Group:
     def __init__(self, name, databases=("app",), setup=()):
+        self.pki = None
+        if KIND != "plain":
+            self.pki = Authority(os.path.join(WORK, name + "_pki"), "group")
+            self.believed = os.path.join(self.pki.at, "believed.crt")
+            shutil.copyfile(self.pki.file, self.believed)
+            self.ends = {n: self.pki.sign("db%d" % n, "DNS:db%d.lab" % n) for n in (1, 2, 3)}
         self.dirs = {n: os.path.join(WORK, "%s_%d" % (name, n)) for n in (1, 2, 3)}
         for d in self.dirs.values():
             shutil.rmtree(d, ignore_errors=True)
@@ -141,17 +181,23 @@ class Group:
         check(code == 0 and "is ready for a group" in said, "--make-group: %s %s" % (code, said))
         for n in (2, 3):
             shutil.copytree(self.dirs[1], self.dirs[n])
-        socks = [socket.socket() for _ in self.dirs]
+        socks = [socket.socket(type=socket.SOCK_DGRAM if self.pki else socket.SOCK_STREAM) for _ in self.dirs]
         for x in socks:
             x.bind(("127.0.0.1", 0))
-        self.copies = ",".join("%d=127.0.0.1:%d" % (n, x.getsockname()[1]) for n, x in zip(self.dirs, socks))
+        self.copies = ",".join("%d=%s127.0.0.1:%d" % (n, "db%d.lab@" % n if self.pki else "", x.getsockname()[1]) for n, x in zip(self.dirs, socks))
         for x in socks:
             x.close()
         self.servers = {}
 
+    # How server `n` is known to the others.
+    def ways(self, n):
+        if not self.pki:
+            return ["--copies-plain"]
+        return ["--copies-cert", os.path.join(self.pki.at, "db%d.crt" % n), "--copies-key", os.path.join(self.pki.at, "db%d.key" % n), "--copies-ca", self.believed]
+
     def start(self, *which):
         for n in which:
-            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), "--copies-plain", "--copies-log", "1")
+            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), *self.ways(n), "--copies-log", "1")
             check(self.servers[n].port, "server %d starts: %s" % (n, self.servers[n].said()))
 
     def live(self):
@@ -219,6 +265,12 @@ def refusals():
                         (("--copies", "1=127.0.0.1:4001,2=127.0.0.1:4001", "--copy", "1"), "have one address"),
                         (("--copies", "1=127.0.0.1", "--copy", "1"), "ID=HOST:PORT"),
                         (("--copies", "1=example:4001", "--copy", "1"), "is not an IPv4 address"),
+                        (("--copies", "1=@127.0.0.1:4001", "--copy", "1"), "the name of server 1 is missing"),
+                        (("--copies", "1=a@127.0.0.1:4001,2=b@127.0.0.1:4001", "--copy", "1"), "have one address"),
+                        ((*two, "--copy", "1"), "--copies-cert, --copies-key and --copies-ca"),
+                        ((*two, "--copy", "1", "--copies-cert", "a", "--copies-key", "b"), "go together"),
+                        ((*two, "--copy", "1", "--copies-plain", "--copies-ca", "c"), "without certificates"),
+                        (("--copies-ca", "c"), "--copies and --copy go together"),
                         ((*two, "--copy", "1", "--copies-plain", "--no-sync"), "do not go together"),
                         ((*two, "--copy", "1", "--copies-plain"), "is no group's")):
         code, said = one_line("--data", d, *args)
@@ -867,51 +919,213 @@ def watched(g):
         g.shows(n, "SELECT count(*) FROM t WHERE id = 3002", [["1"]], "app")
 
 
+# GL-b: the files at a start, other ones while the servers work, and those that end.
+def renewed():
+    g = Group("r")
+    at = lambda f: os.path.join(g.pki.at, f)
+
+    # What the others would refuse is said at the start, before anybody is asked.
+    def bad(words, *args, copies=None, n=1):
+        ways = dict(zip(*[iter(g.ways(n))] * 2))
+        ways.update(zip(*[iter(args)] * 2))
+        code, said = one_line("--data", g.dirs[n], "--copies", copies or g.copies, "--copy", str(n), *[x for kv in ways.items() for x in kv])
+        check(code == 1 and words in said, "%s: \"%s\" wanted, was %s %s" % (args, words, code, said))
+
+    def other(base, **what):
+        names = what.pop("names", "DNS:db1.lab")
+        what.pop("by", g.pki).sign(base, names, **what)
+        return "--copies-cert", at(base + ".crt"), "--copies-key", at(base + ".key")
+    strangers = Authority(g.pki.at, "strangers")
+    bad("certificate has expired", *other("x1", till=-60))
+    bad("extendedKeyUsage = serverAuth,clientAuth", *other("x2", uses="serverAuth"))
+    bad("extendedKeyUsage = serverAuth,clientAuth", *other("x3", uses="clientAuth"))
+    bad("would refuse the certificate", *other("x4", by=strangers))
+    bad("it is of DNS:db2.lab, and this server, 1, has the name \"db1.lab\"", *other("x5", names="DNS:db2.lab"))
+    bad("nowhere.key", "--copies-key", at("nowhere.key"))
+    bad("db2.key", "--copies-key", at("db2.key"))
+    bad("nowhere.crt", "--copies-ca", at("nowhere.crt"))
+    bad("both have the name \"DB1.lab\"", copies=g.copies.replace("db2.lab", "DB1.lab"))
+    os.chmod(at("db1.key"), 0o644)
+    bad("others can read the key")
+    os.chmod(at("db1.key"), 0o600)
+
+    g.start(1, 2, 3)
+    g.leader("app")
+    until = "SELECT certificate_until FROM msql_group ORDER BY server"
+    shown = lambda: [[g.ends[n]] for n in (1, 2, 3)]
+    for n in g.dirs:
+        g.shows(n, "SET timezone = 'UTC'; " + until, shown())
+
+    lead = g.leader("app")
+    ask(g.servers[lead], "CREATE TABLE w(a int PRIMARY KEY)", "app")
+    term = ask(g.servers[lead], "SELECT term FROM msql_group WHERE here")
+    ends, wrote, wrong = threading.Event(), [0], []
+
+    def writes():
+        c = connect(g.servers[lead], "app")
+        while not ends.is_set():
+            _, err = c.query("INSERT INTO w VALUES (%d)" % (wrote[0] + 1))
+            if err:
+                wrong.append(err.fields)
+                return
+            wrote[0] += 1
+        c.terminate()
+    writer = threading.Thread(target=writes, daemon=True)
+    writer.start()
+
+    def anew(n, by=None, words="were read again", **what):
+        had = g.servers[n].said().count(words)
+        ends_ = (by or g.pki).sign("db%d" % n, what.pop("names", "DNS:db%d.lab" % n), **what)
+        if n % 2:
+            g.servers[n].p.send_signal(signal.SIGHUP)
+        else:
+            check(ask(g.servers[n], "SELECT pg_reload_conf()") == [["t"]], "pg_reload_conf()")
+        soon("server %d says: %s" % (n, words), lambda: g.servers[n].said().count(words) > had)
+        return ends_
+
+    def reads_again(n):
+        had = g.servers[n].said().count("were read again")
+        g.servers[n].p.send_signal(signal.SIGHUP)
+        soon("server %d reads its files again" % n, lambda: g.servers[n].said().count("were read again") > had)
+    for hours in (30, 31):
+        for n in g.dirs:
+            g.ends[n] = anew(n, till=hours * 3600)
+            check(ask(g.servers[n], "SET timezone = 'UTC'; SELECT certificate_until FROM msql_group WHERE here") == [[g.ends[n]]], "the new one is shown")
+    # What is wrong is said, and nothing changes.
+    for what, words in (({"till": -5}, "certificate has expired"), ({"names": "DNS:db9.lab"}, "it is of DNS:db9.lab"), ({"uses": "serverAuth"}, "extendedKeyUsage")):
+        for n in (1, 2):
+            anew(n, words="the group's certificates stay as they were", **what)
+            check(words in g.servers[n].said(), "%s: %s" % (words, g.servers[n].said()[-500:]))
+            check(ask(g.servers[n], "SET timezone = 'UTC'; SELECT certificate_until FROM msql_group WHERE here") == [[g.ends[n]]], "the old one is shown")
+
+    # Another authority: believed beside the old one, then it signs, then the old one goes.
+    fresh = Authority(g.pki.at, "fresh")
+
+    def believe(*who):
+        with open(g.believed + ".new", "w") as f:
+            f.write("".join(open(a.file).read() for a in who))
+        os.replace(g.believed + ".new", g.believed)
+    # Servers 1 and 2 have files that are wrong; they come back with the next ones.
+    believe(g.pki, fresh)
+    for n in (1, 2):
+        g.ends[n] = anew(n)
+    reads_again(3)
+    for n in g.dirs:
+        g.ends[n] = anew(n, by=fresh)
+    believe(fresh)
+    for n in g.dirs:
+        reads_again(n)
+    n = wrote[0]
+    soon("the writer goes on", lambda: wrote[0] > n + 20)
+    check(ask(g.servers[lead], "SELECT term FROM msql_group WHERE here") == term, "nobody was elected meanwhile")
+    check(not wrong, "no write failed: %s" % wrong)
+
+    # One is killed and back. The others find it by the new files, and it is heard within the silence.
+    other_ = [x for x in g.dirs if x != lead][0]
+    g.servers[other_].kill()
+    n = wrote[0]
+    soon("two of three write", lambda: wrote[0] > n + 20)
+    g.start(other_)
+    g.shows(lead, "SELECT count(*) FROM msql_group WHERE connected", [["3"]])
+    of_one = "SET timezone = 'UTC'; SELECT certificate_until FROM msql_group WHERE server = %d" % other_
+    for n in g.dirs:                # of the connections that were there all the time it is looked up in 10 minutes
+        g.shows(n, of_one, [[g.ends[other_]]])
+
+    # Ends in some seconds: it is said once by each, connections outlive it, and the others see the next one without being told.
+    check(all("for the group ends" not in s.said() for s in g.servers.values()), "nothing ends soon so far")
+    g.servers[other_].stop()
+    g.ends[other_] = fresh.sign("db%d" % other_, "DNS:db%d.lab" % other_, till=9)
+    gone = time.time() + 9
+    g.start(other_)
+    of_it = lambda n: "the certificate of %s for the group" % ("this server" if n == other_ else "server %d" % other_)
+    for n in g.dirs:
+        soon("server %d says that it ends" % n, lambda: of_it(n) + " ends" in g.servers[n].said())
+    time.sleep(max(0, gone - time.time()) + 2)
+    n = wrote[0]
+    soon("the writer goes on after the end", lambda: wrote[0] > n + 20)
+    g.shows(other_, "SELECT count(*) >= %d FROM w" % n, [["t"]], "app")
+    for n in g.dirs:
+        check(ask(g.servers[n], "SELECT count(*) FROM msql_group WHERE connected") == [["3"]], "still connected after the end")
+        said = g.servers[n].said()
+        check(said.count(of_it(n) + " ends") == 1 and said.count(of_it(n) + " has ended") == 1, "said once, and when it ends: %s" % said)
+    g.ends[other_] = anew(other_, by=fresh)
+    for n in g.dirs:
+        g.shows(n, of_one, [[g.ends[other_]]])
+    ends.set()
+    writer.join()
+    check(not wrong, "no write failed: %s" % wrong)
+    for n in g.dirs:
+        g.shows(n, "SELECT count(*) FROM w", [[str(wrote[0])]], "app")
+
+    # One that says of itself what the others do not: for them it is nobody, and the two go on.
+    g.servers[other_].stop()
+    fresh.sign("db%d" % other_, "DNS:liar.lab")
+    good, g.copies = g.copies, g.copies.replace("db%d.lab" % other_, "liar.lab")
+    g.start(other_)
+    soon("the others refuse it", lambda: "and this one is of DNS:liar.lab" in g.servers[other_].said())
+    ask(g.servers[g.leader("app")], "INSERT INTO w VALUES (-1)", "app")
+    check(ask(g.servers[other_], "SELECT count(*) FROM msql_group WHERE connected AND NOT here") == [["0"]], "nobody is connected to a liar")
+    check(ask(g.servers[other_], "SELECT count(*) FROM w WHERE a = -1", "app") == [["0"]], "a liar gets nothing")
+    g.servers[other_].stop()
+    g.copies = good
+    g.ends[other_] = fresh.sign("db%d" % other_, "DNS:db%d.lab" % other_)
+    g.start(other_)
+    g.shows(other_, "SELECT count(*) FROM w WHERE a = -1", [["1"]], "app")
+    g.stop()
+    print("renewed: %d writes" % wrote[0])
+
+
 def timed(fn, *args):
     t = time.time()
     fn(*args)
     print("%s: %.1f s" % (fn.__name__, time.time() - t), flush=True)
 
 
+def everything():
+    timed(refusals)
+    g = Group("g", databases=("app", "other"))
+    old = os.path.join(WORK, "old.mdb")
+    shutil.copyfile(os.path.join(g.dirs[1], "app.mdb"), old)
+    g.start(1)
+    # One of three has what the group begins with, and nobody leads.
+    c = connect(g.servers[1])
+    check(q(c, "SELECT 1") == [["1"]], "one server of three is read")
+    refused(c, "CREATE TABLE no(a int)", "25006", "no server is known to lead now")
+    c.terminate()
+    g.start(2, 3)
+    timed(sessions, g)
+    timed(handed, g)
+    timed(watched, g)
+    timed(seen_by_all, g, 10)
+    timed(killed, g, 8)
+    timed(databases, g)
+    timed(databases_killed, g, 12)
+    timed(dropped_by_all, g)
+    timed(given, g)
+    ask(g.servers[g.leader("app")], "CREATE TABLE last(a int)", "app")
+    g.stop()
+    s = Server("--data", g.dirs[2], "--copies", g.copies, "--copy", "2", *g.ways(2), "--domains", "nonsense")
+    check(not s.port and s.p.returncode == 2 and "--domains nonsense" in s.said(), "no such domains: exit %s, %s" % (s.p.returncode, s.said()))
+    # A file that has less than the server said it had.
+    shutil.copyfile(old, os.path.join(g.dirs[1], "app.mdb"))
+    s = Server("--data", g.dirs[1], "--copies", g.copies, "--copy", "1", *g.ways(1), "--copies-log", "1")
+    check(not s.port and s.p.returncode == 1 and "and had those up to" in s.said(), "an old file: exit %s, %s" % (s.p.returncode, s.said()))
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        timed(refusals)
-        g = Group("g", databases=("app", "other"))
-        old = os.path.join(WORK, "old.mdb")
-        shutil.copyfile(os.path.join(g.dirs[1], "app.mdb"), old)
-        g.start(1)
-        # One of three has what the group begins with, and nobody leads.
-        c = connect(g.servers[1])
-        check(q(c, "SELECT 1") == [["1"]], "one server of three is read")
-        refused(c, "CREATE TABLE no(a int)", "25006", "no server is known to lead now")
-        c.terminate()
-        g.start(2, 3)
-        timed(sessions, g)
-        timed(handed, g)
-        timed(watched, g)
-        timed(seen_by_all, g, 10)
-        timed(killed, g, 8)
-        timed(databases, g)
-        timed(databases_killed, g, 12)
-        timed(dropped_by_all, g)
-        timed(given, g)
-        ask(g.servers[g.leader("app")], "CREATE TABLE last(a int)", "app")
-        g.stop()
-        s = Server("--data", g.dirs[2], "--copies", g.copies, "--copy", "2", "--copies-plain", "--domains", "nonsense")
-        check(not s.port and s.p.returncode == 2 and "--domains nonsense" in s.said(), "no such domains: exit %s, %s" % (s.p.returncode, s.said()))
-        # A file that has less than the server said it had.
-        shutil.copyfile(old, os.path.join(g.dirs[1], "app.mdb"))
-        s = Server("--data", g.dirs[1], "--copies", g.copies, "--copy", "1", "--copies-plain", "--copies-log", "1")
-        check(not s.port and s.p.returncode == 1 and "and had those up to" in s.said(), "an old file: exit %s, %s" % (s.p.returncode, s.said()))
+        timed(renewed) if KIND == "renewed" else everything()
     finally:
         for s in running:
             if s.there():
                 s.p.send_signal(signal.SIGCONT)
                 s.kill()
     if failures:
-        sys.stderr.write(open(os.path.join(WORK, "log")).read()[-6000:])
+        for f in sorted(os.listdir(WORK)):
+            if f.startswith("log"):
+                sys.stderr.write("---- %s\n%s" % (f, open(os.path.join(WORK, f)).read()[-6000:]))
         print("%d failures" % len(failures))
         sys.exit(1)
     print("ok")

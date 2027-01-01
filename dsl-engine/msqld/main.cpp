@@ -21,7 +21,8 @@
 //   msqld --make-verifier        a password from stdin -> its SCRAM verifier
 //
 // It prints "msqld: listening on HOST:PORT" when it takes connections (PORT 0:
-// a free port, the line says which). SIGHUP reads pg_hba.conf again (CL6).
+// a free port, the line says which). SIGHUP reads pg_hba.conf again (CL6), and
+// the certificates of a group (docs/group-links-design.md).
 // SIGINT and SIGTERM end it, the databases
 // written to their files. --data DIR: the directory's databases
 // (docs/msqld-databases-design.md), a client naming one at its connection.
@@ -68,7 +69,7 @@ extern "C" void on_stop_signal(int)
     the_stop_signal.store(true);
 }
 
-// CL6: SIGHUP (pg_hba.conf read again), as the stop signals.
+// CL6: SIGHUP (pg_hba.conf and a group's certificates read again), as the stop signals.
 std::atomic<bool> the_reload_signal{false};
 
 extern "C" void on_reload_signal(int)
@@ -293,7 +294,11 @@ int serve()
     }
     // Its databases have copies on other servers (docs/msqld-copies-design.md, 13).
     so.makes_group = opts.count("make-group") > 0;
-    if (opts.count("copies") || opts.count("copy")) {
+    msqld::GroupSettings::Ways ways{.plain = opts.count("copies-plain") > 0};
+    for (const auto& [name, file]: {std::pair{"copies-cert", &ways.certificate}, {"copies-key", &ways.key}, {"copies-ca", &ways.authority}}) {
+        if (opts.count(name)) *file = opts[name].as<std::string>();
+    }
+    if (opts.count("copies") || opts.count("copy") || opts.count("copies-cert") || opts.count("copies-key") || opts.count("copies-ca")) {
         const char* no = !opts.count("copies") || !opts.count("copy") ? "--copies and --copy go together"
                        : so.data.empty()        ? "--copies needs --data"
                        : so.makes_group         ? "--make-group comes first, and --copies when the directory was copied to the other servers"
@@ -303,7 +308,7 @@ int serve()
             std::cerr << "msqld: " << no << "\n";
             return 2;
         }
-        auto g = msqld::GroupSettings::of(opts["copies"].as<std::string>(), opts["copy"].as<uint64_t>(), opts.count("copies-plain") > 0);
+        auto g = msqld::GroupSettings::of(opts["copies"].as<std::string>(), opts["copy"].as<uint64_t>(), std::move(ways));
         if (!g) {
             std::cerr << "msqld: " << g.error().message() << "\n";
             return 2;
@@ -519,7 +524,7 @@ int serve()
         fibers::this_fiber::sleep_for(std::chrono::milliseconds(100));
         server.tick_epoch();
         check_clients_if_due(server, checked);
-        if (reload_signal_pending()) (void)server.reload_hba();
+        if (reload_signal_pending()) server.reload();
         if (std::chrono::steady_clock::now() - last >= std::chrono::seconds(1)) {
             server.tick();
             server.drop_unused_plans();
@@ -626,11 +631,18 @@ int main(int argc, char** argv)
         ("make-group", "the databases of --data are to have copies on other servers: writes what all of them begin with, and ends. The directory is then to be "
          "copied to each of them (docs/msqld-copies-design.md)")
         ("copies", boost::program_options::value<std::string>(),
-         "ID=HOST:PORT,... (IPv4): the servers with the same databases as --data, this one too, and where each listens to the others. One of them leads, and its "
+         "ID=HOST:PORT,... (IPv4): the servers with the same databases as --data, this one too, and where each listens to the others (UDP; TCP with --copies-plain). "
+         "ID=NAME@HOST:PORT if a server's certificate is of NAME and not of HOST. One of them leads, and its "
          "sessions write; a COMMIT returns when a majority has it. The sessions of the others read")
         ("copy", boost::program_options::value<uint64_t>(), "ID: which of --copies this server is")
         ("copies-log", boost::program_options::value<uint64_t>()->default_value(1024),
          "MiB of the group's log that are kept for servers of --copies that are away. One that lacks more gets the databases as a whole")
+        ("copies-cert", boost::program_options::value<std::string>(),
+         "this server's certificate (PEM), by which the others of --copies know it: of its NAME or HOST there, as a subject alternative name, and both for servers "
+         "and for clients (docs/group-links-design.md says how to make one). Read again at SIGHUP and pg_reload_conf(), as the next two")
+        ("copies-key", boost::program_options::value<std::string>(), "its private key (PEM), which nobody else can read")
+        ("copies-ca", boost::program_options::value<std::string>(),
+         "the authority (PEM) of the certificates of --copies, which is for them alone: whoever it signs a server's name for is that server")
         ("copies-plain", "the servers of --copies talk over TCP, and whoever can reach their ports is believed: that has to be so")
         ("commit-flushes", boost::program_options::value<int>()->default_value(1),
          "flushes of the disk for each commit of an OLTP store. 1: if the last commit before a crash is damaged, the server goes back to the one "

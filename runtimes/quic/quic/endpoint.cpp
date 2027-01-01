@@ -117,25 +117,41 @@ QuicEndpoint::~QuicEndpoint() noexcept {
     close();
 }
 
-Expected<std::unique_ptr<QuicEndpoint>> QuicEndpoint::start(QuicHost& host, QuicConfig config, QuicRegistry registry,
-                                                            std::shared_ptr<QuicRouter> router)
+namespace {
+
+Expected<void> check_tls(const QuicConfig& config, const QuicRegistry& registry, const TlsContext* tls)
 {
-    if (!config.tls || !config.tls->is_server()) {
+    if (!tls || !tls->is_server()) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} on {}:{}: the TLS context must be a server context for QUIC",
                           config.protocol, config.address, config.port);
     }
-    if (registry.empty()) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{} on {}:{}: no QUIC application is registered",
-                          config.protocol, config.address, config.port);
-    }
-    for (auto& e: registry.entries())
-    {
-        const auto& offered = config.tls->alpn();
+    const auto& offered = tls->alpn();
+    for (auto& e: registry.entries()) {
         if (std::find(offered.begin(), offered.end(), e.info.alpn) == offered.end()) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{} on {}:{}: the TLS context does not offer the ALPN '{}' of a "
                               "registered application", config.protocol, config.address, config.port, e.info.alpn);
         }
     }
+    return {};
+}
+
+}
+
+Expected<void> QuicEndpoint::set_tls(std::shared_ptr<TlsContext> tls)
+{
+    LOGOS_TRY_VOID(check_tls(config_, registry_, tls.get()));
+    config_.tls = std::move(tls);
+    return {};
+}
+
+Expected<std::unique_ptr<QuicEndpoint>> QuicEndpoint::start(QuicHost& host, QuicConfig config, QuicRegistry registry,
+                                                            std::shared_ptr<QuicRouter> router)
+{
+    if (registry.empty()) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} on {}:{}: no QUIC application is registered",
+                          config.protocol, config.address, config.port);
+    }
+    LOGOS_TRY_VOID(check_tls(config, registry, config.tls.get()));
     // Auto-tuning stops at the smallest ceiling of the port's applications
     // (QuicApplicationInfo::max_stream_window).
     for (auto& e: registry.entries()) {
@@ -740,7 +756,7 @@ Expected<void> QuicServerConnection::init(const ngtcp2_pkt_hd& hd, const ngtcp2_
         conn_ = nullptr;
         return quic_failure(rv, "conn_server_new", protocol_, peer_text_);
     }
-    LOGOS_TRY_VOID(init_ssl(*config_.tls));
+    LOGOS_TRY_VOID(init_ssl(config_.tls));
     set_alpn_selector(ssl_, &selector_);
     // Session tickets keyed from the port's secret: any CPU of the port, and
     // any process with the same secret, takes them.

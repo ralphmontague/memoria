@@ -1121,6 +1121,7 @@ TEST_CASE("who is let in, and who is not", "[links][certificates]")
         s.servers[2].name = t.servers[2].name = p.name;
         t.certificate = p.has.chain;
         t.key = p.has.key;
+        t.checks = false;
         if (!p.authority.empty()) t.authority = p.authority;
         p.one = must(HrpcLinks::make(s));
         p.two = must(HrpcLinks::make(t));
@@ -1206,6 +1207,193 @@ TEST_CASE("files and names that can't be", "[links][certificates]")
     const auto st = one->set_servers(servers);
     REQUIRE_FALSE(st);
     CHECK_THAT(std::string(st.error().message()), ContainsSubstring("both have the name"));
+}
+
+// The start says what the others would say later, and another time.
+TEST_CASE("a certificate that the others would refuse", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    Keys& k = keys();
+    tests::Authority strangers(k.dir, "strangers-3");
+    const auto at = ports(2);
+    const auto said = [&](const tests::Certificate& c) {
+        auto s = settings(1, at);
+        s.certificate = c.chain;
+        s.key = c.key;
+        const auto l = HrpcLinks::make(s);
+        return l ? std::string("no error") : std::string(l.error().message());
+    };
+    CHECK(said(k.group->sign("own", {.names = "DNS:node-1"})) == "no error");
+    CHECK(said(k.group->sign("own", {.names = "DNS:other,DNS:NODE-1", .uses = ""})) == "no error");
+    CHECK_THAT(said(k.group->sign("own", {.names = "DNS:node-1", .till = -60})), ContainsSubstring("certificate has expired"));
+    CHECK_THAT(said(k.group->sign("own", {.names = "DNS:node-1", .from = 3600})), ContainsSubstring("certificate is not yet valid"));
+    CHECK_THAT(said(k.group->sign("own", {.names = "DNS:node-1", .uses = "serverAuth"})), ContainsSubstring("extendedKeyUsage = serverAuth,clientAuth"));
+    CHECK_THAT(said(k.group->sign("own", {.names = "DNS:node-1", .uses = "clientAuth"})), ContainsSubstring("extendedKeyUsage = serverAuth,clientAuth"));
+    CHECK_THAT(said(strangers.sign("own-3", {.names = "DNS:node-1"})), ContainsSubstring("would refuse"));
+    CHECK_THAT(said(k.group->sign("own", {.names = "DNS:node-2"})), ContainsSubstring("it is of DNS:node-2, and this server, 1, has the name \"node-1\""));
+    CHECK_THAT(said(k.group->sign("own", {.names = "", .cn = "node-1"})), ContainsSubstring("it is of no name"));
+    const auto c = k.group->sign("own", {.names = "DNS:node-1"});
+    for (const auto mode: {fs::perms::group_read, fs::perms::others_read, fs::perms::group_write}) {
+        fs::permissions(c.key, fs::perms::owner_read | fs::perms::owner_write | mode);
+        CHECK_THAT(said(c), ContainsSubstring("others can read the key"));
+    }
+    fs::permissions(c.key, fs::perms::owner_read);
+    CHECK(said(c) == "no error");
+}
+
+// GL4. New files while messages go: nothing is lost, and the connection is the one that it was. Wrong ones change nothing.
+TEST_CASE("new certificates while it runs", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    Keys& k = keys();
+    tests::Authority next(k.dir, "next");
+    const auto at = ports(2);
+    std::vector<HrpcLinks::Settings> set{settings(1, at), settings(2, at)};
+    std::vector<tests::Certificate> has;
+    const auto authorities = [&](std::initializer_list<std::string> files) {
+        std::string all;
+        for (const std::string& f: files) {
+            std::ifstream in(f);
+            all.append(std::istreambuf_iterator<char>(in), {});
+        }
+        std::ofstream(k.dir / "believed.crt") << all;
+    };
+    authorities({k.group->file()});
+    std::vector<std::shared_ptr<HrpcLinks>> links;
+    Got got[2];
+    for (int i = 0; i < 2; i++) {
+        const auto c = k.group->sign(std::format("renewed-{}", i + 1), {.names = std::format("DNS:node-{}", i + 1)});
+        set[i].certificate = c.chain;
+        set[i].key = c.key;
+        set[i].authority = (k.dir / "believed.crt").string();
+        links.push_back(must(HrpcLinks::make(set[i])));
+    }
+    for (int i = 0; i < 2; i++) must(links[i]->start(got[i].take(), got[i].hear()));
+    REQUIRE(in(10s, [&] { return links[0]->connected(2) && links[1]->connected(1); }));
+    const auto until = [&](int i, uint64_t of) { return links[i]->certificates().at(of).until; };
+    CHECK(links[0]->certificates().size() == 2);
+    CHECK(until(0, 1) == until(1, 1));
+    CHECK(until(0, 2) == until(1, 2));
+
+    std::atomic<bool> ends{};
+    std::atomic<uint64_t> sent{};
+    std::thread writes([&] {
+        while (!ends) {
+            links[0]->send(0, a_vote(1, 2, ++sent));
+            std::this_thread::sleep_for(500us);
+        }
+    });
+    const auto one = [&](int i, tests::Authority& by, long days) {
+        (void)by.sign(std::format("renewed-{}", i + 1), {.names = std::format("DNS:node-{}", i + 1), .till = days * 24 * 3600});
+        if (&by == &next) {                     // the same place as before
+            CHECK(fs::exists(set[i].certificate));
+        }
+    };
+    // Each in its turn, under the messages.
+    for (long days = 2; days < 12; days++) {
+        for (int i = 0; i < 2; i++) {
+            const auto had = until(i, i + 1);
+            one(i, *k.group, days);
+            CHECK(until(i, i + 1) == had);      // not yet
+            must(links[i]->new_certificates());
+            CHECK(until(i, i + 1) > had);
+        }
+    }
+    // Another authority: first believed beside the old one, then it signs, then the old one goes.
+    authorities({k.group->file(), next.file()});
+    for (const auto& l: links) must(l->new_certificates());
+    for (int i = 0; i < 2; i++) {
+        one(i, next, 20);
+        must(links[i]->new_certificates());
+    }
+    authorities({next.file()});
+    for (const auto& l: links) must(l->new_certificates());
+    // What is wrong changes nothing.
+    const auto had = links[0]->certificates();
+    const auto wrong = [&](const char* words) {
+        const auto r = links[0]->new_certificates();
+        CHECK_THAT(r ? std::string("no error") : std::string(r.error().message()), ContainsSubstring(words));       // a thread still writes: no REQUIRE
+        CHECK(links[0]->certificates() == had);
+    };
+    one(0, *k.group, 20);
+    wrong("would refuse");
+    (void)next.sign("renewed-1", {.names = "DNS:node-1", .till = -5});
+    wrong("expired");
+    (void)next.sign("renewed-1", {.names = "DNS:node-7"});
+    wrong("it is of DNS:node-7");
+    fs::copy_file(set[1].key, set[0].key, fs::copy_options::overwrite_existing);
+    wrong("renewed-1");                         // a key of another one
+    fs::remove(set[0].key);
+    wrong("renewed-1.key");
+    ends = true;
+    writes.join();
+    CHECK(in(10s, [&] { return got[1].size() == sent; }));
+    CHECK(links[0]->stats().lost == 0);
+    CHECK(links[0]->stats().refused + links[1]->stats().refused == 0);
+    {
+        const std::lock_guard guard(got[1].lock);
+        bool good = true;
+        for (size_t i = 0; i < got[1].all.size(); i++) good &= got[1].all[i].second.term == i + 1;
+        CHECK(good);
+    }
+    // A connection that is made now uses them: the old authority is believed by neither.
+    links[1]->stop();
+    CHECK(in(5s, [&] { return !links[0]->connected(2); }));
+    links[1] = must(HrpcLinks::make(set[1]));
+    must(links[1]->start(got[1].take(), got[1].hear()));
+    CHECK(in(10s, [&] { return links[0]->connected(2) && links[1]->connected(1); }));
+    CHECK(until(1, 1) == had.at(1).until);
+    links[1]->stop();
+    auto old = settings(2, at);
+    const auto of_old = must(HrpcLinks::make(old));
+    Got none;
+    must(of_old->start(none.take(), none.hear()));
+    CHECK(in(8s, [&] { return of_old->stats().refused > 0; }));
+    CHECK_FALSE(of_old->connected(1));
+    CHECK_FALSE(links[0]->connected(2));
+    of_old->stop();
+    links[0]->stop();
+}
+
+// A connection outlives its certificates. What the others show is looked up again when it ends soon, and not taken from the connection that is there.
+TEST_CASE("a certificate that ends", "[links][certificates]")
+{
+    certified = true;
+    reactor_runs();
+    Keys& k = keys();
+    const auto at = ports(2);
+    auto s = settings(1, at), t = settings(2, at);
+    const auto c = k.group->sign("short", {.names = "DNS:node-2", .till = 4});
+    t.certificate = c.chain;
+    t.key = c.key;
+    Got got, back;
+    const auto one = must(HrpcLinks::make(s));
+    const auto two = must(HrpcLinks::make(t));
+    must(one->start(back.take(), back.hear()));
+    must(two->start(got.take(), got.hear()));
+    REQUIRE(in(10s, [&] { return one->connected(2) && two->connected(1); }));
+    const auto ends = one->certificates().at(2);
+    CHECK(ends.ends_soon());
+    CHECK_FALSE(one->certificates().at(1).ends_soon());
+    std::this_thread::sleep_until(ends.until + 1500ms);
+    for (const auto& [l, from, to, g]: {std::tuple(one, 1, 2, &got), std::tuple(two, 2, 1, &back)}) {
+        CHECK(l->connected(to));
+        l->send(0, a_vote(from, to));
+        CHECK(in(5s, [&] { return g->size() == 1; }));
+    }
+    CHECK(one->certificates().at(2) == ends);
+    CHECK_FALSE(two->new_certificates());       // the same file
+    (void)k.group->sign("short", {.names = "DNS:node-2"});
+    must(two->new_certificates());
+    CHECK(in(15s, [&] { return one->certificates().at(2).until > ends.until; }));
+    CHECK_FALSE(one->certificates().at(2).ends_soon());
+    CHECK(one->stats().lost + two->stats().lost == 0);
+    CHECK(one->stats().refused + two->stats().refused == 0);
+    CHECK((got.size() == 1 && back.size() == 1));
+    one->stop();
+    two->stop();
 }
 
 // GL2: a key that was stolen is of no use when its server has another name.

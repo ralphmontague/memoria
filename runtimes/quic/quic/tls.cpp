@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -682,13 +683,19 @@ std::string common_name(X509_NAME* name)
 
 }
 
-std::optional<TlsPeerIdentity> tls_peer_identity(SSL* ssl)
+namespace {
+
+std::chrono::system_clock::time_point time_of(const ASN1_TIME* time)
 {
-    X509* cert = SSL_get0_peer_certificate(ssl);
-    if (!cert || SSL_get_verify_result(ssl) != X509_V_OK) {
-        return std::nullopt;
-    }
+    std::tm tm{};
+    return ASN1_TIME_to_tm(time, &tm) == 1 ? std::chrono::system_clock::from_time_t(::timegm(&tm)) : std::chrono::system_clock::time_point{};
+}
+
+TlsPeerIdentity identity_of(X509* cert)
+{
     TlsPeerIdentity id;
+    id.not_before = time_of(X509_get0_notBefore(cert));
+    id.not_after = time_of(X509_get0_notAfter(cert));
     id.subject = name_text(X509_get_subject_name(cert));
     id.issuer = name_text(X509_get_issuer_name(cert));
     id.common_name = common_name(X509_get_subject_name(cert));
@@ -706,6 +713,48 @@ std::optional<TlsPeerIdentity> tls_peer_identity(SSL* ssl)
     }
     ERR_clear_error();
     return id;
+}
+
+}
+
+std::optional<TlsPeerIdentity> tls_peer_identity(SSL* ssl)
+{
+    X509* cert = SSL_get0_peer_certificate(ssl);
+    if (!cert || SSL_get_verify_result(ssl) != X509_V_OK) {
+        return std::nullopt;
+    }
+    return identity_of(cert);
+}
+
+std::optional<TlsPeerIdentity> TlsContext::own_identity() const
+{
+    X509* cert = SSL_CTX_get0_certificate(impl_->ctx);
+    return cert ? std::optional(identity_of(cert)) : std::nullopt;
+}
+
+Expected<void> TlsContext::verify_own(Use use) const
+{
+    SSL_CTX* ctx = impl_->ctx;
+    X509* cert = SSL_CTX_get0_certificate(ctx);
+    if (!cert) {
+        return make_error(ErrorCode::TLS, "the TLS context has no certificate");
+    }
+    STACK_OF(X509)* chain = nullptr;
+    SSL_CTX_get0_chain_certs(ctx, &chain);
+    std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> check(X509_STORE_CTX_new(), X509_STORE_CTX_free);
+    // As libssl does it with a peer's certificate.
+    if (!check || X509_STORE_CTX_init(check.get(), SSL_CTX_get_cert_store(ctx), cert, chain) != 1 ||
+        X509_STORE_CTX_set_default(check.get(), use == Use::SERVER ? "ssl_server" : "ssl_client") != 1)
+    {
+        return make_error(ErrorCode::TLS, "can't check a certificate: {}", take_openssl_errors());
+    }
+    X509_VERIFY_PARAM_set_auth_level(X509_STORE_CTX_get0_param(check.get()), SSL_CTX_get_security_level(ctx));
+    const bool good = X509_verify_cert(check.get()) == 1;
+    ERR_clear_error();
+    if (!good) {
+        return make_error(ErrorCode::TLS, "{}", X509_verify_cert_error_string(X509_STORE_CTX_get_error(check.get())));
+    }
+    return {};
 }
 
 namespace {
