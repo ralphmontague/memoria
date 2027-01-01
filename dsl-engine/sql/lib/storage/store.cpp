@@ -374,7 +374,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
         return create(std::move(path), false, kind);
     }
     if (copied && !is_oltp) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{}: only an OLTP store has copies on other servers", path);
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} is damaged, or not an OLTP store: only these have copies on other servers", path);
     }
     if (is_oltp || is_swmr) {
         std::unique_ptr<Storage> s(new Storage());
@@ -416,7 +416,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
     }
     LOGOS_TRY(bool mem, catch_as_error([&]{ return is_memory_store(U8String(path)); }));
     if (!mem) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{} is not a Memoria database (a memory store's image)", path);
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} is damaged, or not a Memoria database", path);
     }
     std::unique_ptr<Storage> s(new Storage());
     s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;

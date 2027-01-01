@@ -1143,6 +1143,10 @@ Expected<bool> Session::startup()
             // Authenticated first: no database's name told to a stranger.
             LOGOS_TRY(bool ok, authenticate(user_, std::nullopt, dbname));
             if (!ok) return false;
+            if (const auto why = srv_.why_damaged(dbname)) {
+                fatal_detail("58030", std::format("database \"{}\" can't be opened", dbname), *why);
+                return false;
+            }
             fatal("3D000", std::format("database \"{}\" does not exist", dbname));
             return false;
         }
@@ -2363,6 +2367,7 @@ Expected<void> Server::open()
     }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
     if (found.empty() && group) return make_error(ErrorCode::INVALID_ARGUMENT, "{} has no databases", options_.data);
+    LOGOS_TRY_VOID(lacks_no_roles(!found.empty()));
     if (found.empty()) found.emplace_back("postgres", file_of("postgres"));
     if (auto r = recover_actors(); !r) {     // a database whose actors it is about says so when they are asked for
         std::fprintf(stderr, "msqld: %s\n", to_string(r.error()).c_str());
@@ -2374,11 +2379,20 @@ Expected<void> Server::open()
     std::vector<std::shared_ptr<Hosted>> again;
     std::set<uint32_t> oids;
     uint32_t next = FirstNormalOid;
+    struct Closed {
+        std::string name, path;
+        Error why;
+    };
+    std::vector<Closed> closed;
     for (auto& [name, path]: found) {
         auto hosted = host(name, path, 0);
         if (!hosted && group && group_id_->server) {
             // Another server gives it.
             std::fprintf(stderr, "msqld: database %s can't be opened, and is asked of the other servers: %s\n", name.c_str(), to_string(hosted.error()).c_str());
+            continue;
+        }
+        if (!hosted && !group && !options_.makes_group) {
+            closed.push_back({name, path, std::move(hosted.error())});
             continue;
         }
         LOGOS_TRY(auto h, std::move(hosted));
@@ -2387,6 +2401,9 @@ Expected<void> Server::open()
         std::lock_guard lk(dbs_mutex_);
         dbs_[name] = std::move(h);
     }
+    // The others are served. Without any nobody could log in.
+    if (!closed.empty() && oids.empty()) return std::unexpected(std::move(closed.front().why));
+    for (size_t i = 0; i < closed.size(); i++) begins_closed(UnknownOid + uint32_t(i), closed[i].name, closed[i].path, closed[i].why);
     if (group && !again.empty()) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "databases {} and another one have the OID {}: a file was put into a group's directory",
                           again.front()->name, again.front()->oid);
@@ -2401,7 +2418,18 @@ Expected<void> Server::open()
         // checkpoint; a kill -9 before it gave it again at every start).
         on(h->home, [&] { checkpoint_if_due(*h, true); return 0; });
     }
-    LOGOS_TRY_VOID(open_cluster());
+    if (auto r = open_cluster(); !r) {
+        const std::string why = to_string(r.error());
+        if (group && group_id_->server && options_.group.servers.size() > 1 && !cluster_) {
+            // Till then nobody logs in.
+            std::fprintf(stderr, "msqld: the system database can't be opened, and is asked of the other servers: %s\n", why.c_str());
+        }
+        else if (group || cluster_ || error_code(r.error()) != ErrorCode::CORRUPT_DATA) return r;
+        else {
+            return make_error(ErrorCode::CORRUPT_DATA, "the system database, which has the roles, their passwords and the owners of databases, can't be opened: {}. "
+                                                       "Put a whole file there, or move {} away to begin without roles", why, (fs::path(options_.data) / "global").string());
+        }
+    }
     divide_caches();
     if (group) return open_group();
     for (const auto& h: hosts()) start_actors(h);
@@ -2456,11 +2484,11 @@ Expected<void> Server::open_group()
     for (const auto& h: hosts()) {
         LOGOS_TRY(h->copy, on(h->home, [&] { return group_->copies->attach(h->oid, *h->db, copy_hooks(h), h->name); }));
     }
-    LOGOS_TRY_VOID(attach_cluster(Attach::start));
+    if (cluster_) { LOGOS_TRY_VOID(attach_cluster(Attach::start)); }      // else the group knows that it lacks it
     // It waits for threads, this one among them.
     LOGOS_TRY_VOID(reactor::engine().run_in_thread_pool([&] { return group_->copies->start(); }));
     for (const auto& h: hosts()) run_copy(h);
-    run_copy(nullptr);
+    if (cluster_) run_copy(nullptr);
     on(main_, [&] {
         statements_ = fibers::fiber(fibers::attributes{"msqld databases", 8u << 20}, [this] { run_statements(); });
         return 0;
@@ -2992,6 +3020,17 @@ std::vector<sql::CopyRow> Server::copy_rows() const
     return r;
 }
 
+namespace {
+// What is in a file that was there and is no database is damage; all else may be over at the next try.
+Unexpected not_opened(const std::string& path, bool was_there, const Error& e)
+{
+    const auto code = error_code(e);
+    const bool damage = code == ErrorCode::CORRUPT_DATA || (was_there && (code == ErrorCode::INVALID_ARGUMENT || code == ErrorCode::UNSUPPORTED));
+    const std::string why = to_string(e);
+    return make_error(damage ? ErrorCode::CORRUPT_DATA : ErrorCode::IO, "{}{}", why.contains(path) ? "" : path + ": ", why);
+}
+}   // namespace
+
 // CL4 (docs/msqld-cluster-design.md, C1, C3): DIR/global/catalog.mdb opened
 // after the databases (a head left in doubt resolved by its database's
 // decision), then every database joined to it.
@@ -3000,11 +3039,12 @@ Expected<void> Server::open_cluster()
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(options_.data) / "global";
     std::error_code ec;
-    if (fs::create_directories(dir, ec)) { LOGOS_TRY_VOID(names_changed()); }
-    if (ec) return make_error(ErrorCode::IO, "{}: {}", dir.string(), ec.message());
     const std::string path = (dir / "catalog.mdb").string();
-    const bool made = !fs::exists(path, ec);
-    if (made && options_.group.there()) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is not there", path);
+    if (!fs::exists(path, ec)) {
+        if (ec) return make_error(ErrorCode::IO, "{}: {}", path, ec.message());
+        if (options_.group.there()) return make_error(ErrorCode::CORRUPT_DATA, "{} is not there", path);
+        LOGOS_TRY_VOID(make_cluster());
+    }
     auto decided = [this](const UUID& mark) {
         for (const auto& h: hosts()) {
             if (h->oid != uint32_t(mark.hi())) continue;
@@ -3013,12 +3053,17 @@ Expected<void> Server::open_cluster()
                          yes ? "kept (its database recorded it)" : "dropped (not recorded)");
             return yes;
         }
+        if (const auto closed = closed_names(); !closed.empty()) {
+            // A client may have been told that it is committed, and nobody that it is not.
+            std::fprintf(stderr, "msqld: a two-phase commit of database OID %u in doubt: kept (that may be %s, which can't be opened)\n", unsigned(mark.hi()), closed.front().c_str());
+            return true;
+        }
         std::fprintf(stderr, "msqld: a two-phase commit of database OID %u in doubt: dropped (no such database)\n",
                      unsigned(mark.hi()));
         return false;
     };
     auto c = options_.group.there() ? sql::Copies::open_database(path) : sql::Database::open_cluster(path, decided);
-    if (!c) return make_error(error_code(c.error()) == ErrorCode::CORRUPT_DATA ? ErrorCode::CORRUPT_DATA : ErrorCode::IO, "{}: {}", path, to_string(c.error()));
+    if (!c) return not_opened(path, true, c.error());
     tell_dropped_point("the cluster's system database", c->dropped_point());
     {
         auto store = std::make_shared<sql::Database>(std::move(*c));
@@ -3027,10 +3072,7 @@ Expected<void> Server::open_cluster()
     }
     const int home = main_;
     cluster_->set_cluster_runner([home](const std::function<void ()>& fn) { on(home, [&] { fn(); return 0; }); });
-    if (made) {
-        LOGOS_TRY_VOID(cluster_->set_cluster_superuser(options_.superuser));
-    }
-    else if (const auto su = cluster_->cluster_superuser(); su != options_.superuser && options_.superuser != "postgres") {
+    if (const auto su = cluster_->cluster_superuser(); su != options_.superuser && options_.superuser != "postgres") {
         std::fprintf(stderr, "msqld: the cluster's superuser is %s (made so); --superuser %s ignored\n", su.c_str(),
                      options_.superuser.c_str());
     }
@@ -3038,6 +3080,40 @@ Expected<void> Server::open_cluster()
         LOGOS_TRY_VOID(join_cluster(h));
     }
     return {};
+}
+
+// The first start's: the directory has its name when all is in it.
+Expected<void> Server::make_cluster()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(options_.data) / "global", aside = dir.string() + ".new";
+    std::error_code ec;
+    fs::remove_all(aside, ec);                  // of a start that was cut short
+    if (!ec) fs::create_directory(aside, ec);
+    if (ec) return make_error(ErrorCode::IO, "{}: {}", aside.string(), ec.message());
+    LOGOS_TRY_VOID(names_changed());
+    {
+        LOGOS_TRY(auto db, sql::Database::open_cluster((aside / "catalog.mdb").string(), {}));
+        LOGOS_TRY_VOID(db.set_cluster_superuser(options_.superuser));
+        LOGOS_TRY_VOID(db.close());
+    }
+    LOGOS_TRY_VOID(store::flush_directory(aside));
+    fs::rename(aside, dir, ec);                 // an empty one may be there
+    if (ec) return make_error(ErrorCode::IO, "{}: {}", dir.string(), ec.message());
+    return names_changed();
+}
+
+// A directory that had roles does not begin without them, and nobody told.
+Expected<void> Server::lacks_no_roles(bool has_databases) const
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(options_.data) / "global";
+    std::error_code ec;
+    if (options_.group.there() || !fs::exists(dir, ec) || fs::exists(dir / "catalog.mdb", ec)) return {};
+    if (!has_databases && fs::is_empty(dir, ec) && !ec) return {};
+    if (ec) return make_error(ErrorCode::IO, "{}: {}", dir.string(), ec.message());
+    return make_error(ErrorCode::CORRUPT_DATA, "{} is not there: it has the roles, their passwords and the owners of the databases in {}. Put the file back, or move {} away to begin without roles",
+                      (dir / "catalog.mdb").string(), options_.data, dir.string());
 }
 
 Expected<void> Server::join_cluster(const std::shared_ptr<Hosted>& h)
@@ -3187,10 +3263,10 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
     }
     h->name = std::move(name);
     h->path = std::move(path);
+    std::error_code fec;
+    const bool fresh = h->path.empty() || !std::filesystem::exists(h->path, fec);
     auto r = on(h->home, [&]() -> Expected<void> {
         // L1: a database made here now (in memory, or its file new) in the server's locale.
-        std::error_code fec;
-        const bool fresh = h->path.empty() || !std::filesystem::exists(h->path, fec);
         if (const auto dir = actors_dir(h->path); fresh && !h->path.empty() && sql::ActorHost::there(dir)) {
             return make_error(ErrorCode::CONFLICT, "{} has the actors of another database: move it away or remove it", dir);
         }
@@ -3216,7 +3292,7 @@ Expected<std::shared_ptr<Hosted>> Server::host(std::string name, std::string pat
     if (!r) {
         std::lock_guard lk(dbs_mutex_);
         homes_[size_t(h->home)]--;
-        return make_error(error_code(r.error()) == ErrorCode::CORRUPT_DATA ? ErrorCode::CORRUPT_DATA : ErrorCode::IO, "{}: {}", h->path, to_string(r.error()));
+        return not_opened(h->path, !fresh, r.error());
     }
     set_hooks(h);
     return h;
@@ -3327,6 +3403,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
         // session's (alive while it is).
         std::weak_ptr<Hosted> w = h;
         hooks.databases = [this] { return database_rows(); };
+        hooks.closed_databases = [this] { return closed_names(); };
         hooks.create_database = [this, w](int32_t pid, const std::string& name, const std::string& templ,
                                           const std::string& locale, const std::function<Expected<void>(uint32_t oid)>& own) -> Expected<void> {
             auto from = w.lock();
@@ -3805,6 +3882,7 @@ Expected<void> Server::create_database(const Hosted& from, int32_t pid, const st
             }
         }
         for (const auto& [n, h]: dbs_) oid = std::max(oid, h->oid + 1);
+        if (!group_) oid = std::max(oid, free_oid());
         if (group_) oid = std::max(oid, group_->copies->last_oid() + 1);
         making_.insert(name);
     }
@@ -3889,6 +3967,7 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
     std::unique_lock ddl(ddl_);
     if (stopping_) return sql_failure("57P01", "terminating connection due to administrator command");
     LOGOS_TRY_VOID(settled(from, "DROP DATABASE"));
+    if (why_damaged(name)) return drop_damaged(name);
     LOGOS_TRY_VOID(not_closed(name));
     if (!force) wait_others(name, pid);
     std::shared_ptr<Hosted> h;
@@ -3933,33 +4012,7 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
         dbs_.erase(name);
     }
     unhost(*h);
-    // Its actors are out of the way first and gone last (recover_actors()).
-    std::error_code ec, aec;
-    const std::string actors = actors_dir(h->path), gone = actors.substr(0, actors.size() - Actors.size()) + std::string(Gone);
-    if (auto r = recover_actors(encode_name(name)); !r) {
-        ec = aec = std::make_error_code(std::errc::io_error);
-    }
-    else {
-        std::filesystem::rename(actors, gone, aec);
-        if (!aec) say_names_changed();
-        else if (aec != std::errc::no_such_file_or_directory) ec = aec;
-    }
-    if (!ec) {
-        std::filesystem::remove(h->path, ec);
-        if (!ec) say_names_changed();
-    }
-    if (!aec) {
-        if (ec) {
-            std::filesystem::rename(gone, actors, aec);
-            say_names_changed();
-        }
-        else std::filesystem::remove_all(gone, aec);
-        if (aec) {
-            std::fprintf(stderr, "msqld: %s: %s\n", gone.c_str(), aec.message().c_str());
-            names_left_ = true;
-        }
-    }
-    if (ec) {
+    if (const auto ec = remove_files(name, h->path)) {
         // It is there and would be at the next start: served again, and nobody is told that it is gone.
         if (auto back = host(name, h->path, 0)) {
             divide_caches(*back);
@@ -3975,6 +4028,38 @@ Expected<bool> Server::drop_database(const Hosted& from, int32_t pid, const std:
     }
     divide_caches();   // its part to the others
     return true;
+}
+
+// Of a database that is not hosted. An error: its file is there.
+std::error_code Server::remove_files(const std::string& name, const std::string& path)
+{
+    // Its actors are out of the way first and gone last (recover_actors()).
+    std::error_code ec, aec;
+    const std::string actors = actors_dir(path), gone = actors.substr(0, actors.size() - Actors.size()) + std::string(Gone);
+    if (auto r = recover_actors(encode_name(name)); !r) {
+        ec = aec = std::make_error_code(std::errc::io_error);
+    }
+    else {
+        std::filesystem::rename(actors, gone, aec);
+        if (!aec) say_names_changed();
+        else if (aec != std::errc::no_such_file_or_directory) ec = aec;
+    }
+    if (!ec) {
+        std::filesystem::remove(path, ec);
+        if (!ec) say_names_changed();
+    }
+    if (!aec) {
+        if (ec) {
+            std::filesystem::rename(gone, actors, aec);
+            say_names_changed();
+        }
+        else std::filesystem::remove_all(gone, aec);
+        if (aec) {
+            std::fprintf(stderr, "msqld: %s: %s\n", gone.c_str(), aec.message().c_str());
+            names_left_ = true;
+        }
+    }
+    return ec;
 }
 
 Expected<void> Server::rename_database(const Hosted& from, const std::string& name, const std::string& target)

@@ -1428,6 +1428,11 @@ std::string Database::cluster_superuser() const
     return e_->st->catalog().cluster_superuser();
 }
 
+std::vector<uint32_t> Database::cluster_databases() const
+{
+    return e_->st->databases_with_attrs();
+}
+
 size_t Database::role_references(uint64_t rid) const
 {
     return e_->st->role_references(rid);

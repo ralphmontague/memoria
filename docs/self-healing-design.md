@@ -1,6 +1,6 @@
 # msqld that heals itself
 
-Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a, SH-b and SH-c are built: sections 13 to 15.
+Status: 2027-01-01, approved; the proposals of section 11 are accepted (user, 2027-01-01). SH-a to SH-d are built: sections 13 to 16.
 
 What msqld does when a disk fails for a while, when it is full, and when a file is damaged: today, and what it could do without somebody who starts it again. It is for a server alone and for one of a group ([msqld-copies-design.md](msqld-copies-design.md)). Shards of actors do most of this already ([shard-copies-design.md](shard-copies-design.md)) and are the model.
 
@@ -87,13 +87,19 @@ Damage in a place that nobody reads is not found by this. A walk over whole data
 
 ## 7. A start with damaged files
 
-**A database of a server alone.** The others are served. A login to this one ends with 58030 and the reason, also in the log and in `msql_health`. Its name is taken, so CREATE DATABASE refuses it, and what the system database has for its OID stays. That it has an owner or settings there is the only way to know its OID, so a database made meanwhile may get the same one; the start that finds both gives the later one another, as today. DROP DATABASE works. An error of the disk is tried again as in section 4, damage is not.
+**A database of a server alone.** The others are served. A login to this one ends with 58030 and the reason, also in the log and in `msql_health` (`damaged`). Its name is taken, so CREATE DATABASE refuses it. DROP DATABASE works, for a superuser: who owns it is not known, since its OID is in its file. An error of the disk is tried again as in section 4, damage is not: that is for the next start, when the operator has put a file there. If no database at all can be opened msqld does not start, as today, since nobody could log in.
 
-**The system database of one of a group** is asked of the others like any database. Until it is there nobody logs in, since nobody knows who may.
+**What the system database has for its OID stays**: its owner, its rights and settings. A new database gets an OID that the system database knows nothing of, so they are not given to another one. One that has no such entries may still share its OID with a database made meanwhile; the one that is opened later gets another one, as today.
 
-**The system database of a server alone**: msqld does not start, as today, but says what is wrong. Today it says "is not an OLTP store".
+**Roles.** What a closed database has of a role can't be looked up, so DROP ROLE is refused while there is one (55000), and its entries in the system database are not taken for those of a database that is gone.
 
-**No `catalog.mdb`, but `global/` and databases are there**: refused, with the way out: put the file back, or remove `global/` to begin without roles. A directory from the time before there was a system database has no `global/` and is taken as today. At the first start the directory gets its name when the database in it is whole, so a crash in between does not look like this.
+**A commit in both.** A transaction that changes roles and a database has its decision in the database. If a crash left it in doubt in the system database, and the database that knows can't be opened, it is kept: a client may have been told that it is committed, and nobody was told that it is not (SH1).
+
+**The system database of one of a group** is asked of the others like any database, if its file is damaged or missing. Until it is there nobody logs in, since nobody knows who may.
+
+**The system database of a server alone**: msqld does not start, as today, but says what is wrong and what to do. Today it says "is not an OLTP store".
+
+**No `catalog.mdb`, but `global/` and databases are there**: refused, with the way out: put the file back, or move `global/` away to begin without roles. A directory from the time before there was a system database has no `global/` and is taken as today. At the first start the directory gets its name when the database in it is whole (`global.new/` before that), so a crash in between does not look like this.
 
 ## 8. Lost promises
 
@@ -133,7 +139,7 @@ Tests: a library under msqld that stands for the disk becomes part of the tree (
 - **SH-a** (built). Opening again, alone and in a group (section 4); the tests' disk; `msql_health`.
 - **SH-b** (built). Copies with pauses, and none while the disk is bad; files that could not be put in their places (section 5).
 - **SH-c** (built). `damaged()` of the store, and a leader that gives up the lead for it (section 6).
-- **SH-d.** Starts with damaged files (section 7).
+- **SH-d** (built). Starts with damaged files (section 7).
 - **SH-e.** Another server in place of one (section 8), by its own document.
 
 ## 13. SH-a, as it is built
@@ -194,3 +200,26 @@ An error was found on the way: the list of a copy whose files were all in their 
 **Tried (2027-01-01).** `ctest -R msqld.healing.damage`: a server alone, then three servers; blocks with a table's rows are overwritten in the file while the server runs, of the one that leads and of one that follows, and another database is written meanwhile. In one process: `copies: a server with a damaged block gives up the lead and gets the database anew` (also the system database), `copies: a server with a damaged block leads on if no other one can`, `damaged() tells of the first block that is bad on the disk`, `swmr read context: a damaged block is told of by the store`, `block cache: a block that fails its validation is read once more`. The same under ThreadSanitizer, but for the cache's and the store's own, which have one thread. Five errors made on purpose were all caught. `copies: whatever happens to servers and messages` has such blocks among its troubles now, and was run with eight other seeds for 20 s each.
 
 **Costs.** A block that is found in the cache takes the path it took. One row's COMMIT and a read by key on msqld have the instructions they had (1.91 M and 1.91 M; 0.30 M and 0.30 M, `perf`, `build/release`, the reactor's waiting included).
+
+## 16. SH-d, as it is built
+
+`Server::open()` and `open_cluster()` in `dsl-engine/msqld/server.cpp`, the rest in `healing.cpp`.
+
+- **A database that can't be opened at the start of a server alone** is among the sick ones of section 13, closed from the beginning. The state in `msql_health` says which of two it is:
+  - `sick`: the disk failed. It is tried again after 1 s, 2 s and so on, and a login gets 57P03.
+  - `damaged`: the file is there, and is no database, or none that this msqld reads (an older format). It is not tried again, `next_try` is NULL, and a login gets 58030 with the reason in its DETAIL. That is told after the password was right.
+- A database that is found damaged when it is opened again after an error of its disk is `damaged` from then on too. Until this step it was tried once a minute for ever. One whose file is gone is still waited for.
+- **Its OID** is not known, as it is in the file. It is known when the database is opened, and if another one has got it meanwhile the one that comes later gets a new one, as at a start.
+- **CREATE DATABASE** of its name, as a template or for a RENAME: 58030. **DROP DATABASE** removes the file and the directory of its actors, of a `damaged` one only, and for a superuser only (42501).
+- **A new database's OID** is above all that the system database has an owner or settings for, whether that database is there or not.
+- **DROP ROLE** is refused with 55000 while a database is closed, in a group too while one has not come.
+- **A commit in both** whose database is closed is kept (`open_cluster()`, `decided`), and the log says which database that may be.
+- **The system database of one of a group**: the server goes into its group without it, as with a database that it lacks, and the others give it. All databases are opened with it, so they come with it too. Not at the very first start of a server in its group, and not in a group of one.
+- **The system database of a server alone**: the three messages of section 7. `--make-group` refuses the same.
+- **The first start** makes `global.new/`, and `global/` has its name when the system database in it is whole and on the disk. What a start that was cut short left is made anew.
+
+DROP DATABASE and RENAME by a role that is no superuser looked for the owner first and asked the server then. A database that came in between was dropped without a look at its owner. The server is not asked any more if there was no owner to look for.
+
+**Left.** `pg_database` does not list a closed database, `msql_health` does. A file that somebody copied into the directory with the OID of another gets a new one before the system database is opened, and that may be the OID of a closed one, whose owner it has then. Damage inside a file that can be opened is found when it is read, section 15.
+
+**Tried (2027-01-01).** `ctest -R msqld.healing.starts`: a first start that ends at three points; a database's file with noise in its first megabyte, an empty one and one with text, each put back afterwards; DROP of one; a disk that fails at the start and works later, with the file whole and damaged; a commit in both that the server does not survive, with the database there and with its file damaged; the system database damaged and gone, `global/` gone; all files damaged; three servers, of which one has its system database damaged, gone and empty, and then a database with it. The disk of the tests can end the process at a chosen call (`Dies`). Five errors made on purpose were all caught. The same under ThreadSanitizer.

@@ -322,6 +322,8 @@ private:
     // The databases joined to it (h's database and its sessions read roles there).
     Expected<void> join_cluster(const std::shared_ptr<Hosted>& h);
     Expected<void> open_cluster();
+    Expected<void> make_cluster();
+    Expected<void> lacks_no_roles(bool has_databases) const;
     // The other databases' references to a role (DROP ROLE's DETAIL).
     std::vector<std::pair<std::string, size_t>> role_references(const Hosted& from, uint64_t rid) const;
     // The group: each database's part of it, then the group itself.
@@ -381,7 +383,12 @@ private:
         std::chrono::system_clock::time_point since{}, healed_at{};
         std::chrono::steady_clock::time_point sick_from{}, next{}, well_from{};
         void begin(std::string what);
+        // Of a closed one: nothing but another file helps, and that is for the next start.
+        static constexpr auto Never = std::chrono::steady_clock::time_point::max();
+        bool damaged() const noexcept { return closed && next == Never; }
     };
+    // Databases that could not be opened at the start have keys from here on in sick_: their OIDs are in their files.
+    static constexpr uint32_t UnknownOid = 0xFFFF0000;
     std::map<uint32_t, std::string> damaged_;           // databases with a bad block, and which; under dbs_mutex_
     std::map<uint32_t, Sick> sick_;                     // by OID, under dbs_mutex_; a healed one stays for msql_health
     std::atomic<bool> heals_{};
@@ -398,6 +405,12 @@ private:
     void later(uint32_t oid, const std::string& why);
     void is_well(uint32_t oid);
     void has_come(uint32_t oid);                        // from another server, or it is dropped
+    void begins_closed(uint32_t key, const std::string& name, const std::string& path, const Error& why);     // at the start
+    std::optional<std::string> why_damaged(std::string_view name) const;     // its file is no database any more
+    uint32_t free_oid() const;                          // above those of closed databases and those that the system database knows; with dbs_mutex_
+    std::vector<std::string> closed_names() const;      // databases that are here, or are to be, and are not open
+    Expected<bool> drop_damaged(const std::string& name);
+    std::error_code remove_files(const std::string& name, const std::string& path);
     bool gives_up(uint32_t oid, const std::string& why, bool anyhow, bool useless = false);
     Expected<std::shared_ptr<Hosted>> open_again(const std::string& name, std::string path, uint32_t oid);
     void heal(uint32_t oid);

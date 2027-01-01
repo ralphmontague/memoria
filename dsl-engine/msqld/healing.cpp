@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <set>
 
 namespace memoria::msqld {
 
@@ -222,6 +223,58 @@ std::unique_lock<fibers::mutex> Server::without_sessions(const std::vector<std::
     return {};
 }
 
+void Server::begins_closed(uint32_t key, const std::string& name, const std::string& path, const Error& e)
+{
+    const bool damaged = error_code(e) == ErrorCode::CORRUPT_DATA;
+    const std::string why = sql::sql_message(e);
+    std::fprintf(stderr, "msqld: database %s can't be opened%s, and the others are served: %s\n", name.c_str(), damaged ? "" : " yet", why.c_str());
+    std::lock_guard lk(dbs_mutex_);
+    Sick& s = sick_[key];
+    s.name = name;
+    s.path = path;
+    s.closed = true;
+    s.pause = seconds(1);
+    s.begin(why);
+    if (damaged) s.next = Sick::Never;
+}
+
+std::optional<std::string> Server::why_damaged(std::string_view name) const
+{
+    std::lock_guard lk(dbs_mutex_);
+    for (const auto& [oid, s]: sick_) if (s.damaged() && s.name == name) return s.why;
+    return std::nullopt;
+}
+
+// Owners and settings of one that is closed are not for another one.
+uint32_t Server::free_oid() const
+{
+    uint32_t r = 16384;
+    for (const auto& [n, h]: dbs_) r = std::max(r, h->oid + 1);
+    for (const auto& [oid, s]: sick_) if (s.closed && oid < UnknownOid) r = std::max(r, oid + 1);
+    if (cluster_) for (const uint32_t known: cluster_->cluster_databases()) r = std::max(r, known + 1);
+    return r;
+}
+
+std::vector<std::string> Server::closed_names() const
+{
+    std::lock_guard lk(dbs_mutex_);
+    std::set<std::string> r;
+    for (const auto& [oid, s]: sick_) if (s.closed && oid != SystemDatabase && !dbs_.contains(s.name)) r.insert(s.name);
+    for (const auto& [oid, name]: not_here_) r.insert(name);
+    return {r.begin(), r.end()};
+}
+
+// With ddl_.
+Expected<bool> Server::drop_damaged(const std::string& name)
+{
+    if (const auto ec = remove_files(name, file_of(name))) {
+        return sql::sql_error_detail("58030", std::format("could not drop database \"{}\": {}", name, ec.message()), "Its file is there.");
+    }
+    std::lock_guard lk(dbs_mutex_);
+    std::erase_if(sick_, [&](const auto& s) { return s.second.damaged() && s.second.name == name; });
+    return true;
+}
+
 void Server::later(uint32_t oid, const std::string& why)
 {
     std::lock_guard lk(dbs_mutex_);
@@ -299,7 +352,27 @@ Expected<std::shared_ptr<Hosted>> Server::open_again(const std::string& name, st
         }
         return h;
     }
-    return host(name, path, 0);
+    LOGOS_TRY(auto h, host(name, path, 0));
+    if (oid < UnknownOid) return h;
+    // Now its OID is known. Another one may have got it meanwhile.
+    const uint32_t was = h->oid;
+    uint32_t next = 0;
+    {
+        std::lock_guard lk(dbs_mutex_);
+        const auto other = sick_.find(was);
+        if (std::ranges::any_of(dbs_, [&](const auto& d) { return d.second->oid == was; }) || (other != sick_.end() && other->second.closed)) next = free_oid();
+    }
+    if (next) {
+        unhost(*h);
+        LOGOS_TRY(h, host(name, path, next));
+        std::fprintf(stderr, "msqld: database %s had the OID %u of another, now %u\n", name.c_str(), was, h->oid);
+    }
+    std::lock_guard lk(dbs_mutex_);
+    auto known = sick_.extract(oid);
+    known.key() = h->oid;
+    sick_.erase(h->oid);
+    sick_.insert(std::move(known));
+    return h;
 }
 
 void Server::heal(uint32_t oid)
@@ -308,7 +381,9 @@ void Server::heal(uint32_t oid)
     std::string name, path, why;
     {
         std::lock_guard lk(dbs_mutex_);
-        Sick& s = sick_[oid];
+        const auto it = sick_.find(oid);
+        if (it == sick_.end()) return;
+        Sick& s = it->second;
         s.tries++;
         name = s.name, path = s.path, why = s.why;
     }
@@ -334,6 +409,7 @@ void Server::heal(uint32_t oid)
             std::lock_guard lk(dbs_mutex_);
             sick_[oid].opens++;
         }
+        if (std::error_code ec; !group_ && many() && error_code(again.error()) == ErrorCode::CORRUPT_DATA && std::filesystem::exists(path, ec)) return begins_closed(oid, name, path, again.error());
         if (group_ && gives_up(oid, text, !of_disk(again.error()), error_code(again.error()) == ErrorCode::CORRUPT_DATA)) return;
         std::fprintf(stderr, "msqld: %s can't be opened again: %s\n", called(oid, name).c_str(), text.c_str());
         return later(oid, text);
@@ -414,7 +490,8 @@ void Server::heal_system()
     std::vector<Closed> closed;
     {
         std::lock_guard lk(dbs_mutex_);
-        for (const auto& [oid, s]: sick_) if (oid != SystemDatabase && s.closed) closed.push_back({oid, s.name, s.path});
+        // One that was never open waits for its own time.
+        for (const auto& [oid, s]: sick_) if (oid != SystemDatabase && oid < UnknownOid && s.closed && !s.damaged()) closed.push_back({oid, s.name, s.path});
     }
     std::vector<std::shared_ptr<Hosted>> opened;
     const auto open_others = [&] {
@@ -498,6 +575,7 @@ std::string Server::closed_file(uint32_t oid) const
 
 bool Server::is_closed(std::string_view name) const
 {
+    if (many() && why_damaged(name)) return false;      // who logs in is told more
     std::lock_guard lk(dbs_mutex_);
     if (!many()) return !single_ || single_->closed;
     const auto sick = [&](uint32_t oid) { const auto it = sick_.find(oid); return it != sick_.end() && !it->second.why.empty(); };
@@ -509,7 +587,9 @@ Expected<void> Server::not_closed(const std::string& name) const
 {
     std::lock_guard lk(dbs_mutex_);
     for (const auto& [oid, s]: sick_) {
-        if (s.closed && s.name == name) return sql::sql_error_detail("58030", std::format("database \"{}\" can't be opened after an error of its disk: {}", name, s.why), "msql_health says when it is tried again.");
+        if (!s.closed || s.name != name) continue;
+        if (s.damaged()) return sql::sql_error_detail("58030", std::format("database \"{}\" can't be opened: {}", name, s.why), "DROP DATABASE removes it. Another file is looked at when msqld is started again.");
+        return sql::sql_error_detail("58030", std::format("database \"{}\" can't be opened after an error of its disk: {}", name, s.why), "msql_health says when it is tried again.");
     }
     return {};
 }
@@ -543,16 +623,16 @@ std::vector<sql::HealthRow> Server::health_rows() const
             h.healed = s.healed;
             if (s.healed) h.healed_at = micros(s.healed_at);
             if (!s.why.empty()) {
-                h.state = "sick";
+                h.state = s.damaged() ? "damaged" : "sick";
                 h.why = s.why;
                 h.since = micros(s.since);
                 h.tries = s.tries;
-                h.next_try = in_time(s.next);
+                if (!s.damaged()) h.next_try = in_time(s.next);
             }
         }
         if (const auto s = stopped.find(name); h.state == "well" && s != stopped.end()) h.state = "stopped", h.why = s->second;
         if (const auto d = damaged_.find(oid); h.state == "well" && d != damaged_.end()) h.state = "damaged", h.why = d->second;
-        if (h.state == "stopped" || h.state == "damaged") {
+        if (group_ && (h.state == "stopped" || h.state == "damaged")) {
             if (h.state == "stopped" && !placing_.empty()) h.why = placing_;
             if (const auto w = waits.find(oid); w != waits.end()) {
                 h.tries = w->second.copies;

@@ -17,7 +17,7 @@
 # what it was told. SH1: what it was told is committed is there. SH3: when the disk is well, so is the database, without a restart. SH4: in a group nobody
 # sends a copy for that (the file is the same one). SH5: sessions of other databases notice nothing, unless it is the system database.
 #
-#   healing_test.py MSQLD WORKDIR SHIM [alone | swmr | group | files | damage]
+#   healing_test.py MSQLD WORKDIR SHIM [alone | swmr | group | files | damage | starts]
 #
 # swmr: alone, with stores of that kind.
 
@@ -44,6 +44,7 @@ Server, Group, PgError, check, failures = _ns["Server"], _ns["Group"], _ns["PgEr
 connect, q, ask, soon, error_of = _ns["connect"], _ns["q"], _ns["ask"], _ns["soon"], _ns["error_of"]
 GONE = (PgError, OSError, EOFError)
 WRITE, FLUSH, READ, NAME = range(4)
+DIES = 9999
 ENDS = "the database is opened again after an error of its disk"
 
 
@@ -654,11 +655,229 @@ def damage():
     g.stop()
 
 
+def noise(path):
+    with open(path, "r+b") as f:
+        f.write(os.urandom(1 << 20))
+
+
+def empty(path):
+    open(path, "w").close()
+
+
+def text(path):
+    with open(path, "w") as f:
+        f.write("no database")
+
+
+def login(s, db, user="postgres"):
+    try:
+        connect(s, db).terminate()
+        return {}
+    except PgError as e:
+        return e.fields
+
+
+# What is not whole when a server starts (docs/self-healing-design.md, 7).
+def starts():
+    disk = Disk("starts")
+    data = os.path.join(WORK, "starts")
+    at = lambda name: os.path.join(data, name)
+    told = lambda words, *args: (lambda r: check(r[0] != 0 and words in r[1], "msqld does not start, and says %s: %s" % (words, r)))(_ns["one_line"]("--data", data, *args))
+    owners = lambda s: dict(ask(s, "SELECT d.datname, pg_get_userbyid(d.datdba) FROM pg_database d"))
+    oids = lambda s: dict(ask(s, "SELECT datname, oid FROM pg_database"))
+
+    # The first start is cut short, before the directory of the system database has its name.
+    for kind, only in ((FLUSH, "global.new"), (NAME, "global.new/catalog.mdb"), (NAME, "global.new")):
+        shutil.rmtree(data, ignore_errors=True)
+        disk.fails([kind], only, DIES)
+        _ns["ENV"] = disk.env()
+        check(not Server("--data", data).port, "the first start ends at %s" % only)
+        check(not os.path.exists(at("global")), "nothing has the name yet")
+        disk.works()
+        s = start(disk, "--data", data)
+        check(sorted(os.listdir(data)) == ["global", "postgres.mdb"], "what is there: %s" % os.listdir(data))
+        s.stop()
+
+    s = start(disk, "--data", data)
+    ask(s, "CREATE ROLE keeper")
+    ask(s, "CREATE ROLE guest LOGIN CREATEDB")
+    for db in ("app", "bad OWNER keeper"):
+        ask(s, "CREATE DATABASE " + db)
+        ask(s, "CREATE TABLE t AS SELECT 7 AS a", db.split()[0])
+    was = oids(s)
+    s.stop()
+    path, whole = at("bad.mdb"), os.path.join(WORK, "whole.mdb")
+    shutil.copyfile(path, whole)
+
+    # A damaged file: the others are served, and the file can be put back.
+    for times, spoils in enumerate((noise, empty, text)):
+        spoils(path)
+        size = os.path.getsize(path)
+        s = start(disk, "--data", data)
+        check("database bad can't be opened, and the others are served: " in s.said(), "the log says so: " + s.said())
+        h = health(s, "bad")
+        check(h[0] == "damaged" and h[3] and h[4] == "t" and h[5] == "f", "msql_health: %s" % h)
+        check(all(health(s, d)[0] == "well" for d in (None, "app", "postgres")), "the others are well")
+        e = login(s, "bad")
+        check(e.get("C") == "58030" and "can't be opened" in e.get("M", "") and "bad.mdb" in e.get("D", ""), "a login: %s" % e)
+        check(login(s, "none").get("C") == "3D000", "one that is not there is another thing")
+        ask(s, "INSERT INTO t VALUES (8)", "app")
+        c = connect(s)
+        for sql in ("CREATE DATABASE bad", "ALTER DATABASE bad RENAME TO b", "CREATE DATABASE b TEMPLATE bad"):
+            e = error_of(c, sql)
+            check(e.get("C") == "58030" and "can't be opened" in e.get("M", ""), "%s: %s" % (sql, e))
+        e = error_of(c, "DROP ROLE keeper")
+        check(e.get("C") == "55000" and "bad" in e.get("M", ""), "what it owns there is not known: %s" % e)
+        q(c, "CREATE DATABASE new%d" % times)
+        check(owners(s)["new%d" % times] == "postgres", "a new one has its own owner")
+        q(c, "SET ROLE guest")
+        e = error_of(c, "DROP DATABASE bad")
+        check(e.get("C") == "42501", "only a superuser drops it: %s" % e)
+        check(error_of(c, "DROP DATABASE none").get("C") == "3D000" and not error_of(c, "DROP DATABASE IF EXISTS none"), "one that is not there")
+        c.terminate()
+        time.sleep(1.5)
+        check(health(s, "bad")[2] == "0", "it is not tried again")
+        check(os.path.getsize(path) == size, "nobody touched the file")
+        s.stop()
+        shutil.copyfile(whole, path)
+        s = start(disk, "--data", data)
+        check(ask(s, "SELECT a FROM t", "bad") == [["7"]] and owners(s)["bad"] == "keeper", "with its file it is as it was: %s" % owners(s))
+        now = oids(s)
+        check(now["bad"] == was["bad"] and len(set(now.values())) == len(now), "OIDs: %s, were %s" % (now, was))
+        s.stop()
+
+    # It is dropped, and its name is free.
+    noise(path)
+    os.makedirs(at("bad.actors"))
+    s = start(disk, "--data", data)
+    ask(s, "DROP DATABASE bad")
+    check(not os.path.exists(path) and not os.path.exists(at("bad.actors")), "its files are gone: %s" % os.listdir(data))
+    check(health(s, "bad") is None and login(s, "bad").get("C") == "3D000", "it is no more")
+    ask(s, "CREATE DATABASE bad")
+    check(owners(s)["bad"] == "postgres", "another one of the name has another owner")
+    ask(s, "DROP ROLE keeper")
+    ask(s, "ALTER DATABASE bad OWNER TO guest")
+    s.stop()
+
+    # The disk fails at the start: it is tried again. Meanwhile others are made.
+    disk.fails([READ], "bad.mdb")
+    s = start(disk, "--data", data)
+    check("database bad can't be opened yet" in s.said(), "the log: " + s.said())
+    h = health(s, "bad")
+    check(h[0] == "sick" and h[5] == "t", "msql_health: %s" % h)
+    check(login(s, "bad").get("C") == "57P03", "a login: %s" % login(s, "bad"))
+    for sql in ("DROP DATABASE bad", "CREATE DATABASE bad"):
+        c = connect(s)
+        check(error_of(c, sql).get("C") == "58030", sql)
+        c.terminate()
+    ask(s, "CREATE DATABASE meanwhile")
+    disk.works()
+    healed(s, 1, "bad")
+    check(login(s, "bad") == {} and owners(s)["bad"] == "guest" and owners(s)["meanwhile"] == "postgres", "owners: %s" % owners(s))
+    check(len(set(oids(s).values())) == len(oids(s)), "OIDs: %s" % oids(s))
+    s.stop()
+
+    # It was damaged while the disk failed.
+    shutil.copyfile(path, whole)
+    disk.fails([READ], "bad.mdb")
+    s = start(disk, "--data", data)
+    noise(path)
+    disk.works()
+    soon("it is damaged", lambda: health(s, "bad")[0] == "damaged")
+    check(login(s, "bad").get("C") == "58030", "a login: %s" % login(s, "bad"))
+    s.stop()
+    shutil.copyfile(whole, path)
+
+    # A commit of both a database and the system database, and nobody can say whether the database has it: then it is kept.
+    for lost in (False, True):
+        s = start(disk, "--data", data)
+        c = connect(s, "bad")
+        q(c, "BEGIN")
+        q(c, "CREATE ROLE doubt%d" % lost)
+        q(c, "CREATE TABLE doubt%d (a int)" % lost)
+        disk.fails([FLUSH], "bad.mdb", DIES)
+        try:
+            c.query("COMMIT")
+            check(False, "msqld ends in the middle of a commit")
+        except GONE:
+            pass
+        check(s.p.wait(timeout=30) == 9, "it ended there")
+        s.ended = True
+        disk.works()
+        shutil.copyfile(path, whole)
+        if lost:
+            noise(path)
+        s = start(disk, "--data", data)
+        check(("in doubt: kept (that may be bad" if lost else "in doubt: kept (its database recorded it)") in s.said(), "what became of it: " + s.said())
+        check(ask(s, "SELECT count(*) FROM pg_roles WHERE rolname = 'doubt%d'" % lost) == [["1"]], "the role is there")
+        s.stop()
+        shutil.copyfile(whole, path)
+        s = start(disk, "--data", data)
+        check(ask(s, "SELECT count(*) FROM doubt%d" % lost, "bad") == [["0"]], "and the table")
+        s.stop()
+
+    # The system database of a server alone.
+    catalog = os.path.join(data, "global", "catalog.mdb")
+    shutil.copyfile(catalog, whole)
+    for spoils in (noise, empty):
+        spoils(catalog)
+        told("the system database, which has the roles, their passwords and the owners of databases, can't be opened")
+    os.remove(catalog)
+    told("catalog.mdb is not there: it has the roles")
+    told("catalog.mdb is not there: it has the roles", "--make-group")
+    check(not os.path.exists(catalog), "none was made")
+    shutil.copyfile(whole, catalog)
+    s = start(disk, "--data", data)
+    check(owners(s)["bad"] == "guest", "with the file all is as it was")
+    s.stop()
+    os.rename(at("global"), os.path.join(WORK, "global.away"))
+    s = start(disk, "--data", data)
+    check(ask(s, "SELECT count(*) FROM pg_roles WHERE rolname = 'guest'") == [["0"]] and ask(s, "SELECT count(*) FROM doubt1", "bad") == [["0"]], "without the directory it begins without roles")
+    s.stop()
+
+    # No database can be opened: nobody could log in.
+    for f in os.listdir(data):
+        if f.endswith(".mdb"):
+            noise(at(f))
+    told("postgres.mdb")
+    told("postgres.mdb", "--make-group")
+
+    # One of a group: the system database comes from another server.
+    g = Group("s", databases=("app",))
+    g.start(1, 2, 3)
+    ask(g.servers[g.leader("app")], "CREATE TABLE t (a int)", "app")
+    for times, spoils in enumerate((noise, os.remove, empty)):
+        g.whole()
+        n = g.leader("postgres") if times == 1 else g.leader("postgres") % 3 + 1
+        ask(g.servers[g.leader("postgres")], "CREATE ROLE g%d" % times)
+        g.whole()
+        g.servers[n].stop()
+        ask(g.servers[g.leader("app")], "INSERT INTO t VALUES (%d)" % times, "app")
+        spoils(os.path.join(g.dirs[n], "global", "catalog.mdb"))
+        g.start(n)
+        s = g.servers[n]
+        check("the system database can't be opened, and is asked of the other servers: " in s.said(), "the log: " + s.said())
+        g.shows(n, "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'g_'", [[str(times + 1)]])
+        g.shows(n, "SELECT count(*) FROM t", [[str(times + 1)]], "app")
+        for db in (None, "app", "postgres"):
+            soon("%s is well" % db, lambda: health(s, db)[0] == "well")
+        g.whole()
+    # Both it and a database.
+    n = g.leader("app") % 3 + 1
+    g.servers[n].stop()
+    noise(os.path.join(g.dirs[n], "global", "catalog.mdb"))
+    noise(os.path.join(g.dirs[n], "app.mdb"))
+    g.start(n)
+    g.shows(n, "SELECT count(*) FROM t", [["3"]], "app")
+    g.whole()
+    g.stop()
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        {"alone": alone, "swmr": alone, "group": group, "files": files, "damage": damage}[KIND]()
+        {"alone": alone, "swmr": alone, "group": group, "files": files, "damage": damage, "starts": starts}[KIND]()
     finally:
         for s in _ns["running"]:
             if s.there():

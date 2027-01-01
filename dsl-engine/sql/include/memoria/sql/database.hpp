@@ -347,6 +347,9 @@ public:
         // one (pg_database lists it; CREATE, DROP, ALTER DATABASE: 0A000).
         // Every database the server serves, this one too.
         std::function<std::vector<DatabaseRow>()> databases;
+        // Those that are not among them, since they can't be opened now, or not any more (docs/self-healing-design.md): what is in them is not known,
+        // as who owns them.
+        std::function<std::vector<std::string>()> closed_databases;
         // CREATE DATABASE: an empty database, or a copy of `templ`'s last commit;
         // `locale` (L1) "C" or "C.UTF-8", empty: the template's, or the server's default.
         // `own` is called on the calling session's thread when the database is made and before it has its name: its owner and attributes are
@@ -429,6 +432,8 @@ public:
     // --superuser), written to the cluster's store; "postgres" when none was.
     Expected<void> set_cluster_superuser(std::string name);
     std::string cluster_superuser() const;
+    // The OIDs of the databases that it knows something of.
+    std::vector<uint32_t> cluster_databases() const;
     // CL4: the objects of this database's last commit that refer to the
     // role `rid` (owners, ACL items, default privileges, policies).
     size_t role_references(uint64_t rid) const;

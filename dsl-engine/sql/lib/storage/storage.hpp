@@ -547,6 +547,7 @@ public:
     void set_cluster_runner(std::function<void (const std::function<void ()>&)> run);
     Expected<void> set_cluster_superuser(std::string name);
     size_t role_references(uint64_t rid) const;
+    std::vector<uint32_t> databases_with_attrs() const;     // of the last commit, whoever made it; on any thread
     // CL4: the cluster's writer taken for the transaction (DROP ROLE before
     // its checks of references); nothing without a cluster.
     Expected<void> lock_roles();

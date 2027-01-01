@@ -285,7 +285,7 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 ## 14. What is left
 
 1. MC-c, section 13.
-2. MC-d, section 16. Of it is left: a server whose `global/catalog.mdb` is damaged does not start (a database's file that is damaged is asked of the others). Copy that file from another server while both are stopped. [self-healing-design.md](self-healing-design.md), 7.
+2. MC-d, section 16. A server whose `global/catalog.mdb` is damaged or gone asks the others for it, as for any database's file: [self-healing-design.md](self-healing-design.md), 16.
 3. A comparison of whole databases between servers from time to time: only rows that a transaction touches are compared (section 11).
 4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
 5. Connections with certificates: QUIC for `HrpcLinks`, [group-links-design.md](group-links-design.md). Built: `--copies-cert`, `--copies-key`, `--copies-ca`.

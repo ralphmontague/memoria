@@ -14,7 +14,7 @@
 
 // For LD_PRELOAD (healing_test.py): a disk that fails when it is told to. The file DISK_CTL is a page that the test writes: the errno with which writes,
 // flushes, reads and changes of names fail, 0: they do not; how many did; and a part of the path of the files that they fail for.
-// The stores are to be read and written by calls: MEMORIA_SWMR_RING=0.
+// An errno of Dies: the process ends there, as if it were killed. The stores are to be read and written by calls: MEMORIA_SWMR_RING=0.
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -34,6 +34,7 @@
 namespace {
 
 enum Kind { WRITE, FLUSH, READ, NAME };
+constexpr int Dies = 9999;
 
 struct Control {
     std::atomic<int32_t> fails[4];
@@ -63,6 +64,7 @@ bool fails(Kind kind, const char* path)
     const int e = c ? c->fails[kind].load() : 0;
     if (!e || !std::strstr(path, c->only)) return false;
     c->failed[kind]++;
+    if (e == Dies) ::_exit(9);
     errno = e;
     return true;
 }

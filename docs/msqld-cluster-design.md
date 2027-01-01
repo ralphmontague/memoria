@@ -251,8 +251,8 @@ has no authentication; `SET ROLE` and `SET SESSION AUTHORIZATION` work as now.
 
 ## 5. A directory made before
 
-A `--data DIR` without `global/catalog.mdb` gets one at its first start under this
-version. Its databases' own roles are taken into it: roles of one name across databases
+A `--data DIR` without `global/` gets one at its first start under this version (one with
+`global/` and no `catalog.mdb` in it is refused: self-healing-design.md, 7). Its databases' own roles are taken into it: roles of one name across databases
 are one role (attributes of the database first in the directory's order; a conflict is
 written to stderr); each database's references are rewritten to the new RIDs in one
 transaction of that database, then its own roles removed. The bootstrap superuser is the

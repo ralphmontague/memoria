@@ -520,6 +520,12 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             // CL4: the cluster's writer held from here to the transaction's
             // end: no other database's commit refers to the role meanwhile.
             LOGOS_TRY_VOID(st.lock_roles());
+            if (e.core->domains && e.core->domains->closed_databases) {
+                if (const auto closed = e.core->domains->closed_databases(); !closed.empty()) {
+                    return sql_error_detail("55000", std::format("role \"{}\" cannot be dropped while database \"{}\" is not open", r->name, closed.front()),
+                                            "What the role owns there, and what it was granted, is not known.");
+                }
+            }
             const auto owned = st.catalog().owned_by(r->oid);
             auto deps = acl_dependents(e, r->oid);   // G7b
             for (uint64_t o: owned) deps.emplace_back(st.catalog().pg_oid(o), std::format("owner of {}", object_description(e, o)));

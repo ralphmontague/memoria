@@ -80,7 +80,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_cluster(std::string path, std::
     static std::once_flag init;
     std::call_once(init, []{ InitMemoriaExplicit(); });
     LOGOS_TRY(bool is_oltp, catch_as_error([&]{ return is_oltp_store(U8String(path)); }));
-    if (!is_oltp) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is not an OLTP store (a cluster's system database)", path);
+    if (!is_oltp) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is damaged, or no system database", path);
     std::unique_ptr<Storage> s(new Storage());
     s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     auto& m = *s->impl_;
@@ -207,6 +207,13 @@ Expected<void> Storage::set_cluster_superuser(std::string name)
 size_t Storage::role_references(uint64_t rid) const
 {
     return catalog_role_references(*impl_->sh, rid);
+}
+
+std::vector<uint32_t> Storage::databases_with_attrs() const
+{
+    std::vector<uint32_t> r;
+    if (const auto c = impl_->sh->catalog.load()) for (const auto& [oid, a]: c->dbattrs) r.push_back(oid);
+    return r;
 }
 
 namespace storage_impl {

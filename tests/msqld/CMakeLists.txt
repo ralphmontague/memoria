@@ -182,7 +182,7 @@ if (MSQLD_PYTHON)
   if(NOT (USE_ASAN OR USE_USAN OR USE_TSAN))
     add_library(msqld_disk_shim MODULE disk_shim.cpp)
     target_link_libraries(msqld_disk_shim PRIVATE ${CMAKE_DL_LIBS})
-    foreach(kind alone swmr group files damage)
+    foreach(kind alone swmr group files damage starts)
       add_test(NAME msqld.healing.${kind}
         COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/healing_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/healing_${kind} $<TARGET_FILE:msqld_disk_shim> ${kind})
       set_tests_properties(msqld.healing.${kind} PROPERTIES LABELS msqld TIMEOUT 300)

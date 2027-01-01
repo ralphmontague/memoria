@@ -2325,6 +2325,15 @@ Expected<void> database_statement(Prepared& p)
     std::optional<uint32_t> target;
     if (p.stmt->kind != SK::create_database) target = database_oid_named(e, s.name());
     if ((attrs_only || s.alter_op() == "tablespace") && !target) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name()));
+    if (p.stmt->kind != SK::create_database && !attrs_only && !target && roles && !me.super) {
+        // The server is not asked: a database that comes now has an owner who was not.
+        if (hooks && hooks->closed_databases && std::ranges::contains(hooks->closed_databases(), std::string(s.name()))) {
+            return sql_error_detail("42501", std::format("permission denied for database {}", s.name()), "It can't be opened now, so its owner is not known. Only a superuser may do this.");
+        }
+        if (p.stmt->kind != SK::drop_database || !s.if_exists()) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name()));
+        notice(p, "00000", std::format("database \"{}\" does not exist, skipping", s.name()));
+        return {};
+    }
     if (attrs_only) {
         LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name()));
         DbAttrs a = attrs_of(st, *target);

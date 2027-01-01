@@ -41,8 +41,8 @@ The state-in-snapshot rule: every database keeps what identifies it in its own s
 - Its name is its file's name (D1): the directory is the snapshot of the list.
 - Its OID (pg_database.oid, pg_stat_activity.datid) is its database object's (RID 1;
   PostgreSQL's postgres has 5, as the bootstrap gives). `CREATE DATABASE` writes the new
-  store's: the largest OID of the server's databases plus one, from 16384
-  (FirstNormalObjectId). A server that finds two databases of one OID at its start (files
+  store's: the largest OID of the server's databases, and of those that the system database knows
+  something of, plus one, from 16384 (FirstNormalObjectId). A server that finds two databases of one OID at its start (files
   copied in) gives the later name a new one, written to its store, and says so on stderr.
 - Encoding, locale: fixed (UTF8, "C"); roles are the cluster's, in
   `DIR/global/catalog.mdb` (docs/msqld-cluster-design.md, CL4); a database's owner, ACL,
