@@ -195,7 +195,7 @@ An error was found on the way: the list of a copy whose files were all in their 
 
 **What one sees**: the state `damaged` in `msql_health`, with the block, and in a group the number of copies that were tried, when the next one may be asked for and what keeps it.
 
-**Left.** Damage that nobody reads is not found. The list of blocks is not kept, only the first. A store in memory and a shard of actors have no part in this.
+**Left.** Damage that nobody reads is not found. *In a group it is, since 2027-01-02: [copies-compared-design.md](copies-compared-design.md).* The list of blocks is not kept, only the first. A store in memory and a shard of actors have no part in this.
 
 **Tried (2027-01-01).** `ctest -R msqld.healing.damage`: a server alone, then three servers; blocks with a table's rows are overwritten in the file while the server runs, of the one that leads and of one that follows, and another database is written meanwhile. In one process: `copies: a server with a damaged block gives up the lead and gets the database anew` (also the system database), `copies: a server with a damaged block leads on if no other one can`, `damaged() tells of the first block that is bad on the disk`, `swmr read context: a damaged block is told of by the store`, `block cache: a block that fails its validation is read once more`. The same under ThreadSanitizer, but for the cache's and the store's own, which have one thread. Five errors made on purpose were all caught. `copies: whatever happens to servers and messages` has such blocks among its troubles now, and was run with eight other seeds for 20 s each.
 
