@@ -90,6 +90,27 @@ Expected<GroupSettings::Address> address_of(std::string_view text)
 
 std::string shown(const sql::GroupServers::One& at) { return at.name.empty() ? std::format("{}:{}", at.host, at.port) : std::format("{}@{}:{}", at.name, at.host, at.port); }
 
+Expected<std::map<uint64_t, GroupSettings::Address>> GroupSettings::list(const std::string& servers, std::string_view option)
+{
+    std::map<uint64_t, Address> all;
+    const auto bad = [&](std::string_view why) { return make_error(ErrorCode::INVALID_ARGUMENT, "{} {}: {}", option, servers, why); };
+    std::string_view rest = servers;
+    while (!rest.empty()) {
+        const std::string_view one = rest.substr(0, rest.find(','));
+        rest.remove_prefix(std::min(rest.size(), one.size() + 1));
+        const size_t eq = one.find('=');
+        uint64_t id = 0;
+        if (eq == one.npos || !one.substr(eq).contains(':')) return bad("ID=HOST:PORT or ID=NAME@HOST:PORT, one after another with commas");
+        if (!number(one.substr(0, eq), id) || !id) return bad("an ID is a number from 1");
+        auto a = address_of(one.substr(eq + 1));
+        if (!a) return bad(std::format("server {}: {}", id, a.error().message()));
+        for (const auto& [other, at]: all) if (one_host(at.host, a->host) && at.port == a->port) return bad(std::format("servers {} and {} have one address", other, id));
+        if (!all.emplace(id, std::move(*a)).second) return bad(std::format("server {} is there twice", id));
+    }
+    if (all.empty()) return bad("it names no server");
+    return all;
+}
+
 Expected<GroupSettings> GroupSettings::of(const std::string& servers, uint64_t self, Ways ways)
 {
     GroupSettings s;
@@ -102,21 +123,7 @@ Expected<GroupSettings> GroupSettings::of(const std::string& servers, uint64_t s
         return make_error(ErrorCode::INVALID_ARGUMENT, "--copies-listen {}: not an IPv4 address", s.ways.listen);
     }
     if (servers.empty() && !self) return s;
-    const auto bad = [&](std::string_view why) { return make_error(ErrorCode::INVALID_ARGUMENT, "--copies {}: {}", servers, why); };
-    std::string_view rest = servers;
-    while (!rest.empty()) {
-        const std::string_view one = rest.substr(0, rest.find(','));
-        rest.remove_prefix(std::min(rest.size(), one.size() + 1));
-        const size_t eq = one.find('=');
-        uint64_t id = 0;
-        if (eq == one.npos || !one.substr(eq).contains(':')) return bad("ID=HOST:PORT or ID=NAME@HOST:PORT, one after another with commas");
-        if (!number(one.substr(0, eq), id) || !id) return bad("an ID is a number from 1");
-        auto a = address_of(one.substr(eq + 1));
-        if (!a) return bad(std::format("server {}: {}", id, a.error().message()));
-        for (const auto& [other, at]: s.servers) if (one_host(at.host, a->host) && at.port == a->port) return bad(std::format("servers {} and {} have one address", other, id));
-        if (!s.servers.emplace(id, std::move(*a)).second) return bad(std::format("server {} is there twice", id));
-    }
-    if (s.servers.empty()) return bad("it names no server");
+    LOGOS_TRY(s.servers, list(servers, "--copies"));
     LOGOS_TRY_VOID(s.fits(s.servers));
     return s;
 }
@@ -147,6 +154,7 @@ Expected<std::optional<GroupID>> group_id(const std::string& data)
     while (f >> word >> value) {
         if (word == "group") id.group = value;
         else if (word == "joins") id.joins = true;
+        else if (word == "ends") id.ends = true;
         else if (word != "server" || !number(value, id.server)) id.group.clear();
     }
     if (id.group.empty()) return make_error(ErrorCode::CORRUPT_DATA, "{} can't be read", path.string());
@@ -159,6 +167,7 @@ Expected<void> write_group_id(const std::string& data, const GroupID& id)
     std::string text = std::format("group {}\n", id.group);
     if (id.server) text += std::format("server {}\n", id.server);
     if (id.joins) text += "joins 1\n";
+    if (id.ends) text += "ends 1\n";
     const auto failed = [&] { return make_error(ErrorCode::IO, "{}: {}", aside, std::strerror(errno)); };
     const int fd = ::open(aside.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return failed();
@@ -221,8 +230,11 @@ Expected<std::optional<Begins>> begins_in_group(GroupSettings& settings, const s
     if (!id && !settings.join.empty()) { LOGOS_TRY(id, joins_group(settings, data)); }
     if (!id) {
         if (!settings.there() && !settings.ways.any()) return std::nullopt;
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{} is no group's: a new one begins with msqld --data DIR --make-group, and with copies of that directory on the other "
-                                                       "servers. A server that comes to a group is started as msql_group_add() says there, with --join", data);
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} is no group's: a new one begins with msqld --data DIR --make-group. "
+                                                       "A server that comes to a group is started as msql_group_add() says there, with --join", data);
+    }
+    if (id->ends && !settings.ends) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{} was of a group that was being given up, and may have by now what its other servers never heard of: run --make-group once more", data);
     }
     if (!settings.join.empty() && settings.join != id->group) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} is of the group {}, and --join says {}", data, id->group, settings.join);
@@ -243,6 +255,16 @@ Expected<std::optional<Begins>> begins_in_group(GroupSettings& settings, const s
     if (!at.there && id->server && !id->joins) {
         return make_error(ErrorCode::CORRUPT_DATA, "{} is gone: server {} does not know what it has promised to the others", (global(data) / "group.state").string(), id->server);
     }
+    if (!id->server && !at.there) {
+        if (settings.servers.size() > 1) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{} begins a group, and that has one server at first: start it with --copies \"{}={}\" --copy {}. "
+                                                           "SELECT msql_group_add('ADDRESS') there then says how to start each of the others, with an empty directory",
+                              data, settings.self, shown(said(settings).at(settings.self)), settings.self);
+        }
+        // Of its own: another directory that --make-group made, or a copy of this one, begins another group.
+        id->group = UUID::make_random().to_u8().to_std_string();
+        LOGOS_TRY_VOID(write_group_id(data, *id));
+    }
     if (at.removed) return make_error(ErrorCode::INVALID_ARGUMENT, "{}: server {} was removed from its group. Another one comes in an empty directory, by msql_group_add() on the server that leads", data, at.server);
     if (at.servers.all.empty()) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{}: server {} {}: start with --copies and --copy", data, settings.self,
@@ -252,8 +274,43 @@ Expected<std::optional<Begins>> begins_in_group(GroupSettings& settings, const s
     if (at.servers.all.contains(settings.self) && !all.contains(settings.self)) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{}: server {} is to leave its group, and another server has its address by now", data, settings.self);
     }
-    LOGOS_TRY_VOID(settings.fits(all));
+    if (!settings.ends) { LOGOS_TRY_VOID(settings.fits(all)); }
     return Begins{std::move(*id), std::move(at)};
+}
+
+Expected<std::optional<GroupSettings>> gives_up_group(const std::string& data)
+{
+    LOGOS_TRY(auto id, group_id(data));
+    if (!id) return std::nullopt;
+    const std::string directory = global(data).string();
+    if (id->joins) return make_error(ErrorCode::INVALID_ARGUMENT, "{} has no databases yet: server {} was to get them from its group", data, id->server);
+    LOGOS_TRY(const auto at, sql::Copies::at(directory, {}));
+    if (!at.there) {
+        if (!id->server) return std::nullopt;       // nobody has begun with it
+        return make_error(ErrorCode::CORRUPT_DATA, "{} is gone, and with it what the databases lack of the group's log", (global(data) / "group.state").string());
+    }
+    if (at.removed) return make_error(ErrorCode::INVALID_ARGUMENT, "{}: server {} was removed from its group, and may lack what that did since: take the directory of another one", data, at.server);
+    if (at.begins) return make_error(ErrorCode::INVALID_ARGUMENT, "{} has no databases yet: server {} was to get them from its group", data, at.server);
+    id->server = at.server;
+    id->ends = true;
+    LOGOS_TRY_VOID(write_group_id(data, *id));
+    GroupSettings s;
+    s.self = at.server;
+    s.ends = true;
+    return s;
+}
+
+Expected<std::string> move_in_group(const std::string& data, const std::map<uint64_t, GroupSettings::Address>& to)
+{
+    LOGOS_TRY(const auto id, group_id(data));
+    if (!id || !id->server || id->joins || id->ends) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is of no server of a group", data);
+    std::map<uint64_t, sql::GroupServers::One> all;
+    for (const auto& [n, a]: to) all[n] = {a.host, a.port, a.name};
+    auto r = sql::Copies::move(global(data).string(), all);
+    if (!r) return make_error(ErrorCode::INVALID_ARGUMENT, "{}: {}", data, r.error().message());
+    std::string text;
+    for (const uint64_t n: *r) text += std::format("{}server {} is at {} now", text.empty() ? "" : ", ", n, shown(all.at(n)));
+    return r->empty() ? std::format("{} has these addresses already", data) : std::format("{}: {}. The group hears of it when a server that was told so leads", data, text);
 }
 
 Expected<void> leave_group(const std::string& data)
@@ -275,7 +332,7 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
     p->settings = settings;
     p->group_ = begins.id.group;
     sql::Copies::Settings c;
-    if (settings.ways.plain || !settings.ways.certificate.empty()) {
+    if (!settings.ends && (settings.ways.plain || !settings.ways.certificate.empty())) {
         actors::HrpcLinks::Settings l;
         l.group = "msqld " + begins.id.group;
         l.self = settings.self;
@@ -294,12 +351,15 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
     c.self = settings.self;
     c.servers = said(settings);
     c.joins = begins.id.joins;
-    c.follows = [links = p->links](const sql::GroupServers& now) {
+    c.follows = [links = p->links, self = settings.self, own = addresses(begins.at.servers)[settings.self]](const sql::GroupServers& now) {
         if (!links) return;
-        if (auto r = links->set_servers_soon(addresses(now), now.highest); !r) {
+        auto all = addresses(now);
+        if (const auto it = all.find(self); it != all.end()) it->second = own;          // another one from the next start on
+        if (auto r = links->set_servers_soon(std::move(all), now.highest); !r) {
             std::fprintf(stderr, "msqld: the connections to the other servers stay as they were: %s\n", to_string(r.error()).c_str());
         }
     };
+    c.alone = settings.ends;
     c.directory = global(data).string();
     c.links = p->links;
     c.keep_bytes = settings.log_mb << 20;
@@ -309,12 +369,12 @@ Expected<std::unique_ptr<GroupPart>> GroupPart::open(const GroupSettings& settin
     return p;
 }
 
-Expected<std::string> GroupPart::change(std::optional<int64_t> goes, const std::optional<std::string>& comes)
+Expected<std::string> GroupPart::change(std::optional<int64_t> goes, const std::optional<std::string>& comes, bool moves)
 {
     sql::ServersChange c;
     if (goes) {
         if (*goes < 1) return sql::sql_error_detail("42704", std::format("the group has no server {}", *goes), "");
-        c.goes = uint64_t(*goes);
+        (moves ? c.moves : c.goes) = uint64_t(*goes);
     }
     if (comes) {
         auto a = address_of(*comes);
@@ -327,6 +387,10 @@ Expected<std::string> GroupPart::change(std::optional<int64_t> goes, const std::
     }
     LOGOS_TRY(const uint64_t number, copies->change_servers(c));
     if (!comes) return std::format("server {} goes", c.goes);
+    if (moves) {
+        return std::format("server {} moves to {}: when msql_group has that address there, stop it, and start it at its new place. If it is stopped already, run msqld --data DIR "
+                           "--move \"{}={}\" in its directory first", number, shown(*c.comes), number, shown(*c.comes));
+    }
     std::string all;
     for (const auto& [id, at]: copies->servers().connected().all) all += std::format("{}{}={}", all.empty() ? "" : ",", id, shown(at));
     return std::format("--join {} --copy {} --copies \"{}\"", group_, number, all);

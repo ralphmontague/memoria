@@ -305,7 +305,7 @@ int serve()
                        : !opts.count("copies") != !opts.count("copy") ? "--copies and --copy go together"
                        : opts.count("join") && !opts.count("copies")  ? "--join goes with --copies and --copy, as msql_group_add() said them"
                        : so.data.empty()        ? "--copies needs --data"
-                       : so.makes_group         ? "--make-group comes first, and --copies when the directory was copied to the other servers"
+                       : so.makes_group         ? "--make-group comes first, and --copies when this server is started after it"
                        : so.no_sync             ? "--copies and --no-sync do not go together: a commit that others count on is durable"
                        : opts.count("copy") && !opts["copy"].as<uint64_t>() ? "--copy is a number from 1"
                                                 : nullptr;
@@ -334,15 +334,48 @@ int serve()
             return 2;
         }
         const std::string data = so.data;
+        const auto failed = [](const Error& why) {
+            std::cerr << "msqld: " << to_string(why) << "\n";
+            return 1;
+        };
+        auto old = msqld::gives_up_group(data);
+        if (!old) return failed(old.error());
+        if (*old) {
+            // What a client was told of is in the log first, and in the databases later.
+            auto last = so;
+            last.makes_group = false;
+            last.group = std::move(**old);
+            msqld::Server server(std::move(last));
+            auto r = server.open();
+            auto said = r ? server.ends_group(stop_signal_pending) : Expected<std::string>(std::unexpected(std::move(r.error())));
+            server.leave_group();
+            server.close_all();
+            if (said) std::printf("msqld: %s: %s\n", data.c_str(), said->c_str());
+            else if (error_code(said.error()) != ErrorCode::CORRUPT_DATA) return failed(said.error());
+            else std::cerr << "msqld: " << data << ": the databases stay as their files are, and may lack the last commits, since the group's log can't be read: " << to_string(said.error()) << "\n";
+        }
         msqld::Server server(std::move(so));
         auto r = server.open();
         if (r) r = server.make_group();
         server.close_all();
+        if (!r) return failed(r.error());
+        std::printf("msqld: %s begins a new group: start this server with --copies \"1=HOST:PORT\" --copy 1, where the others are to reach it. "
+                    "SELECT msql_group_add('HOST:PORT') there says how to start each of the others\n", data.c_str());
+        return 0;
+    }
+    if (opts.count("move")) {
+        const auto to = opts["move"].as<std::string>();
+        if (so.data.empty()) {
+            std::cerr << "msqld: --move needs --data\n";
+            return 2;
+        }
+        auto all = msqld::GroupSettings::list(to, "--move");
+        auto r = all ? msqld::move_in_group(so.data, *all) : Expected<std::string>(std::unexpected(std::move(all.error())));
         if (!r) {
-            std::cerr << "msqld: " << to_string(r.error()) << "\n";
+            std::cerr << "msqld: " << r.error().message() << "\n";
             return 1;
         }
-        std::printf("msqld: %s is ready for a group: copy it to each server of the group, and start them with --copies and --copy\n", data.c_str());
+        std::printf("msqld: %s\n", r->c_str());
         return 0;
     }
     auto ip = parse_ipv4(U8StringView(host));
@@ -641,10 +674,15 @@ int main(int argc, char** argv)
         ("hrpc-login", boost::program_options::value<int>()->default_value(60),
          "seconds after which a connection over HRPC is closed if nobody has logged in over it")
         ("no-sync", "no fdatasync and FUA writes: a commit is not durable (PostgreSQL's fsync = off); for measurements")
-        ("make-group", "the databases of --data are to have copies on other servers: writes what all of them begin with, and ends. The directory is then to be "
-         "copied to each of them (docs/msqld-copies-design.md)")
+        ("make-group", "the databases of --data are to have copies on other servers: a group begins with this one, which is started next with --copies \"1=HOST:PORT\" "
+         "--copy 1, and msql_group_add() there says how the others come. In a directory of a group that lost its majority: that one is given up, its databases get all "
+         "that this server's log has, and a new one begins. Ends then (docs/group-servers-design.md)")
+        ("move", boost::program_options::value<std::string>(),
+         "ID=HOST:PORT,...: these servers of the group of --data, which is stopped, have other addresses now. Writes that, and ends. For a group that runs there is "
+         "msql_group_move()")
         ("copies", boost::program_options::value<std::string>(),
-         "ID=HOST:PORT,...: the servers with the same databases as --data, this one too, and where each listens to the others (UDP; TCP with --copies-plain). HOST is an "
+         "ID=HOST:PORT: for the first start of a group's first server, and, as msql_group_add() says, of one that comes, with the others after commas: where each of them "
+         "listens to the others (UDP; TCP with --copies-plain). After that the directory knows them. HOST is an "
          "IPv4 address or a name, which is asked for at each new connection, so its address may change. "
          "ID=NAME@HOST:PORT if a server's certificate is of NAME and not of HOST. One of them leads, and its "
          "sessions write; a COMMIT returns when a majority has it. The sessions of the others read")

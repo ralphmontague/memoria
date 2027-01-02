@@ -44,14 +44,14 @@
   ],
 
   anchors: {
-    "sql.database.api": "8348df6d4ea90538",
+    "sql.database.api": "112d0242a3b9ef31",
     "sql.database.statement": "4ac305f8d4a4655d",
     "sql.storage.end_statement": "b60aa7930c1767f5",
     "sql.storage.savepoint": "dbd87e18415159b8",
     "sql.capi.header": "3fd32cec18e2ecf8",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "67b9c3770",
+  stamped_at: "8c090171f",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md", "docs/sql-views-time-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]

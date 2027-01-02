@@ -154,6 +154,8 @@ struct Copies::Impl final: Confirmed, StateOf {
     // The group's servers (docs/group-servers-design.md)
     GroupServers servers;               // as the entry `servers_at` has them
     uint64_t servers_at{};
+    GroupServers without_moves;         // the same, as the group has them
+    Moves moves;
     Proposed listing{};                 // the last list that this server proposed
     std::map<uint64_t, unsigned> silent;        // while it leads: for how many ticks each server has not answered
     std::string waits_for;              // what the next step to the list waits for, and whose it is
@@ -251,6 +253,20 @@ GroupServers GroupServers::connected() const
     return r;
 }
 
+GroupServers Moves::of(GroupServers list)
+{
+    std::erase_if(all, [&](const auto& x) {
+        const auto& [id, m] = x;
+        const auto it = list.all.find(id);
+        if (it == list.all.end() || it->second.host != m.from.host || it->second.port != m.from.port || it->second.name != m.from.name) return true;
+        const bool goes = it->second.goes;
+        it->second = m.to;
+        it->second.goes = goes;
+        return false;
+    });
+    return list;
+}
+
 namespace {
 // Whether `said` counts, and not the list in the state's file.
 bool counts_said(const Kept& kept, const std::map<uint64_t, GroupServers::One>& said, bool follows)
@@ -279,14 +295,46 @@ Expected<Copies::At> Copies::at(const std::string& directory, const std::map<uin
     r.begins = kept->begins;
     r.removed = kept->removed;
     for (const auto& [oid, d]: kept->databases) if (!d.name.empty()) r.names.push_back(d.name);
-    r.servers = list_of(*kept, said, true);
+    r.servers = kept->moves.of(list_of(*kept, said, true));
+    r.index = kept->state.index;
+    return r;
+}
+
+Expected<std::vector<uint64_t>> Copies::move(const std::string& directory, const std::map<uint64_t, GroupServers::One>& to)
+{
+    const auto path = (fs::path(directory) / "group.state").string();
+    LOGOS_TRY(auto kept, read_kept(path));
+    const auto bad = [](std::string why) { return make_error(ErrorCode::INVALID_ARGUMENT, "{}", why); };
+    if (!kept) return bad("it has no state of a group");
+    if (kept->removed) return was_removed_from(kept->server);
+    if (kept->begins || kept->servers.all.empty()) return bad("it has no list of its group's servers yet, and is to be started with --copies");
+    std::vector<uint64_t> r;
+    GroupServers next = kept->moves.of(kept->servers);
+    for (const auto& [id, at]: to) {
+        const auto it = next.all.find(id);
+        if (it == next.all.end()) return bad(next.removed(id) ? std::format("server {} was removed from the group", id) : std::format("the group has no server {}", id));
+        if (it->second.host == at.host && it->second.port == at.port && it->second.name == at.name) continue;
+        const bool goes = it->second.goes;
+        it->second = at;
+        it->second.goes = goes;
+        const auto& from = kept->servers.all.at(id);
+        if (from.host == at.host && from.port == at.port && from.name == at.name) kept->moves.all.erase(id);      // it was changed before, and is as it was
+        else kept->moves.all[id] = {from, at};
+        r.push_back(id);
+    }
+    for (const auto& [a, x]: next.all) for (const auto& [b, y]: next.all) {
+        if (a < b && !x.goes && !y.goes && one_place(x, y)) return bad(std::format("servers {} and {} would have one address or one name", a, b));
+    }
+    if (!r.empty()) { LOGOS_TRY_VOID(write_kept(path, *kept)); }
     return r;
 }
 
 // The list that counts, before the group's thread begins.
 void Copies::Impl::begin_servers()
 {
-    servers = list_of(kept, set.servers, bool(set.follows));
+    without_moves = list_of(kept, set.servers, bool(set.follows));
+    moves = kept.moves;
+    servers = moves.of(without_moves);
     servers_at = kept.servers_at;
     if (!counts_said(kept, set.servers, bool(set.follows)) && !set.servers.empty()) {
         // What was said at the start is of an earlier time.
@@ -312,6 +360,8 @@ std::string Copies::Impl::server_name(uint64_t id) const
 // A list that is confirmed.
 void Copies::Impl::servers_are(GroupServers now, uint64_t entry)
 {
+    without_moves = now;
+    now = moves.of(std::move(now));
     for (const auto& [id, at]: now.all) {
         const auto was = servers.all.find(id);
         if (was == servers.all.end()) say(set.self, std::format("{} comes to the group, at {}", server_called(id, at), place_of(at)));
@@ -321,6 +371,7 @@ void Copies::Impl::servers_are(GroupServers now, uint64_t entry)
     for (const auto& [id, at]: servers.all) if (!now.all.contains(id)) say(set.self, std::format("{} is none of the group's any more", server_called(id, at)));
     servers = std::move(now);
     servers_at = entry;
+    state_at = {};                  // by this it begins next time
     {
         const std::lock_guard guard(status_lock);
         servers_told = servers;
@@ -356,11 +407,14 @@ Expected<std::pair<GroupServers, uint64_t>> Copies::Impl::servers_after(const Se
         // Who was to go for it, and is still there.
         if (takes_back) for (auto& [id, at]: next.all) if (id != c.goes && members.votes(id)) at.goes = false;
     }
-    uint64_t number = 0;
+    if (c.moves && !next.all.contains(c.moves)) {
+        return sql_error("42704", servers.removed(c.moves) ? std::format("server {} was removed already", c.moves) : std::format("the group has no server {}", c.moves));
+    }
+    uint64_t number = c.moves;
     if (c.comes) {
         if (c.comes->host.empty() || !c.comes->port) return sql_error("22023", "a server needs a host and a port");
         for (const auto& [id, at]: next.all) {
-            if (!one_place(at, *c.comes)) continue;
+            if (id == c.moves || !one_place(at, *c.comes)) continue;
             if (!at.goes) return sql_error("42710", std::format("{} has this address or this name", server_called(id, at)));
             // Also one that this server, which leads since a moment, has not heard yet.
             const auto n = silent.find(id);
@@ -368,7 +422,7 @@ Expected<std::pair<GroupServers, uint64_t>> Copies::Impl::servers_after(const Se
                 return sql_error("42710", std::format("{} has this address or this name, and is to be stopped first", server_called(id, at)));
             }
         }
-        number = ++next.highest;
+        if (!c.moves) number = ++next.highest;
         next.all[number] = *c.comes;
         next.all[number].goes = false;
     }
@@ -418,7 +472,7 @@ Expected<void> Copies::Impl::mind_servers()
 {
     waits_for.clear();
     waits_at = 0;
-    if (!set.follows || !group->leads()) {
+    if (!set.follows || set.alone || !group->leads()) {
         silent.clear();
         return {};
     }
@@ -427,6 +481,12 @@ Expected<void> Copies::Impl::mind_servers()
     for (const auto* ids: {&members.voters, &members.learners}) for (const uint64_t id: *ids) {
         unsigned& n = silent[id];
         n = group->answers(id) ? 0 : n + 1;
+    }
+    // Of addresses that were changed here while all were stopped the others are to hear.
+    if (!moves.all.empty() && group->changed() && !group->hands_to() && list_known()) {
+        waits_at = set.self;
+        waits_for = "the new addresses are not confirmed yet";
+        return propose_list(servers, {});
     }
     // Nothing is carried out by what this server alone was told at its start.
     if (!servers_at) return {};
@@ -532,6 +592,7 @@ Expected<void> Copies::Impl::open_group(bool make)
     s.keep_bytes = set.keep_bytes;
     s.states = &states;
     s.joins = s.begins = kept.begins;
+    s.alone = set.alone;
     s.taken = kept.taken;
     s.chance = set.chance;
     s.tick = set.tick;
@@ -1117,8 +1178,9 @@ Expected<void> Copies::Impl::keep(bool now)
     k.last_oid = last_oid;
     k.begins = kept.begins;
     if (!k.begins) {
-        k.servers = servers;
+        k.servers = without_moves;
         k.servers_at = servers_at;
+        k.moves = moves;
     }
     k.taken = kept.taken && group->end() - 1 < kept.state.index;
     uint64_t index = std::min(group->confirmed(), looked - given);     // a statement that is not done comes again
@@ -1286,6 +1348,8 @@ void Copies::Impl::show_status()
     status.begins = kept.begins;
     if (group) {
         status.votes = group->members().voters;
+        status.found = group->found().index;
+        status.found_term = group->found().term;
         status.waits_for = waits_for;
         status.waits_at = waits_at;
     }
@@ -1466,7 +1530,8 @@ Expected<std::unique_ptr<Copies>> Copies::open(Settings settings)
     const auto& all = m.servers.all;
     for (const auto& [id, at]: all) if (at.host.empty()) return make_error(ErrorCode::INVALID_ARGUMENT, "server {} has no address", id);
     if (!m.set.self || !all.contains(m.set.self)) return make_error(ErrorCode::INVALID_ARGUMENT, "server {} is not one of its group's", m.set.self);
-    if (all.size() > 1 && !m.set.links) return make_error(ErrorCode::INVALID_ARGUMENT, "a group of {} servers needs links", all.size());
+    if (m.set.alone && (m.fresh || m.kept.begins)) return make_error(ErrorCode::INVALID_ARGUMENT, "this server has nothing of a group that it could give up");
+    if (all.size() > 1 && !m.set.links && !m.set.alone) return make_error(ErrorCode::INVALID_ARGUMENT, "a group of {} servers needs links", all.size());
     return c;
 }
 

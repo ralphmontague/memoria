@@ -107,10 +107,10 @@ struct GroupServers {
     GroupServers connected() const;
     friend bool operator==(const GroupServers&, const GroupServers&) = default;
 };
-// What is to be of them: one comes, one goes, or both.
+// What is to be of them: one comes, one goes, or both. Or `moves` is at `comes` from now on, and stays the server that it is.
 struct ServersChange {
     std::optional<GroupServers::One> comes{};
-    uint64_t goes{};
+    uint64_t goes{}, moves{};
 };
 
 class Copies {
@@ -125,6 +125,9 @@ public:
         // A server that comes to a group which is there, in a directory without a group's state and without databases: it gets all from the server that
         // leads. `servers` are those that it may ask, and itself. Needs `follows`. A directory that has a state knows better.
         bool joins{};
+        // The group is given up, and this server takes all that its own log has into the databases: no other one is asked or told. After that the directory
+        // is no server's of the group any more.
+        bool alone{};
         std::string directory;                      // group.log and group.state are there
         std::shared_ptr<actors::Links> links;       // none: a group of this server
         std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
@@ -176,6 +179,7 @@ public:
         std::vector<uint64_t> votes;    // the servers that have one, as far as this one knows
         std::string waits_for;          // it leads, and servers come or go: what the next step of that waits for
         uint64_t waits_at{};            // the server whose step that is
+        uint64_t found{}, found_term{}; // the last entry that the log had when this server opened it, and that one's term
     };
 
     // One of its databases: a file of an OLTP store. All servers begin with the same files.
@@ -236,7 +240,11 @@ public:
         // The list that open() begins with: the one that the group has confirmed. Before there is one, each server's command line counts, `said`, and without
         // that the one that it had last. May have none.
         GroupServers servers;
+        uint64_t index{};                           // the last entry that its state has. All up to there was confirmed
     };
+    // Of a server that is stopped: these servers are at other addresses now, each with the number that it had. The ones that are new to it. Who leads gives the
+    // group the list with them (docs/group-servers-design.md, 17).
+    static Expected<std::vector<uint64_t>> move(const std::string& directory, const std::map<uint64_t, GroupServers::One>& to);
     static Expected<At> at(const std::string& directory, const std::map<uint64_t, GroupServers::One>& said, bool joins = false);
     static Expected<void> put_incoming(const std::string& directory, const std::function<std::string (uint32_t oid, const std::string& name)>& path);
     Expected<std::shared_ptr<Copy>> attach_new(uint32_t oid, const Database& session, Copy::Hooks hooks = {});

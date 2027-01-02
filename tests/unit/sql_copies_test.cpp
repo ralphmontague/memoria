@@ -797,6 +797,28 @@ TEST_CASE("copies: an entry and the state's file are read as they were written, 
         Kept gone = k;
         gone.removed = true;
         CHECK(must(kept_of(to_text(gone))).removed);
+        {
+            Kept there = k;
+            there.moves.all = {{1, {k.servers.all.at(1), {"10.0.0.9", 7001, "db 9"}}}, {4, {k.servers.all.at(4), {"db4", 1, "%4 x"}}}};
+            const std::string with = to_text(there);
+            Kept back = must(kept_of(with));
+            CHECK(to_text(back) == with);
+            CHECK(back.servers == k.servers);
+            GroupServers to = k.servers;
+            to.all[1] = {"10.0.0.9", 7001, "db 9"};
+            to.all[4].port = 1;
+            CHECK(back.moves.of(k.servers) == to);
+            CHECK(back.moves.all.size() == 2);
+            // The group has that list now, or another one.
+            CHECK(back.moves.of(to) == to);
+            CHECK(back.moves.all.empty());
+            back = must(kept_of(with));
+            GroupServers next = k.servers;
+            next.all.erase(4);
+            next.all[1].goes = true;
+            CHECK(back.moves.of(next).all.at(1) == GroupServers::One{"10.0.0.9", 7001, "db 9", true});
+            CHECK(back.moves.all.size() == 1);
+        }
         // One of before there was a list.
         gone.servers = {};
         gone.servers_at = 0;

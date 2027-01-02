@@ -981,6 +981,17 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
                 if (it != servers.end() && it->second == x.second->address) {
                     return false;
                 }
+                // It is to hear of that itself, if it is still where it was. The next connection goes to where it is then. One that is to have
+                // another name in its certificate is none of us until it shows that (GL2).
+                if (it != servers.end() && x.second->connected && (plain(settings) || name_of(it->second) == name_of(x.second->address))) {
+                    Peer& p = *x.second;
+                    p.address = it->second;
+                    p.asked.reset();
+                    p.known.clear();
+                    p.unknown.clear();
+                    p.turn = 0;
+                    return false;
+                }
                 old.push_back(x.second);
                 return true;
             });

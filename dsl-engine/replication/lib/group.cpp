@@ -94,7 +94,10 @@ Expected<std::unique_ptr<Group>> Group::open(store::BlockDevicePtr device, bool 
     o.seed = o.number;
     // Nobody knows what a server with this number had before.
     o.lost = o.lost || state.members.members.voters.empty();
+    // Also of the changes before: one that lost entries asks all that ever had a vote.
+    if (settings.alone) o.kept.members = {{o.kept.members.front().index, {{settings.id}, {}}}};
     g->opening_ = o.number;
+    g->found_ = {o.end - 1, o.end > o.begin ? o.kept.terms.back().term : o.begin_term};
     g->random_.seed(o.number + 1);
     g->has_ = g->confirmed_ = g->point_ = state.index;
     g->sizes_from_ = o.end;

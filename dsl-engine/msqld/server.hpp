@@ -176,6 +176,9 @@ public:
     Expected<void> open();
     // After open(), instead of serving: the data directory becomes the beginning of a new group, to be copied to the other servers.
     Expected<void> make_group();
+    // After open() of a server whose group is given up (GroupSettings::ends): returns when the databases have all that this server's log has. What is
+    // to be known of it.
+    Expected<std::string> ends_group(const std::function<bool ()>& stops);
     // At the end, after the sessions: the group goes on without this server.
     void leave_group();
     // At the end, after the sessions: each database closed on its thread.

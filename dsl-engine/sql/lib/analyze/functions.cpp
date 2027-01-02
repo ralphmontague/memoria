@@ -1918,6 +1918,11 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
             LOGOS_TRY_VOID(number(0));
             return call(Fn::change_group, SqlType{TypeId::text}, std::move(args));
         }
+        if (name == "msql_group_move" && arity(2, 2)) {
+            LOGOS_TRY_VOID(number(0));
+            LOGOS_TRY_VOID(text_arg(1));
+            return call(Fn::move_in_group, SqlType{TypeId::text}, std::move(args));
+        }
         if (name == "msql_group_replace" && arity(2, 2)) {
             LOGOS_TRY_VOID(number(0));
             LOGOS_TRY_VOID(text_arg(1));

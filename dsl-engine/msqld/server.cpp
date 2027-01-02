@@ -2388,7 +2388,7 @@ Expected<void> Server::open()
     std::vector<Closed> closed;
     for (auto& [name, path]: found) {
         auto hosted = host(name, path, 0);
-        if (!hosted && group && begins_->id.server) {
+        if (!hosted && group && begins_->id.server && !options_.group.ends) {
             // Another server gives it.
             std::fprintf(stderr, "msqld: database %s can't be opened, and is asked of the other servers: %s\n", name.c_str(), to_string(hosted.error()).c_str());
             continue;
@@ -2422,7 +2422,7 @@ Expected<void> Server::open()
     }
     if (auto r = open_cluster(); !r) {
         const std::string why = to_string(r.error());
-        if (group && begins_->id.server && begins_->at.servers.all.size() > 1 && !cluster_) {
+        if (group && begins_->id.server && !options_.group.ends && begins_->at.servers.all.size() > 1 && !cluster_) {
             // Till then nobody logs in.
             std::fprintf(stderr, "msqld: the system database can't be opened, and is asked of the other servers: %s\n", why.c_str());
         }
@@ -2458,6 +2458,41 @@ Expected<void> Server::make_group()
     }
     LOGOS_TRY_VOID(on(main_, [&] { return sql::Copies::make_member(*cluster_); }));
     return write_group_id(options_.data, {.group = UUID::make_random().to_u8().to_std_string()});
+}
+
+Expected<std::string> Server::ends_group(const std::function<bool ()>& stops)
+{
+    const auto& copies = *group_->copies;
+    const auto began = std::chrono::steady_clock::now();
+    std::string halted;
+    const auto there = copies.databases().value_or(std::map<uint32_t, std::string>{});
+    while (true) {
+        const auto s = copies.status();
+        bool all = s.settled;
+        halted.clear();
+        const auto look = [&](const std::string& name, const sql::Copy::Status& c) {
+            if (!c.stopped.empty()) halted += std::format("\n  {} had stopped here, and lacks what came after that: {}", name, c.stopped);
+            else all &= c.leads;
+        };
+        for (const auto& h: hosts()) {
+            look("database " + h->name, on(h->home, [&] { return h->copy->status(); }));
+        }
+        for (const auto& [oid, name]: there) if (oid != SystemDatabase && !hosted(oid)) halted += std::format("\n  Database {} has no file here.", name);
+        if (cluster_copy_) look("the system database", on(main_, [&] { return cluster_copy_->status(); }));
+        if (all) break;
+        if (stops()) return make_error(ErrorCode::CLOSED, "it was stopped");
+        // Entries are taken as long as there are some. What is wrong with the log does not pass.
+        if (!s.trouble.empty() && std::chrono::steady_clock::now() - began > std::chrono::seconds(20)) return make_error(ErrorCode::IO, "{}", s.trouble);
+        fibers::this_fiber::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto& at = begins_->at;
+    std::string others;
+    for (const auto& [id, one]: at.servers.all) if (id != at.server) others += std::format("{}{} at {}", others.empty() ? "" : ", ", id, shown(one));
+    const auto s = copies.status();
+    return std::format("server {} gives up its group {}{}{}.\n"
+                       "  Its log ended with the entry {} of the term {}, and all of it is in the databases. All up to the entry {} was surely confirmed; of what came after that "
+                       "some may be there that no client was told of, and the other servers may have more.{}",
+                       at.server, begins_->id.group, others.empty() ? "" : ", which had also the servers ", others, s.found, s.found_term, at.index, halted);
 }
 
 Expected<void> Server::open_group()
@@ -3335,7 +3370,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
     if (options_.group.there()) {
         hooks.group = [this] { return group_ ? group_->rows() : std::vector<sql::GroupRow>(); };
         hooks.copies = [this] { return copy_rows(); };
-        hooks.change_group = [this](std::optional<int64_t> goes, std::optional<std::string> comes) { return group_->change(goes, comes); };
+        hooks.change_group = [this](std::optional<int64_t> goes, std::optional<std::string> comes, bool moves) { return group_->change(goes, comes, moves); };
         hooks.place = [this, w = std::weak_ptr<Hosted>(h)]() -> std::optional<sql::LogPlace> {
             const auto own = w.lock();
             if (!own || !own->copy) return std::nullopt;

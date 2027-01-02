@@ -162,7 +162,7 @@ if (MSQLD_PYTHON)
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies)
   set_tests_properties(msqld.copies PROPERTIES LABELS msqld TIMEOUT 300)
   # Servers that come to a group and go (docs/group-servers-design.md).
-  set(MSQLD_SERVERS_TESTS replaced grows)
+  set(MSQLD_SERVERS_TESTS replaced grows moves)
   if(TARGET HRPCQuicLib)
     list(APPEND MSQLD_SERVERS_TESTS certificates)
   endif()

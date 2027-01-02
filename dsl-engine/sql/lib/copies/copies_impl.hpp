@@ -239,6 +239,14 @@ std::vector<std::pair<uint32_t, Piece>> waiting(std::map<uint32_t, Feed>& databa
 
 // ---- The state's file
 
+// Addresses that Copies::move() changed on this server, from and to. One counts as long as the list that the group has confirmed has the address `from`.
+struct Moves {
+    struct One { GroupServers::One from, to; };
+    std::map<uint64_t, One> all;
+    // The list as it is to be. Those that are over go.
+    GroupServers of(GroupServers list);
+};
+
 struct Kept {
     struct Database {
         SWMRPlace on_disk;
@@ -259,6 +267,7 @@ struct Kept {
     // none. None at all: the file is of a server that did not know of a list yet.
     GroupServers servers;
     uint64_t servers_at{};
+    Moves moves;                            // this server's own word
 };
 std::string to_text(const Kept& kept);
 Expected<Kept> kept_of(std::string_view text);

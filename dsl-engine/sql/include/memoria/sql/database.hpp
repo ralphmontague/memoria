@@ -326,8 +326,9 @@ public:
         std::function<std::vector<GroupRow>()> group;
         std::function<std::vector<CopyRow>()> copies;
         // msql_group_add(), _remove() and _replace() (docs/group-servers-design.md, 4): the server with the number `goes` is to go, one at the address `comes` to
-        // come. Returns when the group has confirmed it, with what the new one is to be started with.
-        std::function<Expected<std::string>(std::optional<int64_t> goes, std::optional<std::string> comes)> change_group;
+        // come. Returns when the group has confirmed it, with what the new one is to be started with. `moves`, msql_group_move(): the server `goes` stays, and is
+        // at `comes` from now on.
+        std::function<Expected<std::string>(std::optional<int64_t> goes, std::optional<std::string> comes, bool moves)> change_group;
         std::function<std::vector<HealthRow>()> health;
         // Of the calling session's database and the system database together: what both show. None: the database is not one of a group.
         std::function<std::optional<LogPlace>()> place;

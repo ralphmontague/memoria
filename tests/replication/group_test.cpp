@@ -296,6 +296,60 @@ struct Three {
 
 }
 
+// The others are given up: whatever the log says of members, and also if entries were lost here, this server leads at once and has all that its log has.
+TEST_CASE("group: one server that gives the others up", "[replication]")
+{
+    Three t(10'000);
+    while (!t.leader()) t.tick(1);
+    Group* l = t.leader();
+    const ServerID leads = l->leader(), gone = leads % 3 + 1;
+    const State before = l->state();
+    const auto one = [&](const Octets& bytes) {
+        const auto p = value_or_throw(l->propose(1, bytes));
+        t.deliver();
+        l->has(p);
+    };
+    const auto add = [&](uint8_t from) {
+        for (uint8_t i = 0; i < 10; i++) one({from, i});
+    };
+    add(1);
+    value_or_throw(l->change(Change::REMOVE, gone));
+    t.tick(3);
+    REQUIRE(l->members().voters.size() == 2);
+    add(2);
+    const Octets mark(600, 0x5A);           // the last entry, found on the disk by its bytes
+    one(mark);
+    const uint64_t last = l->end() - 1;
+    for (auto& g: t.groups) g.reset();
+    for (ServerID id = 1; id <= 3; id++) for (const bool lost: {false, true}) {
+        if (lost && id == gone) continue;               // it has no such entry
+        INFO("server " << id << ", lost " << lost);
+        Raw bytes = t.disks[id - 1]->now;
+        size_t damaged = 0;
+        for (auto at = bytes.begin(); lost; damaged++) {
+            at = std::search(at, bytes.end(), mark.begin(), mark.end());
+            if (at == bytes.end()) break;
+            *at = 0;
+        }
+        CHECK((damaged > 0) == lost);
+        Disk disk(std::move(bytes));
+        const auto opens = [&](bool alone) {
+            return Group::open(std::make_unique<DiskDevice>(disk), false, before, {.id = id, .cache_mb = 8, .alone = alone, .chance = id});
+        };
+        if (!lost) CHECK_FALSE(opens(false));           // it can't write to the others
+        for (int again = 0; again < 2; again++) {       // it was killed while it did so
+            auto g = value_or_throw(opens(true));
+            CHECK(g->loss().empty() == (!lost || again));
+            CHECK(g->leads());
+            CHECK(g->only_voter());
+            if (!again && !lost && id == leads) CHECK(g->found().index == last);
+            if (!lost) CHECK(t.all(*g).size() >= size_t(id == gone ? 10 : 21));
+            else t.all(*g);
+            value_or_throw(g->add(1, Octets{3}));
+        }
+    }
+}
+
 // Whose entries are sent is not asked: those that wait in memory, those that were read from the disk, and those that are a message each.
 TEST_CASE("group: three servers, one of them behind", "[replication]")
 {

@@ -882,6 +882,20 @@ TEST_CASE("addresses that change", "[links]")
     CHECK(comes(0, 2));
     CHECK(comes(1, 0));
 
+    // It is to be elsewhere, and hears so where it is still: the connections that are there stay, and the next ones go to the new address.
+    moved = servers({1, 2, 3});
+    const size_t gone = links[0]->stats().lost;
+    for (const size_t i: {0, 1}) must(links[i]->set_servers(moved));
+    CHECK(comes(0, 2));
+    CHECK(comes(2, 0));
+    CHECK(comes(1, 2));
+    CHECK(links[0]->stats().lost == gone);
+    links[2]->stop();
+    CHECK(in(5s, [&] { return !links[0]->connected(3) && !links[1]->connected(3); }));
+    open(2, moved);
+    CHECK(in(10s, [&] { return connected(0, 1) && connected(0, 2) && connected(1, 2); }));
+    CHECK(comes(0, 2));
+
     // What can't be.
     const auto bad = [&](auto&& other) {
         auto all = moved;

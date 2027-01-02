@@ -141,6 +141,7 @@ enum class Fn: uint16_t {
     cancel_backend, terminate_backend,   // pg_cancel_backend(pid), pg_terminate_backend(pid[, timeout]) (P-R10)
     reload_conf,   // pg_reload_conf() (CL6)
     change_group,  // msql_group_add(address), msql_group_remove(number), msql_group_replace(number, address) (docs/group-servers-design.md)
+    move_in_group, // msql_group_move(number, address)
     // Sequences (docs/sql-sequences-design.md, SQ1): args[0] the sequence's
     // OID; setval's value and is_called after.
     nextval, currval, lastval, setval, seq_last_value, serial_sequence,

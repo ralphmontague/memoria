@@ -76,6 +76,9 @@ public:
         // and asks for a state if want_state() said so. A number that has a vote already was another server's, or this one's in an earlier life, of
         // which nobody knows any more what it promised: then it says nothing to anybody, had_vote().
         bool begins{};
+        // All others are given up: this server alone is the group, whatever its log says of members. For the last time that it is opened: what it confirms
+        // then no other one knows of.
+        bool alone{};
         // To Message::to, whenever; it may be lost. What it says is true from
         // now on, and its data stay as long as somebody has them.
         std::function<void(Message)> send{};
@@ -194,6 +197,8 @@ public:
     void point(const State& state) noexcept;
 
     const std::string& loss() const noexcept { return log_->loss(); }
+    // The last entry that the log had when it was opened, and its term.
+    TermStart found() const noexcept { return found_; }
     uint64_t begin() const noexcept { return log_->begin(); }
     // The entries from this one on are Settings::keep_bytes: with others those before it go as soon as the state has them.
     uint64_t keeps_from() const noexcept { return log_->last(settings_.keep_bytes); }
@@ -269,6 +274,7 @@ private:
     ServerID told_by_{}, had_vote_{};           // Settings::begins
     uint64_t told_at_{};
     uint64_t opening_{};
+    TermStart found_;
     std::mt19937_64 random_;
 };
 

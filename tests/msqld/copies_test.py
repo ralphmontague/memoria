@@ -23,6 +23,7 @@
 # named: servers that are known by the names of their hosts, which SHIM (hosts_shim.cpp) looks up in a file.
 
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -162,7 +163,7 @@ class Authority:
 
 
 class Group:
-    def __init__(self, name, databases=("app",), setup=()):
+    def __init__(self, name, databases=("app",), setup=(), listens=None):
         self.pki = None
         if KIND != "plain":
             self.pki = Authority(os.path.join(WORK, name + "_pki"), "group")
@@ -181,17 +182,27 @@ class Group:
         c.terminate()
         s.stop()
         code, said = one_line("--data", self.dirs[1], "--make-group")
-        check(code == 0 and "is ready for a group" in said, "--make-group: %s %s" % (code, said))
-        for n in (2, 3):
-            shutil.copytree(self.dirs[1], self.dirs[n])
+        check(code == 0 and "begins a new group" in said, "--make-group: %s %s" % (code, said))
         socks = [socket.socket(type=socket.SOCK_DGRAM if self.pki else socket.SOCK_STREAM) for _ in self.dirs]
         for x in socks:
             x.bind(("127.0.0.1", 0))
-        self.copies = ",".join("%d=%s:%d" % (n, ("db%d.lab" % n if KIND == "named" else "db%d.lab@127.0.0.1" % n) if self.pki else "127.0.0.1", x.getsockname()[1]) for n, x in zip(self.dirs, socks))
+        self.addresses = {n: "%s:%d" % (("db%d.lab" % n if KIND == "named" else "db%d.lab@127.0.0.1" % n) if self.pki else "127.0.0.1", x.getsockname()[1]) for n, x in zip(self.dirs, socks)}
+        self.copies = ",".join("%d=%s" % x for x in self.addresses.items())
         for x in socks:
             x.close()
         self.servers = {}
-        self.listens = {}       # the addresses that are given
+        self.listens = listens or {}       # the addresses that are given
+        # The first one, and the others come to it (docs/group-servers-design.md, 17). Then all stop.
+        self.start_as(1, "--copies", "1=" + self.addresses[1], "--copy", "1")
+        for n in (2, 3):
+            soon("server 1 leads", lambda: ask(self.servers[1], "SELECT DISTINCT state FROM msql_copies") == [["leads"]])
+            args = shlex.split(ask(self.servers[1], "SELECT msql_group_add('%s')" % self.addresses[n])[0][0])
+            check(args[2:4] == ["--copy", str(n)], "the next server is %d: %s" % (n, args))
+            self.start_as(n, *args)
+            for m in range(1, n + 1):
+                self.shows(m, "SELECT count(*) FROM msql_group WHERE role = 'votes'", [[str(n)]])
+        self.stop()
+        self.servers = {}
 
     # How server `n` is known to the others.
     def ways(self, n):
@@ -201,9 +212,12 @@ class Group:
 
     def start(self, *which):
         for n in which:
-            self.servers[n] = Server("--data", self.dirs[n], "--copies", self.copies, "--copy", str(n), *self.ways(n), "--copies-log", "1",
-                                     *(["--copies-listen", self.listens[n]] if n in self.listens else []))
-            check(self.servers[n].port, "server %d starts: %s" % (n, self.servers[n].said()))
+            self.start_as(n)
+
+    # Its directory knows the rest.
+    def start_as(self, n, *args):
+        self.servers[n] = Server("--data", self.dirs[n], *args, *self.ways(n), "--copies-log", "1", *(["--copies-listen", self.listens[n]] if n in self.listens else []))
+        check(self.servers[n].port, "server %d starts: %s" % (n, self.servers[n].said()))
 
     def live(self):
         for n, s in self.servers.items():
@@ -936,10 +950,10 @@ def renewed():
     at = lambda f: os.path.join(g.pki.at, f)
 
     # What the others would refuse is said at the start, before anybody is asked.
-    def bad(words, *args, copies=None, n=1):
+    def bad(words, *args, n=1):
         ways = dict(zip(*[iter(g.ways(n))] * 2))
         ways.update(zip(*[iter(args)] * 2))
-        code, said = one_line("--data", g.dirs[n], "--copies", copies or g.copies, "--copy", str(n), *[x for kv in ways.items() for x in kv])
+        code, said = one_line("--data", g.dirs[n], *[x for kv in ways.items() for x in kv])
         check(code == 1 and words in said, "%s: \"%s\" wanted, was %s %s" % (args, words, code, said))
 
     def other(base, **what):
@@ -955,7 +969,8 @@ def renewed():
     bad("nowhere.key", "--copies-key", at("nowhere.key"))
     bad("db2.key", "--copies-key", at("db2.key"))
     bad("nowhere.crt", "--copies-ca", at("nowhere.crt"))
-    bad("both have the name \"DB1.lab\"", copies=g.copies.replace("db2.lab", "DB1.lab"))
+    code, said = one_line("--data", g.dirs[1], "--move", "2=" + g.addresses[2].replace("db2.lab", "DB1.lab"))
+    check(code == 1 and "servers 1 and 2 would have one address or one name" in said, "one name for two: %s" % said)
     os.chmod(at("db1.key"), 0o644)
     bad("others can read the key")
     os.chmod(at("db1.key"), 0o600)
@@ -1074,14 +1089,17 @@ def renewed():
     # One that says of itself what the others do not: for them it is nobody, and the two go on.
     g.servers[other_].stop()
     fresh.sign("db%d" % other_, "DNS:liar.lab")
-    good, g.copies = g.copies, g.copies.replace("db%d.lab" % other_, "liar.lab")
+    def named_so(address):
+        code, said = one_line("--data", g.dirs[other_], "--move", "%d=%s" % (other_, address))
+        check(code == 0 and "server %d is at %s now" % (other_, address) in said, "--move: %s" % said)
+    named_so(g.addresses[other_].replace("db%d.lab" % other_, "liar.lab"))
     g.start(other_)
     soon("the others refuse it", lambda: "and this one is of DNS:liar.lab" in g.servers[other_].said())
     ask(g.servers[g.leader("app")], "INSERT INTO w VALUES (-1)", "app")
     check(ask(g.servers[other_], "SELECT count(*) FROM msql_group WHERE connected AND NOT here") == [["0"]], "nobody is connected to a liar")
     check(ask(g.servers[other_], "SELECT count(*) FROM w WHERE a = -1", "app") == [["0"]], "a liar gets nothing")
     g.servers[other_].stop()
-    g.copies = good
+    named_so(g.addresses[other_])
     g.ends[other_] = fresh.sign("db%d" % other_, "DNS:db%d.lab" % other_)
     g.start(other_)
     g.shows(other_, "SELECT count(*) FROM w WHERE a = -1", [["1"]], "app")
@@ -1098,9 +1116,9 @@ def named():
         with open(HOSTS + ".new", "w") as f:
             f.write("".join("%s.lab %s\n" % kv for kv in known.items()))
         os.replace(HOSTS + ".new", HOSTS)
-    names(db1="127.0.0.1", db2="127.0.0.2", db3="")
-    g = Group("n")
-    g.listens = {2: "127.0.0.2", 3: "127.0.0.3"}            # the first one listens at all
+    names(db1="127.0.0.1", db2="127.0.0.2", db3="127.0.0.3")
+    g = Group("n", listens={2: "127.0.0.2", 3: "127.0.0.3"})            # the first one listens at all
+    names(db3="")
     g.start(1, 2, 3)
     connected = [["3"]]
     of_all = "SELECT count(*) FROM msql_group WHERE connected"

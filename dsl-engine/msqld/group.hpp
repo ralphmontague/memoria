@@ -49,12 +49,14 @@ struct GroupSettings {
         bool any() const noexcept { return plain || !certificate.empty() || !key.empty() || !authority.empty() || !listen.empty(); }
     };
     Ways ways;
+    bool ends{};                                                // the group is given up, and all that this server has of it goes into the databases
     uint64_t log_mb{1024};                                      // how much of the log is kept for servers that are away
 
     bool there() const noexcept { return self; }
     // "1=HOST:PORT,2=NAME@HOST:PORT", IPv4 addresses or names of hosts, NAME what the server's certificate is of if it is not HOST, and the one of them that this
     // server is. None and 0: the directory knows them.
     static Expected<GroupSettings> of(const std::string& servers, uint64_t self, Ways ways);
+    static Expected<std::map<uint64_t, Address>> list(const std::string& servers, std::string_view option);
     // Whether this server can talk to these, and to those that come.
     Expected<void> fits(const std::map<uint64_t, Address>& all) const;
 };
@@ -68,6 +70,7 @@ struct GroupID {
     std::string group;                          // a UUID
     uint64_t server{};                          // that began with it here; 0: none yet
     bool joins{};                               // it came with nothing, and has not begun yet
+    bool ends{};                                // --make-group gives the group up, and was not done with it
 };
 // `data`: the data directory. None: it is no group's.
 Expected<std::optional<GroupID>> group_id(const std::string& data);
@@ -79,6 +82,11 @@ struct Begins {
     sql::Copies::At at;
 };
 Expected<std::optional<Begins>> begins_in_group(GroupSettings& settings, const std::string& data, const std::function<std::string (uint32_t, const std::string&)>& file);
+// --make-group in a directory of a group: it is given up, and no other start takes the directory from now on. With what it is to be opened once more; none: there
+// is nothing to take from its log.
+Expected<std::optional<GroupSettings>> gives_up_group(const std::string& data);
+// --move: the servers of `to` are at other addresses now. A server that is stopped. What it says to whoever asked.
+Expected<std::string> move_in_group(const std::string& data, const std::map<uint64_t, GroupSettings::Address>& to);
 // It is no group's any more: the log and the state go too.
 Expected<void> leave_group(const std::string& data);
 
@@ -93,7 +101,7 @@ struct GroupPart {
                                                      std::function<void (uint32_t)> makes_room);
     std::vector<sql::GroupRow> rows() const;
     // ServerHooks::change_group.
-    Expected<std::string> change(std::optional<int64_t> goes, const std::optional<std::string>& comes);
+    Expected<std::string> change(std::optional<int64_t> goes, const std::optional<std::string>& comes, bool moves);
     // The certificates' files are read again. What is wrong with them is said in the log, and the old ones stay. Any reactor's thread.
     void new_certificates();
     // Each second, in one thread: what ends soon is said once a day, and when it ends.

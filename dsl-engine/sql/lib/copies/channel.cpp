@@ -421,10 +421,15 @@ std::string to_text(const Kept& k)
     if (k.removed) t += "removed 1\n";
     if (k.begins) t += "begins 1\n";
     if (!k.servers.all.empty()) t += std::format("servers {} {}\n", k.servers_at, k.servers.highest);
-    for (const auto& [id, s]: k.servers.all) {
-        t += std::format("at {} {} {} {}", id, s.goes ? "goes" : "stays", s.port, words_of(s.host));
+    const auto at = [&](std::string_view what, uint64_t id, std::string_view how, const GroupServers::One& s) {
+        t += std::format("{} {} {} {} {}", what, id, how, s.port, words_of(s.host));
         if (!s.name.empty()) t += " " + words_of(s.name);
         t += '\n';
+    };
+    for (const auto& [id, s]: k.servers.all) at("at", id, s.goes ? "goes" : "stays", s);
+    for (const auto& [id, m]: k.moves.all) {
+        at("moves", id, "from", m.from);
+        at("moves", id, "to", m.to);
     }
     if (k.done) t += std::format("done {}\n", k.done);
     if (k.last_oid) t += std::format("oid {}\n", k.last_oid);
@@ -480,6 +485,16 @@ Expected<Kept> kept_of(std::string_view text)
             if (words >> s.name) s.name = name_of(s.name);
             else words.clear();
             k.servers.all[id] = std::move(s);
+        }
+        else if (what == "moves") {
+            uint64_t id{};
+            GroupServers::One s;
+            words >> id >> what >> s.port >> s.host;
+            if (words.fail() || !k.servers.all.contains(id) || (what != "from" && what != "to")) return bad(line);
+            s.host = name_of(s.host);
+            if (words >> s.name) s.name = name_of(s.name);
+            else words.clear();
+            (what == "from" ? k.moves.all[id].from : k.moves.all[id].to) = std::move(s);
         }
         else if (what == "oid") words >> k.last_oid;
         else if (what == "name" || what == "file" || what == "same") {

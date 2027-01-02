@@ -1,6 +1,6 @@
 # Servers that come to a group of msqld and go
 
-Status: 2027-01-01, approved by the user, with the proposals of section 12. SE-a, SE-b and SE-c are built (sections 14 to 16): msqld has all of it but what is in SE-d. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
+Status: 2027-01-01, approved by the user, with the proposals of section 12. All of it is built: SE-a to SE-d, sections 14 to 17. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
 
 A machine of a group is lost, or what its server promised to the others is. Another one has to take its place while the group works. This says who asks for it, where the list of servers is kept, and what the command line means after that.
 
@@ -140,6 +140,8 @@ Servers that were removed are not in it. The log of each server has a line for e
 
 The group has no majority, so nobody can confirm a new list. The way out stays what it is: `--make-group` in the directory of the server that is left, then new servers come to it.
 
+**What its log has comes first.** A commit is durable in the group's log, and in a database's file within a second. Found on 2027-01-01, with three servers that were killed while a client wrote: `--make-group` on the one that had led dropped the log, and with it 964 to 1613 of about 5000 commits that the client had been told of. Section 17 says what it does now.
+
 What it has may lack the last commits, and may have some that nobody was told of. That is a decision of an administrator and not of msqld, and so it remains a command on a stopped server. The message of `--make-group` in a directory that is of a group should say this: up to which entry this one knew everything to be confirmed.
 
 ## 10. Laws and tests
@@ -254,3 +256,31 @@ Tests:
 **A server that is replaced at its own address** may have answered a moment ago. For 2 s after that the call is refused with 42710, "is to be stopped first".
 
 **Tests**: `ctest -R msqld.servers`, `tests/msqld/group_servers_test.py`. `replaced` and `certificates`: while a client writes, a machine is lost and replaced elsewhere, one that lost its directory is replaced at its own address, the leader is replaced while it works, a new server is killed three times on its way, and one comes back after it was removed. At the end every server has each row that the client was told of, and all start again by what their directories say. It was here that the copy of a cold store turned out slow ([io-stack-design.md](io-stack-design.md), Q7). `grows`: one server becomes five and one again, each time by removing the one that leads; two of five are lost; and what is refused. Seven deliberate faults in `group.cpp` were found by them.
+
+## 17. SE-d in detail
+
+*2027-01-01, built.*
+
+**One beginning.** The first start in a directory of `--make-group` takes one server in `--copies`, this one. With more it is refused, and the message says that the others come by `msql_group_add()`. The group's UUID is made at that first start and not by `--make-group`. So a directory that was copied before it is another group, whose servers refuse those of this one. A server of a group that was made before, and that has a state, goes on as it is.
+
+**`msql_group_move(number, address)`** is `ServersChange::moves` with the new address in `comes`. It is refused as the others while servers come or go, for an address or a name that another server has, and for a number that is not in the list. It returns "server 3 moves to ADDRESS: when msql_group shows it there, stop it and start it at its new place".
+
+- **The links keep a connection that works.** `HrpcLinks::set_servers()` ended the connection to a server whose address is another one now. Then the server that moves would never hear that the list with its new address is confirmed, and would start at the old one. A connection to an address that changed stays till it breaks, and the next one goes to the new address. Not so if the certificate is to have another name then: that connection ends at once, as the key of the old name may be stolen (GL2 of [group-links-design.md](group-links-design.md)). A server without a name of its own in the list goes by its host, so one that goes to another host and keeps its certificate is moved to `OLDHOST@NEWHOST:PORT`; else it is stopped and gets `--move`.
+- **The server that moves** has the new address in its state, and listens there from its next start on. Its own links go on with the one that they were made with.
+
+**`msqld --data DIR --move "1=ADDRESS,2=ADDRESS"`** on a stopped server changes addresses in `group.state`, and ends. It takes only numbers that the list has.
+
+- Each is kept as a pair, from and to, and counts as long as the list that the group has confirmed has the old address. An entry of the log that is read again can't bring that back, and a later list wins.
+- Who leads and has such pairs gives the group the list with the new addresses. Then all have confirmed it, and the pairs go.
+- It is also the way for one server that was stopped before it heard of `msql_group_move()`.
+
+**`--make-group` in a directory of a group** gives that group up.
+
+1. `group.id` gets the word `ends`, and from then on no other start takes the directory: this server may confirm alone what the others do not have.
+2. The databases are opened as those of a group whose only voter is this server (`Copies::Settings::alone`), also in the changes of members that its log remembers: a server that lost entries asks all that ever had a vote. It leads, all entries of its log go into the databases, and it stops as ever. Nobody can log in meanwhile, and no connections are made.
+3. It writes what it has given up: the group, its number, the other servers with their addresses, the term and the number of the last entry of its log, and up to which entry it knew that all is confirmed. Of several directories that are left the one with the highest term, and then the highest entry, has the most. `--make-group` changes no other directory, so it can be asked of each.
+4. Then a group is begun as from any other directory.
+
+A log that can't be read is no reason to give up: that is said, and the databases are taken as their files are. A directory of a server that was removed, or that has no databases yet, is refused with the reason.
+
+**Laws.** SE7: a commit that a client was told of, and that the log of this server has, is there after `--make-group`. SE8: no two groups have one UUID, whatever was copied.

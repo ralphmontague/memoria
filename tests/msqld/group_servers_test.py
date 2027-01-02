@@ -13,12 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# SE-c (docs/group-servers-design.md): servers that come to a group of msqld and go, while clients write.
+# SE-c, SE-d (docs/group-servers-design.md): servers that come to a group of msqld and go, while clients write.
 #
-#   group_servers_test.py MSQLD WORKDIR replaced | certificates | grows
+#   group_servers_test.py MSQLD WORKDIR replaced | certificates | grows | moves
 #
 # replaced: machines that are lost, and others in their places. certificates: the same over connections with certificates. grows: a group from one server to
-# five and back, and what is refused.
+# five and back, and what is refused. moves: servers at other addresses, and a group that is given up.
 
 import os
 import shlex
@@ -177,8 +177,8 @@ class Servers:
 
 # Clients that write where the group is led, and what they were told.
 class Writes:
-    def __init__(self, g):
-        self.g, self.told, self.tried, self.odd, self.ends = g, set(), 0, [], threading.Event()
+    def __init__(self, g, after=0):
+        self.g, self.told, self.tried, self.odd, self.ends = g, set(), after, [], threading.Event()
         self.t = threading.Thread(target=self.run, daemon=True)
         self.t.start()
 
@@ -462,6 +462,8 @@ def grows():
         soon("server %d was removed" % x, lambda: turned_away(g.servers[x], "This server was removed from its group"), 60)
         now.remove(x)
         g.servers.pop(x).stop()
+        code, said = one_line("--data", g.dir(x), "--make-group")
+        check(code == 1 and "server %d was removed from its group" % x in said, "a group is not given up by who is not in it: %s" % said)
         g.whole(*now)
         w.go_on("%d servers" % len(now))
     w.end(*now)
@@ -473,11 +475,150 @@ def grows():
     g.stop()
 
 
+def group_id(data):
+    return dict(line.split(" ", 1) for line in open(os.path.join(data, "global", "group.id")).read().splitlines() if " " in line)
+
+
+def moves():
+    g = Servers("m", setup=("CREATE TABLE late(a int PRIMARY KEY)",))
+    g.at[1] = g.address()
+    twin = os.path.join(WORK, "twin")
+    shutil.copytree(g.dir(1), twin)
+    code, said = one_line("--data", g.dir(1), "--copies", "1=%s,2=127.0.0.1:1" % g.at[1], "--copy", "1", "--copies-plain")
+    check(code == 1 and "has one server at first" in said and "--copies \"1=%s\" --copy 1" % g.at[1] in said, "a group begins with one server: %s" % said)
+    g.start(1, "--copies", "1=" + g.at[1], "--copy", "1")
+    for _ in (2, 3):
+        n, args = g.add(g.address())
+        g.start(n, *args)
+        g.whole(*range(1, n + 1))
+    # SE8: what was copied is another group.
+    s = Server("--data", twin, "--copies", "1=%s" % g.address(), "--copy", "1", "--copies-plain")
+    soon("the copy leads itself", lambda: ask(s, "SELECT DISTINCT state FROM msql_copies") == [["leads"]])
+    s.stop()
+    groups = [group_id(d)["group"] for d in (g.dir(1), g.dir(2), twin)]
+    check(groups[0] == groups[1] != groups[2], "their groups: %s" % groups)
+
+    w = Writes(g)
+    c = connect(g.servers[g.leader()])
+    for sql, code, words in (("7, '127.0.0.1:1'", "42704", "has no server 7"), ("1, '127.0.0.1'", "22023", "HOST:PORT"), ("1, '%s'" % g.at[2], "42710", "")):
+        refused(c, "SELECT msql_group_move(%s)" % sql, code, words)
+    check(q(c, "SELECT msql_group_move(1, NULL), msql_group_move(NULL, 'a:1')") == [[None] * 2], "nothing is done for a null")
+    q(c, "CREATE ROLE no LOGIN")
+    q(c, "SET ROLE no")
+    refused(c, "SELECT msql_group_move(1, '127.0.0.1:1')", "42501", "permission denied for function msql_group_move")
+    c.terminate()
+
+    shown = lambda n: dict(ask(g.servers[n], "SELECT server, address FROM msql_group"))
+
+    def all_connected():
+        g.whole(*g.servers)
+        for n in g.servers:
+            soon("server %d has the addresses, and a way to all" % n, lambda: shown(n) == {str(m): a for m, a in g.at.items()}
+                 and ask(g.servers[n], "SELECT count(*) FROM msql_group WHERE connected") == [["3"]])
+
+    def moved(n, to):
+        g.at[n] = to
+        return g.on_leader("SELECT msql_group_move(%d, '%s')" % (n, to))[0][0]
+    w.go_on("the group is whole")
+    # One that follows, and the one that leads.
+    for leads in (False, True, False):
+        n = next(n for n in g.servers if (n == g.leader()) == leads)
+        said = moved(n, g.address())
+        check(said.startswith("server %d moves to %s" % (n, g.at[n])), "what it says: %s" % said)
+        for m in g.servers:
+            soon("server %d hears where it is to be" % m, lambda: shown(m)[str(n)] == g.at[n])
+        g.servers[n].stop()
+        g.start(n)
+        all_connected()
+        w.go_on("server %d has moved, that %s" % (n, "led" if leads else "followed"))
+    # One that could not hear of it.
+    n = next(n for n in g.servers if n != g.leader())
+    g.servers[n].kill()
+    moved(n, g.address())
+    code, said = one_line("--data", g.dir(n), "--move", "%d=%s" % (n, g.at[n]))
+    check(code == 0 and "server %d is at %s now" % (n, g.at[n]) in said, "--move: %s" % said)
+    g.start(n)
+    all_connected()
+    w.go_on("server %d was told by --move" % n)
+    # All are elsewhere, and none was asked before.
+    w.end(*g.servers)
+    g.stop()
+    for args, words in ((("7=127.0.0.1:1",), "the group has no server 7"), (("1=127.0.0.1",), "ID=HOST:PORT"), (("1=" + g.at[2],), "would have one address")):
+        code, said = one_line("--data", g.dir(1), "--move", *args)
+        check(code == 1 and words in said, "--move %s: %s" % (args, said))
+    code, said = one_line("--data", twin + "_none", "--move", "1=127.0.0.1:1")
+    check(code == 1 and "is of no server of a group" in said, "--move in an empty directory: %s" % said)
+    for n in g.at:
+        g.at[n] = g.address()
+    to = ",".join("%d=%s" % x for x in g.at.items())
+    for n in g.at:
+        code, said = one_line("--data", g.dir(n), "--move", to)
+        check(code == 0 and "server 3 is at" in said, "--move: %s" % said)
+    code, said = one_line("--data", g.dir(1), "--move", to)
+    check(code == 0 and "has these addresses already" in said, "--move once more: %s" % said)
+    for n in g.at:
+        g.start(n)
+    all_connected()
+    state = lambda n: open(os.path.join(g.dir(n), "global", "group.state")).read()
+    for n in g.at:
+        soon("server %d has them from the group" % n, lambda: "\nmoves " not in state(n))
+    passed("all have moved")
+
+    # SE7: all are killed while they write, and the group is given up where it was led.
+    for round_ in range(2):
+        w = Writes(g, 1000000 * (round_ + 1))
+        w.go_on("it writes")
+        lead = g.leader()
+        time.sleep(1.5 + 0.4 * round_)
+        for s in g.servers.values():
+            s.kill()
+        w.end()
+        if not round_:
+            # A start of --make-group that was killed: nobody takes the directory for a server of the group after that.
+            path = os.path.join(g.dir(lead), "global", "group.id")
+            old = open(path).read()
+            open(path, "a").write("ends 1\n")
+            code, said = one_line("--data", g.dir(lead), "--copies-plain")
+            check(code == 1 and "run --make-group once more" in said, "it was being given up: %s" % said)
+            open(path, "w").write(old)
+            g.start(lead)
+            g.servers[lead].kill()
+        for n in g.at if round_ else (lead,):
+            id_ = group_id(g.dir(n))
+            code, said = one_line("--data", g.dir(n), "--make-group")
+            check(code == 0 and "server %d gives up its group %s, which had also the servers" % (n, id_["group"]) in said and "begins a new group" in said, "--make-group: %s" % said)
+            check("had stopped here" not in said and "has no file here" not in said, "its databases: %s" % said)
+            s = Server("--data", g.dir(n), "--copies", "1=%s" % g.address(), "--copy", "1", "--copies-plain")
+            soon("the new group leads", lambda: ask(s, "SELECT DISTINCT state FROM msql_copies") == [["leads"]])
+            there = {int(a) for a, in ask(s, "SELECT a FROM w", "app")}
+            if n == lead:
+                check(w.told <= there, "%d of %d that were told of are lost" % (len(w.told - there), len(w.told)))
+            check(ask(s, "SELECT count(*) FROM b", "app") == [["0"]] and group_id(g.dir(n))["group"] != id_["group"], "it is another group")
+            s.stop()
+            passed("the group is given up where server %d was: %d told of" % (n, len(w.told)))
+        if not round_:
+            # Another one, of three again.
+            for n in g.at:
+                if n != lead:
+                    shutil.rmtree(g.dir(n))
+            if lead != 1:
+                os.rename(g.dir(lead), g.dir(1))
+            g.servers, g.at = {}, {1: g.address()}
+            code, said = one_line("--data", g.dir(1), "--make-group")
+            check(code == 0 and "which had also" not in said and "gives up its group" in said, "a group of one: %s" % said)
+            g.start(1, "--copies", "1=" + g.at[1], "--copy", "1")
+            g.on_leader("DELETE FROM w", "app")
+            for _ in (2, 3):
+                n, args = g.add(g.address())
+                g.start(n, *args)
+                g.whole(*range(1, n + 1))
+
+
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     try:
-        {"replaced": lambda: replaced(False), "certificates": lambda: replaced(True), "grows": grows}[KIND]()
+        {"replaced": lambda: replaced(False), "certificates": lambda: replaced(True), "grows": grows, "moves": moves}[KIND]()
     finally:
         for s in running:
             if s.there():
