@@ -281,6 +281,7 @@ struct Server {
     Dir dir;
     std::vector<uint32_t> oids;
     std::set<uint32_t> later;           // not run by open()
+    std::map<uint64_t, GroupServers::One> told;         // it joins a group, and is told of these
     std::map<uint32_t, One> dbs;
     std::unique_ptr<Copies> copies;
     std::function<void (Copies::Settings&)> with;
@@ -361,7 +362,12 @@ struct Server {
                 o.db.reset();
                 o.stopped.clear();
             }
-            must(Copies::put_incoming(dir.path.string(), files()));
+            if (auto r = Copies::put_incoming(dir.path.string(), files()); !r && copies->status().removed) {
+                copies->done(*g, {}, to_string(r.error()));
+                closing = false;
+                continue;
+            }
+            else must(std::move(r));
             Copies::Made made;
             for (const auto& [oid, name]: g->serves) {
                 One& o = dbs[oid];
@@ -423,6 +429,7 @@ struct Server {
         Copies::Settings s;
         s.self = id;
         for (uint64_t i = 1; i <= of; i++) s.servers[i] = {.host = std::format("host{}", i), .port = 7000};
+        if (!told.empty()) s.servers = told, s.joins = true;
         s.directory = dir.path.string();
         s.links = net.links(id);
         s.follows = [this](const GroupServers& now) { net.listed(id, now); };
@@ -503,6 +510,14 @@ struct Group {
         const Dir d = std::ranges::contains(oids, System) ? made_with_system(oids, setup) : made(oids, setup);
         for (uint64_t i = 1; i <= n; i++) servers.push_back(std::make_unique<Server>(net, i, n, d, oids, with));
         for (auto& s: servers) must(s->open());
+    }
+    // A new one, in an empty directory, that is told of the servers of this list.
+    Server& comes(uint64_t number, const GroupServers& list, std::function<void (Copies::Settings&)> with = {})
+    {
+        servers.push_back(std::make_unique<Server>(net, number, 0, Dir(), oids, std::move(with)));
+        servers.back()->told = list.all;
+        must(servers.back()->open());
+        return *servers.back();
     }
     // One that leads all databases that are led now.
     Server* leader(uint32_t oid)
@@ -3167,6 +3182,30 @@ std::string changed(Server& s, const ServersChange& c)
     const auto r = s.copies->change_servers(c);
     return r ? std::to_string(*r) : state(r.error());
 }
+std::set<uint64_t> votes(const Server& s)
+{
+    const auto v = s.copies->status().votes;
+    return {v.begin(), v.end()};
+}
+using Ids = std::set<uint64_t>;
+// Who votes is who the list has, and nobody comes or goes any more. Whoever leads may change meanwhile.
+bool carried_out(Group& g, const Ids& ids, std::chrono::seconds most = 30s)
+{
+    const bool r = until([&] {
+        Server* const l = g.leader(A);
+        if (!l || votes(*l) != ids) return false;
+        const auto st = l->copies->status();
+        const auto list = l->copies->servers();
+        Ids there;
+        for (const auto& [id, at]: list.all) if (!at.goes) there.insert(id);
+        return st.leader == l->id && st.waits_for.empty() && there == ids && list.all.size() == ids.size();
+    }, most);
+    if (!r) {
+        if (Server* const l = g.leader(A)) UNSCOPED_INFO("waits for: " << l->copies->status().waits_for);
+        UNSCOPED_INFO(g.tell(A));
+    }
+    return r;
+}
 // All that run have the list of this one, and talk with nobody else.
 void one_list(Group& g, Server& of)
 {
@@ -3242,7 +3281,7 @@ TEST_CASE("copies: the group has one list of its servers", "[sql][copies]")
     CHECK(changed(lead, {.goes = 2}) == "55000");
     CHECK(changed(lead, {.comes = {{"host5", 7000}}, .goes = 4}) == "55000");
     CHECK(changed(lead, {.goes = 4}) == "0");
-    CHECK_FALSE(lead.copies->servers().all.contains(4));
+    CHECK(until([&] { return !lead.copies->servers().all.contains(4); }));      // it was a learner already
     CHECK(lead.copies->servers().removed(4));
     one_list(g, lead);
     CHECK(changed(lead, {.goes = 4}) == "42704");
@@ -3401,13 +3440,395 @@ TEST_CASE("copies: who can't follow a list has that of its command line", "[sql]
     g.same(A);
 }
 
+namespace {
+// Writes all the time where A is led. Whoever loses the lead meanwhile says so, and nothing that was told to be there is gone.
+struct Writes {
+    Group& g;
+    bool ends{};
+    int next{1};
+    std::set<int> there;
+    std::vector<std::string> odd;
+    std::vector<fibers::fiber> f;
+    explicit Writes(Group& g): g(g)
+    {
+        f.emplace_back([this] {
+            while (!ends) {
+                Server* const s = this->g.leader(A);
+                if (s) {
+                    s->busy++;
+                    const int id = next++;
+                    const std::string r = tried(s->db(A), std::format("insert into t values ({}, 'w')", id));
+                    if (r == "ok") there.insert(id);
+                    else {
+                        (void)s->db(A).exec("rollback");
+                        if (r != "40003" && r != "25006" && r != "57P01" && r != "40001") odd.push_back(r);
+                    }
+                    s->busy--;
+                }
+                pass(1ms);
+            }
+        });
+    }
+    void end()
+    {
+        ends = true;
+        for (auto& x: f) if (x.joinable()) (void)x.join();
+    }
+    ~Writes() { end(); }
+    void all_there()
+    {
+        end();
+        CHECK(odd == std::vector<std::string>());
+        g.same(A);
+        std::set<int> ids;
+        REQUIRE(until([&] {
+            ids.clear();
+            auto q = g.led(A).db(A).prepare("select id from t");
+            Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
+            for (; r && *r; r = q->step()) ids.insert(std::stoi(*format(q->column(0))));
+            return bool(r);
+        }));
+        CHECK(std::ranges::includes(ids, there));
+        CHECK(there.size() > 5);
+    }
+};
+// What the members were, one after another, as the servers that led knew them.
+struct Steps {
+    Group& g;
+    bool ends{};
+    std::vector<Ids> all;
+    fibers::fiber f;
+    explicit Steps(Group& g): g(g), f([this] {
+        while (!ends) {
+            if (const Server* const l = this->g.leader(A)) if (const Ids now = votes(*l); all.empty() || all.back() != now) all.push_back(now);
+            fibers::this_fiber::yield();
+        }
+    }) {}
+    ~Steps() { ends = true; (void)f.join(); }
+};
+GroupServers::One host(uint64_t n) { return {std::format("host{}", n), 7000}; }
+}
+
+TEST_CASE("copies: a server comes to a group, and gets all from it", "[sql][copies]")
+{
+    Group g(3, {A, B}, "insert into t values (1000000, 'before the group')", 1);
+    Server& lead = *g.servers[0];
+    g.make_lead(A, lead);
+    Writes writes(g);
+    REQUIRE(changed(lead, {.comes = host(4)}) == "4");
+    CHECK(until([&] { return lead.copies->status().waits_for.contains("server 4 does not answer"); }));
+    CHECK(votes(lead) == Ids{1, 2, 3});
+    Server& n = g.comes(4, lead.copies->servers());
+    CHECK(n.copies->status().begins);
+    CHECK(n.copies->databases() == std::map<uint32_t, std::string>());
+    CHECK_FALSE(n.usable(A));
+    REQUIRE(carried_out(g, {1, 2, 3, 4}));
+    CHECK_FALSE(n.copies->status().begins);
+    CHECK(n.states == 1);
+    one_list(g, g.led(A));
+    pass(50ms);
+    writes.all_there();
+    g.same(B);
+    CHECK(ask(n.db(B), "select s from t where id = 1000000") == "before the group");
+    // It is a server like the others: with the same command, and without what it was told.
+    n.kill();
+    must(n.open());
+    n.stop();
+    n.with = [](Copies::Settings& s) { s.joins = false; s.servers.clear(); };
+    must(n.open());
+    g.make_lead(A, n);
+    CHECK(tried(n.db(A), "insert into t values (1000001, 'led by 4')") == "ok");
+    CHECK(until([&] { return n.leads(B) && tried(n.db(B), "insert into t values (1000001, 'led by 4')") == "ok"; }));
+    g.same(A);
+    g.same(B);
+    CHECK(n.states == 1);
+}
+
+// What it is told is for its first questions only.
+TEST_CASE("copies: a new server that is told of one other tells nobody that he was removed", "[sql][copies]")
+{
+    Group g(3, {A}, "insert into t values (1000000, 'x')", 10);
+    Server& lead = *g.servers[1];
+    g.make_lead(A, lead);
+    REQUIRE(changed(lead, {.comes = host(4)}) == "4");
+    Server& n = g.comes(4, {{{2, host(2)}, {4, host(4)}}, 4});
+    // The others talk to it as soon as they have the list.
+    CHECK(until([&] { return n.copies->status().leader == 2; }));
+    g.make_lead(A, *g.servers[2]);
+    g.make_lead(A, lead);
+    REQUIRE(carried_out(g, {1, 2, 3, 4}));
+    for (auto& s: g.servers) CHECK_FALSE(s->copies->status().removed);
+    one_list(g, lead);
+    g.same(A);
+}
+
+TEST_CASE("copies: a server that is lost is replaced, at its own address", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 2);
+    Server& lead = *g.servers[1];
+    g.make_lead(A, lead);
+    Writes writes(g);
+    // As long as it answers it has its address.
+    CHECK(until([&] { return changed(lead, {.comes = host(3), .goes = 3}) == "42710"; }));
+    g.servers[2]->kill(false);
+    Steps steps(g);
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(3), .goes = 3}) == "4"; }));
+    Server& n = g.comes(4, g.led(A).copies->servers());
+    REQUIRE(carried_out(g, {1, 2, 4}));
+    CHECK(steps.all == std::vector<Ids>{{1, 2, 3}, {1, 2}, {1, 2, 4}});     // first it goes, so a majority is never larger than it was
+    CHECK(g.led(A).copies->servers().removed(3));
+    one_list(g, g.led(A));
+    pass(50ms);
+    writes.all_there();
+    g.same(B);
+    CHECK(n.sound(A));
+    // The old directory, should it be found once more: nobody wants it.
+    Server& old = *g.servers[2];
+    must(old.open());
+    CHECK(until([&] { return old.copies->status().removed; }));
+    old.stop();
+    g.same(A);
+}
+
+TEST_CASE("copies: a server that answers stays till the new one has its vote", "[sql][copies]")
+{
+    Group g(3, {A}, "", 3);
+    const bool leads = GENERATE(false, true);
+    INFO((leads ? "the leader" : "a follower") << " is replaced");
+    Server& gone = *g.servers[2];
+    g.make_lead(A, leads ? gone : *g.servers[0]);
+    Writes writes(g);
+    Steps steps(g);
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(4), .goes = 3}) == "4"; }));
+    pass(400ms);
+    CHECK(votes(g.led(A)) == Ids{1, 2, 3});
+    CHECK(gone.sound(A));
+    g.comes(4, g.led(A).copies->servers());
+    REQUIRE(carried_out(g, {1, 2, 4}));
+    CHECK(steps.all == std::vector<Ids>{{1, 2, 3}, {1, 2, 3, 4}, {1, 2, 4}});
+    CHECK(until([&] { return gone.copies->status().removed; }));
+    CHECK(until([&] { return !gone.busy; }));
+    gone.stop();
+    pass(50ms);
+    writes.all_there();
+}
+
+TEST_CASE("copies: a server that comes is taken back, and who was to go for it stays", "[sql][copies]")
+{
+    Group g(3, {A}, "", 4);
+    Server& lead = *g.servers[0];
+    g.make_lead(A, lead);
+    SECTION("one that was never started") {
+        REQUIRE(until([&] { return changed(lead, {.comes = host(4), .goes = 3}) == "4"; }));
+        CHECK(until([&] { return lead.copies->status().waits_for.contains("server 4 does not answer"); }));
+        CHECK(changed(lead, {.goes = 3}) == "55000");
+        CHECK(changed(lead, {.comes = host(5), .goes = 4}) == "55000");
+        CHECK(changed(lead, {.goes = 4}) == "0");
+    }
+    SECTION("the leader was to go") {
+        REQUIRE(until([&] { return changed(lead, {.comes = host(4), .goes = 1}) == "4"; }));
+        CHECK(until([&] { return lead.copies->status().waits_for.contains("server 4 does not answer"); }));
+        CHECK(changed(lead, {.goes = 4}) == "0");
+    }
+    SECTION("one that gets its files") {
+        REQUIRE(until([&] { return changed(lead, {.comes = host(4), .goes = 3}) == "4"; }));
+        Server& n = g.comes(4, lead.copies->servers());
+        n.holds = true;
+        REQUIRE(until([&] { return n.states == 1; }));
+        CHECK(changed(lead, {.goes = 4}) == "0");
+        CHECK(until([&] { return n.copies->status().removed; }));
+        n.holds = false;
+        n.kill();
+        CHECK_FALSE(n.open());
+        n.copies.reset();
+    }
+    REQUIRE(carried_out(g, {1, 2, 3}));
+    one_list(g, g.led(A));
+    CHECK(lead.copies->servers().highest == 4);
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(4)}) == "5"; }));
+    g.comes(5, g.led(A).copies->servers());
+    REQUIRE(carried_out(g, {1, 2, 3, 5}));
+    g.same(A);
+}
+
+TEST_CASE("copies: a new server that is killed on its way", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 5);
+    Writes writes(g);
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(4)}) == "4"; }));
+    Server& n = g.comes(4, g.led(A).copies->servers());
+    const bool all = GENERATE(false, true);
+    INFO((all ? "its directory is lost too" : "its directory stays"));
+    const auto dies = [&] {
+        n.kill(!all);
+        if (all) n.dir = Dir();
+        n.holds = false;
+        must(n.open());
+    };
+    dies();
+    SECTION("before it has anything") {}
+    SECTION("when its files are there, and not in their places") {
+        n.holds = true;
+        REQUIRE(until([&] { return n.states == 1; }));
+        REQUIRE(fs::exists(n.dir.path / "incoming" / "list"));
+        dies();
+        CHECK(n.copies->status().begins == all);
+    }
+    SECTION("who leads is lost, and who gives the files") {
+        n.holds = true;
+        REQUIRE(until([&] { return n.states == 1; }));
+        Server& l = g.led(A);
+        REQUIRE(until([&] { return !l.busy; }));
+        l.kill();
+        g.another(A, l);
+        must(l.open());
+        dies();
+    }
+    REQUIRE(carried_out(g, {1, 2, 3, 4}));
+    CHECK(until([&] { return n.sound(A) && n.sound(B); }));
+    pass(50ms);
+    writes.all_there();
+    g.same(B);
+}
+
+TEST_CASE("copies: a server that had a vote does not begin with an empty directory", "[sql][copies]")
+{
+    Group g(3, {A}, "", 6);
+    Writes writes(g);
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(4)}) == "4"; }));
+    const GroupServers told = g.led(A).copies->servers();
+    Server& n = g.comes(4, told);
+    REQUIRE(carried_out(g, {1, 2, 3, 4}));
+    REQUIRE(until([&] { return !n.busy; }));
+    n.kill(false);
+    n.dir = Dir();
+    const int had = n.states;
+    must(n.open());
+    CHECK(until([&] { return n.copies->status().trouble.contains("server 4 has had a vote in the group"); }));
+    CHECK(n.copies->status().trouble.contains("msql_group_replace(4, ..)"));
+    pass(300ms);
+    CHECK(n.states == had);
+    CHECK(n.copies->status().begins);
+    CHECK_FALSE(n.copies->servers().removed(4));
+    // It is as one that is not there: another number takes its place, at its address.
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(4), .goes = 4}) == "5"; }));
+    n.kill(false);
+    g.comes(5, g.led(A).copies->servers());
+    REQUIRE(carried_out(g, {1, 2, 3, 5}));
+    pass(50ms);
+    writes.all_there();
+}
+
+TEST_CASE("copies: one server becomes five, and one again", "[sql][copies]")
+{
+    Group g(1, {A, B}, "insert into t values (1000000, 'x')", 7);
+    Writes writes(g);
+    Ids ids{1};
+    for (uint64_t n = 2; n <= 5; n++) {
+        REQUIRE(until([&] { return changed(g.led(A), {.comes = host(n)}) == std::to_string(n); }));
+        g.comes(n, g.led(A).copies->servers());
+        ids.insert(n);
+        REQUIRE(carried_out(g, ids));
+    }
+    for (const uint64_t n: {3, 1, 5, 2}) {
+        REQUIRE(until([&] { return changed(g.led(A), {.goes = n}) == "0"; }));
+        ids.erase(n);
+        REQUIRE(carried_out(g, ids));
+        Server& s = *g.servers[n - 1];
+        CHECK(until([&] { return s.copies->status().removed && !s.busy; }));
+        s.stop();
+    }
+    CHECK(changed(g.led(A), {.goes = 4}) == "55000");       // the last one
+    pass(50ms);
+    writes.all_there();
+    CHECK(g.led(A).id == 4);
+    CHECK(ask(g.led(B).db(B), "select id from t") == "1000000");
+}
+
+// Who is elected needs it to confirm anything, and it needs a state for that.
+TEST_CASE("copies: a server that was away for too long is the only other one that is left", "[sql][copies]")
+{
+    Group g(3, {A, B}, "", 9, [](Copies::Settings& s) { s.keep = 5; });
+    Server& away = *g.servers[2];
+    Server& stays = *g.servers[0];
+    g.make_lead(A, *g.servers[1]);
+    g.same(A);
+    away.kill();
+    int next = 1;
+    REQUIRE(until([&] {
+        CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, repeat('r', 1000))", next++)) == "ok");
+        return stays.copies->status().kept > 30 && g.servers[1]->copies->status().kept > 30;
+    }));
+    g.same(A);
+    g.servers[1]->kill();
+    must(away.open());
+    took(g, away, 0);
+    Server& lead = g.led(A);
+    CHECK(tried(lead.db(A), std::format("insert into t values ({}, 'r')", next++)) == "ok");
+    g.same(A);
+    g.same(B);
+    CHECK(ask(away.db(A), "select count(*) from t") == std::to_string(next - 1));
+    // And the one that is lost is replaced.
+    REQUIRE(until([&] { return changed(g.led(A), {.comes = host(2), .goes = 2}) == "4"; }));
+    g.comes(4, g.led(A).copies->servers());
+    CHECK(carried_out(g, {1, 3, 4}));
+    g.same(A);
+}
+
+TEST_CASE("copies: what a server that comes or goes is refused", "[sql][copies]")
+{
+    Group g(3, {A}, "", 8);
+    Server& lead = *g.servers[0];
+    g.make_lead(A, lead);
+    SECTION("too few would be left") {
+        g.servers[1]->kill();
+        pass(200ms);                                        // it is known to be gone
+        CHECK(changed(lead, {.goes = 3}) == "55000");
+        CHECK(lead.copies->servers().all.size() == 3);
+        must(g.servers[1]->open());
+        CHECK(until([&] { return changed(lead, {.goes = 3}) == "0"; }));
+        CHECK(carried_out(g, {1, 2}));
+    }
+    SECTION("this server has no address of another one") {
+        lead.stop();
+        // As a directory of a server that did not know of lists yet: nothing but the command line says who is there.
+        lead.with = [](Copies::Settings& s) { s.servers.erase(3); };
+        const std::string path = (lead.dir.path / "group.state").string();
+        auto kept = must(copies_impl::read_kept(path));
+        kept->servers = {};
+        must(copies_impl::write_kept(path, *kept));
+        must(lead.open());
+        g.make_lead(A, lead);
+        pass(500ms);
+        CHECK(votes(g.led(A)) == Ids{1, 2, 3});             // nothing is done by a list that the group did not confirm
+        g.make_lead(A, lead);
+        CHECK(changed(lead, {.comes = host(4)}) == "55000");
+    }
+    SECTION("one that joins") {
+        Server n(g.net, 4, 0, made({A}, ""), {A});
+        n.told = {{4, host(4)}, {1, host(1)}};
+        auto r = n.open();
+        REQUIRE_FALSE(r);
+        CHECK_THAT(to_string(r.error()), Catch::Matchers::ContainsSubstring("can't bring database 5"));
+        n.dbs.clear();
+        g.net.removed(4, {});
+        n.copies.reset();
+        n.dir = Dir();
+        n.with = [](Copies::Settings& s) { s.follows = {}; };
+        r = n.open();
+        REQUIRE_FALSE(r);
+        CHECK_THAT(to_string(r.error()), Catch::Matchers::ContainsSubstring("has to follow its list"));
+    }
+}
+
 TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
 {
     // MEMORIA_COPIES_SEED and MEMORIA_COPIES_SECONDS: another run, or a longer one.
     const char* const other = std::getenv("MEMORIA_COPIES_SEED");
     const char* const longer = std::getenv("MEMORIA_COPIES_SECONDS");
-    const uint64_t seed = other ? GENERATE_COPY(values({std::strtoull(other, nullptr, 10)})) : GENERATE(1ull, 2ull, 3ull);
+    const uint64_t seed = other ? GENERATE_COPY(values({std::strtoull(other, nullptr, 10)})) : GENERATE(1ull, 2ull, 3ull, 4ull, 5ull, 6ull);
     INFO("seed " << seed);
+    const bool moves = (seed - 1) % 6 >= 3;         // servers come and go too
     std::mt19937_64 dice(seed);
     const auto pick = [&](uint64_t n) { return dice() % n; };
     Group g(3, {A, B}, "", seed, [&](Copies::Settings& s) {
@@ -3458,6 +3879,10 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
             }
         });
     }
+    // What is odd, unless the server was removed meanwhile: then its databases stop under whoever reads.
+    const auto fails = [&](const Server& s, const Error& e, std::vector<std::string>& odd) {
+        if (!s.up() || !s.copies->status().removed) odd.push_back(to_string(e));
+    };
     // Who reads where it is led sees all that anybody was told of before (RL14), and nobody goes back on one server (RL16).
     // And all that anybody has seen, on any server (RL17).
     std::map<uint32_t, std::set<int>> seen_by_all;
@@ -3473,7 +3898,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         readers.emplace_back([&, oid = n % 2 ? A : B, n] {
             while (!ends) {
                 // Two of them go to whoever says that it leads: one that is cut off does so for a while.
-                Server* to = g.servers[pick(3)].get();
+                Server* to = g.servers[pick(g.servers.size())].get();
                 if (n < 2) for (auto& x: g.servers) if (x->leads(oid) && (!to->leads(oid) || pick(2))) to = x.get();
                 Server& s = *to;
                 if (!s.up() || s.closing || s.quiets || !s.usable(oid)) {
@@ -3496,7 +3921,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                     reads++;
                     if (!r) {
                         lost_leads += state(r.error()) == "40001";
-                        if (state(r.error()) != "40001") old.push_back(to_string(r.error()));
+                        if (state(r.error()) != "40001") fails(s, r.error(), old);
                         continue;
                     }
                     if (ids.size() < seen) old.push_back(std::format("server {} showed {} rows and then {}", s.id, seen, ids.size()));
@@ -3549,14 +3974,14 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 one(*l, [&](Database& db) {
                     auto r = value(db, "select pg_current_wal_lsn()");
                     if (r) place = *r;
-                    else if (state(r.error()) != "40001" && state(r.error()) != "55000") old.push_back(to_string(r.error()));
+                    else if (state(r.error()) != "40001" && state(r.error()) != "55000") fails(*l, r.error(), old);
                 });
-                Server& s = *g.servers[pick(3)];
+                Server& s = *g.servers[pick(g.servers.size())];
                 if (place.empty() || !usable(s)) continue;
                 one(s, [&](Database& db) {
                     auto r = value(db, std::format("wait for lsn '{}' with (timeout '400ms', no_throw)", place));
                     if (!r || *r != "success") {
-                        if (!r && state(r.error()) != "40001") old.push_back(to_string(r.error()));
+                        if (!r && state(r.error()) != "40001") fails(s, r.error(), old);
                         in_vain++;
                         return;
                     }
@@ -3581,7 +4006,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         readers.emplace_back([&, oid = n % 2 ? A : B] {
             while (!ends) {
                 pass(1ms);
-                Server& s = *g.servers[pick(3)];
+                Server& s = *g.servers[pick(g.servers.size())];
                 if (!s.up() || s.closing || s.quiets || !s.usable(oid)) continue;
                 s.busy++, s.reading++;
                 {
@@ -3596,7 +4021,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                         for (; r && *r; r = q->step()) ids.insert(std::stoi(*format(q->column(0))));
                         if (!r) {
                             const std::string why = state(r.error());
-                            if (why != "40001" && why != "57P03" && why != "57014") old.push_back(to_string(r.error()));
+                            if (why != "40001" && why != "57P03" && why != "57014") fails(s, r.error(), old);
                             nobody++;
                             continue;
                         }
@@ -3615,23 +4040,119 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         });
     }
     const LetGo let_go{g, ends, {&writers, &readers}};
+    // ---- Servers that come and go (docs/group-servers-design.md, 10). What the test remembers is who has lost his machine; the rest is in the group's list.
+    std::set<uint64_t> gone;                        // in the list, and never there again
+    std::map<std::string, int> moved;
+    const auto at = [&](uint64_t n) -> Server* { const auto it = std::ranges::find(g.servers, n, [](auto& x) { return x->id; }); return it == g.servers.end() ? nullptr : it->get(); };
+    const auto quiet = [&](Server& s, bool now = false) {
+        s.quiets = true;
+        if (!now) s.closing = true;
+        const bool is = until([&] { return now ? !s.reading : !s.busy; });
+        if (!now) s.closing = false;
+        REQUIRE(is);
+    };
+    // A process that is killed, and its machine with it.
+    const auto lose = [&](Server& s) {
+        quiet(s, true);
+        s.kill(false);
+        gone.insert(s.id);
+    };
+    // It may have been removed from the group just before it was stopped.
+    const auto opens = [&](Server& s) {
+        auto r = s.open();
+        if (r) return;
+        INFO(to_string(r.error()));
+        CHECK((moves && to_string(r.error()).contains("was removed from its group")));
+        g.net.removed(s.id, {});
+        s.dbs.clear();
+        s.copies.reset();
+        moved["removed"]++;
+    };
+    const auto tidy = [&](Server& s) {
+        if (!s.up() || s.closing) return;
+        const auto st = s.copies->status();
+        if (st.removed) {
+            quiet(s);
+            s.stop();
+            opens(s);
+            CHECK_FALSE(s.up());
+        }
+        else if (st.trouble.contains("has had a vote in the group")) {
+            lose(s);
+            moved["had a vote"]++;
+        }
+    };
+    // One step, whatever the last one came to.
+    const auto move = [&](bool settles) {
+        for (size_t i = 0; i < g.servers.size(); i++) tidy(*g.servers[i]);
+        Server* const l = g.leader(A);
+        if (!l || l->copies->status().leader != l->id) return;
+        const GroupServers list = l->copies->servers();
+        const Ids have = votes(*l);
+        uint64_t comes = 0, goes = 0;
+        Ids stay;
+        for (const auto& [id, one]: list.all) {
+            if (one.goes) goes = id;
+            else if (!have.contains(id)) comes = id;
+            else stay.insert(id);
+        }
+        const auto told = [&](const std::string& what, const ServersChange& c) { moved[what + (changed(*l, c).size() == 5 ? ": refused or unknown" : "")]++; };
+        if (comes) {
+            Server* const n = at(comes);
+            if (!n && !gone.contains(comes)) {
+                if (pick(2) || settles) g.comes(comes, list, l->with);
+            }
+            else if (gone.contains(comes) || (!settles && !pick(12))) told("taken back", {.goes = comes});
+            else if (!settles && n->up() && !n->closing && !pick(4)) {
+                // Its directory is lost. It may have got its vote this very moment.
+                quiet(*n, true);
+                n->kill(false);
+                n->dir = Dir();
+                must(n->open());
+                n->quiets = false;
+                moved["begins once more"]++;
+            }
+            return;
+        }
+        if (goes) return;
+        if (const auto lost = std::ranges::find_if(gone, [&](uint64_t id) { return stay.contains(id); }); lost != gone.end()) {
+            told("lost and replaced", {.comes = host(pick(2) ? *lost : list.highest + 1), .goes = *lost});
+            return;
+        }
+        if (settles) return;
+        const uint64_t any = *std::next(stay.begin(), ptrdiff_t(pick(stay.size())));
+        switch (pick(4)) {
+            case 0: if (stay.size() < 5) told("comes", {.comes = host(list.highest + 1)}); break;
+            case 1: if (stay.size() > 3) told("goes", {.goes = any}); break;
+            case 2: told("replaced", {.comes = host(list.highest + 1), .goes = any}); break;
+            default:
+                // The machine of one is gone, and no other one is meanwhile.
+                if (Server* const s = at(any); stay.size() > 2 && s->up() && !s->closing && !s->quiets && std::ranges::all_of(stay, [&](uint64_t id) { return at(id)->sound(A) && at(id)->sound(B); })) {
+                    lose(*s);
+                    moved["lost"]++;
+                }
+        }
+    };
     // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
     // On a machine that is full all of it takes longer.
-    const auto few = [&] { return waited <= 20 || fresh <= 20 || led_reads <= 20 || commits <= 20; };
+    const auto few = [&] { return waited <= 20 || fresh <= 20 || led_reads <= 20 || commits <= 20 || (moves && moved["removed"] < 2); };
     while (Clock::now() < end || (few() && Clock::now() < end + 60s)) {
         pass(std::chrono::milliseconds(20 + pick(150)));
-        Server& s = *g.servers[pick(3)];
-        switch (pick(6)) {
+        if (moves) move(false);
+        Server& s = *g.servers[pick(g.servers.size())];
+        if (!s.up()) continue;
+        switch (pick(moves ? 9 : 6)) {
+            case 6: case 7: case 8: break;
             case 5: {
                 // A bad block, which nobody here reads: it goes on till it has a copy.
                 const uint32_t oid = pick(2) ? A : B;
-                if (s.sound(oid) && !s.closing) CopyAccess::of(*s.dbs.at(oid).copy).st().meet_damage("a bad block");
+                if (s.dbs.contains(oid) && s.sound(oid) && !s.closing) CopyAccess::of(*s.dbs.at(oid).copy).st().meet_damage("a bad block");
                 break;
             }
             case 4: {
                 const uint32_t oid = pick(2) ? A : B;
-                if (!s.sound(oid) || s.closing) break;
+                if (!s.dbs.contains(oid) || !s.sound(oid) || s.closing) break;
                 s.quiets = true;
                 s.sicken(oid);
                 pass(std::chrono::milliseconds(pick(200)));
@@ -3654,7 +4175,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                     return x.get() == &s || (x->sound(A) && x->sound(B) && !x->closing && x->copies->status().last >= from);
                 });
                 if (others && !fs::exists(s.dir.path / "incoming") && !pick(3)) fs::remove(s.dir.file(oid));
-                must(s.open());
+                opens(s);
                 break;
             }
             case 1: g.net.cut(s.id); pass(std::chrono::milliseconds(pick(400))); g.net.heal(); break;
@@ -3664,7 +4185,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
                 s.closing = false;
                 s.stop();
                 s.quiets = false;
-                must(s.open());
+                opens(s);
                 break;
             default: {
                 // All writers wait for the one that is cut off. The next one commits something while the first still says that it leads.
@@ -3689,7 +4210,32 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         }
     }
     g.net.bad = 0;
-    const bool well = until([&] { return g.leader(A) && g.leader(B); });
+    bool well = until([&] { return g.leader(A) && g.leader(B); });
+    if (moves) {
+        // A list that was confirmed is carried out, and all go by it (SE3, SE4).
+        const auto settled = [&] {
+            Server* const l = g.leader(A);
+            if (!l) return false;
+            const GroupServers list = l->copies->servers();
+            const auto st = l->copies->status();
+            Ids ids;
+            for (const auto& [id, one]: list.all) if (!one.goes) ids.insert(id);
+            return st.leader == l->id && st.waits_for.empty() && votes(*l) == ids && list.all.size() == ids.size() &&
+                   std::ranges::all_of(ids, [&](uint64_t id) { return at(id) && at(id)->up() && !at(id)->closing && at(id)->copies->servers() == list; }) &&
+                   std::ranges::all_of(g.servers, [&](auto& x) { return ids.contains(x->id) || !x->up(); });
+        };
+        const auto till = Clock::now() + 60s;
+        while (!settled() && Clock::now() < till) {
+            move(true);
+            pass(20ms);
+        }
+        if (!settled()) {
+            if (Server* const l = g.leader(A)) UNSCOPED_INFO("waits for: " << l->copies->status().waits_for);
+            for (const uint64_t id: gone) UNSCOPED_INFO("gone: " << id);
+            well = false;
+        }
+    }
+    for (const auto& [what, n]: moved) UNSCOPED_INFO(what << ": " << n);
     ends = true;
     for (auto& w: writers) (void)w.join();
     for (auto& r: readers) (void)r.join();
@@ -3697,6 +4243,7 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     REQUIRE(well);
     INFO(reads << " reads, " << led_reads << " where it was led, " << lost_leads << " lost the lead, " << overlaps << " commits beside an old leader, " << waited << " places reached, "
               << in_vain << " not, " << fresh << " fresh reads, " << nobody << " got none");
+    if (moves) CHECK(moved["removed"] > 1);
     CHECK(waited > 20);
     CHECK(fresh > 20);
     CHECK(old == std::vector<std::string>());
@@ -3707,8 +4254,15 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
         g.same(oid);
         std::set<int> ids;
         {
-            auto s = must(g.servers[0]->db(oid).prepare("select id from t"));
-            while (must(s.step())) ids.insert(std::stoi(*format(s.column(0))));
+            // The lead may go to another server once more.
+            REQUIRE(until([&] {
+                ids.clear();
+                auto q = g.led(oid).db(oid).prepare("select id from t");
+                Expected<bool> r = q ? q->step() : std::unexpected(std::move(q.error()));
+                for (; r && *r; r = q->step()) ids.insert(std::stoi(*format(q->column(0))));
+                if (!r) CHECK(state(r.error()) == "40001");
+                return bool(r);
+            }));
         }
         for (const Told& t: told) {
             if (t.oid != oid) continue;

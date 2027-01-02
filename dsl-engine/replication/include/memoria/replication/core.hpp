@@ -107,7 +107,7 @@ struct Message {
     uint64_t last{};                    // ENTRIES: the leader's last entry
     uint64_t round{};                   // ENTRIES: the leader's last round of heartbeats, returned by the answer; LEAD_NOW: the same
     uint64_t opening{};                 // ENTRIES_ANSWER: the sender's; ENTRIES: the receiver's, as it last said; LEAD_NOW: too
-    bool yes{};                         // VOTE: the leader told the sender to lead
+    bool yes{};                         // VOTE: the leader told the sender to lead; ENTRIES, PIECE: the receiver has a vote
     bool whole{};                       // VOTE_ANSWER, PRE_VOTE_ANSWER: the sender has all it ever confirmed; ENTRIES_ANSWER: and it could lead
 
     Data data;                          // ENTRIES, STATE: the driver's

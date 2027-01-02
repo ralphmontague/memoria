@@ -72,6 +72,10 @@ public:
         uint64_t cache_mb{16};
         std::vector<ServerID> voters{};             // of a new group; none: this server alone
         bool joins{};                               // a new server of a group that is there: it has no members till it hears of them
+        // It has no state at all, and entries are of no use to it before one: nothing that it hears is for its log till then. It says so to who leads,
+        // and asks for a state if want_state() said so. A number that has a vote already was another server's, or this one's in an earlier life, of
+        // which nobody knows any more what it promised: then it says nothing to anybody, had_vote().
+        bool begins{};
         // To Message::to, whenever; it may be lost. What it says is true from
         // now on, and its data stay as long as somebody has them.
         std::function<void(Message)> send{};
@@ -133,7 +137,9 @@ public:
 
     // This server leads, and knows all entries that the group had before.
     bool leads() const noexcept;
-    ServerID leader() const noexcept { return wants_ && core_->leader() == core_->id() ? 0 : core_->leader(); }      // 0: nobody that it knows of
+    // 0: nobody that it knows of.
+    ServerID leader() const noexcept { return settings_.begins ? told_by_ : wants_ && core_->leader() == core_->id() ? 0 : core_->leader(); }
+    ServerID had_vote() const noexcept { return had_vote_; }        // who said so; 0: nobody
     // Else it lost entries that it may have confirmed, and has no vote until it has them again.
     bool whole() const noexcept { return core_->whole(); }
     uint64_t term() const noexcept { return core_->term(); }
@@ -166,6 +172,8 @@ public:
     // Core::change(). One that gives or takes a vote: only if a majority of those that vote then answers now, else CONFLICT, since nobody could confirm
     // it. The leader itself is not removed: it hands over first. After an error that is no CONFLICT and no INVALID_ARGUMENT it is as after propose().
     Expected<void> change(Change what, ServerID server);
+    // It has said something lately, or is this server. Of one that leads.
+    bool answers(ServerID server) const noexcept;
     bool changed() const noexcept { return core_->kept().members.back().index <= confirmed_; }      // the last change is confirmed
     // The state has it, a confirmed one of this server's own, and the only one after what the state had.
     void has(const Proposed& entry) noexcept;
@@ -210,7 +218,7 @@ private:
     Expected<void> piece_came(const Message& m);
     void answer_piece(ServerID to, uint64_t copy, uint64_t had, bool all);
     void tick_states();
-    bool answers(ServerID server) const noexcept;
+    Expected<void> hear_with_nothing(const Message& message);
 
     Settings settings_;
     std::unique_ptr<Log> log_;
@@ -256,6 +264,8 @@ private:
     Taking taking_;
     uint64_t begins() const noexcept { return std::max(log_->begin(), dropped_); }
     bool wants_{}, asks_{}, replaced_{};
+    ServerID told_by_{}, had_vote_{};           // Settings::begins
+    uint64_t told_at_{};
     uint64_t opening_{};
     std::mt19937_64 random_;
 };

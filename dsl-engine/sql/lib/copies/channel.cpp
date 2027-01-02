@@ -419,6 +419,7 @@ std::string to_text(const Kept& k)
     std::string t = std::format("{}\nserver {}\nstate {} {} {}\n", FirstLine, k.server, k.state.index, k.state.term, k.state.members.index);
     if (k.taken) t += "taken 1\n";
     if (k.removed) t += "removed 1\n";
+    if (k.begins) t += "begins 1\n";
     if (!k.servers.all.empty()) t += std::format("servers {} {}\n", k.servers_at, k.servers.highest);
     for (const auto& [id, s]: k.servers.all) {
         t += std::format("at {} {} {} {}", id, s.goes ? "goes" : "stays", s.port, words_of(s.host));
@@ -467,6 +468,7 @@ Expected<Kept> kept_of(std::string_view text)
         else if (what == "done") words >> k.done;
         else if (what == "taken") words >> k.taken;
         else if (what == "removed") words >> k.removed;
+        else if (what == "begins") words >> k.begins;
         else if (what == "servers") words >> k.servers_at >> k.servers.highest;
         else if (what == "at") {
             uint64_t id{};

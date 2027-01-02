@@ -250,6 +250,7 @@ struct Kept {
     uint64_t server{};
     bool taken{};                           // the state came from another server, and this server's log may end before it
     bool removed{};                         // this server is none of the group's any more
+    bool begins{};                          // it came to the group with nothing, and has no state yet
     replication::State state;
     uint64_t done{};                    // up to which entry the statements on databases are, `databases` is what they left
     std::map<uint32_t, Database> databases;

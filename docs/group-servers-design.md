@@ -1,6 +1,6 @@
 # Servers that come to a group of msqld and go
 
-Status: 2027-01-01, approved by the user, with the proposals of section 12. SE-a is built (section 14), in one process: msqld does not use it yet. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
+Status: 2027-01-01, approved by the user, with the proposals of section 12. SE-a and SE-b are built (sections 14 and 15), in one process: msqld does not use them yet. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
 
 A machine of a group is lost, or what its server promised to the others is. Another one has to take its place while the group works. This says who asks for it, where the list of servers is kept, and what the command line means after that.
 
@@ -70,7 +70,7 @@ Three functions, for superusers, on the server that leads (25006 elsewhere, with
 - **They return when the list is confirmed**, not when everything is done: that may take an hour. `msql_group` shows how far it is (section 8).
 - **The group gives the number**, one above the highest. An administrator can't use an old one by mistake.
 - **The two that bring a server return what it is to be started with**: `--join 3f2a...-... --copy 4 --copies "1=...,2=...,4=..."`. `--join` has the group's UUID, so it can't come into another group.
-- **One list at a time.** While servers come or go another call is refused (55000), but `msql_group_remove()` of a server that is coming is taken: that is how one takes it back.
+- **One list at a time.** While servers come or go another call is refused (55000), but `msql_group_remove()` of a server that is coming is taken: that is how one takes it back. A server that was to go for it stays then, if it still has its vote: what is taken back is the whole call.
 - **Refused at once** are: an address or a name that a server that stays has; the last server; a removal after which no majority of the servers that answer would be left (section 6).
 - A group of one server needs the ways of a group too, `--copies-cert` and the others or `--copies-plain`. Without them `msql_group_add()` says so.
 
@@ -88,7 +88,7 @@ Three functions, for superusers, on the server that leads (25006 elsewhere, with
 
 **A crash on the way** is no matter: it starts with the same command, or without `--join`, and goes on.
 
-**It begins with nothing only while it has no vote.** If a directory is lost before that, the same command in an empty one is right: a learner's word was never counted. After that the leader does not take it. It gives a server that says "I begin" nothing if its number is a voter's, and both logs say: "server 4 has had a vote, so an empty directory can't take its place: `SELECT msql_group_replace(4, ...)`". For that the message with which a server asks for a state says that it begins.
+**It begins with nothing only while it has no vote.** If a directory is lost before that, the same command in an empty one is right: a learner's word was never counted. After that it takes no part (section 15), and its log says: "server 4 has had a vote, so an empty directory can't take its place: `SELECT msql_group_replace(4, ...)`".
 
 **The room**: the leader makes a copy of each database before it sends it, as for any state. So it needs the room for the largest ones for that time.
 
@@ -199,4 +199,38 @@ Tests:
 
 **Tests**: `ctest -R "copies: (the group has one list|two lists|a list whose leader|a state from another server has|a server that was removed|who can't follow|who of a list)"`, `links_test.cpp` "addresses that change". Seven deliberate faults were found by them, and TSan reports nothing.
 
-**Not measured**: a COMMIT's instructions before and after. An entry costs one more comparison; the probe is for SE-b, when msqld's groups can be measured with it.
+**Costs**: with those of SE-b, section 15.
+
+## 15. SE-b in detail
+
+**What the leader does** is `Copies::Impl::mind_servers()`, with each tick, and one change at a time: the next one only when the last one is confirmed, the last list was looked at, and no other list is under way. It takes the first of these that is to be done:
+
+1. A learner that is not to stay goes: one that was taken back.
+2. A voter that is to go and does not answer goes. A server counts as one that does not answer when the leader has heard nothing of it for 20 ticks, 2 s. Till then nothing else is done, since a new leader has heard of nobody yet.
+3. Who is to stay and is no member becomes a learner.
+4. A learner gets its vote, when it could lead and lacks no more than 1024 entries. Nothing after this is done before all have one.
+5. A voter that is to go and answers goes.
+6. If the leader itself is to go it hands over to the one of those that stay which lacks least. That one removes it, by 2 or 5.
+7. The list without those that are no members any more.
+
+`Copies::Status::waits_for` says on the leader what this waits for.
+
+**Only by a list that the group confirmed.** The list with which a group began, or that an older server took from its command line, is each server's own word. Nothing is carried out by it, and the first call makes the group's of it. That one is refused if a member has no address in it.
+
+**What else `change_servers()` refuses**: the address or the name of a server that goes and answered within the last 20 ticks (42710, it is to be stopped first), and a server that goes without another one, if of those that vote then no majority answers (55000).
+
+**A server that begins with nothing**: `Copies::Settings::joins`, for a directory without a group's state. `group.state` has the line `begins 1` until the files of the first state are in their places. Till then the server takes no part (`replication::Group::Settings::begins`): its core is told nothing. It answers each message of a leader with "I have nothing", and asks it for a state. So it promises nothing that could be counted, no entries go to it before the state, and it can't get a vote. It goes by the addresses of its command line, and tells nobody that he was removed: what it was told at its start may be old.
+
+**A server that had a vote and begins with nothing** (SE2) finds it out by itself. A leader says with its messages whether the one that they go to has a vote, and only who has one is asked for it. If either comes to a server that has nothing, the number had a vote in an earlier life. From then on it answers nobody, and its log and `Status::trouble` say that its number is to be replaced. For the others it is a server that does not answer, so it can be replaced at its own address without being stopped. *Section 5 had it otherwise: that the leader refuses the state, and both logs say so.* That came too late: such a server would already have answered with entries or a vote. It may have voted in a term before its directory was lost, and being "not whole" does not help against a second vote or against entries of an older term ([raft-core-design.md](raft-core-design.md), section 5).
+
+`Copies::Status::begins` says that a server has nothing yet, and `votes` who has a vote.
+
+**Found on the way**, by the random test, and older than this step: a server that was elected gave no state before its first entry was confirmed. If one of three is lost while another one is so far behind that the log has no more what it lacks, the one that is elected needs just that other one for its first entry, and nobody could go on. It gives its state now as soon as it is elected: what is in it is confirmed in any case. Shards did so already.
+
+**Left for shards**: a shard that joins (`Others::joins`) with a number that had a vote answers and votes as before, so a second vote in one term is possible there ([shard-copies-design.md](shard-copies-design.md) says that it should not be done). `Group::Settings::begins` would close that too.
+
+**A removal counts more than files that came**: `Copies::put_incoming()` puts nothing into a directory that says `removed`, where it would have overwritten that word.
+
+**Tests.** `ctest -R "group: a server that begins with nothing"`; `copies: a server comes to a group, and gets all from it`, `a new server that is told of one other tells nobody that he was removed`, `a server that is lost is replaced, at its own address`, `a server that answers stays till the new one has its vote`, `a server that comes is taken back, and who was to go for it stays`, `a new server that is killed on its way`, `a server that had a vote does not begin with an empty directory`, `one server becomes five, and one again`, `a server that was away for too long is the only other one that is left`, `what a server that comes or goes is refused`. In `copies: whatever happens to servers and messages` three of six seeds have servers that come, go, are replaced, taken back, and lose their machines or directories, beside all the other troubles; at the end the last list is carried out, and every server that runs is in it (SE1 to SE4). Fifteen deliberate faults were found by them.
+
+**Costs.** *2027-01-01, `build/release`, three servers on one machine, one client that inserts one row a transaction, `perf stat --per-thread` on the server that leads, before SE-a and after SE-b.* The group's thread takes 88.8 to 90.2 thousand instructions of the program for a COMMIT before, and 91.3 to 92.8 after: 2.6 thousand more, for the status that says more and the entries that it remembers. The whole server takes about 1.3 million and more for it, with the reactors' waiting, which differs by more than that from run to run. What the leader does for the list it does with a tick, and nothing at all when all is as the list says.

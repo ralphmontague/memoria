@@ -1028,6 +1028,7 @@ void Core::entries_message(ServerID to, const Peer& peer, uint64_t before, uint6
     m.last = last_;
     m.round = round_;
     m.opening = peer.opening;
+    m.yes = members().votes(to);
     out_.messages.push_back(std::move(m));
 }
 

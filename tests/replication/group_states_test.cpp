@@ -24,6 +24,7 @@
 #include "seeds.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstdio>
@@ -116,6 +117,7 @@ struct Three {
     uint64_t keep_bytes{1 << 30};
     std::function<bool(const Message&)> drops;
     size_t first;                       // the servers that it was made with
+    bool nothing{};                     // a server that joins says that it has nothing
 
     Three(uint64_t keep, uint64_t seed, size_t n = 3): keep(keep), chance(seed * 1000), first(n)
     {
@@ -153,7 +155,7 @@ struct Three {
     {
         std::vector<ServerID> all;
         for (ServerID id = 1; id <= first; id++) all.push_back(id);
-        return {.id = s.id, .cache_mb = 8, .voters = all, .joins = s.id > first, .send = [this](Message m) {
+        return {.id = s.id, .cache_mb = 8, .voters = all, .joins = s.id > first, .begins = nothing && s.id > first && s.useless, .send = [this](Message m) {
             limit.sent();
             REQUIRE(m.to != m.from);
             pieces += m.kind == Message::Kind::PIECE;
@@ -1414,6 +1416,101 @@ TEST_CASE("group: servers come and go", "[replication]")
     CHECK_FALSE(l.g->members().has(l.id));
     REQUIRE(t.leader());
     CHECK(t.leader() != &l);
+}
+
+// Group::Settings::begins: no entry goes to it before the state, and it promises nothing.
+TEST_CASE("group: a server that begins with nothing", "[replication]")
+{
+    Three t(1000, 1);
+    t.nothing = true;
+    Server& l = t.lead();
+    t.add(l, 20);
+    size_t before = 0, yes = 0;
+    bool there = false, held = true;
+    t.drops = [&](const Message& m) {
+        if (there || (t.servers.size() == 4 && t.at(4).ends)) return false;
+        if (held && m.kind == Message::Kind::PIECE) return true;
+        before += m.kind == Message::Kind::ENTRIES && m.to == 4 && m.count;
+        yes += m.from == 4 && m.kind == Message::Kind::ENTRIES_ANSWER && (m.yes || m.whole || m.last);
+        return false;
+    };
+    Server& n = t.comes();
+    CHECK(n.g->leader() == 0);
+    value_or_throw(tried(l, Change::ADD_LEARNER, 4));
+    t.deliver();
+    CHECK(n.g->leader() == l.id);
+    t.add(l, 5);
+    t.tick(5);
+    CHECK(conflict(tried(l, Change::MAKE_VOTER, 4), "could not lead yet"));
+    CHECK(before <= 1);                                         // that it comes
+    held = false;
+    SECTION("it gets the state, and then the entries") {
+        for (int i = 0; i < 50 && !n.ends; i++) {
+            t.add(l, 1);
+            t.tick();
+        }
+        there = true;
+        CHECK(n.ends == 1);
+        CHECK(before <= 1);
+        CHECK(yes == 0);
+        t.tick(5);
+        CHECK((n.bytes == l.bytes));
+        t.change(Change::MAKE_VOTER, 4);
+        value_or_throw(l.g->hand_over(4));
+        t.deliver();
+        t.tick(3);
+        CHECK(t.leader() == &n);
+    }
+    SECTION("who led is gone") {
+        held = true;
+        t.deaf = {l.id};
+        t.tick(5);
+        CHECK(n.g->leader() == l.id);
+        t.tick(20);
+        CHECK(n.g->leader() != l.id);
+        CHECK(n.g->had_vote() == 0);
+        CHECK(t.votes[4] == 0);
+    }
+    SECTION("its disk is gone once more") {
+        for (int i = 0; i < 50 && !n.ends; i++) t.tick();
+        n.useless = true;
+        n.points = {{State{}, {}, false}};
+        *n.disk = Disk(Raw(4 * MB, 0));
+        t.open(n, true);
+        t.tick(30);
+        there = true;
+        CHECK(n.ends == 2);
+        t.tick(5);
+        CHECK((n.bytes == l.bytes));
+    }
+    SECTION("its disk is gone when it has a vote") {
+        t.tick(20);
+        there = true;
+        t.change(Change::MAKE_VOTER, 4);
+        t.add(l, 3);
+        const size_t ends = n.ends;
+        *n.disk = Disk(Raw(4 * MB, 0));
+        n.useless = true;
+        n.points = {{State{}, {}, false}};
+        const bool asked = GENERATE(false, true);
+        INFO((asked ? "it is asked for its vote" : "a leader says so"));
+        // Before any leader has spoken to it somebody may ask for its vote.
+        if (asked) t.deaf = {l.id};
+        t.net.clear();
+        size_t said = 0;
+        t.drops = [&](const Message& m) { said += m.from == 4; return false; };
+        t.open(n, true);
+        t.tick(asked ? 60 : 20);
+        CHECK(n.g->had_vote() != 0);
+        CHECK(n.g->had_vote() != 4);
+        CHECK(n.g->leader() == 0);
+        CHECK(said == 0);
+        CHECK(n.ends == ends);
+        // For the others it does not answer, and goes.
+        t.deaf.clear();
+        t.change(Change::REMOVE, 4);
+        CHECK(said == 0);
+    }
 }
 
 TEST_CASE("group: one server becomes three, and one again", "[replication]")

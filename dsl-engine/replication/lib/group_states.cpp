@@ -71,6 +71,7 @@ void Group::give_state(ServerID to, uint64_t least, std::optional<std::span<cons
         m.to = to;
         m.term = core_->term();
         m.index = core_->begin() - 1;
+        m.yes = members().votes(to);
         settings_.send(std::move(m));
         core_->state_sent(to, {});
         return;
@@ -116,6 +117,7 @@ void Group::give_pieces(ServerID to)
         m.opening = g.number;
         m.round = g.next;
         m.whole = bytes->empty();
+        m.yes = members().votes(to);
         auto data = std::make_shared<Entries>();
         data->owned = std::move(*bytes);
         data->list.push_back({data->owned, 0, 0, 0});

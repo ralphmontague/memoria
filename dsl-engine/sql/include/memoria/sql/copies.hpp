@@ -122,6 +122,9 @@ public:
         // Gets the group's list: in start(), and then on the group's thread, which is not to wait, each time that it changes. None: whoever runs this can't
         // follow it. Then the list is what `servers` says at each start, and does not change.
         std::function<void (const GroupServers&)> follows;
+        // A server that comes to a group which is there, in a directory without a group's state and without databases: it gets all from the server that
+        // leads. `servers` are those that it may ask, and itself. Needs `follows`. A directory that has a state knows better.
+        bool joins{};
         std::string directory;                      // group.log and group.state are there
         std::shared_ptr<actors::Links> links;       // none: a group of this server
         std::chrono::milliseconds tick{100};        // a server that hears of no leader for 10 to 20 of them asks to be one
@@ -169,6 +172,9 @@ public:
         std::map<uint32_t, Waits> waits;
         bool removed{};                 // from its group: `trouble` says by whose word, its databases have stopped, and it does not start again
         bool settled{};                 // it leads, and all statements on databases that were ever confirmed are done here
+        bool begins{};                  // it came with nothing (Settings::joins), and has no databases yet. `trouble`: why it gets none
+        std::vector<uint64_t> votes;    // the servers that have one, as far as this one knows
+        std::string waits_for;          // it leads, and servers come or go: what the next step of that waits for
     };
 
     // One of its databases: a file of an OLTP store. All servers begin with the same files.
@@ -234,8 +240,9 @@ public:
     // The list that counts here. On any thread.
     GroupServers servers() const;
     // Of the server that leads, in a fiber of any thread: returns when the group has the new list, with the number of the one that comes. 25006 and 40003
-    // as of confirm(); 55000: others still come or go, but one that comes can be taken back; 42710: another server has the address or the name;
-    // 42704: there is no such server.
+    // as of confirm(); 55000: others still come or go, or too few would be left that answer; 42710: another server has the address or the name;
+    // 42704: there is no such server. Whoever leads carries the list out, one server at a time (docs/group-servers-design.md, 15). One that comes can be
+    // taken back before that is over: then the one that was to go for it stays, if it has its vote still.
     Expected<uint64_t> change_servers(const ServersChange& change);
     // The server `by` says that this one was removed: it has a list without it. On any thread.
     void was_removed(uint64_t by);

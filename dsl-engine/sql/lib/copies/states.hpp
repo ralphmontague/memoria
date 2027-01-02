@@ -25,7 +25,7 @@
 
 namespace memoria::sql::copies_impl {
 
-// Of the group's thread.
+// Of the group's thread. The first two: of a server that was elected.
 struct StateOf {
     virtual Expected<std::optional<Kept>> state_now() = 0;                      // none: not at this moment
     virtual Expected<std::optional<Kept>> state_after(uint64_t index) = 0;      // likewise, with the entries up to there; none also if the log begins later

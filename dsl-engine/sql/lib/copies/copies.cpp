@@ -41,12 +41,14 @@ namespace {
 constexpr uint64_t FirstSize = uint64_t(4) << 20;       // of the log's file
 constexpr uint32_t SystemDatabase = 1;
 constexpr size_t   MostHeard = 4096;                    // messages that wait; those after them are lost
+constexpr unsigned Silent = 20;                         // ticks. Of a server that has said nothing for so long nobody expects anything
 
 void say(uint64_t self, const std::string& text) { std::fprintf(stderr, "copies: server %llu: %s\n", (unsigned long long)self, text.c_str()); }
 
 std::string server_called(uint64_t id, const GroupServers::One& at) { return std::format("server {} ({})", id, at.host); }
 std::string place_of(const GroupServers::One& at) { return at.name.empty() ? std::format("{}:{}", at.host, at.port) : std::format("{}@{}:{}", at.name, at.host, at.port); }
 
+Unexpected was_removed_from(uint64_t self) { return make_error(ErrorCode::CONFLICT, "server {} was removed from its group: another one comes in an empty directory", self); }
 Expected<void> not_kept() { return make_error(ErrorCode::CLOSED, "the state's file does not say yet that the statement is done"); }
 
 // Whether they would be in each other's way: at one address, or with certificates that do not tell them apart.
@@ -153,6 +155,9 @@ struct Copies::Impl final: Confirmed, StateOf {
     GroupServers servers;               // as the entry `servers_at` has them
     uint64_t servers_at{};
     Proposed listing{};                 // the last list that this server proposed
+    std::map<uint64_t, unsigned> silent;        // while it leads: for how many ticks each server has not answered
+    std::string waits_for;              // what the next step to the list waits for
+    std::string in_vain;                // why this server, which begins with nothing, gets nothing
     std::string removed;                // why this server is none of them any more
     std::atomic<uint64_t> removed_by{}; // who says so
     GroupServers servers_told;          // with status_lock
@@ -198,9 +203,14 @@ struct Copies::Impl final: Confirmed, StateOf {
     void begin_servers();
     void servers_are(GroupServers now, uint64_t entry);
     Expected<std::pair<GroupServers, uint64_t>> servers_after(const ServersChange& c) const;
+    bool list_under_way() const { return listing.term == group->term() && listing.index > servers_at; }
+    bool list_known() const { return looked == group->confirmed() && !list_under_way(); }       // all lists that are confirmed were looked at
+    Expected<void> propose_list(GroupServers next, std::optional<Asked> asks);
+    Expected<void> mind_servers();
     void go(uint64_t by);
     void tell_removed();
     Expected<Group::Proposed> add(uint8_t kind, std::span<const uint8_t> entry);
+    void keep_own(const Proposed& made, Own what);
     Expected<void> goes(const DatabaseStatement& s) const;
     Expected<std::optional<Kept>> state_now() override;
     Expected<std::optional<Kept>> state_after(uint64_t index) override;
@@ -247,7 +257,8 @@ void Copies::Impl::begin_servers()
     servers_at = kept.servers_at;
     if (servers.all.empty() || !set.follows) {
         servers.all = set.servers;
-        for (const auto& [id, at]: set.servers) servers.highest = std::max(servers.highest, id);
+        // Who begins with nothing knows of nobody that he was removed.
+        if (!kept.begins) for (const auto& [id, at]: set.servers) servers.highest = std::max(servers.highest, id);
         const auto& members = kept.state.members.members;
         for (const auto* ids: {&members.voters, &members.learners}) for (const uint64_t id: *ids) servers.highest = std::max(servers.highest, id);
     }
@@ -298,11 +309,15 @@ Expected<std::pair<GroupServers, uint64_t>> Copies::Impl::servers_after(const Se
     if (!set.follows || !set.links) return sql_error("55000", "this server has no way to other ones");
     GroupServers next = servers;
     const auto& members = group->members();
+    for (const auto* ids: {&members.voters, &members.learners}) for (const uint64_t id: *ids) {
+        // The list is this server's command line, and the group never had one.
+        if (!servers.all.contains(id)) return sql_error("55000", std::format("server {} is one of the group's, and this server has no address of it", id));
+    }
+    const auto comes = [&](uint64_t id) { const auto it = servers.all.find(id); return it != servers.all.end() && !it->second.goes && !members.votes(id); };
+    const bool takes_back = comes(c.goes) && !c.comes;
     for (const auto& [id, at]: servers.all) {
-        const bool comes = !at.goes && !members.votes(id);
-        if ((comes && (id != c.goes || c.comes)) || at.goes) {
-            return sql_error("55000", std::format("{} still {}{}", server_called(id, at), at.goes ? "goes" : "comes", at.goes ? "" : ". It can be taken back"));
-        }
+        if (takes_back || (!at.goes && !comes(id))) continue;
+        return sql_error("55000", std::format("{} still {}{}", server_called(id, at), at.goes ? "goes" : "comes", at.goes ? "" : ". It can be taken back"));
     }
     if (c.goes) {
         const auto it = next.all.find(c.goes);
@@ -312,12 +327,20 @@ Expected<std::pair<GroupServers, uint64_t>> Copies::Impl::servers_after(const Se
         // One that the group's members do not know yet is not waited for.
         if (members.has(c.goes)) it->second.goes = true;
         else next.all.erase(it);
+        // Who was to go for it, and is still there.
+        if (takes_back) for (auto& [id, at]: next.all) if (id != c.goes && members.votes(id)) at.goes = false;
     }
     uint64_t number = 0;
     if (c.comes) {
         if (c.comes->host.empty() || !c.comes->port) return sql_error("22023", "a server needs a host and a port");
         for (const auto& [id, at]: next.all) {
-            if (!at.goes && one_place(at, *c.comes)) return sql_error("42710", std::format("{} has this address or this name", server_called(id, at)));
+            if (!one_place(at, *c.comes)) continue;
+            if (!at.goes) return sql_error("42710", std::format("{} has this address or this name", server_called(id, at)));
+            // Also one that this server, which leads since a moment, has not heard yet.
+            const auto n = silent.find(id);
+            if (id == set.self || n == silent.end() || n->second < Silent) {
+                return sql_error("42710", std::format("{} has this address or this name, and is to be stopped first", server_called(id, at)));
+            }
         }
         number = ++next.highest;
         next.all[number] = *c.comes;
@@ -325,7 +348,112 @@ Expected<std::pair<GroupServers, uint64_t>> Copies::Impl::servers_after(const Se
     }
     if (std::ranges::all_of(next.all, [](const auto& x) { return x.second.goes; })) return sql_error("55000", std::format("server {} is the last one of its group", c.goes));
     if (next == servers) return sql_error("22023", "nothing is to change");
+    if (c.goes && !c.comes && !takes_back) {
+        size_t votes = 0, here = 0;
+        for (const uint64_t id: members.voters) {
+            if (id == c.goes) continue;
+            votes++;
+            here += group->answers(id);
+        }
+        if (here < votes / 2 + 1) return sql_error("55000", std::format("of the {} servers that would be left {} answer", votes, here));
+    }
     return std::pair(std::move(next), number);
+}
+
+// An entry of this server's, in the term in which it leads.
+void Copies::Impl::keep_own(const Proposed& made, Own what)
+{
+    if (own_term != made.term) {
+        own.clear();
+        own_term = made.term;
+        open_bytes = 0;
+        open_from = made.index;
+    }
+    open_bytes += what.bytes;
+    own.emplace(made.index, std::move(what));
+}
+
+Expected<void> Copies::Impl::propose_list(GroupServers next, std::optional<Asked> asks)
+{
+    const uint64_t term = group->term();
+    auto made = add(KIND_SERVERS, entry_of(term, next));
+    if (made) {
+        listing = *made;
+        keep_own(*made, Own{{term, {}}, 0, std::nullopt, std::move(next)});
+        if (asks) asks->made = *made;
+    }
+    if (asks) under.push_back(std::move(*asks));            // after an error it may be in the log all the same
+    if (!made) return std::unexpected(std::move(made.error()));
+    return {};
+}
+
+// The next step from who is in the group to who is to be (docs/group-servers-design.md, 15). With each tick.
+Expected<void> Copies::Impl::mind_servers()
+{
+    waits_for.clear();
+    if (!set.follows || !group->leads()) {
+        silent.clear();
+        return {};
+    }
+    const replication::Members members = group->members();
+    std::erase_if(silent, [&](const auto& x) { return !members.has(x.first); });
+    for (const auto* ids: {&members.voters, &members.learners}) for (const uint64_t id: *ids) {
+        unsigned& n = silent[id];
+        n = group->answers(id) ? 0 : n + 1;
+    }
+    // Nothing is carried out by what this server alone was told at its start.
+    if (!servers_at) return {};
+    const auto stays = [&](uint64_t id) { const auto it = servers.all.find(id); return it != servers.all.end() && !it->second.goes; };
+    if (group->changed() && members.learners.empty() && members.voters.size() == servers.all.size() && std::ranges::all_of(members.voters, stays)) return {};
+    if (group->hands_to()) {
+        waits_for = std::format("{} is to lead", server_name(group->hands_to()));
+        return {};
+    }
+    if (!list_known() || !group->changed()) {
+        waits_for = "the last change is not confirmed yet";
+        return {};
+    }
+    using enum replication::Change;
+    // Nothing else is done after that, whether it could be or has to wait.
+    const auto change = [&](replication::Change what, uint64_t id) -> Expected<void> {
+        auto r = group->change(what, id);
+        if (r) {
+            say(set.self, std::format("{} {}", server_name(id), what == ADD_LEARNER ? "gets what the group has, and has no vote yet" : what == MAKE_VOTER ? "gets its vote" : "is removed from the group"));
+            waits_for = "the last change is not confirmed yet";
+            return {};
+        }
+        if (!has_error_code(r.error(), ErrorCode::CONFLICT) && !has_error_code(r.error(), ErrorCode::INVALID_ARGUMENT)) return r;
+        waits_for = std::string(r.error().message());
+        return {};
+    };
+    for (const uint64_t id: members.learners) if (!stays(id)) return change(REMOVE, id);
+    // One that is of no use to a majority goes before another one comes.
+    for (const uint64_t id: members.voters) {
+        if (stays(id) || group->answers(id)) continue;
+        if (silent[id] >= Silent) return change(REMOVE, id);
+        waits_for = std::format("{} is to go, and may still answer", server_name(id));
+        return {};
+    }
+    for (const auto& [id, at]: servers.all) if (!at.goes && !members.has(id)) return change(ADD_LEARNER, id);
+    for (const uint64_t id: members.learners) {
+        LOGOS_TRY_VOID(change(MAKE_VOTER, id));
+        if (!group->changed()) return {};
+    }
+    if (!members.learners.empty()) return {};
+    for (const uint64_t id: members.voters) if (!stays(id) && id != set.self) return change(REMOVE, id);
+    if (!stays(set.self)) {
+        const uint64_t to = heir();
+        waits_for = to ? std::format("{} is to lead, and to remove this one", server_name(to)) : "none of the servers that stay could lead now";
+        if (!to || !stays(to) || Clock::now() < hands_at) return {};
+        hands_at = Clock::now() + 100 * set.tick;
+        say(set.self, std::format("this server is to leave the group, and {} is to lead it", server_name(to)));
+        return group->hand_over(to);
+    }
+    GroupServers next = servers;
+    std::erase_if(next.all, [&](const auto& x) { return !members.has(x.first); });
+    if (next == servers) return {};
+    waits_for = "the last change is not confirmed yet";
+    return propose_list(std::move(next), {});
 }
 
 // The others have a list without this server, as `by` says; 0: it has that list itself. It is over for its databases and for the directory.
@@ -335,6 +463,7 @@ void Copies::Impl::go(uint64_t by)
     say(set.self, removed);
     trouble = removed;
     close_group(removed);
+    taking = false;                 // whoever puts the files in their places hears from tell_removed()
     kept.removed = true;
     if (auto r = write_kept(state_path, kept); !r) say(set.self, std::format("the state's file does not say so: {}", to_string(r.error())));
     bell->ring();
@@ -370,6 +499,7 @@ Expected<void> Copies::Impl::open_group(bool make)
     s.keep = set.keep;
     s.keep_bytes = set.keep_bytes;
     s.states = &states;
+    s.joins = s.begins = kept.begins;
     s.taken = kept.taken;
     s.chance = set.chance;
     s.tick = set.tick;
@@ -399,7 +529,7 @@ Expected<void> Copies::Impl::begin()
         LOGOS_TRY_VOID(open_group(true));
         kept.server = set.self;
         kept.state = group->state();
-        kept.servers = servers;
+        if (!kept.begins) kept.servers = servers;
         LOGOS_TRY_VOID(write_kept(state_path, kept));
         fs::rename(log_path, path, ec);
         if (ec) return make_error(ErrorCode::IO, "can't rename {}: {}", log_path, ec.message());
@@ -506,10 +636,9 @@ Expected<void> Copies::Impl::statements()
             continue;
         }
         const uint64_t term = group->term();
-        std::optional<GroupServers> list;
         if (a.servers) {
             // The new list is made of the last one, which may be in an entry that was not looked at, or is not confirmed.
-            if (looked < group->confirmed() || (listing.term == term && listing.index > servers_at)) {
+            if (!list_known()) {
                 later.push_back(std::move(a));
                 continue;
             }
@@ -518,23 +647,16 @@ Expected<void> Copies::Impl::statements()
                 a.answer.set_value(std::unexpected(std::move(next.error())));
                 continue;
             }
-            list = std::move(next->first);
             *a.number = next->second;
+            LOGOS_TRY_VOID(propose_list(std::move(next->first), std::move(a)));
+            continue;
         }
-        const auto bytes = list ? entry_of(term, *list) : entry_of(term, a.statement);
-        auto made = add(list ? KIND_SERVERS : KIND_DATABASES, bytes);
+        auto made = add(KIND_DATABASES, entry_of(term, a.statement));
         if (!made) {
             under.push_back(std::move(a));                  // it may be in the log all the same
             return std::unexpected(std::move(made.error()));
         }
-        if (own_term != term) {
-            own.clear();
-            own_term = term;
-            open_bytes = 0;
-            open_from = made->index;
-        }
-        own.emplace(made->index, Own{{term, {}}, 0, list ? std::nullopt : std::optional(a.statement), list});
-        if (list) listing = *made;
+        keep_own(*made, Own{{term, {}}, 0, a.statement});
         a.made = *made;
         under.push_back(std::move(a));
     }
@@ -709,10 +831,11 @@ std::shared_ptr<Channel> Copies::Impl::channel_for() const
 
 // ---- A state (docs/msqld-copies-design.md, 16)
 
-// Of a server that leads: what its state's file could have now.
+// Of a server that was elected: what its state's file could have now. It may need the one that asks for its first entry to be confirmed, before which it
+// does not lead (Group::leads()). What is confirmed is so in any case.
 Expected<std::optional<Kept>> Copies::Impl::state_now()
 {
-    if (!led() || given) return std::nullopt;
+    if (group->leader() != set.self || given) return std::nullopt;
     uint64_t index = std::min(group->confirmed(), looked);
     for (const auto& [oid, d]: databases) index = std::min(index, d.needs());
     return state_after(index);
@@ -721,7 +844,7 @@ Expected<std::optional<Kept>> Copies::Impl::state_now()
 Expected<std::optional<Kept>> Copies::Impl::state_after(uint64_t index)
 {
     // What was confirmed in this very step is not in `names` and `servers` yet.
-    if (!led() || given || index > std::min(group->confirmed(), looked) || index + 1 < group->begin()) return std::nullopt;
+    if (group->leader() != set.self || given || index > std::min(group->confirmed(), looked) || index + 1 < group->begin()) return std::nullopt;
     Kept k;
     LOGOS_TRY(k.state, group->state_at(index));
     k.done = statements_done;
@@ -833,6 +956,7 @@ Kept Copies::Impl::what_is_here()
 {
     Kept k;
     k.server = set.self;
+    k.begins = kept.begins;
     k.state.index = std::min(group->confirmed(), looked - given);
     for (const auto& [oid, d]: databases) {
         if (!d.stopped.empty() || d.replace) continue;          // also a sick one: what it lacks may be gone with the next answer
@@ -887,7 +1011,7 @@ void Copies::Impl::take_state(Done& d)
         d.answer.set_value(Expected<void>{});
         return;
     }
-    kept = std::move(**now);
+    const bool first = std::exchange(kept, std::move(**now)).begins;
     std::map<uint32_t, Feed> old = std::exchange(databases, {});
     const std::map<uint32_t, Copy*> made(d.made.begin(), d.made.end());
     names.clear();
@@ -915,7 +1039,7 @@ void Copies::Impl::take_state(Done& d)
     looked = kept.state.index;
     statements_done = kept.done;
     last_oid = kept.last_oid;
-    if (kept.servers_at > servers_at && set.follows) servers_are(kept.servers, kept.servers_at);
+    if ((first || kept.servers_at > servers_at) && !kept.servers.all.empty() && set.follows) servers_are(kept.servers, kept.servers_at);
     given = taking = false;
     leader.clear();
     try_at = Clock::now();
@@ -934,14 +1058,7 @@ Expected<void> Copies::Impl::propose()
         const auto entry = entry_of(term, pieces, heads);
         auto made = add(KIND_PIECES, entry);
         if (!made) return std::unexpected(std::move(made.error()));
-        if (own_term != term) {
-            own.clear();
-            own_term = term;
-            open_bytes = 0;
-            open_from = made->index;
-        }
-        open_bytes += entry.size();
-        own.emplace(made->index, Own{std::move(heads), entry.size()});
+        keep_own(*made, Own{std::move(heads), entry.size()});
     }
     return {};
 }
@@ -966,8 +1083,11 @@ Expected<void> Copies::Impl::keep(bool now)
     k.server = set.self;
     k.done = statements_done;
     k.last_oid = last_oid;
-    k.servers = servers;
-    k.servers_at = servers_at;
+    k.begins = kept.begins;
+    if (!k.begins) {
+        k.servers = servers;
+        k.servers_at = servers_at;
+    }
     k.taken = kept.taken && group->end() - 1 < kept.state.index;
     uint64_t index = std::min(group->confirmed(), looked - given);     // a statement that is not done comes again
     for (const auto& [oid, d]: databases) {
@@ -1033,6 +1153,11 @@ Expected<void> Copies::Impl::step(bool tick)
             return {};
         }
     }
+    if (group->had_vote() && in_vain.empty()) {
+        in_vain = std::format("server {} has had a vote in the group, as {} says, so an empty directory can't take its place: another number is to, by "
+                              "msql_group_replace({}, ..) on the server that leads", set.self, server_name(group->had_vote()), set.self);
+        say(set.self, in_vain);
+    }
     bounds.take();
     if (tick) {
         LOGOS_TRY_VOID(group->tick());
@@ -1051,7 +1176,11 @@ Expected<void> Copies::Impl::step(bool tick)
         if (const auto why = d.look(); !why.empty() && d.led) return make_error(ErrorCode::CONFLICT, "this server gives up the lead: {}", why);
         if (!set.heals) d.to->sick = false;
     }
-    if (tick) { LOGOS_TRY_VOID(mind_damage()); }
+    if (tick) {
+        LOGOS_TRY_VOID(mind_damage());
+        LOGOS_TRY_VOID(mind_servers());
+    }
+    sound = !(lost = kept.begins);
     for (const auto& [oid, d]: databases) {
         sound &= d.stopped.empty() && !d.replace;
         lost |= d.lost();
@@ -1060,7 +1189,7 @@ Expected<void> Copies::Impl::step(bool tick)
     if (!sound && (!yields || asks_state != lost) && !group->only_voter()) {
         yields = true;
         asks_state = lost;
-        group->want_state(set.asks && lost);        // it is a leader till others have its entries, if at all, and Group::leads() is false
+        group->want_state((set.asks || kept.begins) && lost);        // it is a leader till others have its entries, if at all, and Group::leads() is false
     }
     // What had stopped is there no more. Who has given up to lead may do so again only when the group is opened again.
     if (sound && yields) {
@@ -1117,10 +1246,16 @@ void Copies::Impl::show_status()
         status = {.term = status.term, .confirmed = status.confirmed, .last = status.last, .kept = status.kept, .trouble = removed, .waits = {}, .removed = true};
         return;
     }
+    const bool no_vote = group && group->members().votes(set.self) && !group->whole();
     status = group ? Status{group->leader(), group->term(), group->confirmed(), group->end() - 1, group->begin(),
-                            group->whole() ? "" : "entries of the log were lost here: this server has no vote until it has them again",
+                            no_vote ? "entries of the log were lost here: this server has no vote until it has them again" : in_vain,
                             {}, false, led() && !given && under.empty() && looked == group->confirmed()}
                    : Status{0, status.term, status.confirmed, status.last, status.kept, trouble, {}};
+    status.begins = kept.begins;
+    if (group) {
+        status.votes = group->members().voters;
+        status.waits_for = waits_for;
+    }
     const auto now = Clock::now();
     for (const uint32_t oid: lost()) {
         status.waits[oid] = {asking.tries(oid, pauses(), now), asking.next(oid, databases.at(oid).to->differs, pauses(), now), not_asked};
@@ -1153,13 +1288,14 @@ void Copies::Impl::tell_fresh(bool tick)
     bounds.tell(*set.links, set.self, others, now, answered, may, tick);
 }
 
-// Of a server that leads: who lacks least of those that could. 0: nobody.
+// Of a server that leads: who lacks least of those that could, and one that is to leave the group only if there is no other. 0: nobody.
 uint64_t Copies::Impl::heir()
 {
-    uint64_t to = 0, least = ~uint64_t{0};
+    uint64_t to = 0;
+    std::pair<bool, uint64_t> least{true, ~uint64_t{0}};
     for (const auto& [id, at]: servers.all) {
         const auto lacks = id == set.self ? std::nullopt : group->lacks(id, false);
-        if (lacks && *lacks < least) to = id, least = *lacks;
+        if (lacks && std::pair(at.goes, *lacks) < least) to = id, least = {at.goes, *lacks};
     }
     return to;
 }
@@ -1287,7 +1423,11 @@ Expected<std::unique_ptr<Copies>> Copies::open(Settings settings)
         if (m.kept.server != m.set.self) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{} is of server {}, and this one is {}", m.state_path, m.kept.server, m.set.self);
         }
-        if (m.kept.removed) return make_error(ErrorCode::CONFLICT, "server {} was removed from its group: another one comes in an empty directory", m.set.self);
+        if (m.kept.removed) return was_removed_from(m.set.self);
+    }
+    else if (m.set.joins) {
+        if (!m.set.follows || !m.set.links) return make_error(ErrorCode::INVALID_ARGUMENT, "a server that joins a group has to follow its list of servers");
+        m.kept.begins = true;
     }
     m.begin_servers();
     const auto& all = m.servers.all;
@@ -1305,6 +1445,7 @@ Expected<std::shared_ptr<Copy>> Copies::attach(uint32_t oid, const memoria::sql:
     auto& i = CopyAccess::of(*c);
     if (i.st().copy_role() == CopyRole::alone) return make_error(ErrorCode::INVALID_ARGUMENT, "database {} is not opened by Copies::open_database()", oid);
     const SWMRPlace place = i.st().last_place();
+    if (m.kept.begins) return make_error(ErrorCode::INVALID_ARGUMENT, "server {} gets its databases from its group, and can't bring database {}", m.set.self, oid);
     if (m.fresh) {
         // The group begins with what is there.
         if (i.st().doubt()) {
@@ -1395,7 +1536,7 @@ void Copies::give_up(uint32_t oid, const std::string& why, bool useless)
 
 std::optional<std::map<uint32_t, std::string>> Copies::databases() const
 {
-    if (impl_->fresh) return std::nullopt;
+    if (impl_->fresh && !impl_->kept.begins) return std::nullopt;
     std::map<uint32_t, std::string> r;
     for (const auto& [oid, d]: impl_->kept.databases) r.emplace(oid, d.name);
     return r;
@@ -1539,6 +1680,7 @@ Expected<void> Copies::put_incoming(const std::string& directory, const std::fun
     // First whatever has another name now is out of the way, as if it had come too. A name may be another database's before it is this one's.
     if (!fs::exists(from / "aside", ec)) {
         LOGOS_TRY(const auto had, read_kept(state));
+        if (had && had->removed) return was_removed_from(had->server);
         if (had) {
             for (const auto& [oid, d]: had->databases) {
                 const auto now = list->databases.find(oid);

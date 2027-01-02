@@ -30,6 +30,9 @@ constexpr uint64_t SOME = 16;
 // Ticks. A server that answered no longer ago is there.
 constexpr uint64_t HERE = 3;
 
+// And one that said no longer ago that it leads does so.
+constexpr uint64_t LED = 20;
+
 // Sizes that are kept in memory; those of older entries are read.
 constexpr size_t SIZES = 1 << 16;
 
@@ -222,6 +225,9 @@ Expected<void> Group::hear(const Message& message)
     if (message.kind == Message::Kind::ENTRIES_ANSWER) {
         answered_[message.from] = ticks_;
     }
+    if (settings_.begins) {
+        return hear_with_nothing(message);
+    }
     if (message.kind == Message::Kind::PIECE) {
         return piece_came(message);
     }
@@ -242,12 +248,47 @@ Expected<void> Group::hear(const Message& message)
     return work();
 }
 
+// Its core hears nothing, so it answers by itself: as a server without entries, which could not lead. That makes the leader offer a state.
+Expected<void> Group::hear_with_nothing(const Message& message)
+{
+    using Kind = Message::Kind;
+    const bool asks = message.kind == Kind::VOTE || message.kind == Kind::PRE_VOTE, tells = message.kind == Kind::ENTRIES || message.kind == Kind::PIECE;
+    // Only who has a vote is asked for it.
+    if (!had_vote_ && (asks || (tells && message.yes))) {
+        had_vote_ = message.from;
+    }
+    if (had_vote_ || !tells) {
+        return {};
+    }
+    if (message.kind == Kind::PIECE) {
+        return piece_came(message);
+    }
+    told_by_ = message.from;
+    told_at_ = ticks_;
+    Message m;
+    m.kind = Kind::ENTRIES_ANSWER;
+    m.from = core_->id();
+    m.to = message.from;
+    m.term = message.term;
+    m.index = message.index;
+    m.opening = opening_;
+    settings_.send(std::move(m));
+    return {};
+}
+
 Expected<void> Group::tick()
 {
     if (replaced_) {
         return {};
     }
     ticks_++;
+    if (settings_.begins) {
+        if (had_vote_ || ticks_ - told_at_ > LED) {
+            told_by_ = 0;
+        }
+        tick_states();
+        return {};
+    }
     tick_states();
     core().tick();
     return work();

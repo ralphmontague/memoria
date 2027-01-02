@@ -101,7 +101,10 @@ Expected<std::unique_ptr<replication::States::Copy>> States::copy_for(uint64_t t
         for (const auto& [oid, d]: feeds) {
             if (!there.databases.contains(oid)) from = std::min(from, d.needs());
         }
-        LOGOS_TRY(auto state, of_.state_after(from));
+        std::optional<Kept> state;
+        if (!there.begins) {
+            LOGOS_TRY(state, of_.state_after(from));
+        }
         const bool goes_on = bool(state);
         if (!state) {
             LOGOS_TRY(state, of_.state_now());
