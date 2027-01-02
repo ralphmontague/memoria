@@ -85,6 +85,9 @@ public:
     // Other addresses, this server's own as it was. Connections to servers that are not among them, or are elsewhere now, end, and nothing more comes from the
     // former. `highest` as in Settings. In any thread but not in a fiber of the one that has the connections; two calls at once are not for this.
     Expected<void> set_servers(std::map<uint64_t, Address> servers, uint64_t highest = 0);
+    // The same for a thread that is not to wait, also one that has the connections: it is done in a moment, each call after those before it. The program has
+    // started the reactor's threads.
+    Expected<void> set_servers_soon(std::map<uint64_t, Address> servers, uint64_t highest = 0);
 
     struct Certificate {
         std::chrono::system_clock::time_point from, until;

@@ -317,7 +317,7 @@ void Server::is_well(uint32_t oid)
 // Another server gives it. False: there is none, or it may still be opened here.
 bool Server::gives_up(uint32_t oid, const std::string& why, bool anyhow, bool useless)
 {
-    if (!group_ || options_.group.servers.size() < 2) return false;
+    if (!group_ || group_->copies->servers().all.size() < 2) return false;
     {
         std::lock_guard lk(dbs_mutex_);
         Sick& s = sick_[oid];

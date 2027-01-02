@@ -253,9 +253,11 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     fibers::mutex mutex;
     fibers::condition_variable ended;
 
+    const Address own;
     const std::string own_name;
+    bool talks{};               // in the reactor's thread: it has begun, and each new server gets a fiber
 
-    explicit Impl(Settings s): settings(std::move(s)), own_name(name_of(settings.servers.at(settings.self))) {}
+    explicit Impl(Settings s): settings(std::move(s)), own(settings.servers.at(settings.self)), own_name(name_of(own)) {}
 
     // In a fiber of the reactor's thread, from any other thread; waits for it.
     template <typename Fn>
@@ -274,6 +276,13 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             done.set_value();
         }));
         done.get_future().get();
+    }
+    // The same without waiting.
+    template <typename Fn>
+    void there_soon(Fn fn)
+    {
+        if (reactor::has_engine()) reactor::engine().run_at_async(settings.cpu, std::move(fn));
+        else reactor::app().send_message(settings.cpu, reactor::make_one_way_lambda_message(settings.cpu, std::move(fn)));
     }
 
     template <typename Fn>
@@ -959,6 +968,8 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         }
         return {};
     }
+    // Whether this server could go by them.
+    Expected<void> may_be(const std::map<uint64_t, Address>& servers) const;
     // Before the start, or in the reactor's thread.
     void set_servers(std::map<uint64_t, Address> servers, uint64_t highest)
     {
@@ -998,7 +1009,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             }
             p->wakes.notify_all();
         }
-        if (runs) {
+        if (talks) {
             for (const auto& p: fresh) {
                 fiber([this, p] { talk(p); });
             }
@@ -1025,6 +1036,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
                 for (const auto& [id, p]: peers) {
                     fiber([this, p] { talk(p); });
                 }
+                talks = true;
                 return {};
             }();
         });
@@ -1038,6 +1050,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         }
         there([&] {
             closed = true;
+            talks = false;
 #ifdef MEMORIA_LINKS_QUIC
             looks.notify_all();
 #endif
@@ -1132,23 +1145,31 @@ void HrpcLinks::send(uint64_t shard, replication::Message message) { impl_->send
 void HrpcLinks::tell(uint64_t to, uint64_t shard, std::vector<uint8_t> note) { impl_->tell(to, shard, std::move(note)); }
 void HrpcLinks::stop() noexcept { impl_->stop(); }
 
+Expected<void> HrpcLinks::Impl::may_be(const std::map<uint64_t, Address>& servers) const
+{
+    LOGOS_TRY_VOID(are_addresses(servers));
+    if (!plain(settings)) {
+        LOGOS_TRY_VOID(are_names(servers));
+    }
+    if (const auto it = servers.find(settings.self); it == servers.end() || it->second != own) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the server {} is to be among the addresses, with its own one", settings.self);
+    }
+    return {};
+}
+
 Expected<void> HrpcLinks::set_servers(std::map<uint64_t, Address> servers, uint64_t highest)
 {
-    LOGOS_TRY_VOID(Impl::are_addresses(servers));
-    if (!plain(impl_->settings)) {
-        LOGOS_TRY_VOID(Impl::are_names(servers));
-    }
-    Expected<void> st{};
-    const auto set = [&] {
-        const uint64_t self = impl_->settings.self;
-        if (const auto own = servers.find(self); own == servers.end() || own->second != impl_->settings.servers.at(self)) {
-            st = make_error(ErrorCode::INVALID_ARGUMENT, "the server {} is to be among the addresses, with its own one", self);
-            return;
-        }
-        impl_->set_servers(std::move(servers), highest);
-    };
+    LOGOS_TRY_VOID(impl_->may_be(servers));
+    const auto set = [&] { impl_->set_servers(std::move(servers), highest); };
     impl_->runs ? impl_->there(set) : set();
-    return st;
+    return {};
+}
+
+Expected<void> HrpcLinks::set_servers_soon(std::map<uint64_t, Address> servers, uint64_t highest)
+{
+    LOGOS_TRY_VOID(impl_->may_be(servers));
+    impl_->there_soon([impl = impl_, servers = std::move(servers), highest]() mutable { impl->set_servers(std::move(servers), highest); });
+    return {};
 }
 
 HrpcLinks::Stats HrpcLinks::stats() const

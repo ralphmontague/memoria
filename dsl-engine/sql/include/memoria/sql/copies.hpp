@@ -117,7 +117,7 @@ class Copies {
 public:
     struct Settings {
         uint64_t self{};
-        // All of a new group, this one too. Later the group's own list counts, and these may be none.
+        // All of a new group, this one too. When the group has confirmed a list, that one counts, and these may be none (At::servers).
         std::map<uint64_t, GroupServers::One> servers;
         // Gets the group's list: in start(), and then on the group's thread, which is not to wait, each time that it changes. None: whoever runs this can't
         // follow it. Then the list is what `servers` says at each start, and does not change.
@@ -175,6 +175,7 @@ public:
         bool begins{};                  // it came with nothing (Settings::joins), and has no databases yet. `trouble`: why it gets none
         std::vector<uint64_t> votes;    // the servers that have one, as far as this one knows
         std::string waits_for;          // it leads, and servers come or go: what the next step of that waits for
+        uint64_t waits_at{};            // the server whose step that is
     };
 
     // One of its databases: a file of an OLTP store. All servers begin with the same files.
@@ -226,8 +227,17 @@ public:
     bool done(const Given& what, Made made, const std::string& failed = {});
     // The files that came from another server take their places, those of databases that are gone go: before open(), and for a Given with a state. Does
     // nothing if none came. `path`: a database's file by its OID and its name.
-    // The names of the databases that the state's file has. None: there is no such file.
-    static Expected<std::optional<std::vector<std::string>>> names_in(const std::string& directory);
+    // What a directory says before open(), and after put_incoming().
+    struct At {
+        bool there{};                               // it has a state's file; else the rest is of a new group, or of a server that joins one
+        uint64_t server{};
+        bool begins{}, removed{};                   // Status
+        std::vector<std::string> names;             // of its databases
+        // The list that open() begins with: the one that the group has confirmed. Before there is one, each server's command line counts, `said`, and without
+        // that the one that it had last. May have none.
+        GroupServers servers;
+    };
+    static Expected<At> at(const std::string& directory, const std::map<uint64_t, GroupServers::One>& said, bool joins = false);
     static Expected<void> put_incoming(const std::string& directory, const std::function<std::string (uint32_t oid, const std::string& name)>& path);
     Expected<std::shared_ptr<Copy>> attach_new(uint32_t oid, const Database& session, Copy::Hooks hooks = {});
     // A database whose file was closed and opened again, by nobody's word (docs/self-healing-design.md, 4): attach_again(), then opened_again(), which

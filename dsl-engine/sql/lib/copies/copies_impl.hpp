@@ -255,8 +255,8 @@ struct Kept {
     uint64_t done{};                    // up to which entry the statements on databases are, `databases` is what they left
     std::map<uint32_t, Database> databases;
     uint32_t last_oid{};                    // the highest that a database ever had
-    // By the entry `servers_at`, which may be a later one than that of the state: older ones are passed over. 0: the group began with them. None at all: the
-    // file is of a server that did not know of a list yet.
+    // By the entry `servers_at`, which may be a later one than that of the state: older ones are passed over. 0: the group began with them, and has confirmed
+    // none. None at all: the file is of a server that did not know of a list yet.
     GroupServers servers;
     uint64_t servers_at{};
 };

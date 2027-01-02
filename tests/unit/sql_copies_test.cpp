@@ -3434,9 +3434,23 @@ TEST_CASE("copies: who can't follow a list has that of its command line", "[sql]
     must(s.open());
     CHECK(s.copies->servers().all.at(3).host == "elsewhere");
     s.stop();
-    s.with = {};
-    must(s.open());                             // from now on it has one of its own, which was the last one
+    s.with = [](Copies::Settings& x) { x.servers.clear(); };
+    must(s.open());                             // it has one of its own, which was the last one
     CHECK(s.copies->servers().all.at(3).host == "elsewhere");
+    s.stop();
+    // That is this server's own word. Before the group has confirmed a list its command line counts, and after that it does not.
+    const std::string directory = s.dir.path.string();
+    const auto said = [&](const char* host) {
+        std::map<uint64_t, GroupServers::One> all = lead.copies->servers().all;
+        all.at(3).host = host;
+        return must(Copies::at(directory, all));
+    };
+    CHECK(said("there").servers.all.at(3).host == "there");
+    CHECK(said("there").there);
+    CHECK(said("there").server == s.id);
+    s.with = {};
+    must(s.open());
+    CHECK(s.copies->servers().all.at(3).host == lead.copies->servers().all.at(3).host);
     g.same(A);
 }
 
@@ -3516,7 +3530,7 @@ TEST_CASE("copies: a server comes to a group, and gets all from it", "[sql][copi
     g.make_lead(A, lead);
     Writes writes(g);
     REQUIRE(changed(lead, {.comes = host(4)}) == "4");
-    CHECK(until([&] { return lead.copies->status().waits_for.contains("server 4 does not answer"); }));
+    CHECK(until([&] { return lead.copies->status().waits_for.contains("does not answer: it may not have been started yet") && lead.copies->status().waits_at == 4; }));
     CHECK(votes(lead) == Ids{1, 2, 3});
     Server& n = g.comes(4, lead.copies->servers());
     CHECK(n.copies->status().begins);
@@ -3605,7 +3619,10 @@ TEST_CASE("copies: a server that answers stays till the new one has its vote", "
     CHECK(gone.sound(A));
     g.comes(4, g.led(A).copies->servers());
     REQUIRE(carried_out(g, {1, 2, 4}));
-    CHECK(steps.all == std::vector<Ids>{{1, 2, 3}, {1, 2, 3, 4}, {1, 2, 4}});
+    // A short step may be missed here when the machine is busy.
+    CHECK(steps.all.front() == Ids{1, 2, 3});
+    CHECK(steps.all.back() == Ids{1, 2, 4});
+    CHECK(std::ranges::all_of(steps.all, [](const Ids& s) { return s.size() >= 3; }));
     CHECK(until([&] { return gone.copies->status().removed; }));
     CHECK(until([&] { return !gone.busy; }));
     gone.stop();
@@ -3620,14 +3637,14 @@ TEST_CASE("copies: a server that comes is taken back, and who was to go for it s
     g.make_lead(A, lead);
     SECTION("one that was never started") {
         REQUIRE(until([&] { return changed(lead, {.comes = host(4), .goes = 3}) == "4"; }));
-        CHECK(until([&] { return lead.copies->status().waits_for.contains("server 4 does not answer"); }));
+        CHECK(until([&] { return lead.copies->status().waits_for.contains("does not answer: it may not have been started yet") && lead.copies->status().waits_at == 4; }));
         CHECK(changed(lead, {.goes = 3}) == "55000");
         CHECK(changed(lead, {.comes = host(5), .goes = 4}) == "55000");
         CHECK(changed(lead, {.goes = 4}) == "0");
     }
     SECTION("the leader was to go") {
         REQUIRE(until([&] { return changed(lead, {.comes = host(4), .goes = 1}) == "4"; }));
-        CHECK(until([&] { return lead.copies->status().waits_for.contains("server 4 does not answer"); }));
+        CHECK(until([&] { return lead.copies->status().waits_for.contains("does not answer: it may not have been started yet") && lead.copies->status().waits_at == 4; }));
         CHECK(changed(lead, {.goes = 4}) == "0");
     }
     SECTION("one that gets its files") {

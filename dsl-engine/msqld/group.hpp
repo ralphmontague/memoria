@@ -23,10 +23,13 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace memoria::msqld {
 
@@ -34,50 +37,70 @@ namespace memoria::msqld {
 constexpr uint32_t SystemDatabase = 1;
 
 struct GroupSettings {
-    std::map<uint64_t, actors::HrpcLinks::Address> servers;     // none: it is no group's
-    uint64_t self{};
+    using Address = actors::HrpcLinks::Address;
+    std::map<uint64_t, Address> servers;                        // --copies; the group's list counts when it has one
+    uint64_t self{};                                            // 0: it is no group's. --copy, or what the directory says
+    std::string join;                                           // --join: the group that a server with an empty directory comes to
     // How they know each other (docs/group-links-design.md): by certificates, or `plain`, whoever reaches a port is believed.
     struct Ways {
         bool plain{};
         std::string certificate, key, authority;                // files
         std::string listen;                                     // an IPv4 address; none: HrpcLinks::Settings::listen
+        bool any() const noexcept { return plain || !certificate.empty() || !key.empty() || !authority.empty() || !listen.empty(); }
     };
     Ways ways;
     uint64_t log_mb{1024};                                      // how much of the log is kept for servers that are away
 
-    bool there() const noexcept { return !servers.empty(); }
+    bool there() const noexcept { return self; }
     // "1=HOST:PORT,2=NAME@HOST:PORT", IPv4 addresses or names of hosts, NAME what the server's certificate is of if it is not HOST, and the one of them that this
-    // server is.
+    // server is. None and 0: the directory knows them.
     static Expected<GroupSettings> of(const std::string& servers, uint64_t self, Ways ways);
+    // Whether this server can talk to these, and to those that come.
+    Expected<void> fits(const std::map<uint64_t, Address>& all) const;
 };
+bool is_group(std::string_view text);           // as GroupID::group is
+// HOST:PORT or NAME@HOST:PORT; an error says what is wrong.
+Expected<GroupSettings::Address> address_of(std::string_view text);
+std::string shown(const sql::GroupServers::One& at);
 
 // What the file says.
 struct GroupID {
     std::string group;                          // a UUID
     uint64_t server{};                          // that began with it here; 0: none yet
+    bool joins{};                               // it came with nothing, and has not begun yet
 };
 // `data`: the data directory. None: it is no group's.
 Expected<std::optional<GroupID>> group_id(const std::string& data);
 Expected<void> write_group_id(const std::string& data, const GroupID& id);
+// The directory `data` is to be, or is, of a server of a group: before anything in it is opened. None: of none, and nobody asks for that. What another server gave
+// is in its place after that. `settings` has the server's number then.
+struct Begins {
+    GroupID id;
+    sql::Copies::At at;
+};
+Expected<std::optional<Begins>> begins_in_group(GroupSettings& settings, const std::string& data, const std::function<std::string (uint32_t, const std::string&)>& file);
 // It is no group's any more: the log and the state go too.
 Expected<void> leave_group(const std::string& data);
 
 // The group's part of a server.
 struct GroupPart {
     GroupSettings settings;
-    std::shared_ptr<actors::HrpcLinks> links;   // none: a group of one server
+    std::shared_ptr<actors::HrpcLinks> links;   // none: a group of one server, which was told of no way to others
     std::unique_ptr<sql::Copies> copies;
 
     // `cpu`: the reactor's thread that has the connections.
-    static Expected<std::unique_ptr<GroupPart>> open(const GroupSettings& settings, const GroupID& id, const std::string& data, int cpu,
+    static Expected<std::unique_ptr<GroupPart>> open(const GroupSettings& settings, const Begins& begins, const std::string& data, int cpu,
                                                      std::function<void (uint32_t)> makes_room);
     std::vector<sql::GroupRow> rows() const;
+    // ServerHooks::change_group.
+    Expected<std::string> change(std::optional<int64_t> goes, const std::optional<std::string>& comes);
     // The certificates' files are read again. What is wrong with them is said in the log, and the old ones stay. Any reactor's thread.
     void new_certificates();
     // Each second, in one thread: what ends soon is said once a day, and when it ends.
     void look_at_certificates();
 
 private:
+    std::string group_;
     struct Said {
         std::chrono::system_clock::time_point until;
         bool ended{};

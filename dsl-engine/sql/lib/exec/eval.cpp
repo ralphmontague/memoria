@@ -3470,6 +3470,13 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             LOGOS_TRY(bool ok, ctx.session->reload_conf());
             return Value::of_bool(ok);
         }
+        case Fn::change_group: {
+            if (!ctx.session) return sql_error("0A000", "no session here");
+            const bool adds = e.args[0]->type.id == TypeId::text;
+            const auto comes = adds ? std::optional(std::string(a.s)) : n > 1 ? std::optional(std::string(b.s)) : std::nullopt;
+            LOGOS_TRY(auto said, ctx.session->change_group(adds ? std::nullopt : std::optional(a.i), comes));
+            return Value::of_text(TypeId::text, ctx.pool.keep(std::move(said)));
+        }
         case Fn::listening_channels: {
             if (!ctx.session) return sql_error("0A000", "no session here");
             ArrayBuilder r(TypeId::text);

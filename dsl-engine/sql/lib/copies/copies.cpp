@@ -156,7 +156,8 @@ struct Copies::Impl final: Confirmed, StateOf {
     uint64_t servers_at{};
     Proposed listing{};                 // the last list that this server proposed
     std::map<uint64_t, unsigned> silent;        // while it leads: for how many ticks each server has not answered
-    std::string waits_for;              // what the next step to the list waits for
+    std::string waits_for;              // what the next step to the list waits for, and whose it is
+    uint64_t waits_at{};
     std::string in_vain;                // why this server, which begins with nothing, gets nothing
     std::string removed;                // why this server is none of them any more
     std::atomic<uint64_t> removed_by{}; // who says so
@@ -250,19 +251,44 @@ GroupServers GroupServers::connected() const
     return r;
 }
 
+namespace {
+// Whether `said` counts, and not the list in the state's file.
+bool counts_said(const Kept& kept, const std::map<uint64_t, GroupServers::One>& said, bool follows)
+{
+    return kept.servers.all.empty() || !follows || (!kept.servers_at && !said.empty());
+}
+GroupServers list_of(const Kept& kept, const std::map<uint64_t, GroupServers::One>& said, bool follows)
+{
+    GroupServers r = kept.servers;
+    if (!counts_said(kept, said, follows)) return r;
+    r.all = said;
+    // Who begins with nothing knows of nobody that he was removed.
+    if (!kept.begins) for (const auto& [id, at]: said) r.highest = std::max(r.highest, id);
+    const auto& members = kept.state.members.members;
+    for (const auto* ids: {&members.voters, &members.learners}) for (const uint64_t id: *ids) r.highest = std::max(r.highest, id);
+    return r;
+}
+}
+
+Expected<Copies::At> Copies::at(const std::string& directory, const std::map<uint64_t, GroupServers::One>& said, bool joins)
+{
+    LOGOS_TRY(auto kept, read_kept((fs::path(directory) / "group.state").string()));
+    At r{.there = bool(kept)};
+    if (!kept) kept.emplace().begins = joins;
+    r.server = kept->server;
+    r.begins = kept->begins;
+    r.removed = kept->removed;
+    for (const auto& [oid, d]: kept->databases) if (!d.name.empty()) r.names.push_back(d.name);
+    r.servers = list_of(*kept, said, true);
+    return r;
+}
+
 // The list that counts, before the group's thread begins.
 void Copies::Impl::begin_servers()
 {
-    servers = kept.servers;
+    servers = list_of(kept, set.servers, bool(set.follows));
     servers_at = kept.servers_at;
-    if (servers.all.empty() || !set.follows) {
-        servers.all = set.servers;
-        // Who begins with nothing knows of nobody that he was removed.
-        if (!kept.begins) for (const auto& [id, at]: set.servers) servers.highest = std::max(servers.highest, id);
-        const auto& members = kept.state.members.members;
-        for (const auto* ids: {&members.voters, &members.learners}) for (const uint64_t id: *ids) servers.highest = std::max(servers.highest, id);
-    }
-    else if (!set.servers.empty()) {
+    if (!counts_said(kept, set.servers, bool(set.follows)) && !set.servers.empty()) {
         // What was said at the start is of an earlier time.
         for (const auto& [id, at]: servers.all) {
             const auto it = set.servers.find(id);
@@ -391,6 +417,7 @@ Expected<void> Copies::Impl::propose_list(GroupServers next, std::optional<Asked
 Expected<void> Copies::Impl::mind_servers()
 {
     waits_for.clear();
+    waits_at = 0;
     if (!set.follows || !group->leads()) {
         silent.clear();
         return {};
@@ -405,34 +432,33 @@ Expected<void> Copies::Impl::mind_servers()
     if (!servers_at) return {};
     const auto stays = [&](uint64_t id) { const auto it = servers.all.find(id); return it != servers.all.end() && !it->second.goes; };
     if (group->changed() && members.learners.empty() && members.voters.size() == servers.all.size() && std::ranges::all_of(members.voters, stays)) return {};
-    if (group->hands_to()) {
-        waits_for = std::format("{} is to lead", server_name(group->hands_to()));
+    const auto waits = [&](uint64_t id, std::string what) -> Expected<void> {
+        waits_at = id;
+        waits_for = std::move(what);
         return {};
-    }
-    if (!list_known() || !group->changed()) {
-        waits_for = "the last change is not confirmed yet";
-        return {};
-    }
+    };
+    const std::string confirmed = "the last change is not confirmed yet";
+    if (group->hands_to()) return waits(set.self, std::format("{} is to lead", server_name(group->hands_to())));
+    if (!list_known() || !group->changed()) return waits(set.self, confirmed);
     using enum replication::Change;
     // Nothing else is done after that, whether it could be or has to wait.
     const auto change = [&](replication::Change what, uint64_t id) -> Expected<void> {
         auto r = group->change(what, id);
         if (r) {
             say(set.self, std::format("{} {}", server_name(id), what == ADD_LEARNER ? "gets what the group has, and has no vote yet" : what == MAKE_VOTER ? "gets its vote" : "is removed from the group"));
-            waits_for = "the last change is not confirmed yet";
-            return {};
+            return waits(id, confirmed);
         }
         if (!has_error_code(r.error(), ErrorCode::CONFLICT) && !has_error_code(r.error(), ErrorCode::INVALID_ARGUMENT)) return r;
-        waits_for = std::string(r.error().message());
-        return {};
+        if (what == MAKE_VOTER && !group->answers(id)) return waits(id, std::format("{} does not answer: it may not have been started yet", server_name(id)));
+        if (what == MAKE_VOTER && group->gives(id)) return waits(id, std::format("{} gets the databases", server_name(id)));
+        return waits(id, std::string(r.error().message()));
     };
     for (const uint64_t id: members.learners) if (!stays(id)) return change(REMOVE, id);
     // One that is of no use to a majority goes before another one comes.
     for (const uint64_t id: members.voters) {
         if (stays(id) || group->answers(id)) continue;
         if (silent[id] >= Silent) return change(REMOVE, id);
-        waits_for = std::format("{} is to go, and may still answer", server_name(id));
-        return {};
+        return waits(id, std::format("{} is to go, and may still answer", server_name(id)));
     }
     for (const auto& [id, at]: servers.all) if (!at.goes && !members.has(id)) return change(ADD_LEARNER, id);
     for (const uint64_t id: members.learners) {
@@ -443,7 +469,7 @@ Expected<void> Copies::Impl::mind_servers()
     for (const uint64_t id: members.voters) if (!stays(id) && id != set.self) return change(REMOVE, id);
     if (!stays(set.self)) {
         const uint64_t to = heir();
-        waits_for = to ? std::format("{} is to lead, and to remove this one", server_name(to)) : "none of the servers that stay could lead now";
+        (void)waits(set.self, to ? std::format("{} is to lead, and to remove this one", server_name(to)) : "none of the servers that stay could lead now");
         if (!to || !stays(to) || Clock::now() < hands_at) return {};
         hands_at = Clock::now() + 100 * set.tick;
         say(set.self, std::format("this server is to leave the group, and {} is to lead it", server_name(to)));
@@ -452,7 +478,7 @@ Expected<void> Copies::Impl::mind_servers()
     GroupServers next = servers;
     std::erase_if(next.all, [&](const auto& x) { return !members.has(x.first); });
     if (next == servers) return {};
-    waits_for = "the last change is not confirmed yet";
+    (void)waits(set.self, confirmed);
     return propose_list(std::move(next), {});
 }
 
@@ -462,6 +488,12 @@ void Copies::Impl::go(uint64_t by)
     removed = by ? std::format("server {} was removed from its group, as {} says", set.self, server_name(by)) : std::format("server {} was removed from its group", set.self);
     say(set.self, removed);
     trouble = removed;
+    {
+        // Before the databases hear of it.
+        const std::lock_guard guard(status_lock);
+        status.removed = true;
+        status.trouble = removed;
+    }
     close_group(removed);
     taking = false;                 // whoever puts the files in their places hears from tell_removed()
     kept.removed = true;
@@ -1255,6 +1287,7 @@ void Copies::Impl::show_status()
     if (group) {
         status.votes = group->members().voters;
         status.waits_for = waits_for;
+        status.waits_at = waits_at;
     }
     const auto now = Clock::now();
     for (const uint32_t oid: lost()) {
@@ -1637,15 +1670,6 @@ void Copies::end_statements()
     }
     if (wake) wake->set_value();
     for (auto& a: asked) a.answer.set_value(sql_error("57P01", "the server stops"));
-}
-
-Expected<std::optional<std::vector<std::string>>> Copies::names_in(const std::string& directory)
-{
-    LOGOS_TRY(const auto kept, read_kept((fs::path(directory) / "group.state").string()));
-    if (!kept) return std::nullopt;
-    std::vector<std::string> r;
-    for (const auto& [oid, d]: kept->databases) if (!d.name.empty()) r.push_back(d.name);
-    return r;
 }
 
 Expected<void> Copies::put_incoming(const std::string& directory, const std::function<std::string (uint32_t, const std::string&)>& path)

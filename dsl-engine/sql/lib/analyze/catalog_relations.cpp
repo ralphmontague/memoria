@@ -2972,14 +2972,15 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     LOGOS_TRY_VOID(add(PgCatalogOid, "msql_group",
                        {{"server", CT::i8}, {"address", CT::text}, {"here", CT::boolean}, {"leads", CT::boolean}, {"connected", CT::boolean},
                         {"term", CT::i8}, {"confirmed", CT::i8}, {"last", CT::i8}, {"kept", CT::i8}, {"trouble", CT::text},
-                        {"certificate_until", CT::tstz}},
+                        {"certificate_until", CT::tstz}, {"role", CT::text}, {"waits", CT::text}},
                        [](StoreAccess&, const SessionCatalog::Contents&) {
         CRows r;
         if (!tls_session) return r;
         const auto of = [](const std::optional<int64_t>& n) { return n ? Cell{*n} : Cell{}; };
         for (auto& g: tls_session->group()) {
             r.push_back({g.server, std::move(g.address), g.here, g.leads, g.connected, of(g.term), of(g.confirmed), of(g.last), of(g.kept),
-                         g.trouble.empty() ? Cell{} : Cell{std::move(g.trouble)}, of(g.certificate_until)});
+                         g.trouble.empty() ? Cell{} : Cell{std::move(g.trouble)}, of(g.certificate_until), g.role.empty() ? Cell{} : Cell{std::move(g.role)},
+                         g.waits.empty() ? Cell{} : Cell{std::move(g.waits)}});
         }
         return r;
     }));

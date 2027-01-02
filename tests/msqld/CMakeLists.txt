@@ -161,6 +161,16 @@ if (MSQLD_PYTHON)
   add_test(NAME msqld.copies
     COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/copies_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/copies)
   set_tests_properties(msqld.copies PROPERTIES LABELS msqld TIMEOUT 300)
+  # Servers that come to a group and go (docs/group-servers-design.md).
+  set(MSQLD_SERVERS_TESTS replaced grows)
+  if(TARGET HRPCQuicLib)
+    list(APPEND MSQLD_SERVERS_TESTS certificates)
+  endif()
+  foreach(kind ${MSQLD_SERVERS_TESTS})
+    add_test(NAME msqld.servers.${kind}
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/group_servers_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/servers_${kind} ${kind})
+    set_tests_properties(msqld.servers.${kind} PROPERTIES LABELS msqld TIMEOUT 300)
+  endforeach()
   if(TARGET HRPCQuicLib)
     # The same over connections with certificates, and the certificates by themselves (docs/group-links-design.md, GL-b).
     foreach(kind certificates renewed)

@@ -877,7 +877,7 @@ TEST_CASE("addresses that change", "[links]")
     open(2, moved);
     CHECK(in(5s, [&] { return !links[0]->connected(3); }));
     CHECK_FALSE(in(200ms, [&] { return links[0]->connected(3); }));
-    for (const size_t i: {0, 1}) must(links[i]->set_servers(moved));
+    for (const size_t i: {0, 1}) must(links[i]->set_servers_soon(moved));       // from a thread that is not to wait
     CHECK(in(10s, [&] { return connected(0, 1) && connected(0, 2) && connected(1, 2); }));
     CHECK(comes(0, 2));
     CHECK(comes(1, 0));
@@ -892,12 +892,14 @@ TEST_CASE("addresses that change", "[links]")
     CHECK_THAT(bad([](auto& a) { a.erase(1); }), ContainsSubstring("the server 1 is to be among the addresses, with its own one"));
     CHECK_THAT(bad([](auto& a) { a[1].port++; }), ContainsSubstring("the server 1 is to be among the addresses, with its own one"));
     CHECK_THAT(bad([](auto& a) { a[2].host = "a..b"; }), ContainsSubstring("the server 2: \"a..b\" is no IPv4 address and no name of a host"));
+    CHECK_FALSE(links[0]->set_servers_soon(servers({2, 3})));
     CHECK(links[0]->connected(2));
     CHECK(comes(0, 1));
     for (const auto& l: links) l->stop();
     // Stopped, it takes them all the same.
     must(links[0]->set_servers(servers({1, 2})));
-    must(links[1]->set_servers(servers({1, 2})));
+    must(links[1]->set_servers_soon(servers({2})));
+    must(links[1]->set_servers_soon(servers({1, 2})));         // one after the other, and also while it starts
     for (const size_t i: {0, 1}) must(links[i]->start(got[i].take(), got[i].hear()));
     CHECK(in(10s, [&] { return connected(0, 1); }));
     CHECK(comes(0, 1));

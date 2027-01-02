@@ -275,13 +275,13 @@ def refusals():
                         (("--copies", "1=a.lab:4001,2=b.lab:4001", "--copy", "1", "--copies-plain", "--copies-listen", "0.0.0.0"), "is no group's"),
                         (("--copies", "1=a.lab:4001,2=A.LAB:4001", "--copy", "1"), "have one address"),
                         ((*two, "--copy", "1", "--copies-plain", "--copies-listen", "a.lab"), "--copies-listen a.lab: not an IPv4 address"),
-                        (("--copies-listen", "0.0.0.0"), "--copies and --copy go together"),
-                        (("--copies", "1=@127.0.0.1:4001", "--copy", "1"), "the name of server 1 is missing"),
+                        (("--copies-listen", "0.0.0.0"), "is no group's"),
+                        (("--copies", "1=@127.0.0.1:4001", "--copy", "1"), "server 1: the name is missing"),
                         (("--copies", "1=a@127.0.0.1:4001,2=b@127.0.0.1:4001", "--copy", "1"), "have one address"),
                         ((*two, "--copy", "1"), "--copies-cert, --copies-key and --copies-ca"),
                         ((*two, "--copy", "1", "--copies-cert", "a", "--copies-key", "b"), "go together"),
                         ((*two, "--copy", "1", "--copies-plain", "--copies-ca", "c"), "without certificates"),
-                        (("--copies-ca", "c"), "--copies and --copy go together"),
+                        (("--copies-ca", "c"), "go together"),
                         ((*two, "--copy", "1", "--copies-plain", "--no-sync"), "do not go together"),
                         ((*two, "--copy", "1", "--copies-plain"), "is no group's")):
         code, said = one_line("--data", d, *args)

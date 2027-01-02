@@ -174,6 +174,8 @@ public:
     Expected<void> change(Change what, ServerID server);
     // It has said something lately, or is this server. Of one that leads.
     bool answers(ServerID server) const noexcept;
+    // This server gives it a state, and it has not got all of it yet.
+    bool gives(ServerID server) const noexcept { const auto it = giving_.find(server); return it != giving_.end() && !it->second.there; }
     bool changed() const noexcept { return core_->kept().members.back().index <= confirmed_; }      // the last change is confirmed
     // The state has it, a confirmed one of this server's own, and the only one after what the state had.
     void has(const Proposed& entry) noexcept;

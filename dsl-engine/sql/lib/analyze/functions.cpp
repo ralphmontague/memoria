@@ -1903,6 +1903,27 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if (name == "pg_reload_conf" && arity(0, 0)) {
         return call(Fn::reload_conf, SqlType{TypeId::boolean}, std::move(args));
     }
+    // The servers of a group (docs/group-servers-design.md, 4): the number of the one that goes, and the address of the one that comes.
+    if (name.starts_with("msql_group_")) {
+        const auto number = [&](size_t i) -> Expected<void> {
+            if (!is_unknown(args[i]) && !is_integer(args[i]->get_type().id)) return nofn();
+            LOGOS_TRY(args[i], coerce(args[i], SqlType{TypeId::int8}));
+            return {};
+        };
+        if (name == "msql_group_add" && arity(1, 1)) {
+            LOGOS_TRY_VOID(text_arg(0));
+            return call(Fn::change_group, SqlType{TypeId::text}, std::move(args));
+        }
+        if (name == "msql_group_remove" && arity(1, 1)) {
+            LOGOS_TRY_VOID(number(0));
+            return call(Fn::change_group, SqlType{TypeId::text}, std::move(args));
+        }
+        if (name == "msql_group_replace" && arity(2, 2)) {
+            LOGOS_TRY_VOID(number(0));
+            LOGOS_TRY_VOID(text_arg(1));
+            return call(Fn::change_group, SqlType{TypeId::text}, std::move(args));
+        }
+    }
     if (name == "pg_export_snapshot" && arity(0, 0)) {
         return call(Fn::export_snapshot, SqlType{TypeId::text}, std::move(args));
     }

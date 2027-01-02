@@ -515,6 +515,8 @@ public:
     // CL6: pg_reload_conf() (a superuser's; no server: no files, true) and
     // pg_hba_file_rules' rows (a superuser's; no server: none).
     virtual Expected<bool> reload_conf() { return true; }
+    // The server `goes` of the group is to go, one at `comes` to come (ServerHooks::change_group); a superuser's.
+    virtual Expected<std::string> change_group(std::optional<int64_t>, std::optional<std::string>) { return sql_error("0A000", "no session here"); }
     virtual bool in_recovery() const { return false; }
     virtual Expected<std::vector<HbaRuleRow>> hba_file_rules() const { return std::vector<HbaRuleRow>{}; }
     // G13: advisory locks. advisory_take: taken (true); else, `wait`, the

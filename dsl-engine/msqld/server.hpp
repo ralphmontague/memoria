@@ -104,6 +104,7 @@ struct ServerOptions {
     // Of the disk, for each commit of an OLTP store: 1 or 2 (docs/oltp-single-flush-design.md, 4).
     int commit_flushes{1};
     GroupSettings group;                    // --copies and its kin
+    bool no_sync{};
     // Its databases are to be a new group's: the start is to leave a data directory that Server::make_group() can take.
     bool makes_group{};
     // CL6 (docs/msqld-cluster-design.md, C5): pg_hba.conf's path; empty: a
@@ -328,7 +329,7 @@ private:
     std::vector<std::pair<std::string, size_t>> role_references(const Hosted& from, uint64_t rid) const;
     // The group: each database's part of it, then the group itself.
     std::unique_ptr<GroupPart> group_;
-    std::optional<GroupID> group_id_;
+    std::optional<Begins> begins_;                  // what the directory said of it
     // Both are changed when another server's state comes: on the main thread, under the mutex; other threads use them under it.
     mutable std::mutex cluster_mutex_;
     std::shared_ptr<sql::Copy> cluster_copy_;       // the system database's, on the main thread
@@ -347,6 +348,7 @@ private:
     void take_state(const sql::Copies::Given& given);
     std::string group_file(uint32_t oid, const std::string& name) const;
     Expected<void> open_group();
+    std::optional<std::string> gets_nobody_in() const;      // the group's reason, whatever database is asked for
     // Statements on databases (docs/msqld-copies-design.md, 16): what the group has confirmed is done on the main thread, one after another.
     fibers::fiber statements_;
     static constexpr const char* Dropped = ".dropped";  // after the name of a dropped database's file, till the group's state knows

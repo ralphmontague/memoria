@@ -298,24 +298,35 @@ int serve()
     for (const auto& [name, file]: {std::pair{"copies-cert", &ways.certificate}, {"copies-key", &ways.key}, {"copies-ca", &ways.authority}, {"copies-listen", &ways.listen}}) {
         if (opts.count(name)) *file = opts[name].as<std::string>();
     }
-    if (opts.count("copies") || opts.count("copy") || opts.count("copies-cert") || opts.count("copies-key") || opts.count("copies-ca") ||
-        opts.count("copies-listen")) {
-        const char* no = !opts.count("copies") || !opts.count("copy") ? "--copies and --copy go together"
+    so.no_sync = opts.count("no-sync") > 0;
+    {
+        const bool any = opts.count("copies") || opts.count("copy") || opts.count("join") || ways.any();
+        const char* no = !any                   ? nullptr
+                       : !opts.count("copies") != !opts.count("copy") ? "--copies and --copy go together"
+                       : opts.count("join") && !opts.count("copies")  ? "--join goes with --copies and --copy, as msql_group_add() said them"
                        : so.data.empty()        ? "--copies needs --data"
                        : so.makes_group         ? "--make-group comes first, and --copies when the directory was copied to the other servers"
-                       : opts.count("no-sync")  ? "--copies and --no-sync do not go together: a commit that others count on is durable"
+                       : so.no_sync             ? "--copies and --no-sync do not go together: a commit that others count on is durable"
+                       : opts.count("copy") && !opts["copy"].as<uint64_t>() ? "--copy is a number from 1"
                                                 : nullptr;
         if (no) {
             std::cerr << "msqld: " << no << "\n";
             return 2;
         }
-        auto g = msqld::GroupSettings::of(opts["copies"].as<std::string>(), opts["copy"].as<uint64_t>(), std::move(ways));
+        auto g = msqld::GroupSettings::of(opts.count("copies") ? opts["copies"].as<std::string>() : std::string(), opts.count("copy") ? opts["copy"].as<uint64_t>() : 0, std::move(ways));
         if (!g) {
             std::cerr << "msqld: " << g.error().message() << "\n";
             return 2;
         }
         so.group = std::move(*g);
         so.group.log_mb = opts["copies-log"].as<uint64_t>();
+        if (opts.count("join")) {
+            so.group.join = opts["join"].as<std::string>();
+            if (!msqld::is_group(so.group.join)) {
+                std::cerr << "msqld: --join " << so.group.join << ": no group's identifier, as msql_group_add() gives it\n";
+                return 2;
+            }
+        }
     }
     if (so.makes_group) {
         if (so.data.empty() || opts.count("no-sync")) {
@@ -638,6 +649,9 @@ int main(int argc, char** argv)
          "ID=NAME@HOST:PORT if a server's certificate is of NAME and not of HOST. One of them leads, and its "
          "sessions write; a COMMIT returns when a majority has it. The sessions of the others read")
         ("copy", boost::program_options::value<uint64_t>(), "ID: which of --copies this server is")
+        ("join", boost::program_options::value<std::string>(),
+         "GROUP: this server comes to a group that is there, with --data an empty directory. msql_group_add() and msql_group_replace() on the server that leads say with "
+         "what to start it. Later starts need neither this nor --copies and --copy: the directory knows them (docs/group-servers-design.md)")
         ("copies-log", boost::program_options::value<uint64_t>()->default_value(1024),
          "MiB of the group's log that are kept for servers of --copies that are away. One that lacks more gets the databases as a whole")
         ("copies-cert", boost::program_options::value<std::string>(),

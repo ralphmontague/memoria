@@ -1129,6 +1129,10 @@ Expected<bool> Session::startup()
             }
         }
         dbname = clip_name(std::move(dbname));
+        if (const auto why = srv_.gets_nobody_in()) {
+            fatal_detail("57P03", "the database system is not ready to accept connections", *why);
+            return false;
+        }
         host_ = srv_.attach(pid, dbname);
         if (!host_ && (srv_.takes_state_ || srv_.is_not_here(dbname))) {
             fatal_detail("57P03", "the database system is not ready to accept connections", "This server gets its databases from another one of the group.");
@@ -2327,22 +2331,13 @@ Expected<void> Server::open()
     }
     namespace fs = std::filesystem;
     std::error_code ec;
-    LOGOS_TRY(group_id_, group_id(options_.data));
+    if (!options_.makes_group) {
+        LOGOS_TRY(begins_, begins_in_group(options_.group, options_.data, [this](uint32_t oid, const std::string& name) { return group_file(oid, name); }));
+        if (begins_ && options_.no_sync) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is of a group, which does not go with --no-sync: a commit that others count on is durable", options_.data);
+    }
     const bool group = options_.group.there();
-    if (group && !group_id_) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{} is no group's: a new one begins with msqld --data DIR --make-group, and with copies of that directory "
-                                                       "on the other servers", options_.data);
-    }
-    if (!group && group_id_ && !options_.makes_group) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "{} has copies on other servers, and what is written here alone would be in none of them: start with "
-                                                       "--copies and --copy (--make-group begins a new group with it)", options_.data);
-    }
     if (fs::create_directories(options_.data, ec)) { LOGOS_TRY_VOID(store::flush_directory(fs::path(options_.data).parent_path())); }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
-    if (group) {
-        // What another server gave, if it was not in its place yet.
-        LOGOS_TRY_VOID(sql::Copies::put_incoming((fs::path(options_.data) / "global").string(), [this](uint32_t oid, const std::string& name) { return group_file(oid, name); }));
-    }
     LOGOS_TRY_VOID(dropped_files());
     // The directory's databases (D1); `postgres` in an empty one.
     std::vector<std::pair<std::string, std::string>> found;
@@ -2366,6 +2361,13 @@ Expected<void> Server::open()
         found.emplace_back(std::move(*name), e.path().string());
     }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
+    if (begins_ && begins_->at.begins) {
+        if (!found.empty()) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "server {} gets its databases from its group, and {} was put into its directory", options_.group.self, found.front().second);
+        }
+        std::fprintf(stderr, "msqld: server %llu has nothing yet, and gets its databases from its group\n", (unsigned long long)options_.group.self);
+        return open_group();
+    }
     if (found.empty() && group) return make_error(ErrorCode::INVALID_ARGUMENT, "{} has no databases", options_.data);
     LOGOS_TRY_VOID(lacks_no_roles(!found.empty()));
     if (found.empty()) found.emplace_back("postgres", file_of("postgres"));
@@ -2386,7 +2388,7 @@ Expected<void> Server::open()
     std::vector<Closed> closed;
     for (auto& [name, path]: found) {
         auto hosted = host(name, path, 0);
-        if (!hosted && group && group_id_->server) {
+        if (!hosted && group && begins_->id.server) {
             // Another server gives it.
             std::fprintf(stderr, "msqld: database %s can't be opened, and is asked of the other servers: %s\n", name.c_str(), to_string(hosted.error()).c_str());
             continue;
@@ -2420,7 +2422,7 @@ Expected<void> Server::open()
     }
     if (auto r = open_cluster(); !r) {
         const std::string why = to_string(r.error());
-        if (group && group_id_->server && options_.group.servers.size() > 1 && !cluster_) {
+        if (group && begins_->id.server && begins_->at.servers.all.size() > 1 && !cluster_) {
             // Till then nobody logs in.
             std::fprintf(stderr, "msqld: the system database can't be opened, and is asked of the other servers: %s\n", why.c_str());
         }
@@ -2442,7 +2444,6 @@ Expected<void> Server::make_group()
 {
     // Until all of it is ready the directory is no group's.
     LOGOS_TRY_VOID(msqld::leave_group(options_.data));
-    group_id_.reset();
     const auto all = hosts();
     for (const auto& h: all) {
         std::error_code ec;
@@ -2461,7 +2462,7 @@ Expected<void> Server::make_group()
 
 Expected<void> Server::open_group()
 {
-    LOGOS_TRY(group_, GroupPart::open(options_.group, *group_id_, options_.data, main_, [this](uint32_t oid) {
+    LOGOS_TRY(group_, GroupPart::open(options_.group, *begins_, options_.data, main_, [this](uint32_t oid) {
         // It was given up, so it is closed.
         const std::string file = closed_file(oid);
         std::error_code ec;
@@ -2493,11 +2494,22 @@ Expected<void> Server::open_group()
         statements_ = fibers::fiber(fibers::attributes{"msqld databases", 8u << 20}, [this] { run_statements(); });
         return 0;
     });
-    if (!group_id_->server) {
-        group_id_->server = options_.group.self;
-        LOGOS_TRY_VOID(write_group_id(options_.data, *group_id_));
+    // Now it has a state's file, and is not to begin without one again.
+    if (auto& id = begins_->id; !id.server || id.joins) {
+        id.server = options_.group.self;
+        id.joins = false;
+        LOGOS_TRY_VOID(write_group_id(options_.data, id));
     }
     return {};
+}
+
+std::optional<std::string> Server::gets_nobody_in() const
+{
+    if (!group_) return std::nullopt;
+    const auto s = group_->copies->status();
+    if (s.removed) return "This server was removed from its group.";
+    if (s.begins) return s.trouble.empty() ? "This server gets its databases from another one of the group." : s.trouble;
+    return std::nullopt;
 }
 
 Expected<void> Server::attach_cluster(Attach how)
@@ -2505,7 +2517,10 @@ Expected<void> Server::attach_cluster(Attach how)
     sql::Copy::Hooks hooks;
     hooks.stopped = [this](const std::string& why) {
         std::fprintf(stderr, "msqld: the copy of the system database on this server has stopped: %s\n", why.c_str());
-        for (const auto& h: hosts()) end_all(*h, "terminating connection: the copy of the roles on this server has stopped");
+        for (const auto& h: hosts()) {
+            end_all(*h, group_->copies->status().removed ? "terminating connection: this server was removed from its group"
+                                                         : "terminating connection: the copy of the roles on this server has stopped");
+        }
     };
     return on(main_, [&]() -> Expected<void> {
         auto& copies = *group_->copies;
@@ -2622,7 +2637,8 @@ sql::Copy::Hooks Server::copy_hooks(const std::shared_ptr<Hosted>& h)
         .stopped = [this, w](const std::string& why) {
             const auto h = w.lock();
             std::fprintf(stderr, "msqld: the copy of database %s on this server has stopped: %s\n", h->name.c_str(), why.c_str());
-            end_all(*h, "terminating connection: the copy of the database on this server has stopped");
+            end_all(*h, group_->copies->status().removed ? "terminating connection: this server was removed from its group"
+                                                         : "terminating connection: the copy of the database on this server has stopped");
         },
     };
 }
@@ -3319,6 +3335,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
     if (options_.group.there()) {
         hooks.group = [this] { return group_ ? group_->rows() : std::vector<sql::GroupRow>(); };
         hooks.copies = [this] { return copy_rows(); };
+        hooks.change_group = [this](std::optional<int64_t> goes, std::optional<std::string> comes) { return group_->change(goes, comes); };
         hooks.place = [this, w = std::weak_ptr<Hosted>(h)]() -> std::optional<sql::LogPlace> {
             const auto own = w.lock();
             if (!own || !own->copy) return std::nullopt;
@@ -3717,8 +3734,7 @@ Expected<void> Server::dropped_files() const
     for (const auto& e: fs::directory_iterator(options_.data, ec)) if (e.path().filename().string().ends_with(std::string(".mdb") + Dropped)) files.push_back(e.path());
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
     if (files.empty()) return {};
-    std::optional<std::vector<std::string>> known;
-    if (options_.group.there()) { LOGOS_TRY(known, sql::Copies::names_in((fs::path(options_.data) / "global").string())); }
+    const std::vector<std::string>* const known = begins_ && begins_->at.there ? &begins_->at.names : nullptr;
     for (const fs::path& f: files) {
         const auto name = decode_name(std::string_view(f.filename().string()).substr(0, f.filename().string().size() - std::string_view(Dropped).size() - 4));
         const fs::path was = f.parent_path() / f.stem();

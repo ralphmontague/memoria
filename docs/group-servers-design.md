@@ -1,6 +1,6 @@
 # Servers that come to a group of msqld and go
 
-Status: 2027-01-01, approved by the user, with the proposals of section 12. SE-a and SE-b are built (sections 14 and 15), in one process: msqld does not use them yet. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
+Status: 2027-01-01, approved by the user, with the proposals of section 12. SE-a, SE-b and SE-c are built (sections 14 to 16): msqld has all of it but what is in SE-d. It is step SH-e of [self-healing-design.md](self-healing-design.md) (section 8 there).
 
 A machine of a group is lost, or what its server promised to the others is. Another one has to take its place while the group works. This says who asks for it, where the list of servers is kept, and what the command line means after that.
 
@@ -115,7 +115,7 @@ Three functions, for superusers, on the server that leads (25006 elsewhere, with
 |---|---|
 | the first one in a directory of `--make-group` | `--copies "1=ADDRESS" --copy 1`: the group's first list |
 | the first one of a server that joins | as the function said |
-| any later one | not needed. If they are given, the group's list counts, and the log has a line for each address that differs. Another number or another group is refused |
+| any later one | not needed. If they are given, the group's list counts, and the log has a line for each address that differs. Another number or another group is refused. Before the group has confirmed a list, what `--copies` says counts (section 16) |
 
 So what a service file says goes on working after servers were replaced, without a change. The files of the certificates and `--copies-listen` are of the machine and not of the group: they are given at each start.
 
@@ -132,7 +132,7 @@ So what a service file says goes on working after servers were replaced, without
 `msql_group` gets two columns:
 
 - `role`: `votes`, `comes`, `goes`;
-- `waits`: what the next step waits for, on the server that leads. "it has not been started yet", "it gets the databases, 3 of 7", "it lacks 120000 entries", "no majority would answer without it".
+- `waits`: what the next step waits for, on the server that leads. "server 4 (10.0.0.8) does not answer: it may not have been started yet", "server 4 (10.0.0.8) gets the databases", "server 4 has the entries up to 120, confirmed are 9000", "of the 2 servers that would vote then, 1 answer".
 
 Servers that were removed are not in it. The log of each server has a line for each change of the list, and the leader's one for each change of the votes.
 
@@ -234,3 +234,23 @@ Tests:
 **Tests.** `ctest -R "group: a server that begins with nothing"`; `copies: a server comes to a group, and gets all from it`, `a new server that is told of one other tells nobody that he was removed`, `a server that is lost is replaced, at its own address`, `a server that answers stays till the new one has its vote`, `a server that comes is taken back, and who was to go for it stays`, `a new server that is killed on its way`, `a server that had a vote does not begin with an empty directory`, `one server becomes five, and one again`, `a server that was away for too long is the only other one that is left`, `what a server that comes or goes is refused`. In `copies: whatever happens to servers and messages` three of six seeds have servers that come, go, are replaced, taken back, and lose their machines or directories, beside all the other troubles; at the end the last list is carried out, and every server that runs is in it (SE1 to SE4). Fifteen deliberate faults were found by them.
 
 **Costs.** *2027-01-01, `build/release`, three servers on one machine, one client that inserts one row a transaction, `perf stat --per-thread` on the server that leads, before SE-a and after SE-b.* The group's thread takes 88.8 to 90.2 thousand instructions of the program for a COMMIT before, and 91.3 to 92.8 after: 2.6 thousand more, for the status that says more and the entries that it remembers. The whole server takes about 1.3 million and more for it, with the reactors' waiting, which differs by more than that from run to run. What the leader does for the list it does with a tick, and nothing at all when all is as the list says.
+
+## 16. SE-c in detail
+
+**The functions** are `Fn::change_group` and `ServerHooks::change_group`. They return text: the two that bring a server what it is to be started with, `msql_group_remove()` "server 3 goes". A null argument makes a null, and nothing is done. What was asked for is not undone by a ROLLBACK, as with PostgreSQL's functions that act on a server. Errors: 22023 for an address that is none, 42501 for who is no superuser, 55000 on a server that is of no group or was started without a way to others, and those of sections 4 and 15.
+
+**What a directory says** is read before anything in it is opened: `begins_in_group()` in `dsl-engine/msqld/group.cpp`, with `Copies::at()`. It gives the number, the list, whether the server has nothing yet, and whether it was removed. So `--copies` and `--copy` are needed only for the first start, and for one that joins till it has its first state. The ways, `--copies-cert` and its kin or `--copies-plain`, are of the machine, and are given each time.
+
+**The list and the command line.** Till the group has confirmed a list each server has only its own word for one, and the command line counts, as before this document. A group that was made with `--copies` on all servers can so still be given other addresses by it. From the first `msql_group_add()`, `_remove()` or `_replace()` on the group's list counts (EQ3).
+
+**`global/group.id`** has the line `joins 1` from before the new server's first start till its `group.state` is there. Without that line a directory whose `group.state` is gone does not start, as until now. An empty directory may have files of the administrator's, as `pg_hba.conf`; one with databases or with anything in `global` is refused.
+
+**A group of one server** has connections too if it was told of a way to others, so it listens at its own address. Else it can't be given a second one.
+
+**The links follow** by `HrpcLinks::set_servers_soon()`, which does not wait: the group's thread would stand still, and lose the lead, while the reactor's thread does something long.
+
+**Who logs in** to a server that has nothing yet, or was removed, gets 57P03 with the reason, whatever database is asked for and before who it is. The sessions of a server that is removed end with 57P01, "this server was removed from its group".
+
+**A server that is replaced at its own address** may have answered a moment ago. For 2 s after that the call is refused with 42710, "is to be stopped first".
+
+**Tests**: `ctest -R msqld.servers`, `tests/msqld/group_servers_test.py`. `replaced` and `certificates`: while a client writes, a machine is lost and replaced elsewhere, one that lost its directory is replaced at its own address, the leader is replaced while it works, a new server is killed three times on its way, and one comes back after it was removed. At the end every server has each row that the client was told of, and all start again by what their directories say. It was here that the copy of a cold store turned out slow ([io-stack-design.md](io-stack-design.md), Q7). `grows`: one server becomes five and one again, each time by removing the one that leads; two of five are lost; and what is refused. Seven deliberate faults in `group.cpp` were found by them.

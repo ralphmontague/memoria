@@ -1315,6 +1315,15 @@ public:
         StackSuspend suspend;   // the server's main thread reads the file
         return e_.domains->reload_conf();
     }
+    Expected<std::string> change_group(std::optional<int64_t> goes, std::optional<std::string> comes) override
+    {
+        if (e_.st->catalog().has_roles() && !current_who(e_).super) {
+            return sql_error("42501", std::format("permission denied for function msql_group_{}", !comes ? "remove" : goes ? "replace" : "add"));
+        }
+        if (!e_.domains || !e_.domains->change_group) return sql_error("55000", "this database is not one of a group of servers");
+        StackSuspend suspend;   // till the group has confirmed it
+        return e_.domains->change_group(goes, std::move(comes));
+    }
     Expected<std::vector<Database::HbaRuleRow>> hba_file_rules() const override
     {
         if (e_.st->catalog().has_roles() && !current_who(e_).super) return sql_error("42501", "permission denied for view pg_hba_file_rules");

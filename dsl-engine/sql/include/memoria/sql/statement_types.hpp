@@ -137,6 +137,8 @@ struct GroupRow {
     std::optional<int64_t> term, confirmed, last, kept;     // of this one: entries of its log, the first that is there
     std::string trouble;
     std::optional<int64_t> certificate_until;   // microseconds from 2000-01-01. None: it has none, or this server is not connected to it
+    std::string role;                           // votes, comes, goes
+    std::string waits;                          // on the server that leads: what the next step of its coming or going waits for
 };
 // A database of this server that has copies (msql_copies).
 // Of a database in a group (docs/replica-reads-design.md, 6): entries of the group's log.
