@@ -24,11 +24,13 @@ import os
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
 
 MSQLD, WORK, KIND = sys.argv[1:4]
+SHIM = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else None       # names_shim.cpp
 _path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "copies_test.py")
 _src = open(_path).read()
 _ns = {"__name__": "msqld_group_servers", "__file__": _path}
@@ -531,6 +533,21 @@ def moves():
         g.start(n)
         all_connected()
         w.go_on("server %d has moved, that %s" % (n, "led" if leads else "followed"))
+    # A directory is one process's, also for what begins with a change of its files: the server that works there goes on, and starts again.
+    n = next(n for n in g.servers if n != g.leader())
+    mine = lambda: {f: open(os.path.join(g.dir(n), "global", f)).read() for f in ("group.id",)}
+    before = mine()
+    cut = os.path.join(g.dir(n), "being_made.mdb.new")       # a start takes that for what a crash left
+    open(cut, "w").close()
+    for args in (("--make-group",), ("--move", "%d=127.0.0.1:1" % n), ("--copies-plain",)):
+        code, said = one_line("--data", g.dir(n), *args)
+        check(code == 1 and "another msqld works in" in said, "%s beside a server: %s %s" % (args[0], code, said))
+    check(mine() == before and os.path.exists(cut) and "\nmoves " not in open(os.path.join(g.dir(n), "global", "group.state")).read(), "nothing was changed: %s" % mine())
+    os.remove(cut)
+    g.servers[n].kill()
+    g.start(n)
+    all_connected()
+    w.go_on("others tried server %d's directory" % n)
     # One that could not hear of it.
     n = next(n for n in g.servers if n != g.leader())
     g.servers[n].kill()
@@ -540,6 +557,20 @@ def moves():
     g.start(n)
     all_connected()
     w.go_on("server %d was told by --move" % n)
+    # One moves while another one is away, and then who led is away. The two that are there have a majority, though one of them has the old address.
+    lead = g.leader()
+    n, late = (m for m in g.servers if m != lead)
+    g.servers[late].kill()
+    moved(n, g.address())
+    soon("server %d hears where it is to be" % n, lambda: shown(n)[str(n)] == g.at[n])
+    g.servers[n].stop()
+    g.start(n)
+    w.go_on("server %d has moved while server %d was away" % (n, late))
+    g.servers[lead].kill()
+    g.start(late)
+    w.go_on("server %d hears from server %d where that is" % (late, n))
+    g.start(lead)
+    all_connected()
     # All are elsewhere, and none was asked before.
     w.end(*g.servers)
     g.stop()
@@ -583,6 +614,16 @@ def moves():
             open(path, "w").write(old)
             g.start(lead)
             g.servers[lead].kill()
+            # What it gives up is said before it is forgotten, whoever reads that.
+            if SHIM:
+                d = g.dir(lead) + "_cut"
+                shutil.copytree(g.dir(lead), d)
+                last = "remove " + os.path.join(d, "global", "group.id")
+                env = dict(os.environ, LD_PRELOAD=SHIM, NAMES_LOG=os.path.join(WORK, "names"), NAMES_KILL=last + "\n")
+                r = subprocess.run([MSQLD, "--data", d, "--make-group"], capture_output=True, text=True, env=env, timeout=60)
+                check(r.returncode == -9 and "gives up its group" in r.stdout, "killed when it was given up: %s %s" % (r.returncode, r.stdout + r.stderr))
+                code, said = one_line("--data", d, "--make-group")
+                check(code == 0 and "begins a new group" in said, "--make-group once more: %s" % said)
         for n in g.at if round_ else (lead,):
             id_ = group_id(g.dir(n))
             code, said = one_line("--data", g.dir(n), "--make-group")

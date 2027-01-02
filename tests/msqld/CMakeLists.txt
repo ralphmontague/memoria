@@ -168,7 +168,8 @@ if (MSQLD_PYTHON)
   endif()
   foreach(kind ${MSQLD_SERVERS_TESTS})
     add_test(NAME msqld.servers.${kind}
-      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/group_servers_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/servers_${kind} ${kind})
+      COMMAND ${MSQLD_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/group_servers_test.py $<TARGET_FILE:msqld> ${CMAKE_CURRENT_BINARY_DIR}/servers_${kind} ${kind}
+              $<$<AND:$<TARGET_EXISTS:msqld_names_shim>,$<STREQUAL:${kind},moves>>:$<TARGET_FILE:$<IF:$<TARGET_EXISTS:msqld_names_shim>,msqld_names_shim,msqld>>>)
     set_tests_properties(msqld.servers.${kind} PROPERTIES LABELS msqld TIMEOUT 300)
   endforeach()
   if(TARGET HRPCQuicLib)

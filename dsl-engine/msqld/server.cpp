@@ -2331,6 +2331,7 @@ Expected<void> Server::open()
     }
     namespace fs = std::filesystem;
     std::error_code ec;
+    LOGOS_TRY(held_, hold_directory(options_.data));
     if (!options_.makes_group) {
         LOGOS_TRY(begins_, begins_in_group(options_.group, options_.data, [this](uint32_t oid, const std::string& name) { return group_file(oid, name); }));
         if (begins_ && options_.no_sync) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is of a group, which does not go with --no-sync: a commit that others count on is durable", options_.data);
@@ -2338,6 +2339,7 @@ Expected<void> Server::open()
     const bool group = options_.group.there();
     if (fs::create_directories(options_.data, ec)) { LOGOS_TRY_VOID(store::flush_directory(fs::path(options_.data).parent_path())); }
     if (ec) return make_error(ErrorCode::IO, "{}: {}", options_.data, ec.message());
+    if (!held_) { LOGOS_TRY(held_, hold_directory(options_.data)); }
     LOGOS_TRY_VOID(dropped_files());
     // The directory's databases (D1); `postgres` in an empty one.
     std::vector<std::pair<std::string, std::string>> found;

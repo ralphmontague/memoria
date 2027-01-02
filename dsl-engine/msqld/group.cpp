@@ -29,8 +29,10 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 namespace memoria::msqld {
@@ -55,6 +57,28 @@ bool one_host(std::string_view a, std::string_view b)
     return std::ranges::equal(a, b, {}, lower, lower);
 }
 
+}
+
+Expected<std::shared_ptr<void>> hold_directory(const std::string& data)
+{
+    struct Held {
+        int fd;
+        ~Held() { ::close(fd); }
+    };
+    static std::mutex lock;
+    static std::map<std::string, std::weak_ptr<void>> held;
+    std::error_code ec;
+    if (!fs::exists(data, ec)) return nullptr;
+    const std::lock_guard guard(lock);
+    auto& here = held[fs::canonical(data, ec).string()];
+    if (auto h = here.lock()) return h;
+    const int fd = ::open(data.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return make_error(ErrorCode::IO, "{}: {}", data, std::strerror(errno));
+    auto h = std::make_shared<Held>(fd);
+    // Where directories have no locks those of the databases' files are left.
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK) return make_error(ErrorCode::CONFLICT, "another msqld works in {}", data);
+    here = h;
+    return h;
 }
 
 bool is_group(std::string_view text)

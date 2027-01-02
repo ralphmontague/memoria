@@ -18,7 +18,7 @@ Without certificates the servers of a group talk over TCP, and whoever reaches a
 | | |
 |---|---|
 | QUIC with certificates on both sides, and who the other one is (`Session::peer_identity()`) | built, tested, `[mtls]` |
-| `HrpcLinks`: from each server a connection to each other one, over which it sends; a hello with the group, the numbers of both, the build | built, over TCP |
+| `HrpcLinks`: from each server a connection to each other one, over which it sends; a hello with the group, the numbers of both, the build, and since version 4 where the caller is called ([group-servers-design.md](group-servers-design.md), 17) | built, over TCP |
 | a hello from a number that is not in the list, or that is for another server | refused |
 | msqld with QUIC, `--tls-cert` and the like for its clients, `--service-keys` for services that it calls | built, and has nothing to do with the group |
 

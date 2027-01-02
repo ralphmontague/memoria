@@ -331,6 +331,7 @@ private:
     // The other databases' references to a role (DROP ROLE's DETAIL).
     std::vector<std::pair<std::string, size_t>> role_references(const Hosted& from, uint64_t rid) const;
     // The group: each database's part of it, then the group itself.
+    std::shared_ptr<void> held_;                    // the data directory
     std::unique_ptr<GroupPart> group_;
     std::optional<Begins> begins_;                  // what the directory said of it
     // Both are changed when another server's state comes: on the main thread, under the mutex; other threads use them under it.

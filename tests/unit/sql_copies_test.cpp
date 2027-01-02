@@ -3555,9 +3555,15 @@ TEST_CASE("copies: a server comes to a group, and gets all from it", "[sql][copi
     CHECK(until([&] { return lead.copies->status().waits_for.contains("does not answer: it may not have been started yet") && lead.copies->status().waits_at == 4; }));
     CHECK(votes(lead) == Ids{1, 2, 3});
     Server& n = g.comes(4, lead.copies->servers());
-    CHECK(n.copies->status().begins);
-    CHECK(n.copies->databases() == std::map<uint32_t, std::string>());
-    CHECK_FALSE(n.usable(A));
+    {
+        const bool usable = n.usable(A);
+        const auto has = n.copies->databases();
+        if (n.copies->status().begins) {
+            CHECK(has == std::map<uint32_t, std::string>());
+            CHECK_FALSE(usable);
+        }
+        else CHECK(until([&] { return n.states == 1; }));       // it has got all by now
+    }
     REQUIRE(carried_out(g, {1, 2, 3, 4}));
     CHECK_FALSE(n.copies->status().begins);
     CHECK(n.states == 1);
@@ -3711,7 +3717,9 @@ TEST_CASE("copies: a new server that is killed on its way", "[sql][copies]")
         REQUIRE(until([&] { return n.states == 1; }));
         REQUIRE(fs::exists(n.dir.path / "incoming" / "list"));
         dies();
-        CHECK(n.copies->status().begins == all);
+        // With nothing it asks once more, and may have got it by now.
+        if (all) CHECK(until([&] { return n.states == 2; }));
+        else CHECK_FALSE(n.copies->status().begins);
     }
     SECTION("who leads is lost, and who gives the files") {
         n.holds = true;

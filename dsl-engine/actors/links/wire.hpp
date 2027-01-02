@@ -62,6 +62,8 @@ struct Hello {
     std::string group;
     uint64_t from{}, to{}, shards{};
     std::string build;
+    std::string host;           // where `from` is to be called
+    uint64_t port{};
 
     Bytes bytes() const
     {
@@ -70,6 +72,8 @@ struct Hello {
         w.text(group);
         for (const uint64_t n: {from, to, shards}) w.number(n);
         w.text(build);
+        w.text(host);
+        w.number(port);
         return std::move(w.out);
     }
     // Of another version only that is known.
@@ -84,6 +88,8 @@ struct Hello {
         h.to = r.number();
         h.shards = r.number();
         h.build = r.text();
+        h.host = r.text();
+        h.port = r.number();
         return r.ok && !r.more() ? std::optional(std::move(h)) : std::nullopt;
     }
 };

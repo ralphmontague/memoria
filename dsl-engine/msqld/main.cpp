@@ -338,6 +338,8 @@ int serve()
             std::cerr << "msqld: " << to_string(why) << "\n";
             return 1;
         };
+        const auto held = msqld::hold_directory(data);
+        if (!held) return failed(held.error());
         auto old = msqld::gives_up_group(data);
         if (!old) return failed(old.error());
         if (*old) {
@@ -350,7 +352,11 @@ int serve()
             auto said = r ? server.ends_group(stop_signal_pending) : Expected<std::string>(std::unexpected(std::move(r.error())));
             server.leave_group();
             server.close_all();
-            if (said) std::printf("msqld: %s: %s\n", data.c_str(), said->c_str());
+            if (said) {
+                // It is not known any more a moment later.
+                std::printf("msqld: %s: %s\n", data.c_str(), said->c_str());
+                std::fflush(stdout);
+            }
             else if (error_code(said.error()) != ErrorCode::CORRUPT_DATA) return failed(said.error());
             else std::cerr << "msqld: " << data << ": the databases stay as their files are, and may lack the last commits, since the group's log can't be read: " << to_string(said.error()) << "\n";
         }
@@ -368,6 +374,11 @@ int serve()
         if (so.data.empty()) {
             std::cerr << "msqld: --move needs --data\n";
             return 2;
+        }
+        const auto held = msqld::hold_directory(so.data);
+        if (!held) {
+            std::cerr << "msqld: " << held.error().message() << "\n";
+            return 1;
         }
         auto all = msqld::GroupSettings::list(to, "--move");
         auto r = all ? msqld::move_in_group(so.data, *all) : Expected<std::string>(std::unexpected(std::move(all.error())));

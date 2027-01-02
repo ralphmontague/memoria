@@ -1790,6 +1790,7 @@ Expected<void> Storage::rollback()
     }
     explicit_ = false;
     implicit_ = false;
+    aborted_ = false;       // also of one that has no snapshot any more: end_statement() ends nothing then
     if (impl_->path != impl_->txn_path) {
         impl_->path = impl_->txn_path;
         catalog_->version++;

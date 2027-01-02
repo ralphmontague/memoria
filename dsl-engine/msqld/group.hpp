@@ -36,6 +36,10 @@ namespace memoria::msqld {
 // The system database's number in the group; the others have their OIDs, which are larger.
 constexpr uint32_t SystemDatabase = 1;
 
+// A data directory is one process's: to be asked for before anything in it is changed, also by what was cut short there. It is held as long as somebody here has
+// what this returns. None: there is no such directory yet.
+Expected<std::shared_ptr<void>> hold_directory(const std::string& data);
+
 struct GroupSettings {
     using Address = actors::HrpcLinks::Address;
     std::map<uint64_t, Address> servers;                        // --copies; the group's list counts when it has one

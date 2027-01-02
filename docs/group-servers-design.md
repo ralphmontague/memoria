@@ -267,12 +267,15 @@ Tests:
 
 - **The links keep a connection that works.** `HrpcLinks::set_servers()` ended the connection to a server whose address is another one now. Then the server that moves would never hear that the list with its new address is confirmed, and would start at the old one. A connection to an address that changed stays till it breaks, and the next one goes to the new address. Not so if the certificate is to have another name then: that connection ends at once, as the key of the old name may be stolen (GL2 of [group-links-design.md](group-links-design.md)). A server without a name of its own in the list goes by its host, so one that goes to another host and keeps its certificate is moved to `OLDHOST@NEWHOST:PORT`; else it is stopped and gets `--move`.
 - **The server that moves** has the new address in its state, and listens there from its next start on. Its own links go on with the one that they were made with.
+- **It says itself where it is**, in the hello of each connection that it makes (2027-01-02). Who has an older list, and gets no answer at the address there, tries that one in turn. Without it a group could stay without a leader though a majority was there: the one server that had confirmed the new address was lost, and the other one answered to the old one ([group-review.md](group-review.md)). The list stays what counts: its address is tried first, and the name of the certificate is the list's. So behind a port that is forwarded all is as before.
 
 **`msqld --data DIR --move "1=ADDRESS,2=ADDRESS"`** on a stopped server changes addresses in `group.state`, and ends. It takes only numbers that the list has.
 
 - Each is kept as a pair, from and to, and counts as long as the list that the group has confirmed has the old address. An entry of the log that is read again can't bring that back, and a later list wins.
 - Who leads and has such pairs gives the group the list with the new addresses. Then all have confirmed it, and the pairs go.
 - It is also the way for one server that was stopped before it heard of `msql_group_move()`.
+
+**A directory is one process's** (2027-01-02): a start, `--move` and `--make-group` hold it from before their first change till they end, and another one is refused with "another msqld works in DIR".
 
 **`--make-group` in a directory of a group** gives that group up.
 

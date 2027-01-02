@@ -360,7 +360,7 @@ TEST_CASE("messages of groups in a batch, and damaged ones", "[links]")
         CHECK_FALSE(wire::unpack(w.out, [](uint64_t, replication::Message&&) { FAIL("it was given"); }, [](uint64_t, actors::Bytes&&) { FAIL("it was given"); }));
     }
     // A hello.
-    wire::Hello h{3, "a group", 1, 2, 24, "a build"};
+    wire::Hello h{3, "a group", 1, 2, 24, "a build", "db1.lab", 6000};
     const auto bytes = h.bytes();
     const auto back = wire::Hello::of(bytes, 3);
     REQUIRE(back);
@@ -870,13 +870,19 @@ TEST_CASE("addresses that change", "[links]")
     CHECK(told[0] + told[2] == 0);
     CHECK(comes(0, 2));
 
-    // One is elsewhere.
+    // One is elsewhere, and says so itself: the others find it before they have its new address, and as long as it is there.
     links[2]->stop();
+    CHECK(in(5s, [&] { return !links[0]->connected(3) && !links[1]->connected(3); }));
     auto moved = servers({1, 2, 3});
     moved[3].port = at[3];
     open(2, moved);
-    CHECK(in(5s, [&] { return !links[0]->connected(3); }));
+    CHECK(in(10s, [&] { return connected(0, 2) && connected(1, 2); }));
+    CHECK(comes(0, 2));
+    CHECK(comes(2, 1));
+    links[2]->stop();
+    CHECK(in(5s, [&] { return !links[0]->connected(3) && !links[1]->connected(3); }));
     CHECK_FALSE(in(200ms, [&] { return links[0]->connected(3); }));
+    open(2, moved);
     for (const size_t i: {0, 1}) must(links[i]->set_servers_soon(moved));       // from a thread that is not to wait
     CHECK(in(10s, [&] { return connected(0, 1) && connected(0, 2) && connected(1, 2); }));
     CHECK(comes(0, 2));
@@ -1752,17 +1758,20 @@ TEST_CASE("a server that was killed and is there again", "[links][certificates]"
 {
     certified = true;
     reactor_runs();
-    const auto at = ports(3);
+    const auto at = ports(4);
     Between between(at[2], at[1]);
     Got got, back;
     auto s = settings(1, at);
     s.servers.erase(3);
+    s.servers.erase(4);
     s.servers[2].port = at[2];
     s.silence = 20s;
     const auto one = must(HrpcLinks::make(s));
     must(one->start(back.take(), back.hear()));
     auto t = settings(2, at);
     t.servers.erase(3);
+    t.servers.erase(4);
+    t.servers[1].port = at[3];                  // else it would say where it is, and be called there
     t.silence = 20s;
     auto two = must(HrpcLinks::make(t));
     must(two->start(got.take(), got.hear()));
@@ -1821,17 +1830,20 @@ TEST_CASE("a network that goes and comes back", "[links][certificates]")
 {
     certified = true;
     reactor_runs();
-    const auto at = ports(3);
+    const auto at = ports(4);
     Between between(at[2], at[1]);
     Got got, back;
     auto s = settings(1, at);
     s.servers.erase(3);
+    s.servers.erase(4);
     s.servers[2].port = at[2];
     s.silence = 1000ms;
     s.longest = 2000ms;
     const auto one = must(HrpcLinks::make(s));
     auto t = settings(2, at);
     t.servers.erase(3);
+    t.servers.erase(4);
+    t.servers[1].port = at[3];                  // else it would say where it is, and be called there
     const auto two = must(HrpcLinks::make(t));
     must(one->start(back.take(), back.hear()));
     must(two->start(got.take(), got.hear()));

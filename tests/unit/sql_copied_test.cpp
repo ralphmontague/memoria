@@ -458,6 +458,36 @@ TEST_CASE("copied: who leads shows nothing without a proof", "[sql][copied]")
         CHECK(tried(one.db, "select count(*) from t") == "ok");
         CHECK(ask_elsewhere(*a->db, "select count(*) from t") == "1");
     }
+    // It is lost just as a statement fails in a transaction, which goes on without a snapshot till its end. The end is one.
+    for (const std::string end: {"rollback", "commit"}) {
+        INFO(end);
+        proof->time = 100;
+        proof->term = a->st().last_place().term + 3;
+        must(a->st().lead(proof->term, proof));
+        a->st().tell(std::make_unique<Server::Sink>(*a));
+        Database one = a->db->session();
+        exec(one, "begin");
+        exec(one, "insert into t values (3, 'three')");
+        proof->time = 3000;
+        std::string result;
+        fibers::fiber f([&] { result = tried(one, "insert into t values (1, 'again')"); });
+        pass();
+        CHECK(result == "");
+        a->st().tell(nullptr);
+        a->st().stop_leading();
+        f.join();
+        CHECK(result == "23505");
+        a->go_back();
+        a->st().follow();
+        CHECK(one.transaction_status() == 'E');
+        CHECK(tried(one, "select 1") == "25P02");
+        CHECK(tried(one, end) == "ok");
+        CHECK(one.transaction_status() == 'I');
+        CHECK(tried(one, "select count(*) from t") == "ok");
+        exec(one, "begin");
+        CHECK(tried(one, "select count(*) from t") == "ok");
+        exec(one, "commit");
+    }
 }
 
 // Whoever reads "this server leads" beside rows takes them for all that is confirmed.

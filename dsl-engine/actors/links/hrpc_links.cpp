@@ -69,7 +69,7 @@ using std::chrono::milliseconds;
 namespace {
 
 // What a hello begins with, raised by hand when anything here changes.
-constexpr uint64_t WIRE = 3;
+constexpr uint64_t WIRE = 4;
 
 // Till a connection is there, and till the other side has said who it is.
 constexpr milliseconds OPENING{5000};
@@ -208,6 +208,9 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             bool done{};
             Expected<std::vector<reactor::IPAddress>> got;
         };
+        Address called;                         // where the last try was: `address`, or where it says that it is
+        bool elsewhere{};                       // the next one goes to the latter, if that is another place
+        bool again{};                           // it said so just now
         std::shared_ptr<Asked> asked;           // what is not answered yet, or was too late for the last try
         std::vector<reactor::IPAddress> known;  // the last answer, in order
         size_t turn{};                          // which one of them is next, and stays while it is good
@@ -248,6 +251,13 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
     std::map<const st::Session*, PoolSharedPtr<st::Session>> sessions;       // the pointers themselves compare as bool
     std::map<uint64_t, std::string> said;       // refused here
     std::map<const st::Session*, uint64_t> heard;       // whose sessions those are that were let in
+    // Where the servers that talk to this one say that they are. Who moved knows it first: the list with its new address may have been confirmed by others, and if
+    // this server can't answer it there, those two may be unable to confirm anything. It counts as long as that connection does.
+    struct Says {
+        const st::Session* in;
+        Address at;
+    };
+    std::map<uint64_t, Says> says;
     bool closed{};
     size_t fibers{};
     fibers::mutex mutex;
@@ -316,7 +326,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
 
     // ---- What comes
 
-    wire::Hello hello(uint64_t to) const { return {WIRE, settings.group, settings.self, to, settings.shards, settings.build}; }
+    wire::Hello hello(uint64_t to) const { return {WIRE, settings.group, settings.self, to, settings.shards, settings.build, own.host, own.port}; }
 
     using Who = Optional<st::PeerIdentity>;
     // Whether the one with this certificate is the server of this number.
@@ -385,11 +395,23 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         said.erase(h->from);
         const auto* const session = ctx->session().get();
         heard[session] = h->from;
+        if (h->port && h->port < 65536 && is_host(h->host)) {
+            says[h->from] = {session, {h->host, uint16_t(h->port), {}}};
+            if (const auto p = peer(h->from); p && !p->connected && !one_place(p->address, {h->host, uint16_t(h->port), {}})) {
+                p->elsewhere = p->again = true;
+                p->wakes.notify_all();
+            }
+        }
         struct Forgets {
-            std::map<const st::Session*, uint64_t>& all;
+            Impl& all;
             const st::Session* one;
-            ~Forgets() { all.erase(one); }
-        } const forgets{heard, session};
+            uint64_t from;
+            ~Forgets()
+            {
+                all.heard.erase(one);
+                if (const auto it = all.says.find(from); it != all.says.end() && it->second.in == one) all.says.erase(it);
+            }
+        } const forgets{*this, session, h->from};
         Bytes parts;
         while (true) {
             LOGOS_TRY(const bool more, from->pop(m));
@@ -464,12 +486,21 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
 
     // ---- What goes
 
+    static bool one_place(const Address& a, const Address& b) { return a.host == b.host && a.port == b.port; }
+    // The list comes first: behind a port that is forwarded a server does not know where the others reach it. The name of its certificate is that of the list,
+    // whatever it says itself.
+    Address where_to(const Peer& p) const
+    {
+        const auto it = says.find(p.id);
+        return it == says.end() || !p.elsewhere || one_place(it->second.at, p.address) ? p.address : Address{it->second.at.host, it->second.at.port, name_of(p.address)};
+    }
+
     // Where to look for it now. None: nobody knows. Names are asked for in another thread, and who asked does not wait for long: a server of names that is gone
     // takes half a minute, and the one that is called may be where it was.
     std::optional<reactor::IPAddress> where_is(const std::shared_ptr<Peer>& of)
     {
         Peer& p = *of;
-        const std::string& host = p.address.host;
+        const std::string host = p.called.host;
         if (const auto ip = reactor::parse_ipv4(U8StringView(host))) {
             return *ip;
         }
@@ -530,6 +561,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             }
             else {
                 p.turn++;
+                p.elsewhere = one_place(p.called, p.address);
             }
             {
                 const std::lock_guard guard(p.lock);
@@ -542,7 +574,8 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             // A try that took its time was a pause.
             const auto took = std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - began);
             std::unique_lock guard(p.mutex);
-            p.wakes.wait_for(guard, good ? pause : std::max(settings.pause, pause - took), over);
+            p.wakes.wait_for(guard, good ? pause : std::max(settings.pause, pause - took), [&] { return over() || p.again; });
+            if (std::exchange(p.again, false)) pause = settings.pause;
         }
     }
 #ifdef MEMORIA_LINKS_QUIC
@@ -562,7 +595,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
         rh::QuicClientOptions o;
         o.session = quic_options();
         o.address = p.at;
-        o.port = p.address.port;
+        o.port = p.called.port;
         o.quic.tls = files.as_client;
         o.quic.server_name = name_of(p.address);
         o.quic.idle_timeout = settings.silence;
@@ -651,9 +684,15 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
 #endif
     Expected<PoolSharedPtr<st::Session>> open(const std::shared_ptr<Peer>& of)
     {
+        if (const Address to = std::exchange(of->called, where_to(*of)); to.host != of->called.host) {
+            of->asked.reset();
+            of->known.clear();
+            of->unknown.clear();
+            of->turn = 0;
+        }
         const auto at = where_is(of);
         if (!at) {
-            return make_error(ErrorCode::IO, "nobody knows where \"{}\" is", of->address.host);
+            return make_error(ErrorCode::IO, "nobody knows where \"{}\" is", of->called.host);
         }
         of->at = *at;
 #ifdef MEMORIA_LINKS_QUIC
@@ -661,7 +700,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
             return open_quic(of);
         }
 #endif
-        auto config = hrpc::TCPClientSocketConfig::of_host(U8String(at->to_string()), of->address.port);
+        auto config = hrpc::TCPClientSocketConfig::of_host(U8String(at->to_string()), of->called.port);
         config.set_connect_timeout(OPENING);
         config.set_peer_timeout(settings.silence);
         limits(config);
@@ -984,12 +1023,7 @@ struct HrpcLinks::Impl: std::enable_shared_from_this<Impl> {
                 // It is to hear of that itself, if it is still where it was. The next connection goes to where it is then. One that is to have
                 // another name in its certificate is none of us until it shows that (GL2).
                 if (it != servers.end() && x.second->connected && (plain(settings) || name_of(it->second) == name_of(x.second->address))) {
-                    Peer& p = *x.second;
-                    p.address = it->second;
-                    p.asked.reset();
-                    p.known.clear();
-                    p.unknown.clear();
-                    p.turn = 0;
+                    x.second->address = it->second;
                     return false;
                 }
                 old.push_back(x.second);
