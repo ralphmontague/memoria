@@ -70,6 +70,9 @@ struct Copy::Impl {
     fibers::condition_variable shows;   // something was agreed on
     fibers::condition_variable due;     // a consistency point is, before its time
     bool much{};                        // so much has come
+    fibers::condition_variable adds;    // the database is to be added up
+    bool to_add{};
+    std::string differs;                // from the copies of most other servers, and in what
 
     Impl(uint32_t database, const Database& s, std::shared_ptr<Channel> to, Hooks hooks, size_t piece_bytes, std::chrono::milliseconds point_every,
          std::chrono::milliseconds disk_every):
@@ -92,6 +95,8 @@ struct Copy::Impl {
     Expected<void> last_point();
     void show();
     void make_copy(const std::string& path);
+    void add_up();
+    Expected<void> differs_in(const Event& e);
     fibers::fiber copier;
     bool copying{};
     void stop(std::string why, bool sick = false);
@@ -100,6 +105,8 @@ struct Copy::Impl {
     static constexpr size_t Stack = size_t(8) << 20;                    // of a fiber that writes to the store
     static constexpr std::chrono::milliseconds LooksEvery{500};         // whether the store takes writers
     static constexpr uint64_t MostNew{uint64_t(64) << 20};              // bytes of new blocks without a consistency point
+    // The database is added up for so long, and then others have its thread for four times as long.
+    static constexpr std::chrono::microseconds Adds{1000};
 };
 
 // The group's part makes them, and a test that is the group itself.

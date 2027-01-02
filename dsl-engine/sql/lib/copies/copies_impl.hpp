@@ -77,12 +77,22 @@ Expected<std::pair<uint64_t, GroupServers>> servers_of(std::span<const uint8_t> 
 
 // ---- The two threads
 
+// What a copy adds up to after the transaction `number` (docs/copies-compared-design.md, 4).
+struct Summed {
+    uint64_t number{}, term{};
+    int64_t at{};                   // when it was asked for
+    uint64_t total{};
+    std::map<uint64_t, uint64_t> all;       // by containers
+};
+
 struct Event {
-    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, CONFIRMED, COPY, REMOVED, STOP };
+    // DIFFERS: the copy is not as those of the servers in `text`, in `containers`.
+    enum class Kind: uint8_t { PIECE, AGREED, LOST, REACHED, LEAD, LEADER, CONFIRMED, COPY, REMOVED, DIFFERS, STOP };
     Kind kind{};
     uint64_t number{};              // AGREED: the last transaction's; REACHED, LEAD: the term
     Piece piece;
     std::string text;               // LEADER; REMOVED: why this server is none of the group's any more
+    std::vector<uint64_t> containers{};
 };
 
 // What wakes the group's thread.
@@ -142,6 +152,7 @@ struct Channel {
     std::string wants_copy;             // a file to be made for another server, of what is confirmed. None: nobody waits for it any more
     std::string damaged;                // a block of its file is bad, and the rest goes on; empty: none that is known
     std::string resigns;                // why this server is to give up its lead now
+    std::optional<Summed> summed;       // after the last transaction that asked for it
 
     // The group's thread. False: not taken, everything is to be given again.
     bool give(Event e);
@@ -161,6 +172,7 @@ struct Channel {
     std::string is_damaged();
     std::string copy_wanted();      // not made yet
     void told_copied(Copied c);
+    void told_summed(Summed s);
     // False: there is no room for it.
     bool send(Piece& piece, bool wait);
 

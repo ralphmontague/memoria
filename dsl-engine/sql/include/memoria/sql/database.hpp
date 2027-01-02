@@ -325,6 +325,7 @@ public:
         // The group of servers that this one is of, and its databases there (docs/msqld-copies-design.md).
         std::function<std::vector<GroupRow>()> group;
         std::function<std::vector<CopyRow>()> copies;
+        std::function<Expected<std::string>(std::optional<std::string> database)> compare_copies;      // msql_compare() (docs/copies-compared-design.md, 6)
         // msql_group_add(), _remove() and _replace() (docs/group-servers-design.md, 4): the server with the number `goes` is to go, one at the address `comes` to
         // come. Returns when the group has confirmed it, with what the new one is to be started with. `moves`, msql_group_move(): the server `goes` stays, and is
         // at `comes` from now on.

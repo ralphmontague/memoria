@@ -51,6 +51,21 @@ public:
     // it now: an open transaction, or its last commit. `entries`: how many were compared.
     static Expected<std::string> difference(Storage& a, Storage& b, uint64_t* entries = nullptr);
 
+    // A session's view of its last commit for as long as this is there, if it has none of its own.
+    struct Reading {
+        Storage::Impl& m;
+        bool opened{};
+        explicit Reading(Storage::Impl& m): m(m) {}
+        Reading(const Reading&) = delete;
+        ~Reading() { if (opened) m.drop_branch(); }
+        Expected<void> begins()
+        {
+            if (m.open()) return {};
+            opened = true;
+            return m.open_view();
+        }
+    };
+
     // The commands applied since the last commit() or drop(), as text.
     const std::string& trace() const noexcept { return trace_; }
 

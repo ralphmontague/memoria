@@ -1,6 +1,6 @@
 # Databases compared between the servers of a group
 
-Status: 2027-01-02, draft; the choices of section 9 are made by their recommendations, as the user left them to me. Follows [msqld-copies-design.md](msqld-copies-design.md), 14.3, and [self-healing-design.md](self-healing-design.md), 7.
+Status: 2027-01-02, built (section 10); the choices of section 9 are made by their recommendations, as the user left them to me. Follows [msqld-copies-design.md](msqld-copies-design.md), 14.3, and [self-healing-design.md](self-healing-design.md), 7.
 
 ## 1. In short
 
@@ -22,7 +22,7 @@ Status: 2027-01-02, draft; the choices of section 9 are made by their recommenda
 
 A sum is of use only if all take it of the same contents, and followers show transactions in groups, each at its own time. So a comparison is a transaction of the database itself:
 
-1. On the leader a transaction writes the time into the database's document, `compared`, and has one more command, `compare`. It gets a number N as any other, and goes through the log.
+1. On the leader a transaction writes the time into the database's document, `compared`. That is all it does, and a server that applies it knows by this what it is. It gets a number N as any other, and goes through the log.
 2. Each server takes a snapshot of its database after transaction N and before N + 1. A follower shows N by itself and takes what it shows. The leader, where several commits are shown at once, shows N apart.
 3. The snapshot stays while it is read. Writers and readers go on. The blocks that they free are kept till then, so the file may grow by what is written meanwhile.
 
@@ -83,3 +83,20 @@ A file of the copy that is replaced is not kept.
 | Q2. With no majority | a message, nothing replaced |
 | Q3. By itself | once a week, a fifth of the database's thread |
 | Q4. A server without a group | no comparison. A walk that only looks for damaged blocks could come later by the same code |
+
+## 10. What is built
+
+2027-01-02. The storage's part is `Storage::compare_copies()` and `Storage::sums()` ([follower.cpp](../dsl-engine/sql/lib/storage/follower.cpp)), the group's is `copies_impl::Compared` ([compared.cpp](../dsl-engine/sql/lib/copies/compared.cpp)), msqld's [compares.cpp](../dsl-engine/msqld/compares.cpp). Notes have the kind byte 4; a server that does not know it leaves them out, and counts as one that said nothing.
+
+- A database of more than 4096 containers is told as one sum, so the message of a difference does not say in which tables.
+- A new comparison of a database gives up the one that is not done. The results of each are in `msql_copies` from the moment that a server has its own sum; `same` grows as the others' come.
+- Who leads and has a copy that differs gives up the lead and is then as any other. Its clients get what a lost lead gives them.
+- `msql_compare()` inside a transaction block is refused (25001), on a server that does not lead 25006.
+
+**What it costs.** 1 million rows of 75 bytes with two indexes, 170 MB, all in the caches: 0.95 thousand million user instructions, 0.84 s with a fifth of the thread. A SELECT that reads the whole table takes 1.42 thousand million. Ordinary commits do nothing more than look at one flag.
+
+**How it was tried.**
+
+- Two storages: one and the same transaction gives one and the same sums, while others write; one row that differs is found, its table and its index named.
+- Three servers, where one that follows and then the one that leads has another row: it gets the database, and the next comparison finds all the same. Two servers: a message only.
+- The random tests of groups with comparisons between all that happens there, and about 250 comparisons in storms over real servers ([group-review.md](group-review.md)), which end with one that must find all copies the same: no false alarm.

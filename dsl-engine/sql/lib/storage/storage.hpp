@@ -435,6 +435,29 @@ public:
     Expected<void> checkpoint();
     // Why its store takes no writers until it is opened again (writers_refused() of the store), or a confirmed commit could not be written; empty: it does.
     std::string writers_refused() const;
+    // ---- Copies that are compared (docs/copies-compared-design.md)
+    // On the leader: a transaction, its number, after which each server is to add up its copy. It returns as a COMMIT does.
+    Expected<uint64_t> compare_copies(int64_t now);
+    Expected<int64_t> compared_at();        // when that was last, 0: never
+    // What the containers' entries add up to, one after another in their order.
+    struct Sums {
+        struct One {
+            uint64_t sum{}, entries{};
+            friend bool operator==(const One&, const One&) = default;
+        };
+        SWMRPlace place;
+        int64_t at{};                       // when it was asked for
+        std::map<uint64_t, One> all;        // by their numbers
+        uint64_t bytes{};
+        uint64_t total() const noexcept;
+    };
+    // Called when such a transaction is shown here, whoever leads, on the database's thread. It is not to wait, nor to read the database.
+    void on_compare(std::function<void ()> fn);
+    // The sums of the last one, once; none: there is nothing to add up. A session of its own, which has nothing open. `pause` is called every few entries and
+    // may let other fibers run; false: no more.
+    Expected<std::optional<Sums>> sums(const std::function<bool ()>& pause);
+    // What a container is of, for people: "the table public.t".
+    Expected<std::string> container_of(uint64_t container);
     // The first block that was found bad on its disk (damaged() of the store); empty: none was. It may read the disk.
     std::string damaged() const;
     // Tests': as if a reader had met one.

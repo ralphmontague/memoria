@@ -2557,6 +2557,96 @@ TEST_CASE("copies: a server with a damaged block gives up the lead and gets the 
     g.same(A);
 }
 
+namespace {
+// A change that nobody else hears of. The server is stopped and started again for it.
+void change_secretly(Server& s, uint32_t oid, const std::string& what)
+{
+    s.kill();
+    {
+        SWMRPlace place;
+        {
+            Database db = must(Copies::open_database(s.dir.file(oid)));
+            auto& st = storage(db);
+            if (st.place_before()) must(st.settle_doubt(true));
+            place = st.last_place();
+            must(st.checkpoint());
+        }
+        must(must(Database::open(s.dir.file(oid), StoreKind::oltp)).exec(what));
+        Database db = must(Copies::open_database(s.dir.file(oid)));
+        CHECK(storage(db).last_place() == place);
+    }
+    must(s.open());
+}
+}
+
+// CD4 (docs/copies-compared-design.md).
+TEST_CASE("copies: a copy that differs is found and replaced", "[sql][copies][compared]")
+{
+    const size_t many = GENERATE(3, 2);
+    Group g(many, {A, B}, "insert into t select i, 'row ' || i from generate_series(1, 2000) i", 21);
+    for (auto& s: g.servers) CHECK(tried(g.led(A).db(A), std::format("insert into t values ({}, 'x')", 10000 + s->id)) == "ok");
+    g.same(A);
+    const auto compares = [&](uint32_t oid) {
+        uint64_t n = 0;
+        REQUIRE(until([&] {
+            Server* const l = g.leader(oid);
+            if (!l || l->closing) return false;
+            l->busy++;
+            auto r = l->dbs.at(oid).copy->compare(int64_t(Clock::now().time_since_epoch().count() / 1000));
+            l->busy--;
+            if (r) n = *r;
+            return bool(r);
+        }));
+        return n;
+    };
+    const auto result = [&](Server& s, uint32_t oid) {
+        const auto all = s.copies->status().compared;
+        const auto it = all.find(oid);
+        return it == all.end() ? Copies::Compared{} : it->second;
+    };
+    // They are the same, and all know it.
+    for (const uint32_t oid: {A, B}) {
+        const uint64_t n = compares(oid);
+        for (auto& s: g.servers) {
+            CHECK(until([&] { const auto r = result(*s, oid); return r.number == n && r.same.size() == many; }));
+            CHECK((result(*s, oid).enough && !result(*s, oid).differs && result(*s, oid).others.empty()));
+        }
+    }
+    const bool leads = GENERATE(false, true);
+    Server& bad = *g.servers[0];
+    INFO(many << " servers, the one that differs leads: " << leads);
+    change_secretly(bad, A, "update t set s = 'another row' where id = 77");
+    if (leads) g.make_lead(A, bad);
+    else if (&g.led(A) == &bad) g.make_lead(A, *g.servers[1]);
+    CHECK(tried(g.led(A).db(A), "insert into t values (20000, 'nobody has seen it')") == "ok");
+    CHECK(until([&] { return ask(bad.db(A), "select count(*) from t where id = 20000") == "1"; }));
+    CHECK(ask(bad.db(A), "select s from t where id = 77") == "another row");
+    const uint64_t n = compares(A);
+    if (many == 2) {
+        // Nobody can say which one is right.
+        for (auto& s: g.servers) {
+            CHECK(until([&] { const auto r = result(*s, A); return r.number == n && r.others.size() == 1; }));
+            CHECK((!result(*s, A).enough && !result(*s, A).differs));
+        }
+        pass(300ms);
+        for (auto& s: g.servers) CHECK((s->states == 0 && s->dbs.at(A).copy->status().damaged.empty()));
+        return;
+    }
+    for (size_t i = 1; i < many; i++) CHECK(until([&] { const auto r = result(*g.servers[i], A); return r.number == n && r.others == std::vector<uint64_t>{1} && r.enough; }));
+    const bool came = until([&] { return bad.states == 1 && !bad.closing; });
+    INFO(g.tell(A));
+    REQUIRE(came);
+    CHECK(bad.stayed == std::set<uint32_t>{B});
+    CHECK(ask(bad.db(A), "select s from t where id = 77") == "row 77");
+    g.same(A);
+    const uint64_t last = compares(A);
+    for (auto& s: g.servers) {
+        CHECK(until([&] { const auto r = result(*s, A); return r.number == last && r.same.size() == many; }));
+        CHECK(s->states == (s.get() == &bad));
+    }
+    g.same(B);
+}
+
 TEST_CASE("copies: a server with a damaged block leads on if no other one can", "[sql][copies]")
 {
     const auto room = std::make_shared<std::atomic<bool>>(false);
@@ -4183,12 +4273,23 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     // A server is killed only when no session of it is in the middle of a statement: these are of this thread.
     const auto end = Clock::now() + std::chrono::seconds(longer ? std::atoi(longer) : 3);
     // On a machine that is full all of it takes longer.
-    const auto few = [&] { return waited <= 20 || fresh <= 20 || led_reads <= 20 || commits <= 20 || (moves && moved["removed"] < 2); };
+    size_t compared = 0, agreed = 0;
+    std::set<std::string> differ;             // no copy does
+    const auto few = [&] { return waited <= 20 || fresh <= 20 || led_reads <= 20 || commits <= 20 || compared < 4 || agreed < 4 || (moves && moved["removed"] < 2); };
     while (Clock::now() < end || (few() && Clock::now() < end + 60s)) {
         pass(std::chrono::milliseconds(20 + pick(150)));
         if (moves) move(false);
         Server& s = *g.servers[pick(g.servers.size())];
         if (!s.up()) continue;
+        if (Server* const l = g.leader(pick(2) ? A : B); l && !l->closing && !l->quiets && pick(2)) {
+            l->busy++;
+            for (const uint32_t oid: {A, B}) if (l->leads(oid) && !l->closing && l->dbs.at(oid).copy->compare(next)) compared++;
+            l->busy--;
+        }
+        for (auto& x: g.servers) if (x->up()) for (const auto& [oid, r]: x->copies->status().compared) {
+            agreed += r.enough;
+            if (!r.others.empty()) differ.insert(std::format("database {} after {} on server {}", oid, r.number, x->id));
+        }
         switch (pick(moves ? 9 : 6)) {
             case 6: case 7: case 8: break;
             case 5: {
@@ -4291,6 +4392,9 @@ TEST_CASE("copies: whatever happens to servers and messages", "[sql][copies]")
     INFO(reads << " reads, " << led_reads << " where it was led, " << lost_leads << " lost the lead, " << overlaps << " commits beside an old leader, " << waited << " places reached, "
               << in_vain << " not, " << fresh << " fresh reads, " << nobody << " got none");
     if (moves) CHECK(moved["removed"] > 1);
+    CHECK(differ == std::set<std::string>());
+    CHECK(compared > 3);
+    CHECK(agreed > 3);
     CHECK(waited > 20);
     CHECK(fresh > 20);
     CHECK(old == std::vector<std::string>());

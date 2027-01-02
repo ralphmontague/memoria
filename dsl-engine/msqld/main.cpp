@@ -320,6 +320,11 @@ int serve()
         }
         so.group = std::move(*g);
         so.group.log_mb = opts["copies-log"].as<uint64_t>();
+        so.group.compare_days = opts["compare-every"].as<double>();
+        if (!(so.group.compare_days >= 0)) {
+            std::cerr << "msqld: --compare-every " << so.group.compare_days << ": days, or 0\n";
+            return 2;
+        }
         if (opts.count("join")) {
             so.group.join = opts["join"].as<std::string>();
             if (!msqld::is_group(so.group.join)) {
@@ -703,6 +708,9 @@ int main(int argc, char** argv)
          "what to start it. Later starts need neither this nor --copies and --copy: the directory knows them (docs/group-servers-design.md)")
         ("copies-log", boost::program_options::value<uint64_t>()->default_value(1024),
          "MiB of the group's log that are kept for servers of --copies that are away. One that lacks more gets the databases as a whole")
+        ("compare-every", boost::program_options::value<double>()->default_value(7),
+         "DAYS: how often the servers of --copies compare their copies of each database, 0: only by msql_compare(). Each reads all of it once, beside its sessions. A copy "
+         "that is not as that of most others is replaced (docs/copies-compared-design.md)")
         ("copies-cert", boost::program_options::value<std::string>(),
          "this server's certificate (PEM), by which the others of --copies know it: of its NAME or HOST there, as a subject alternative name, and both for servers "
          "and for clients (docs/group-links-design.md says how to make one). Read again at SIGHUP and pg_reload_conf(), as the next two")

@@ -170,7 +170,7 @@ Who uses it: `Copies::open_database()` for each database, `Copies::open()`, `att
 
 What a database's part does after `Copies::halt()`: it waits for `Copy::stop()`. A COMMIT that waits then gets 40003.
 
-**A difference between two copies is noticed only in part.** A follower stops if a piece can't be applied, if a RID is taken, or if a number is left out or has another term. A row with other contents is noticed when a transaction changes or removes it: the leader sends a number of the rows as they were (RD-e, **check**), and a copy that has others stops and gets the database from the leader. Rows that nobody touches are not compared. `Follower::difference()` compares two whole databases, and only tests call it.
+**A difference between two copies is noticed only in part.** A follower stops if a piece can't be applied, if a RID is taken, or if a number is left out or has another term. A row with other contents is noticed when a transaction changes or removes it: the leader sends a number of the rows as they were (RD-e, **check**), and a copy that has others stops and gets the database from the leader. Rows that nobody touches are not compared. `Follower::difference()` compares two whole databases, and only tests call it. *Since 2027-01-02 the servers compare whole databases from time to time: [copies-compared-design.md](copies-compared-design.md).*
 
 Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: servers stop, are killed and cut off, messages are lost, doubled and delayed, and each writer notes what it was told. `MEMORIA_COPIES_SEED` and `MEMORIA_COPIES_SECONDS` give another run or a longer one.
 
@@ -286,7 +286,7 @@ Tests: `tests/unit/sql_copies_test.cpp` (`[copies]`). The last one is random: se
 
 1. MC-c, section 13.
 2. MC-d, section 16. A server whose `global/catalog.mdb` is damaged or gone asks the others for it, as for any database's file: [self-healing-design.md](self-healing-design.md), 16.
-3. A comparison of whole databases between servers from time to time: only rows that a transaction touches are compared (section 11).
+3. A comparison of whole databases between servers from time to time: only rows that a transaction touches are compared (section 11). *Built: [copies-compared-design.md](copies-compared-design.md).*
 4. Q5 of the same document: the cost of `-ffp-contract=off` and what the math library does. Until it is decided a command does not compute with floating numbers.
 5. Connections with certificates: QUIC for `HrpcLinks`, [group-links-design.md](group-links-design.md). Built: `--copies-cert`, `--copies-key`, `--copies-ca`.
 

@@ -432,6 +432,50 @@ def sessions(g):
     w.terminate()
 
 
+COMPARED = "SELECT min(compared_at) > %s, min(same), max(differ) FROM msql_copies"
+
+
+# All servers add up their copies, and have the same (docs/copies-compared-design.md, 6).
+def compared(g):
+    lead = g.leader("app")
+    c = connect(g.servers[lead], "app")
+    said = q(c, "SELECT msql_compare('app')")[0][0]
+    check("adds up database app as after transaction" in said, "msql_compare(): %s" % said)
+    for n in g.live():
+        g.shows(n, "SELECT same, differ, now() - compared < interval '1 minute' FROM msql_copies WHERE datname = 'app'", [["3", "0", "t"]])
+        check(ask(g.servers[n], "SELECT count(*) FROM msql_copies WHERE datname IS DISTINCT FROM 'app' AND compared IS NOT NULL") == [["0"]], "only app was compared")
+    said = q(c, "SELECT msql_compare()")[0][0]
+    check(said.count("as after transaction") == 4 and "the system database" in said, "msql_compare() of all: %s" % said)
+    for n in g.live():
+        g.shows(n, COMPARED % 0, [["t", "3", "0"]])
+    refused(c, "SELECT msql_compare('nothing')", "3D000", 'database "nothing" does not exist')
+    q(c, "BEGIN")
+    refused(c, "SELECT msql_compare('app')", "25001", "cannot run inside a transaction block")
+    q(c, "ROLLBACK")
+    q(c, "CREATE ROLE compares LOGIN")
+    q(c, "SET ROLE compares")
+    refused(c, "SELECT msql_compare('app')", "42501", "permission denied for function msql_compare")
+    q(c, "RESET ROLE")
+    q(c, "DROP ROLE compares")
+    c.terminate()
+    other = connect(g.servers[g.followers("app")[0]], "app")
+    refused(other, "SELECT msql_compare('app')", "25006", "this server does not lead them")
+    other.terminate()
+
+
+# By themselves, each time that so many days have gone.
+def compared_often():
+    g = Group("often")
+    for n in g.dirs:
+        g.start_as(n, "--compare-every", "0.000005")
+    g.leader("app")
+    for after in (0, 10):
+        was = [int(x[0]) for x in [ask(g.servers[n], "SELECT coalesce(min(compared_at), 0) FROM msql_copies")[0] for n in g.dirs]] if after else [0, 0, 0]
+        for n, at in zip(g.dirs, was):
+            g.shows(n, COMPARED % at, [["t", "3", "0"]])
+    g.stop()
+
+
 # The lead goes at the leader's stop: a session that listens hears of it, the others lead soon, and the server comes back with all.
 def handed(g):
     lead = g.leader("app")
@@ -1215,6 +1259,7 @@ def timed(fn, *args):
 
 def everything():
     timed(refusals)
+    timed(compared_often)
     g = Group("g", databases=("app", "other"))
     old = os.path.join(WORK, "old.mdb")
     shutil.copyfile(os.path.join(g.dirs[1], "app.mdb"), old)
@@ -1226,6 +1271,7 @@ def everything():
     c.terminate()
     g.start(2, 3)
     timed(sessions, g)
+    timed(compared, g)
     timed(handed, g)
     timed(watched, g)
     timed(seen_by_all, g, 10)

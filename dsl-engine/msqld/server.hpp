@@ -398,6 +398,13 @@ private:
     std::map<uint32_t, std::string> damaged_;           // databases with a bad block, and which; under dbs_mutex_
     std::map<uint32_t, Sick> sick_;                     // by OID, under dbs_mutex_; a healed one stays for msql_health
     std::atomic<bool> heals_{};
+    // Copies that are compared (docs/copies-compared-design.md, 6)
+    Expected<std::string> compare_copies(const std::optional<std::string>& database);
+    Expected<uint64_t> compare_copy(const std::string& name, int home, const std::shared_ptr<sql::Copy>& copy);
+    void look_after_copies();                           // each second
+    fibers::fiber comparer_;                            // likewise, as the next one
+    std::atomic<bool> compares_{};
+    std::chrono::steady_clock::time_point led_from_{}, compare_next_{};
     fibers::fiber healer_;                              // on the main thread, one at a time
     std::map<std::string, std::chrono::steady_clock::time_point> told_;     // errors of disks in the log, under dbs_mutex_
     std::string placing_;                               // why the files of a state are not in their places yet, under dbs_mutex_

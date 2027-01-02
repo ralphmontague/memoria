@@ -1315,6 +1315,15 @@ public:
         StackSuspend suspend;   // the server's main thread reads the file
         return e_.domains->reload_conf();
     }
+    Expected<std::string> compare_copies(std::optional<std::string> database) override
+    {
+        if (e_.st->catalog().has_roles() && !current_who(e_).super) return sql_error("42501", "permission denied for function msql_compare");
+        if (!e_.domains || !e_.domains->compare_copies) return sql_error("55000", "this database is not one of a group of servers");
+        // It is a transaction of its own, which may wait for this one.
+        if (e_.st->in_transaction()) return sql_error("25001", "msql_compare() cannot run inside a transaction block");
+        StackSuspend suspend;
+        return e_.domains->compare_copies(std::move(database));
+    }
     Expected<std::string> change_group(std::optional<int64_t> goes, std::optional<std::string> comes, bool moves) override
     {
         if (e_.st->catalog().has_roles() && !current_who(e_).super) {

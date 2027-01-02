@@ -364,6 +364,7 @@ Expected<void> Follower::objects(CommandReader& in)
         }
         if (size) {
             LOGOS_TRY(x.is, Storage::Impl::decode(doc));
+            if (rid == DatabaseOid && x.was && x.was->compared != x.is->compared) m_.compares = true;
             if (std::ranges::any_of(x.is->containers, temp_id)) return damaged(Command::objects);   // no store here has one
         }
         const Span<const uint8_t> bytes(doc.data(), doc.size());
@@ -901,19 +902,87 @@ Expected<std::map<uint64_t, Kind>> containers_of(Storage::Impl& m)
     return r;
 }
 
+// The same, without what is each server's own: the mark of two phases.
+Expected<uint64_t> each_common_entry(Storage::Impl& m, uint64_t n, Kind kind, const std::function<bool (int64_t, std::string_view)>& fn)
+{
+    if (n != ObjectsCtr) return each_entry(m, n, kind, fn);
+    return each_entry(m, n, kind, [&](int64_t k, std::string_view v) {
+        if (k != int64_t(DatabaseOid)) return fn(k, v);
+        auto o = Storage::Impl::decode({reinterpret_cast<const uint8_t*>(v.data()), v.size()});
+        if (!o || o->twophase.empty()) return fn(k, v);
+        o->twophase.clear();
+        auto e = Storage::Impl::encode(*o);
+        return e ? fn(k, {reinterpret_cast<const char*>(e->data()), e->size()}) : fn(k, v);
+    });
+}
+
+void add_entry(uint64_t& sum, int64_t k, std::string_view v) noexcept { sum = mark_after(sum, std::hash<std::string_view>{}(v) ^ uint64_t(k) * 0x9E3779B97F4A7C15ull); }
+
 }   // namespace
+
+uint64_t Storage::Sums::total() const noexcept
+{
+    uint64_t h = all.size();
+    for (const auto& [n, x]: all) h = mark_after(mark_after(mark_after(h, n), x.sum), x.entries);
+    return h;
+}
+
+Expected<std::optional<Storage::Sums>> Storage::sums(const std::function<bool ()>& pause)
+{
+    auto& m = *impl_;
+    auto& c = *m.copied();
+    if (!c.compares) return std::nullopt;
+    if (m.open()) return make_error(ErrorCode::INVALID_ARGUMENT, "the sums of a database are made by a session that has nothing open");
+    Sums r;
+    r.place = c.compares->place();
+    LOGOS_TRY_VOID(m.take_kept_view(std::exchange(c.compares, nullptr)));
+    struct Reading {
+        Storage::Impl& m;
+        ~Reading() { m.drop_branch(); }
+    } reading{m};
+    LOGOS_TRY(const auto of, containers_of(m));
+    LOGOS_TRY(const auto d, m.object(DatabaseOid));
+    r.at = d.compared;
+    bool on = true;
+    size_t since = 0;
+    for (const auto& [n, kind]: of) {
+        Sums::One& one = r.all[n];
+        LOGOS_TRY(one.entries, each_common_entry(m, n, kind, [&](int64_t k, std::string_view v) {
+            add_entry(one.sum, k, v);
+            r.bytes += v.size();
+            since += v.size() + 256;
+            if (since >= 16384) {
+                since = 0;
+                on = pause();
+            }
+            return on;
+        }));
+        if (!on) return std::nullopt;
+    }
+    return r;
+}
+
+Expected<std::string> Storage::container_of(uint64_t container)
+{
+    auto& m = *impl_;
+    if (container == ObjectsCtr || container == NamesCtr || container == DependsCtr) return "the catalog";
+    Follower::Reading reading(m);
+    LOGOS_TRY_VOID(reading.begins());
+    std::string r;
+    LOGOS_TRY_VOID(each_entry(m, ObjectsCtr, Kind::rows, [&](int64_t, std::string_view v) {
+        const auto o = Impl::decode({reinterpret_cast<const uint8_t*>(v.data()), v.size()});
+        if (!o || !std::ranges::contains(o->containers, container)) return true;
+        r = std::format("the {} \"{}\"", o->kind, o->name);
+        return false;
+    }));
+    return r.empty() ? std::format("container {}", container) : r;
+}
 
 Expected<std::string> Follower::difference(Storage& a, Storage& b, uint64_t* entries)
 {
     // A session outside of a transaction reads the last commit.
-    struct Reading {
-        Storage::Impl& m;
-        const bool opened;
-        ~Reading() { if (opened) m.drop_branch(); }
-    } ra{*a.impl_, !a.impl_->open()}, rb{*b.impl_, !b.impl_->open()};
-    for (const auto* r: {&ra, &rb}) {
-        if (r->opened) { LOGOS_TRY_VOID(r->m.open_view()); }
-    }
+    Reading ra(*a.impl_), rb(*b.impl_);
+    for (auto* r: {&ra, &rb}) { LOGOS_TRY_VOID(r->begins()); }
     LOGOS_TRY(const auto ca, containers_of(*a.impl_));
     LOGOS_TRY(const auto cb, containers_of(*b.impl_));
     if (ca != cb) {
@@ -931,22 +1000,11 @@ Expected<std::string> Follower::difference(Storage& a, Storage& b, uint64_t* ent
     for (const auto& [n, kind]: ca) {
         // The first pass compares what the entries add up to, the second finds the one.
         Expected<void> bad{};
-        const bool docs = n == ObjectsCtr;
-        auto shown = [&](Storage& s, const std::function<bool (int64_t, std::string_view)>& fn) {
-            return each_entry(*s.impl_, n, kind, [&](int64_t k, std::string_view v) {
-                if (!docs || k != int64_t(DatabaseOid)) return fn(k, v);
-                // The mark of two phases is each server's own.
-                auto o = Storage::Impl::decode({reinterpret_cast<const uint8_t*>(v.data()), v.size()});
-                if (!o || o->twophase.empty()) return fn(k, v);
-                o->twophase.clear();
-                auto e = Storage::Impl::encode(*o);
-                return e ? fn(k, {reinterpret_cast<const char*>(e->data()), e->size()}) : fn(k, v);
-            });
-        };
+        auto shown = [&](Storage& s, const std::function<bool (int64_t, std::string_view)>& fn) { return each_common_entry(*s.impl_, n, kind, fn); };
         uint64_t sums[2]{}, counts[2]{};
         for (int i = 0; i < 2; i++) {
             LOGOS_TRY(counts[i], shown(i ? b : a, [&](int64_t k, std::string_view v) {
-                sums[i] = sums[i] * 0x9E3779B97F4A7C15ull + (std::hash<std::string_view>{}(v) ^ uint64_t(k)) + 1;
+                add_entry(sums[i], k, v);
                 return true;
             }));
         }

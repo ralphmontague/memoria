@@ -515,6 +515,8 @@ public:
     // CL6: pg_reload_conf() (a superuser's; no server: no files, true) and
     // pg_hba_file_rules' rows (a superuser's; no server: none).
     virtual Expected<bool> reload_conf() { return true; }
+    // The copies of a database on all servers of the group are to be compared, none: of all (ServerHooks::compare_copies). A superuser's.
+    virtual Expected<std::string> compare_copies(std::optional<std::string>) { return sql_error("0A000", "no session here"); }
     // The server `goes` of the group is to go, one at `comes` to come; or the first one `moves` there (ServerHooks::change_group). A superuser's.
     virtual Expected<std::string> change_group(std::optional<int64_t>, std::optional<std::string>, bool = false) { return sql_error("0A000", "no session here"); }
     virtual bool in_recovery() const { return false; }

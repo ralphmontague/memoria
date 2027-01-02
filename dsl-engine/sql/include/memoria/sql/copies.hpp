@@ -65,6 +65,10 @@ public:
     Status status() const;              // on the database's thread
     // On any thread: it is known what is confirmed, and it has not stopped. Before that nobody is to read the database.
     bool usable() const noexcept;
+    // A transaction after which each server of the group adds up its copy, and they compare (docs/copies-compared-design.md): its number. On the server that
+    // leads, on the database's thread, and returns as a COMMIT. `now`: as a timestamptz has it.
+    Expected<uint64_t> compare(int64_t now);
+    Expected<int64_t> compared_at() const;      // when the last one was, likewise; 0: there was none
     // Likewise. Places in the group's log, of which one that a COMMIT returned with is not past `confirmed` (docs/replica-reads-design.md, 6).
     LogPlace place() const;
     // Likewise. The session that writes, by Database::set_session()'s number; those with a LISTEN.
@@ -160,6 +164,14 @@ public:
         // Tests': where the log is, instead of a file.
         std::function<Expected<store::BlockDevicePtr> (const std::string& path, bool make)> device;
     };
+    // The last comparison of a database, as far as this server knows.
+    struct Compared {
+        uint64_t number{};              // the transaction after which the copies were added up
+        int64_t at{};                   // when that was asked for
+        std::vector<uint64_t> same, others;     // the servers with a vote whose copies are as the one here, this one too, and those whose are not
+        bool enough{};                  // more than half have one
+        bool differs{};                 // and it is not the one here, which is to be replaced
+    };
     struct Status {
         uint64_t leader{};              // 0: nobody that it knows of
         uint64_t term{};
@@ -179,6 +191,7 @@ public:
         std::vector<uint64_t> votes;    // the servers that have one, as far as this one knows
         std::string waits_for;          // it leads, and servers come or go: what the next step of that waits for
         uint64_t waits_at{};            // the server whose step that is
+        std::map<uint32_t, Compared> compared;      // since the server began, by the databases' numbers
         uint64_t found{}, found_term{}; // the last entry that the log had when this server opened it, and that one's term
     };
 

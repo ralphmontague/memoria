@@ -3034,7 +3034,8 @@ void Server::leave_group()
 std::vector<sql::CopyRow> Server::copy_rows() const
 {
     std::vector<sql::CopyRow> r;
-    const auto add = [&](const std::string& name, int home, const std::shared_ptr<sql::Copy>& copy) {
+    const auto compared = group_->copies->status().compared;
+    const auto add = [&](const std::string& name, uint32_t oid, int home, const std::shared_ptr<sql::Copy>& copy) {
         // On its thread alone: with the state of another server it goes, and comes anew.
         auto there = on(home, [&] { return copy ? std::optional(std::pair(copy->status(), copy->place())) : std::nullopt; });
         if (!there) return false;
@@ -3042,9 +3043,12 @@ std::vector<sql::CopyRow> Server::copy_rows() const
         if (s.leads) place.behind_ms.reset();       // it is behind nobody
         r.push_back({.name = name, .state = s.sick ? "sick" : !s.stopped.empty() ? "stopped" : s.doubt ? "starts" : s.leads ? "leads" : s.follows ? "follows" : "waits",
                      .term = int64_t(s.term), .number = int64_t(s.number), .shown = int64_t(s.shown), .stopped = s.stopped, .place = place});
+        if (const auto c = compared.find(oid); c != compared.end()) {
+            r.back().compared = {c->second.at, int64_t(c->second.number), int64_t(c->second.same.size()), int64_t(c->second.others.size())};
+        }
         return true;
     };
-    add({}, main_, cluster_copy_);
+    add({}, SystemDatabase, main_, cluster_copy_);
     // Both as they are at one time: a database goes from one to the other.
     std::vector<std::shared_ptr<Hosted>> here;
     std::map<uint32_t, std::string> missing, closed;
@@ -3056,7 +3060,7 @@ std::vector<sql::CopyRow> Server::copy_rows() const
         missing = not_here_;
     }
     for (const auto& h: here) {
-        if (add(h->name, h->home, h->copy)) {
+        if (add(h->name, h->oid, h->home, h->copy)) {
             missing.erase(h->oid);
             continue;
         }
@@ -3372,6 +3376,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
     if (options_.group.there()) {
         hooks.group = [this] { return group_ ? group_->rows() : std::vector<sql::GroupRow>(); };
         hooks.copies = [this] { return copy_rows(); };
+        hooks.compare_copies = [this](std::optional<std::string> database) { return compare_copies(database); };
         hooks.change_group = [this](std::optional<int64_t> goes, std::optional<std::string> comes, bool moves) { return group_->change(goes, comes, moves); };
         hooks.place = [this, w = std::weak_ptr<Hosted>(h)]() -> std::optional<sql::LogPlace> {
             const auto own = w.lock();

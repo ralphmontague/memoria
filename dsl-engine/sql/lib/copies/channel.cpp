@@ -346,6 +346,15 @@ void Channel::tell_damaged(std::string why)
     bell->ring();
 }
 
+void Channel::told_summed(Summed s)
+{
+    {
+        const std::lock_guard guard(lock);
+        summed = std::move(s);
+    }
+    bell->ring();
+}
+
 std::string Channel::is_damaged()
 {
     const std::lock_guard guard(lock);

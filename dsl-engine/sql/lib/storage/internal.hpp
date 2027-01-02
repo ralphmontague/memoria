@@ -194,6 +194,7 @@ struct ObjDoc {
     uint32_t datoid{};
     // CL3: the database object's last two-phase decision (a cluster's mark: hi, lo).
     std::vector<uint64_t> twophase;
+    int64_t compared{};      // the database object's: when the servers of a group were last to add it up (docs/copies-compared-design.md)
     std::string superuser;   // CL4: a cluster's database object: its bootstrap superuser's name
     std::string locale;      // L1: the database object's locale ("C.UTF-8"; empty: C)
     // G7: the object's owner (a role's RID; 0 the bootstrap superuser); a
@@ -561,6 +562,9 @@ struct Storage::StoreHost {
         std::string disk;            // a confirmed commit could not be shown, since the file can't be written: why
         std::shared_ptr<const LeadProof> proof;      // read by any thread that has found `proves` set
         std::atomic<uint64_t> proves{};              // the term that this server leads in, if it has a proof of that
+        // The database after the last transaction that asks for a comparison, till somebody adds it up (docs/copies-compared-design.md, 3).
+        SharedPtr<ISWMRStoreReadOnlySnapshot<P>> compares;
+        std::function<void ()> on_compare;
         // A commit that changed the catalog is waited for: what shows its catalog, with its point.
         uint64_t shows_seq{};
         std::function<void ()> shows;
@@ -1457,6 +1461,14 @@ struct Storage::Impl {
         if (catalog) sh->catalog_changing.store(false, std::memory_order_seq_cst);
         if (!r) return std::unexpected(std::move(r.error()));
         return {};
+    }
+
+    // The transaction that was shown just now, and none after it, asks for a comparison.
+    void hold_compared()
+    {
+        auto& c = *copied();
+        c.compares = sh->durable_view;
+        if (c.on_compare) c.on_compare();
     }
 
     // The same where nothing waits for the group: all commits are confirmed.
@@ -2682,6 +2694,21 @@ struct Storage::Impl {
         });
     }
 
+    // A snapshot that somebody has kept, on the store's thread.
+    Expected<void> take_kept_view(SharedPtr<ISWMRStoreReadOnlySnapshot<P>> kept)
+    {
+        return catch_as_error([&]{
+            check_head_thread();
+            oview = std::move(kept);
+            oview_point.reset();
+            head_thread = std::this_thread::get_id();
+            heaps.clear();
+            clustereds.clear();
+            index_ctrs.clear();
+            find_catalog();
+        });
+    }
+
     // The writer, begun from the view: what the transaction read is what
     // it writes on (a commit since is found at its COMMIT: 40001).
     [[gnu::cold]] Unexpected point_read_only() const
@@ -2887,6 +2914,7 @@ struct Storage::Impl {
     bool undoing{};
 
     // V-b: a transaction's end is a commit: said to the views' keeper as the writer is let go.
+    bool compares{};             // the transaction asks for a comparison of the database's copies
     bool committed_now{};
     // The savepoints' places in it, by sp_paths' numbers; none: the transaction's start.
     std::vector<std::optional<ViewKeeper::Mark>> sp_views;
@@ -3906,6 +3934,10 @@ struct Storage::Impl {
             LOGOS_TRY(auto a, int_array(arena, o.twophase));
             LOGOS_TRY_VOID(map->put("twophase", a, arena));
         }
+        if (o.compared) {
+            LOGOS_TRY(auto at, detail::dt_make_int(arena, o.compared));
+            LOGOS_TRY_VOID(map->put("compared", at, arena));
+        }
         if (!o.locale.empty()) {
             LOGOS_TRY(auto lc, str_val(arena, o.locale));
             LOGOS_TRY_VOID(map->put("locale", lc, arena));
@@ -4061,6 +4093,7 @@ struct Storage::Impl {
         o.catfmt = num("catfmt");
         o.datoid = uint32_t(num("datoid"));
         o.twophase = nums("twophase");
+        o.compared = int64_t(num("compared"));
         o.superuser = str("superuser");
         o.locale = str("locale");
         o.rolowner = num("rolowner");

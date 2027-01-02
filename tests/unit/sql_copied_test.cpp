@@ -1242,6 +1242,98 @@ TEST_CASE("copied: what cannot have copies", "[sql][copied]")
 
 // MC2 to MC4: any order of commits, confirmations and lost leads. Every COMMIT that returned is there, one that
 // got 40003 is there everywhere or nowhere, and the servers do not differ.
+// CD1 to CD3 (docs/copies-compared-design.md).
+TEST_CASE("copied: what copies add up to after one and the same transaction", "[sql][copied][compared]")
+{
+    const File f = made("create table big (id int primary key, s text); insert into big select i, repeat(md5(i::text), 1 + i % 400) from generate_series(1, 300) i; "
+                        "create index on t (s); create sequence q; create view v as select * from t");
+    auto a = server(f), b = server(f);
+    a->lead(1);
+    b->follow();
+    size_t applied = 0;
+    const auto all_of = [&] { while (applied < a->sent.size()) b->apply(a->sent[applied++]); };
+    int asks[2]{};
+    a->st().on_compare([&] { asks[0]++; });
+    b->st().on_compare([&] { asks[1]++; });
+    const auto sums = [](Server& s, const std::function<bool ()>& pause = [] { return true; }) {
+        Database own = s.db->session();
+        return must(storage(own).sums(pause));
+    };
+    CHECK_FALSE(sums(*a));
+    CHECK(must(a->st().compared_at()) == 0);
+    exec(*a->db, "insert into t select i, 'row ' || i from generate_series(1, 1000) i; select nextval('q')");
+
+    Database on_a = a->db->session();
+    const uint64_t n = must(storage(on_a).compare_copies(1000));
+    CHECK(n == a->st().last_place().number);
+    CHECK(asks[0] == 1);
+    // Nobody waits for the sums, and they are of what was.
+    exec(*a->db, "update t set s = 'later' where id % 3 = 0; create table late (x int); drop table big");
+    all_of();
+    must(b->st().show_applied());
+    CHECK(asks[1] == 1);
+    const auto x = sums(*a), y = sums(*b);
+    REQUIRE((x && y));
+    CHECK(x->place == y->place);
+    CHECK(x->place.number == n);
+    CHECK(x->at == 1000);
+    CHECK(x->all == y->all);
+    CHECK(x->total() == y->total());
+    CHECK(x->bytes > 1'000'000);
+    CHECK_FALSE(sums(*a));                      // once
+    CHECK(must(b->st().compared_at()) == 1000);
+    CHECK(ask(*a->db, "select count(*) from t where s = 'later'") == "333");
+    CHECK(difference(*a, *b) == "");
+
+    // Given up in the middle, and while others write in the pauses.
+    must(storage(on_a).compare_copies(500));    // a clock that went back
+    CHECK(must(a->st().compared_at()) == 1001);
+    int pauses = 0;
+    CHECK_FALSE(sums(*a, [&] { return ++pauses < 3; }));
+    CHECK(pauses == 3);
+    exec(*a->db, "insert into t select i, repeat('x', 500) from generate_series(2000, 4000) i");
+    must(storage(on_a).compare_copies(2000));
+    int at = 5000;
+    const auto u = sums(*a, [&] { exec(*a->db, std::format("insert into t values ({}, 'x'); delete from t where id = {}", at, at - 3000)); at++; return true; });
+    CHECK(at > 5010);
+    all_of();
+    must(b->st().show_applied());
+    const auto v = sums(*b);
+    REQUIRE((u && v));
+    CHECK(u->place == v->place);
+    CHECK(u->all == v->all);
+    CHECK(u->all != x->all);
+    CHECK(difference(*a, *b) == "");
+
+    // One row that differs, in a file that somebody else wrote in: its table, and the index.
+    must(b->st().checkpoint());
+    b->close();
+    {
+        Database alone = must(Database::open(b->file.path, StoreKind::oltp));
+        exec(alone, "update t set s = 'Row 1' where id = 1");
+    }
+    b->open();
+    if (b->st().place_before()) must(b->st().settle_doubt(true));
+    REQUIRE(b->st().last_place() == a->st().last_place());
+    b->follow();
+    b->st().on_compare([&] { asks[1]++; });
+    a->st().on_compare({});
+    must(storage(on_a).compare_copies(3000));
+    all_of();
+    const auto w = sums(*a), z = sums(*b);
+    REQUIRE((w && z));
+    CHECK(w->total() != z->total());
+    std::string in;
+    for (const auto& [c, sum]: w->all) if (!z->all.contains(c) || z->all.at(c) != sum) in += must(a->st().container_of(c)) + "; ";
+    CHECK(in == "the table \"t\"; the index \"t_s_idx\"; ");
+    CHECK(must(a->st().container_of(3)) == "the catalog");
+
+    CHECK(tried(on_a, "begin") == "ok");
+    CHECK(state(storage(on_a).compare_copies(1).error()) == "25001");
+    exec(on_a, "rollback");
+    CHECK(state(b->st().compare_copies(1).error()) == "25006");
+}
+
 TEST_CASE("copied: a random schedule", "[sql][copied]")
 {
     const unsigned seed = GENERATE(range(1u, 13u));

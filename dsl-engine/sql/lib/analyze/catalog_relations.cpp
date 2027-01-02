@@ -2986,13 +2986,14 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     }));
     LOGOS_TRY_VOID(add(PgCatalogOid, "msql_copies",
                        {{"datname", CT::name}, {"state", CT::text}, {"term", CT::i8}, {"last", CT::i8}, {"shown", CT::i8}, {"why", CT::text},
-                        {"entry", CT::i8}, {"behind", CT::i8}},
+                        {"entry", CT::i8}, {"behind", CT::i8}, {"compared", CT::tstz}, {"compared_at", CT::i8}, {"same", CT::i8}, {"differ", CT::i8}},
                        [](StoreAccess&, const SessionCatalog::Contents&) {
         CRows r;
         if (!tls_session) return r;
         for (auto& c: tls_session->copies()) {
             r.push_back({c.name.empty() ? Cell{} : Cell{std::move(c.name)}, std::move(c.state), c.term, c.number, c.shown, c.stopped.empty() ? Cell{} : Cell{std::move(c.stopped)},
-                         int64_t(c.place.shown), c.place.behind_ms ? Cell{*c.place.behind_ms} : Cell{}});
+                         int64_t(c.place.shown), c.place.behind_ms ? Cell{*c.place.behind_ms} : Cell{}, c.compared ? Cell{c.compared->at} : Cell{},
+                         c.compared ? Cell{c.compared->number} : Cell{}, c.compared ? Cell{c.compared->same} : Cell{}, c.compared ? Cell{c.compared->others} : Cell{}});
         }
         return r;
     }));

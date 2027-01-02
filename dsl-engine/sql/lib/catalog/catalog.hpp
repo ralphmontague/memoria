@@ -887,6 +887,7 @@ struct Catalog {
     uint32_t written_next_pg{};   // the database object's: next_pg as the snapshot has it
     uint32_t database_oid{};      // the database object's datoid (D2); 0: 5
     UUID twophase;                // CL3: the database object's last two-phase decision recorded
+    int64_t compared{};           // the database object's: when its copies were last to be compared, 0: never
     std::string superuser;        // CL4: a cluster's bootstrap superuser's name (its database object's)
     bool ctype_utf8{};            // L1: the database object's locale C.UTF-8 (Unicode's classes and case)
     // The version's number (Shared::generation when it was published): a

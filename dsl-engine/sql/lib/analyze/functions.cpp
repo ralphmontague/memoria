@@ -1903,6 +1903,10 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if (name == "pg_reload_conf" && arity(0, 0)) {
         return call(Fn::reload_conf, SqlType{TypeId::boolean}, std::move(args));
     }
+    if (name == "msql_compare" && arity(0, 1)) {
+        if (!args.empty()) { LOGOS_TRY_VOID(text_arg(0)); }
+        return call(Fn::compare_copies, SqlType{TypeId::text}, std::move(args));
+    }
     // The servers of a group (docs/group-servers-design.md, 4): the number of the one that goes, and the address of the one that comes.
     if (name.starts_with("msql_group_")) {
         const auto number = [&](size_t i) -> Expected<void> {

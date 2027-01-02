@@ -3475,6 +3475,11 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             LOGOS_TRY(auto said, ctx.session->change_group(a.i, std::string(b.s), true));
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(said)));
         }
+        case Fn::compare_copies: {
+            if (!ctx.session) return sql_error("0A000", "no session here");
+            LOGOS_TRY(auto said, ctx.session->compare_copies(n ? std::optional(std::string(a.s)) : std::nullopt));
+            return Value::of_text(TypeId::text, ctx.pool.keep(std::move(said)));
+        }
         case Fn::change_group: {
             if (!ctx.session) return sql_error("0A000", "no session here");
             const bool adds = e.args[0]->type.id == TypeId::text;

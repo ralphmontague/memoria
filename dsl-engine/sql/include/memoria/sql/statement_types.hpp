@@ -154,6 +154,12 @@ struct CopyRow {
     int64_t shown{};                            // the last one that sessions see
     std::string stopped;                        // why
     LogPlace place;
+    // The last comparison with the copies of other servers (docs/copies-compared-design.md): when it was asked for, the transaction, how many servers with a vote
+    // have the same as this one, itself too, and how many others. None: there was none since this server began, or it is not done yet.
+    struct Compared {
+        int64_t at{}, number{}, same{}, others{};
+    };
+    std::optional<Compared> compared{};
 };
 // How a database of the server is, and what the server does about it (msql_health; docs/self-healing-design.md, 9). Times are microseconds from 2000-01-01.
 struct HealthRow {

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "copy.hpp"
+#include "compared.hpp"
 #include "fresh.hpp"
 #include "asking.hpp"
 #include "states.hpp"
@@ -167,6 +168,7 @@ struct Copies::Impl final: Confirmed, StateOf {
 
     FreshReads fresh_reads;
     Bounds bounds;
+    copies_impl::Compared compared;
     std::atomic<uint32_t> last_oid{};   // of all databases that there ever were
     uint64_t last_statement{};          // the entry of the last one that was given: this server may show it
     struct Said {
@@ -234,6 +236,7 @@ struct Copies::Impl final: Confirmed, StateOf {
     void unknown(std::string_view why);
     std::shared_ptr<Channel> channel_for() const;
     void tell_leader();
+    void compare();
     Expected<void> keep(bool now);
     void broken(const Error& why);
     void close_group(std::string_view why);
@@ -1270,6 +1273,7 @@ Expected<void> Copies::Impl::step(bool tick)
         if (const auto why = d.look(); !why.empty() && d.led) return make_error(ErrorCode::CONFLICT, "this server gives up the lead: {}", why);
         if (!set.heals) d.to->sick = false;
     }
+    compare();
     if (tick) {
         LOGOS_TRY_VOID(mind_damage());
         LOGOS_TRY_VOID(mind_servers());
@@ -1305,6 +1309,15 @@ Expected<void> Copies::Impl::step(bool tick)
     tell_leader();
     LOGOS_TRY_VOID(propose());
     return {};
+}
+
+void Copies::Impl::compare()
+{
+    const auto& voters = group->members().voters;
+    std::set<uint64_t> others;
+    for (const auto& [id, at]: servers.all) others.insert(id);
+    compared.turn({.self = set.self, .voters = {voters.begin(), voters.end()}, .servers = others, .links = set.links.get(), .databases = databases,
+                   .called = [this](uint32_t oid) { return called(oid); }, .say = [this](std::string what) { say(set.self, what); }, .again = 50 * set.tick});
 }
 
 uint64_t Copies::Impl::listed()
@@ -1353,6 +1366,7 @@ void Copies::Impl::show_status()
         status.waits_for = waits_for;
         status.waits_at = waits_at;
     }
+    status.compared = compared.results();
     const auto now = Clock::now();
     for (const uint32_t oid: lost()) {
         status.waits[oid] = {asking.tries(oid, pauses(), now), asking.next(oid, databases.at(oid).to->differs, pauses(), now), not_asked};
@@ -1839,7 +1853,7 @@ Expected<void> Copies::start()
             }
             m.bell->ring();
         }, [&m](uint64_t from, uint64_t, std::vector<uint8_t> note) {
-            if (!m.bounds.heard(note)) m.fresh_reads.heard(from, note);
+            if (!m.bounds.heard(note) && !m.compared.heard(from, note)) m.fresh_reads.heard(from, note);
             m.bell->ring();
         }));
     }

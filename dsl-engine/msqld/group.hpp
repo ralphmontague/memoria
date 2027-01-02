@@ -54,6 +54,7 @@ struct GroupSettings {
     };
     Ways ways;
     bool ends{};                                                // the group is given up, and all that this server has of it goes into the databases
+    double compare_days{7};                                     // how often the copies of each database are compared; 0: never by themselves
     uint64_t log_mb{1024};                                      // how much of the log is kept for servers that are away
 
     bool there() const noexcept { return self; }

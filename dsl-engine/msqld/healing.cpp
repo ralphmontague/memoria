@@ -120,6 +120,7 @@ void Server::look_after_disks()
         }));
     }
     look_at_damage();
+    look_after_copies();
     const auto due = whose_time_has_come();
     if (due.empty() || heals_.exchange(true)) return;
     if (healer_.joinable()) (void)healer_.join();
@@ -200,6 +201,7 @@ Expected<void> Server::patiently(const std::string& what, int tries, const std::
 void Server::end_healing()
 {
     if (healer_.joinable()) (void)healer_.join();
+    if (comparer_.joinable()) (void)comparer_.join();
 }
 
 // What nobody else opens or closes databases with, when the sessions of `these` have ended. Not held while they do: one of them may be waiting for it.

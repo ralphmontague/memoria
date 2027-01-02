@@ -123,7 +123,7 @@ void Copy::Impl::points()
         again = false;
         if (stopped.empty()) {
             lk.unlock();
-            to->tell_damaged(st().damaged());
+            to->tell_damaged(differs.empty() ? st().damaged() : differs);
             lk.lock();
             if (ends) break;
         }
@@ -308,6 +308,10 @@ Expected<bool> Copy::Impl::take(Event& e)
             });
             return true;
         case Event::Kind::LEADER: st().set_leader(std::move(e.text)); return true;
+        case Event::Kind::DIFFERS: {
+            LOGOS_TRY_VOID(differs_in(e));
+            return true;
+        }
         case Event::Kind::REMOVED: stop(std::move(e.text), false); return true;
         case Event::Kind::STOP: break;
     }
@@ -322,6 +326,54 @@ void Copy::Impl::make_copy(const std::string& path)
     Channel::Copied c{path, st().place_before().value_or(st().shown_place()), {}};
     if (auto r = st().copy_to(path); !r) c.failed = to_string(r.error());
     to->told_copied(std::move(c));
+}
+
+// In a fiber of its own, each time that a transaction asks for it. What can't be read is found by damaged().
+void Copy::Impl::add_up()
+{
+    std::unique_lock lk(mutex);
+    while (!ends) {
+        adds.wait(lk, [&] { return ends || to_add; });
+        if (ends) break;
+        to_add = false;
+        lk.unlock();
+        {
+            Database own = session.session();
+            auto began = std::chrono::steady_clock::now();
+            auto r = DatabaseAccess::engine(own).st->sums([&] {
+                if (const auto now = std::chrono::steady_clock::now(); now - began >= Adds) {
+                    fibers::this_fiber::sleep_for(4 * (now - began));
+                    began = std::chrono::steady_clock::now();
+                }
+                return !ends && !to_add && stopped.empty();
+            });
+            if (!r) to->tell_damaged(differs.empty() ? st().damaged() : differs);
+            else if (*r) {
+                copies_impl::Summed s{(*r)->place.number, (*r)->place.term, (*r)->at, (*r)->total(), {}};
+                for (const auto& [n, x]: (*r)->all) s.all.emplace_hint(s.all.end(), n, storage_impl::mark_after(x.sum, x.entries));
+                to->told_summed(std::move(s));
+            }
+        }
+        lk.lock();
+    }
+}
+
+// Most servers have another copy, so this one counts as damaged (docs/copies-compared-design.md, 5).
+Expected<void> Copy::Impl::differs_in(const Event& e)
+{
+    std::string in;
+    size_t n = 0;
+    for (const uint64_t c: e.containers) {
+        if (n++ == 5) {
+            in += std::format(" and {} more", e.containers.size() - 5);
+            break;
+        }
+        LOGOS_TRY(const auto name, st().container_of(c));
+        in += (in.empty() ? "" : ", ") + name;
+    }
+    differs = std::format("after transaction {} it is not as that of {}{}{}", e.number, e.text, in.empty() ? "" : ", in ", in);
+    to->tell_damaged(differs);
+    return {};
 }
 
 void Copy::Impl::stop(std::string_view what, const Error& why)
@@ -348,6 +400,8 @@ void Copy::Impl::run()
 {
     fibers::fiber shower(fibers::attributes{"copies: show", Stack}, [this] { show(); });
     fibers::fiber pointer(fibers::attributes{"copies: points", Stack}, [this] { points(); });
+    fibers::fiber adder(fibers::attributes{"copies: sums", Stack}, [this] { add_up(); });
+    st().on_compare([this] { to_add = true, adds.notify_all(); });
     if (stopped.empty() && !st().doubt()) {
         if (auto r = follows(); !r) stop("", r.error());
     }
@@ -377,7 +431,10 @@ void Copy::Impl::run()
     {
         const std::lock_guard lk(mutex);
         due.notify_all();
+        adds.notify_all();
     }
+    st().on_compare({});
+    (void)adder.join();
     (void)pointer.join();
     // What is not confirmed yet comes by the log, if it is one day.
     if (stopped.empty() && st().copy_role() == CopyRole::leads) {
@@ -406,6 +463,18 @@ Copy::Status Copy::status() const
     const SWMRPlace last = m.st().last_place();
     const auto role = m.st().copy_role();
     return {role == CopyRole::leads, role == CopyRole::follows, m.stopped, m.st().doubt(), last.term, last.number, m.st().shown_place().number, m.to->sick, m.to->is_damaged()};
+}
+
+Expected<uint64_t> Copy::compare(int64_t now)
+{
+    Database own = impl_->session.session();
+    return DatabaseAccess::engine(own).st->compare_copies(now);
+}
+
+Expected<int64_t> Copy::compared_at() const
+{
+    Database own = impl_->session.session();
+    return DatabaseAccess::engine(own).st->compared_at();
 }
 
 LogPlace Copy::place() const

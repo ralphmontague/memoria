@@ -1070,6 +1070,41 @@ bool Storage::temp_touched() const noexcept { return impl_->temp_touched; }
 bool Storage::session_store_made() const noexcept { return impl_->temp && impl_->temp->store; }
 
 
+Expected<uint64_t> Storage::compare_copies(int64_t now)
+{
+    if (in_transaction()) return sql_error("25001", "copies can't be compared inside a transaction block");
+    auto& m = *impl_;
+    if (!m.copied()) return sql_error("55000", "the database has no copies on other servers");
+    if (copy_role() != CopyRole::leads) return sql_error("25006", "copies are compared by the server that leads");
+    LOGOS_TRY_VOID(begin_statement(true));
+    uint64_t number = 0;
+    auto r = [&]() -> Expected<void> {
+        LOGOS_TRY_VOID(writing());
+        LOGOS_TRY(auto o, m.object(DatabaseOid));
+        o.compared = std::max(now, o.compared + 1);
+        LOGOS_TRY(auto bytes, Impl::encode(o));
+        LOGOS_TRY_VOID(m.obj_update(DatabaseOid, bytes));
+        m.wcat().compared = o.compared;
+        m.compares = true;
+        catalog_->version++;        // as any change of a document it is shown by itself, and the writer is held till then
+        number = next_place().number;
+        return {};
+    }();
+    if (auto e = end_statement(bool(r)); r) r = std::move(e);
+    if (!r) return std::unexpected(std::move(r.error()));
+    return number;
+}
+
+Expected<int64_t> Storage::compared_at()
+{
+    LOGOS_TRY_VOID(begin_statement(false));
+    const int64_t r = impl_->cat().compared;
+    LOGOS_TRY_VOID(end_statement(true));
+    return r;
+}
+
+void Storage::on_compare(std::function<void ()> fn) { impl_->copied()->on_compare = std::move(fn); }
+
 Expected<void> Storage::set_database_oid(uint32_t oid)
 {
     if (in_transaction()) return make_error(ErrorCode::INVALID_ARGUMENT, "the database's OID is set outside a transaction");
@@ -1287,6 +1322,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         return {};
     }
     auto& m = *impl_;
+    const bool compares = std::exchange(m.compares, false);
     m.drop_undo();
     if (!m.open()) {
         m.read_before = {};   // of a writer that did not begin
@@ -1376,7 +1412,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         const bool no_sync = store_no_sync() && !cp;       // with copies a COMMIT waits for the group, whatever the file does
         // With copies a commit is shown when the group has confirmed it, at once if it comes from there, and points are made apart from that.
         const bool point = (catalog && !cp) || (no_sync && store_no_sync_points());
-        const bool shows = catalog && cp && m.applying;
+        const bool shows = (catalog || compares) && cp && m.applying;
         // P3.2: the readers of other threads wait while the head is
         // published before the catalog version that goes with it.
         struct Changing {
@@ -1411,6 +1447,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 if (m.applying) {
                     r = m.sh->oltp->confirm(id);
                     if (r && shows) r = m.show_head();
+                    if (r && compares) m.hold_compared();
                 }
                 else {
                     // Before anybody can hear of the commit: the wait for the cluster's (joint) lets another session show it, and its catalog with it.
@@ -1446,6 +1483,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
             auto w = m.wait_agreed(seq, true);
             cp->shows = nullptr;
             if (!w) m.after_failed_commit(catalog_->version, false);
+            else if (compares) m.hold_compared();
             m.drop_branch();
             return w ? std::move(r) : std::move(w);
         }

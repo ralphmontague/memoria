@@ -751,6 +751,7 @@ Expected<void> Storage::Impl::load(ObjDocs* only)
         wcat().ctype_utf8 = o.locale == "C.UTF-8";
         if (o.twophase.size() == 2) wcat().twophase = UUID(o.twophase[0], o.twophase[1]);
         wcat().superuser = o.superuser;
+        wcat().compared = o.compared;
         if (!o.next_oid) continue;
         wcat().written_next_pg = uint32_t(o.next_oid);
         if (o.next_oid > wcat().next_pg) wcat().next_pg = uint32_t(o.next_oid);

@@ -47,7 +47,7 @@ What is asked: whoever was told of a commit finds it, and a refused transaction 
 ## Known, and left
 
 - After a move whose answer was lost (40003), asking once more may say "nothing is to change" (22023): it is done, and `msql_group` shows it.
-- Damage that nobody reads is not found, neither is a copy that differs from the others without any error. That is what [copies-compared-design.md](copies-compared-design.md) is for.
+- Damage that nobody reads is not found, neither is a copy that differs from the others without any error. [copies-compared-design.md](copies-compared-design.md) is for that, built since.
 - While the files of a copy from another server find no places on the disk, that server is out of its group, its other databases too.
 - Under ThreadSanitizer `large calls to a shard with copies` does not end in its time with certificates, where QUIC is too slow. Over TCP it takes 59 s alone, and too long beside other tests. No race was seen till then.
 - msqld and the tests of SQL don't link with AddressSanitizer, they are too large. Not run with it: copies, storms.
