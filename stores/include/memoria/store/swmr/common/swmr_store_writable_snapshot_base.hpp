@@ -17,7 +17,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <span>
 #include <memoria/store/swmr/common/swmr_store_snapshot_base.hpp>
 #include <memoria/store/device/block_cache.hpp>
 #include <memoria/store/swmr/common/allocation_pool.hpp>
@@ -3613,8 +3616,28 @@ public:
         // block got by its ID alone came out of the copy vouched for by a
         // new parent hash (M-R12).
         std::vector<ChildRef<BlockID>> order{root_ref};
+        // The walk knows what it reads next, so a cold source's blocks are
+        // asked for some at a time (docs/io-stack-design.md, I3 R2).
+        constexpr size_t AHEAD = 48, ASK_AT = 32;
+        size_t asked = 0;
+        const auto reads = [&](size_t c) {
+            if (c + ASK_AT < asked || asked >= order.size()) {
+                return;
+            }
+            const size_t from = std::max(asked, c);
+            asked = std::min(order.size(), c + AHEAD + 1);
+            if (src.reads_ahead()) {
+                std::array<BlockID, AHEAD + 1> ids;
+                size_t n = 0;
+                for (size_t d = from; d < asked; d++) {
+                    ids[n++] = order[d].id();
+                }
+                src.prefetch(std::span<const BlockID>(ids.data(), n));
+            }
+        };
         for (size_t c = 0; c < order.size(); c++)
         {
+            reads(c);
             auto block = src.get_block_legacy(order[c].id(), order[c].hash());
             auto ops = ProfileMetadata<Profile>::local()
                     ->get_block_operations(block->ctr_type_hash(), block->block_type_hash());
@@ -3631,8 +3654,11 @@ public:
         ska::flat_hash_map<BlockID, BlockID> copies;
         std::vector<BlockID> copy_ids;
         copy_ids.reserve(order.size());
-        for (const ChildRef<BlockID>& ref: order)
+        asked = 0;
+        for (size_t c = 0; c < order.size(); c++)
         {
+            reads(c);
+            const ChildRef<BlockID>& ref = order[c];
             const BlockID& id = ref.id();
             auto block = src.get_block_legacy(id, ref.hash());
             auto copy = create_block_legacy(block->memory_block_size(), ctr_id);

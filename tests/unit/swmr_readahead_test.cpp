@@ -231,6 +231,59 @@ TEST_CASE("swmr: close() while a reader's load is in flight", "[swmr][readahead]
     }
 }
 
+// The copy that another server of a group gets is made of a store that may have read nothing yet.
+TEST_CASE("OLTP copy_to() of a cold store reads ahead", "[swmr][readahead]")
+{
+    init_memoria();
+    TempDir dir;
+    const std::string path = (dir.path() / "store").string(), copy = (dir.path() / "copy").string();
+    CtrID ctr_id{CtrID::make_random()};
+    {
+        auto store = create_oltp_store(U8String(path), SWMRParams(64));
+        for (int c = 0; c < 3; c++) {
+            value_or_throw(store->write([&](auto& snp) {
+                snp.set_consistency_point(ConsistencyPoint::YES);
+                auto map = c ? find<MapT>(snp, ctr_id) : create(snp, MapT(), ctr_id);
+                for (int64_t k = c; k < ENTRIES; k += c ? 7 : 1) {
+                    map->upsert_key(k, k * 3);
+                }
+            }));
+        }
+        store->close();
+    }
+    for (const bool small: {false, true}) {
+        INFO("small " << small);
+        auto made = io::IoRing::make(64);
+        REQUIRE(made);
+        std::unique_ptr<io::IoRing> ring = std::move(*made);
+        io::IoRing::Binding binding(*ring);
+        SWMRParams params;
+        if (small) params.cache_size(128 * 4096);
+        {
+            auto store = open_oltp_store(U8String(path), params);
+            store->copy_to(U8String(copy), true);
+            const auto st = store->cache_stats();
+            REQUIRE(st.has_value());
+            INFO("prefetches " << st->prefetches << ", used " << st->prefetch_hits << ", misses " << st->misses);
+            CHECK(st->prefetches > 100);
+            CHECK(st->prefetch_hits * 10 >= st->prefetches * 9);
+            CHECK(st->misses * 4 < st->prefetches);
+            store->close();
+        }
+        auto store = open_oltp_store(U8String(copy), SWMRParams());
+        int64_t count = 0;
+        find<MapT>(store->open(), ctr_id)->for_each([&](auto key, auto value) {
+            REQUIRE(value == key * 3);
+            count++;
+        });
+        CHECK(count == ENTRIES);
+        store->close();
+        store.reset();
+        REQUIRE(ring->in_flight() == 0);
+        fs::remove(copy);
+    }
+}
+
 // B19: copy_to() without compaction while a writer fiber commits (the copy's
 // first reads suspend on a cold cache): the copy is one head and its queue,
 // and its first commits free nothing it reaches.

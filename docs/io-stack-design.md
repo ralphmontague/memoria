@@ -324,6 +324,17 @@ first leaves are read when the walk gets there.
 - Cost on a warm walk: unchanged (`block_read_bench 200000 1`: memory 436,284, SWMR 1,097,849
   instructions for the scan).
 
+#### The copy with compaction (2027-01-01)
+
+`copy_to()` with compaction (`import_compacted()`) read a container's blocks one at a time. Of a store
+whose cache is cold that is a device's random reads with a depth of 1, about 5 MB/s. It is the copy that
+another server of a group gets (docs/msqld-copies-design.md), so a server that had just taken the lead
+kept a new one waiting. The walk by levels knows what it reads next, and asks for up to 48 blocks ahead by
+`prefetch()`, in both of its passes, if the store reads ahead.
+
+- msqld's copy of a database of 84 MB with a cold cache, on the SATA disk: 15 s before, 1.2 s after.
+- The test (`[readahead]`): 512 prefetches, every one used, 15 misses, also with a cache of 128 blocks.
+
 ### Q8. Accounting
 
 Per class: requests, merges, bytes, queue depth, latency histograms (submit to dispatch,
