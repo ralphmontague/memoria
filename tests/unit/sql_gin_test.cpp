@@ -180,7 +180,6 @@ struct Gen {
 
 TEST_CASE("sql gin: rows by the index are the rows without it", "[sql][gin]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     Gen g{std::mt19937_64(3)};
@@ -344,7 +343,6 @@ TEST_CASE("sql gin: trigram indexes find the rows a scan finds", "[sql][gin][trg
 
 TEST_CASE("sql gin: CREATE INDEX USING gin as PostgreSQL's", "[sql][gin]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     REQUIRE(db->exec("CREATE TABLE t (id int, j jsonb, a text[], n int)"));

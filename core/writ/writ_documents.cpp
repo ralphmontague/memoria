@@ -35,7 +35,6 @@ const char* check_user_value(void*, uint64_t type_code, const uint8_t* obj, size
     if (!dt) {
         return "a datatype that is not registered";
     }
-#if defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
     // A variable type's object: its header (the length), then the value.
     if (avail < (dt->size ? dt->size : logos::writ::USER_VALUE_HEADER) ||
         avail < logos::writ::user_object_size(*dt, obj)) {
@@ -43,12 +42,6 @@ const char* check_user_value(void*, uint64_t type_code, const uint8_t* obj, size
     }
     const auto v = logos::writ::user_value_of(*dt, obj);
     return writ_udt::run_check(*dt, v.data, v.len);
-#else
-    if (avail < dt->size) {
-        return "a datatype's value past the end of the image";
-    }
-    return writ_udt::run_check(*dt, obj, dt->size);
-#endif
 }
 
 }

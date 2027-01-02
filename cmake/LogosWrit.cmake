@@ -13,18 +13,10 @@
 # limitations under the License.
 
 # Writ/C++ from Logos (ADR 0063 C2), included by the top level and by mbt.
-# Memoria builds with every Logos from MEMORIA_LOGOS_WRIT_VERSION on, not with
-# one version only: 0.199.0 is the first whose generated views set fields through
-# logos::idl::set_field (logos/idl/runtime.hpp) and read a tiny map by slot, which
-# the SQL engine's IR views in the tree use (dsl-engine/sql/lib/ir,
-# docs/sql-ir-design.md I6; 0.198.0, the minimum before, has neither: raised
-# 2026-12-25). A newer Logos feature is
-# used behind a probe (a feature macro, e.g. LOGOS_WRIT_BORROWED_READ_ONLY in
-# writ_documents.hpp, or a requires-expression); the minimum is raised only
-# when Memoria cannot do without one. scripts/check-logos-minimum.sh builds
-# and tests Memoria against the minimum. The package's version file accepts
-# only its own minor (also for a version range), so the package is found
-# without a version and its version is checked here.
+# Memoria goes with Logos's current development: older ones are not supported, and
+# nothing is kept for them. The version says little between two releases, so what
+# Memoria needs last is looked for by name (MEMORIA_LOGOS_WRIT_HEADER: the heap frames
+# of peg_gen_cpp's parsers, Logos's ADR 0070, 2027-01-01).
 #
 # Where: LogosWrit_DIR, or CMAKE_PREFIX_PATH, or else the tree of the logosc
 # that LOGOSC names (or logosc on PATH): `logosc --print-prefix` is a Logos
@@ -32,6 +24,7 @@
 # tree (lib/cmake/LogosWrit).
 
 set(MEMORIA_LOGOS_WRIT_VERSION 0.199.0)
+set(MEMORIA_LOGOS_WRIT_HEADER logos/writ/peg_frames.hpp)
 
 find_package(LogosWrit CONFIG QUIET)
 if(NOT LogosWrit_FOUND)
@@ -58,5 +51,15 @@ if(NOT LogosWrit_FOUND)
 endif()
 if(LogosWrit_VERSION VERSION_LESS MEMORIA_LOGOS_WRIT_VERSION)
     message(FATAL_ERROR "Memoria needs Writ/C++ (Logos) ${MEMORIA_LOGOS_WRIT_VERSION} or newer; found ${LogosWrit_VERSION} at ${LogosWrit_DIR}")
+endif()
+get_target_property(_memoria_logos_includes Logos::writ INTERFACE_INCLUDE_DIRECTORIES)
+set(_memoria_logos_new NO)
+foreach(_dir ${_memoria_logos_includes})
+    if(EXISTS "${_dir}/${MEMORIA_LOGOS_WRIT_HEADER}")
+        set(_memoria_logos_new YES)
+    endif()
+endforeach()
+if(NOT _memoria_logos_new)
+    message(FATAL_ERROR "Writ/C++ at ${LogosWrit_DIR} is older than what Memoria needs (it has no ${MEMORIA_LOGOS_WRIT_HEADER}): build Logos's current dev")
 endif()
 message(STATUS "Writ/C++ ${LogosWrit_VERSION} from ${LogosWrit_DIR}")

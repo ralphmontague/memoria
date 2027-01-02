@@ -214,7 +214,7 @@ a connection's startup parameters with `set_startup`, so `RESET` returns to them
 bookkeeping travels in its `Settings`; a server running settings-only statements beside
 another session's transaction opens their implicit block with `set_implicit_block` and ends it
 with `end_implicit_block` (PostgreSQL's: SET LOCAL lasts to the Query's or the batch's end). Its ParameterStatus
-values come from `reported()` or, for an idle session's own `Settings`, `each_reported`. A statement nesting past 2 MB of stack (or 200 levels of parentheses) is `54001`.
+values come from `reported()` or, for an idle session's own `Settings`, `each_reported`. A statement nesting past 2 MB of stack is `54001`.
 
 **Stopping a statement.** `Database::interrupt()` is shared with any thread. Its
 `request()` fails the running statement, or the next one when none runs, with `57014`, like

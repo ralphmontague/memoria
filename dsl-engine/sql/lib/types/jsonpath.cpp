@@ -37,7 +37,6 @@
 
 #include "jsonb_writ.hpp"
 
-#if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 #include "jsonpath_parser.hpp"
 #include "../ir/jsonpath_ir.hpp"
@@ -1225,21 +1224,3 @@ Expected<std::string> jsonpath_out(std::string_view image)
 }
 
 }
-
-#else
-
-namespace memoria::sql {
-
-Expected<std::string> jsonpath_in(std::string_view)
-{
-    return sql_error("0A000", "jsonpath needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-
-Expected<std::string> jsonpath_out(std::string_view)
-{
-    return sql_error("0A000", "jsonpath needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-
-}
-
-#endif

@@ -30,19 +30,6 @@
 
 namespace memoria {
 
-// Whether this Logos refuses writes into a document's borrowed bytes: a
-// document writ_find() reads in place is the store's block
-// (docs/writ-read-only-design.md). Logos defines LOGOS_WRIT_BORROWED_READ_ONLY
-// from the version that does. Memoria builds with every Logos from its minimum
-// (cmake/LogosWrit.cmake): with an older one, such a document is read-only by
-// convention only.
-// kb-anchor: core.writ_documents.borrowed_read_only
-#if defined(LOGOS_WRIT_BORROWED_READ_ONLY)
-inline constexpr bool writ_borrowed_read_only = true;
-#else
-inline constexpr bool writ_borrowed_read_only = false;
-#endif
-
 // How a container's writ_find() read a document.
 // kb-anchor: core.writ_documents.read_kind
 enum class WritRead {

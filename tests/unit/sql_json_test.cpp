@@ -131,7 +131,6 @@ TEST_CASE("json: no equality and no order, as PostgreSQL's", "[sql][json]")
 
 TEST_CASE("jsonb: PostgreSQL's text, keys unique and in jsonb's order (law 1)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(one(*db, "SELECT '{\"b\":1, \"a\":[1, 2.50, \"x\"], \"b\":3, \"aa\":null, \"c\": {\"z\":true,\"y\":false}}'::jsonb") ==
@@ -157,7 +156,6 @@ TEST_CASE("jsonb: PostgreSQL's text, keys unique and in jsonb's order (law 1)", 
 
 TEST_CASE("jsonb: casts to numbers and boolean, as PostgreSQL's", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(one(*db, "SELECT '1.5'::jsonb::numeric, '1.5'::jsonb::int, '2.5'::jsonb::int8, '1e2'::jsonb::float8, 'true'::jsonb::bool, "
@@ -174,7 +172,6 @@ TEST_CASE("jsonb: casts to numbers and boolean, as PostgreSQL's", "[sql][json]")
 
 TEST_CASE("jsonb: input errors", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(error_of(*db, "SELECT '[1,]'::jsonb") ==
@@ -187,7 +184,6 @@ TEST_CASE("jsonb: input errors", "[sql][json]")
 
 TEST_CASE("jsonb: PostgreSQL's order and equality; equal values hash equal (law 3)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(one(*db, "SELECT '1'::jsonb = '1.00'::jsonb, '[]'::jsonb < 'null'::jsonb, '{\"a\":1}'::jsonb > '[1,2,3]'::jsonb, "
@@ -210,7 +206,6 @@ TEST_CASE("jsonb: PostgreSQL's order and equality; equal values hash equal (law 
 
 TEST_CASE("jsonb: stored in rows, arrays and moved-out values (law 4)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     const std::string big = "[" + std::string(20000, '1') + "]";
@@ -230,7 +225,6 @@ TEST_CASE("jsonb: stored in rows, arrays and moved-out values (law 4)", "[sql][j
 
 TEST_CASE("json and jsonb: -> ->> #> #>> and subscripts, as PostgreSQL's (J2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // json: the value's text as written, the last of equal keys.
@@ -256,7 +250,6 @@ TEST_CASE("json and jsonb: -> ->> #> #>> and subscripts, as PostgreSQL's (J2)", 
 
 TEST_CASE("jsonb: @> <@ ? ?| ?& || - #-, as PostgreSQL's (J2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(one(*db, "SELECT '[1,2]'::jsonb @> '1', '1'::jsonb @> '[1]', '{\"a\":[1,2,{\"b\":3}]}'::jsonb @> '{\"a\":[{\"b\":3}]}', "
@@ -279,7 +272,6 @@ TEST_CASE("jsonb: @> <@ ? ?| ?& || - #-, as PostgreSQL's (J2)", "[sql][json]")
 
 TEST_CASE("json and jsonb: the set-returning functions, as PostgreSQL's (J2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(all(*db, "SELECT key || '=' || value FROM jsonb_each('{\"b\":[2],\"a\":1}')") == "a=1,b=[2]");
@@ -298,7 +290,6 @@ TEST_CASE("json and jsonb: the set-returning functions, as PostgreSQL's (J2)", "
 
 TEST_CASE("jsonb: jsonb_set, _set_lax, _insert, _delete, strip_nulls, jsonb_pretty, as PostgreSQL's (J2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(one(*db, "SELECT jsonb_set('[1,2]', '{5}', '9'), jsonb_set('[1,2]', '{-5}', '9'), jsonb_set('{\"a\":1}', '{b}', '2', false), "
@@ -328,7 +319,6 @@ TEST_CASE("jsonb: jsonb_set, _set_lax, _insert, _delete, strip_nulls, jsonb_pret
 
 TEST_CASE("json and jsonb: constructors and aggregates, as PostgreSQL's (J2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     CHECK(one(*db, "SELECT to_json(1.50), to_json('x\"y'::text), to_json('NaN'::numeric), to_json(1e20::float8), to_json(array[1,2]), "
@@ -363,7 +353,6 @@ TEST_CASE("json and jsonb: constructors and aggregates, as PostgreSQL's (J2)", "
 
 TEST_CASE("jsonpath: PostgreSQL's input and text (J3.1)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonpath needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // printJsonPathItem: keys quoted, lax dropped, operators by priority, the top in parentheses.
@@ -417,7 +406,6 @@ TEST_CASE("jsonpath: PostgreSQL's input and text (J3.1)", "[sql][json]")
 
 TEST_CASE("jsonpath: execution, jsonb_path_* and @? @@ as PostgreSQL's (J3.2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonpath needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // Accessors, lax unwrapping, filters, arithmetic, methods.
@@ -489,7 +477,6 @@ TEST_CASE("jsonpath: execution, jsonb_path_* and @? @@ as PostgreSQL's (J3.2)", 
 
 TEST_CASE("jsonpath: the datetime methods, the session's time zone as PostgreSQL's (J3.3)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("jsonpath needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // .datetime(template): the type the template's fields make; the text JsonEncodeDateTime's.
@@ -545,7 +532,6 @@ TEST_CASE("jsonpath: the datetime methods, the session's time zone as PostgreSQL
 
 TEST_CASE("SQL/JSON: the constructors and IS JSON as PostgreSQL's (J4.1)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("SQL/JSON needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // JSON(): the text checked, kept; WITH UNIQUE KEYS over every object.
@@ -597,7 +583,6 @@ TEST_CASE("SQL/JSON: the constructors and IS JSON as PostgreSQL's (J4.1)", "[sql
 
 TEST_CASE("SQL/JSON: JSON_EXISTS, JSON_VALUE, JSON_QUERY as PostgreSQL's (J4.2)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("SQL/JSON needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // JSON_EXISTS: FALSE ON ERROR by default; PASSING's variables.
@@ -656,7 +641,6 @@ TEST_CASE("SQL/JSON: JSON_EXISTS, JSON_VALUE, JSON_QUERY as PostgreSQL's (J4.2)"
 
 TEST_CASE("SQL/JSON: JSON_TABLE as PostgreSQL's (J4.3)", "[sql][json]")
 {
-    if (!jsonb_supported()) SKIP("SQL/JSON needs a newer Logos");
     auto db = Database::open();
     REQUIRE(db);
     // The rows: columns by '|', rows by ';'.

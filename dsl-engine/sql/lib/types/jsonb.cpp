@@ -30,9 +30,7 @@
 #include <logos/writ/type_codes.hpp>
 #include <logos/writ/user_datatype.hpp>
 #include <logos/writ/view.hpp>
-#if defined(LOGOS_WRIT_ORDERED_MAP)
 #include <logos/writ/ordered_map.hpp>
-#endif
 
 #include "image_walk.hpp"
 #include "jsonb_writ.hpp"
@@ -42,7 +40,6 @@
 
 namespace memoria::sql {
 
-#if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 namespace lw = logos::writ;
 
@@ -65,7 +62,6 @@ uint64_t numeric_hash(const uint8_t* v, uint32_t len)
 
 }
 
-bool jsonb_supported() noexcept { return true; }
 
 Expected<void> register_writ_numeric()
 {
@@ -688,25 +684,5 @@ Expected<JsonbScalar> jsonb_scalar(std::string_view image, TextPool& pool)
     return s;
 }
 
-#else
-
-bool jsonb_supported() noexcept { return false; }
-
-namespace {
-Unexpected unsupported()
-{
-    return sql_error("0A000", "jsonb needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-}
-
-Expected<void> register_writ_numeric() { return unsupported(); }
-Expected<std::string> jsonb_in(std::string_view) { return unsupported(); }
-Expected<std::string> jsonb_out(std::string_view) { return unsupported(); }
-int jsonb_compare(std::string_view a, std::string_view b) noexcept { return a.compare(b); }
-uint64_t jsonb_hash(std::string_view) noexcept { return 0; }
-void jsonb_key_append(std::string_view image, std::string& out) { out.append(image); }
-Expected<JsonbScalar> jsonb_scalar(std::string_view, TextPool&) { return unsupported(); }
-
-#endif
 
 }

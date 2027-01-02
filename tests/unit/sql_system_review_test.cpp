@@ -59,28 +59,110 @@ constexpr int Fits = 100, FitsSmall = 5;
 
 }
 
-TEST_CASE("X-R10: nesting the parser and the lowering did not count is 54001, not a crash", "[sql][system-review]")
+namespace {
+
+// A text that nests, and what it is in the middle.
+struct Nests {
+    const char *name, *before, *begin, *middle, *end, *after;
+    std::string of(int n) const { return before + repeat(begin, n) + middle + repeat(end, n) + after; }
+};
+
+// What the grammar has that can be in itself, or is a tree as deep as it is long.
+constexpr Nests AllThatNests[] = {
+    {"parentheses", "SELECT ", "(", "1", ")", ""},
+    {"not closed", "SELECT ", "(", "1", "", ""},
+    {"CASE", "SELECT ", "CASE WHEN true THEN ", "1", " END", ""},
+    {"CASE in parentheses", "SELECT ", "CASE WHEN true THEN (", "1", ") END", ""},
+    {"calls", "SELECT ", "abs(", "1", ")", ""},
+    {"casts", "SELECT ", "CAST(", "1", " AS int)", ""},
+    {"casts behind", "SELECT 1", "::int", "", "", ""},
+    {"minus", "SELECT ", "- ", "1", "", ""},
+    {"NOT", "SELECT ", "NOT ", "true", "", ""},
+    {"a sum", "SELECT 1", " + 1", "", "", ""},
+    {"ANDs", "SELECT true", " AND true", "", "", ""},
+    {"IS NULL", "SELECT 1", " IS NULL", "", "", ""},
+    {"arrays", "SELECT ", "ARRAY[", "1", "]", ""},
+    {"rows", "SELECT (", "ROW(", "1", ")", ") IS NULL"},        // its text has twice as many quotes with each level
+    {"subscripts", "SELECT ", "(ARRAY[1])[", "1", "]", ""},
+    {"subscripts behind", "SELECT (ARRAY[1])", "[1]", "", "", ""},
+    {"fields", "SELECT (ROW(1))", ".f1", "", "", ""},
+    {"subqueries", "SELECT ", "(SELECT ", "1", ")", ""},
+    {"EXISTS", "SELECT ", "EXISTS (SELECT 1 WHERE ", "true", ")", ""},
+    {"IN", "SELECT 1 WHERE ", "1 IN (SELECT 1 WHERE ", "true", ")", ""},
+    {"FROM", "SELECT * FROM ", "(SELECT * FROM ", "(SELECT 1 AS a) x", ") x", ""},
+    {"LATERAL", "SELECT * FROM ", "LATERAL (SELECT * FROM ", "(SELECT 1 AS a) x", ") x", ""},
+    {"joins in parentheses", "SELECT 1 FROM ", "(", "(SELECT 1) x", " CROSS JOIN (SELECT 1) y)", ""},
+    {"joins to the right", "SELECT 1 FROM ", "(SELECT 1) x CROSS JOIN (", "(SELECT 1) y", ")", ""},
+    {"joins", "SELECT 1 FROM (SELECT 1) x", " CROSS JOIN (SELECT 1) y", "", "", ""},
+    {"UNIONs", "SELECT 1", " UNION SELECT 1", "", "", ""},
+    {"UNIONs in parentheses", "", "(", "SELECT 1", " UNION SELECT 1)", ""},
+    {"queries in parentheses", "", "(", "SELECT 1", ")", ""},
+    {"WITH", "", "WITH a AS (", "SELECT 1", ") SELECT 1", ""},
+    {"WITH that writes", "", "WITH a AS (", "INSERT INTO t VALUES (1) RETURNING a", ") INSERT INTO t VALUES (1) RETURNING a", ""},
+    {"GROUPING SETS", "SELECT count(*) FROM t GROUP BY ", "GROUPING SETS (", "a", ")", ""},
+    {"JSON_TABLE", "SELECT * FROM JSON_TABLE(jsonb '{}', '$' COLUMNS (", "NESTED PATH '$' COLUMNS (", "a int", ")", "))"},
+    {"a type's arrays", "SELECT NULL::int", "[]", "", "", ""},
+    {"a field's fields", "UPDATE t SET a", ".b", " = 1", "", ""},
+    {"a window", "SELECT ", "sum(", "1", ") OVER ()", ""},
+    {"FILTER", "SELECT ", "count(*) FILTER (WHERE 0 < ", "1", ")", ""},
+    {"VALUES", "", "VALUES ((", "VALUES (1)", "))", ""},
+    {"functions' bodies", "", "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC ", "SELECT 1", "; END", ""},
+    {"a CHECK", "CREATE TABLE u (a int CHECK (", "(", "a > 0", ")", "))"},
+    {"a view", "CREATE VIEW v AS ", "(", "SELECT 1", ")", ""},
+    {"comments", "SELECT 1 ", "/*", "", "*/", ""},
+};
+
+// None of them ends the process, on a stack of `stack` bytes.
+void nests(size_t stack, std::initializer_list<int> levels)
+{
+    std::vector<std::string> odd;
+    bool joined = false;
+    size_t deep = 0;
+    std::thread t([&] {
+        fibers::Scheduler scheduler;
+        fibers::fiber f(fibers::attributes{"nests", stack}, [&] {
+            auto db = Database::open();
+            if (!db || !db->exec("CREATE TABLE t(a int)")) return;
+            for (const auto& x: AllThatNests) for (const int n: levels) {
+                const auto r = run(*db, x.of(n));
+                deep += r == "error 54001";
+                // An internal error, or memory that is gone.
+                if (r.starts_with("error XX") || r.starts_with("error 53")) odd.push_back(std::format("{}, {} levels: {}", x.name, n, r));
+            }
+            if (run(*db, "SELECT 7") != "7") odd.push_back("the session does not go on");
+        });
+        joined = bool(f.join());   // checked here, not on this thread
+    });
+    t.join();
+    CHECK(joined);
+    CHECK(odd == std::vector<std::string>{});
+    CHECK(deep > 20);
+}
+
+}
+
+TEST_CASE("X-R10: a statement nests as deep as memory lets it, and is 54001 after that", "[sql][system-review]")
 {
     auto db = Database::open();
     REQUIRE(db);
-    // CASE ... END without a parenthesis: no level counted, 3000 overflowed
-    // the parser's recursion (a server fiber's 8 MiB).
+    // The parser has its frames in the heap (Logos's ADR 0070), and a limit of bytes. What comes after it is bounded by the stack.
+    CHECK(run(*db, "SELECT " + repeat("(", 1000000) + "1" + repeat(")", 1000000)) == "error 54001");
     CHECK(run(*db, "SELECT " + repeat("CASE WHEN true THEN ", 3000) + "1" + repeat(" END", 3000)) == "error 54001");
-    // 199 CASEs, each with a parenthesis: under the count, 49 kB a level.
-    CHECK(run(*db, "SELECT " + repeat("CASE WHEN true THEN (", 199) + "1" + repeat(") END", 199)) == "error 54001");
     // A chain of UNIONs: the lowering's recursion over set operations.
     CHECK(run(*db, "SELECT 1" + repeat(" UNION SELECT 1", 20000)) == "error 54001");
     // What fits is taken, and the session goes on.
-    CHECK(run(*db, "SELECT " + repeat("CASE WHEN true THEN ", Fits / 3) + "7" + repeat(" END", Fits / 3)) == "7");
-    CHECK(run(*db, "SELECT " + repeat("(", Fits) + "1" + repeat(")", Fits)) == "1");
+    CHECK(run(*db, "SELECT " + repeat("CASE WHEN true THEN ", Fits) + "7" + repeat(" END", Fits)) == "7");
+    CHECK(run(*db, "SELECT " + repeat("(", 2 * Fits) + "1" + repeat(")", 2 * Fits)) == "1");
     CHECK(run(*db, "SELECT count(*) FROM (SELECT 1" + repeat(" UNION ALL SELECT 1", 2 * Fits) + ") t") == std::to_string(2 * Fits + 1));
 }
 
+TEST_CASE("X-R10: whatever nests, on a server's stack", "[sql][system-review]") { nests(8u << 20, {30, 300, 1000, 3000, 20000}); }
+
+// A caller's fiber (or thread) of 1 MiB: the engine's 2 MiB budget gives way to the stack's end.
+TEST_CASE("X-R10: whatever nests, on a small stack", "[sql][system-review]") { nests(1u << 20, {1, 10, 30, 60, 100, 200, 500, 2000, 20000}); }
+
 TEST_CASE("X-R10: a statement on a small stack: its end, not MaxStackDepth, bounds the recursion", "[sql][system-review]")
 {
-    // A caller's fiber (or thread) of 1 MiB: the nesting the parser takes on
-    // 8 MiB fails with 54001 here, and the engine's 2 MiB budget gives way to
-    // the stack's end.
     std::string deep, chain, small;
     bool joined = false;
     std::thread t([&] {
@@ -88,7 +170,7 @@ TEST_CASE("X-R10: a statement on a small stack: its end, not MaxStackDepth, boun
         fibers::fiber f(fibers::attributes{"small stack", 1u << 20}, [&] {
             auto db = Database::open();
             if (!db) return;
-            deep = run(*db, "SELECT " + repeat("(", 100) + "1" + repeat(")", 100));
+            deep = run(*db, "SELECT " + repeat("(", 20000) + "1" + repeat(")", 20000));
             chain = run(*db, "SELECT 1" + repeat(" + 1", 20000));
             small = run(*db, "SELECT " + repeat("(", FitsSmall) + "1" + repeat(")", FitsSmall));
         });

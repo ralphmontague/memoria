@@ -320,7 +320,6 @@ Expected<std::vector<std::vector<Value>>> json_rows_json(JsonSrf fn, const Value
     return rows;
 }
 
-#if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 // ---------------------------------------------------------------- jsonb
 
@@ -864,17 +863,6 @@ Expected<std::vector<std::vector<Value>>> json_rows_jsonb(JsonSrf fn, const Valu
     return rows;
 }
 
-#else
-
-Unexpected no_jsonb()
-{
-    return sql_error("0A000", "jsonb needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-
-Expected<Value> json_call_jsonb(JsonFn, std::span<const Value>, SqlType, TextPool&) { return no_jsonb(); }
-Expected<std::vector<std::vector<Value>>> json_rows_jsonb(JsonSrf, const Value&, TextPool&) { return no_jsonb(); }
-
-#endif
 
 // ---------------------------------------------------------------- constructors
 

@@ -44,7 +44,6 @@
 #include "../types/image_walk.hpp"
 #include "../types/jsonb_writ.hpp"
 
-#if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 // LOGOS_TRY in one statement (switch cases).
 #define TRYV(expr)                                                         \
@@ -1561,16 +1560,3 @@ Expected<Run> run(std::string_view target, std::string_view path, std::string_vi
 }
 
 }
-
-#else
-
-namespace memoria::sql::jsonpath {
-
-Expected<Run> run(std::string_view, std::string_view, std::string_view, bool, Want, const Env&)
-{
-    return sql_error("0A000", "jsonpath needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-
-}
-
-#endif

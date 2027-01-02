@@ -204,6 +204,9 @@ alternatives are chosen by the next token, so what is left in the rules is their
 twelve levels of precedence an operand, sixty kinds of statement. Two trees are made, the
 grammar's and L2; to make L2 at once is another generator, not an optimisation.
 
+*Since 2027-01-01 `check_nesting` is gone: the parser does not recurse on the stack
+([heap-stack-design.md](heap-stack-design.md), 10).*
+
 So one thing is done here: `check_nesting` takes 45 instructions a byte, as it asks libc for
 each byte's class and compares each word with twenty others. The word goes into a number and
 the classes of bytes into a table. A repeated text pays for none of this (C2). Compared with

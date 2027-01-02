@@ -472,12 +472,9 @@ int main(int argc, char** argv)
                    "CREATE TEXT SEARCH CONFIGURATION b_th_c (COPY = english); "
                    "ALTER TEXT SEARCH CONFIGURATION b_th_c ALTER MAPPING FOR asciiword WITH b_th, english_stem"));
     check(db->exec("INSERT INTO tw " + gen + "SELECT n, substr(md5(n::text), 1, 6) || ' ' || substr(md5((n * 7)::text), 1, 6) FROM r"));
-    const bool jsonb = jsonb_supported();
-    if (jsonb) {
-        check(db->exec("CREATE TABLE e(id int PRIMARY KEY, j jsonb); CREATE TABLE f(id int PRIMARY KEY, j jsonb); "
-                       "CREATE TABLE h(id int PRIMARY KEY, j jsonb); CREATE INDEX e_j ON e USING gin (j); CREATE INDEX f_j ON f USING gin (j)"));
-        check(db->exec("INSERT INTO e " + gen + "SELECT n, jsonb_build_object('k', n % 1000, 'g', n % 100, 't', jsonb_build_array('x' || (n % 3))) FROM r"));
-    }
+    check(db->exec("CREATE TABLE e(id int PRIMARY KEY, j jsonb); CREATE TABLE f(id int PRIMARY KEY, j jsonb); "
+                   "CREATE TABLE h(id int PRIMARY KEY, j jsonb); CREATE INDEX e_j ON e USING gin (j); CREATE INDEX f_j ON f USING gin (j)"));
+    check(db->exec("INSERT INTO e " + gen + "SELECT n, jsonb_build_object('k', n % 1000, 'g', n % 100, 't', jsonb_build_array('x' || (n % 3))) FROM r"));
 
     // COPY's data: a's rows in the format, by COPY TO.
     auto copied = [&](const char* sql) {
@@ -588,7 +585,6 @@ int main(int argc, char** argv)
     for (const auto& [name, sql]: queries) {
         const bool load = name.ends_with("insert") || name.ends_with("update") || name.starts_with("copy-from") || name == "insert-select" || name.starts_with("nextval");
         if ((!only.empty() && name != only) || (only.empty() && load)) continue;
-        if (!jsonb && (name.starts_with("gin") || name.starts_with("jsonb"))) continue;
         if (only.empty() && (name.starts_with("rule-") || name == "sql-count")) continue;       // k's rows are theirs
         if (only.empty() && name.starts_with("part-")) continue;   // P1b: by name only (the tables made for it)
         auto st = db->prepare(sql);

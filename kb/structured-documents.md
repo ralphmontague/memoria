@@ -37,7 +37,6 @@
     "ctr.multimap_writ.upsert": "c5f0db2d919cae2a",
     "ctr.multimap_writ.find": "b02a987c1854b509",
     "core.writ_documents.read_kind": "e9a2c1748fcc8ec0",
-    "core.writ_documents.borrowed_read_only": "a8cb96f7d712bae9",
     "core.writ_documents.image_mode": "64258dff783360f3",
     "core.writ_doc.view": "df25792c07df9557"
   },
@@ -71,10 +70,8 @@ insert or removal of another key in the leaf. MEMORIA_PKD_CHECKS panics at the c
 shift while ... view(s) of the block are borrowed"), without the checks the document reads
 shifted bytes (Q-R18). It must not be modified either: `set_root()` and an object's setters
 write into the store's block, under its seal and shared by other snapshots
-(docs/writ-read-only-design.md); a Logos that defines `LOGOS_WRIT_BORROWED_READ_ONLY`
-(0.191.0 on) refuses such writes: an object's `put` / `push_back` fail with `read_only`,
-`set_root()` and a view's `set` / `pop_back` terminate (`memoria::writ_borrowed_read_only`).
-With an older Logos it is read-only by convention only. Copy it out (writ_load_image() of its bytes) to keep it across
+(docs/writ-read-only-design.md); Logos refuses such writes: an object's `put` / `push_back`
+fail with `read_only`, `set_root()` and a view's `set` / `pop_back` terminate. Copy it out (writ_load_image() of its bytes) to keep it across
 writes or to edit it. Every image read from a store is checked (`writ_check_image()`) before it is
 loaded: a damaged one is `CORRUPT_DATA`, not a crash.
 

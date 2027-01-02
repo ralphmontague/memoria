@@ -157,7 +157,6 @@ constexpr char FlagKey = 0x01, FlagNull = 0x02, FlagBool = 0x03, FlagNum = 0x04,
 constexpr char FlagHashed = 0x10;
 constexpr size_t MaxTextEntry = 1717;
 
-#if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 using namespace jsonb_writ;
 
@@ -502,19 +501,6 @@ Expected<std::vector<std::string>> jsonb_entries(GinOpclass c, std::string_view 
     return out;
 }
 
-#else
-
-Expected<void> jsonpath_query(GinOpclass, GinStrategy, std::string_view, GinQuery&)
-{
-    return sql_error("0A000", "jsonb needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-
-Expected<std::vector<std::string>> jsonb_entries(GinOpclass, std::string_view)
-{
-    return sql_error("0A000", "jsonb needs a newer Logos (the ordered Writ map and variable-size user datatypes)");
-}
-
-#endif
 
 }
 

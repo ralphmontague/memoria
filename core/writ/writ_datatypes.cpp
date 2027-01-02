@@ -101,26 +101,25 @@ Expected<logos::writ::AnyVal> make(logos::writ::Arena& arena, uint64_t code, con
 void register_writ_datatypes() {
     using logos::writ::UserDatatype;
     using logos::writ::find_user_datatype;
-    using namespace writ_udt;
     const UserDatatype types[] = {
         {.code = WRIT_UID256_CODE, .name = "memoria::Uid256", .size = 32,
-         .to_text = text<uid_text<UID256>, 32>, .check = check<uid256_check, 32>, .compare = compare<uid_compare<UID256>, 32>},
+         .to_text = uid_text<UID256>, .check = uid256_check, .compare = uid_compare<UID256>},
         {.code = WRIT_UID64_CODE, .name = "memoria::Uid64", .size = 8,
-         .to_text = text<uid_text<UID64>, 8>, .compare = compare<uid_compare<UID64>, 8>},
+         .to_text = uid_text<UID64>, .compare = uid_compare<UID64>},
         {.code = WritUserCode<UUID>, .name = "memoria::UUID", .size = 16,
-         .to_text = text<uid_text<UUID>, 16>, .compare = compare<uid_compare<UUID>, 16>},
+         .to_text = uid_text<UUID>, .compare = uid_compare<UUID>},
         {.code = WritUserCode<Timestamp>, .name = "memoria::Timestamp", .size = 8,
-         .to_text = text<int64_text, 8>, .compare = compare<int64_compare, 8>},
+         .to_text = int64_text, .compare = int64_compare},
         {.code = WritUserCode<TimestampWithTZ>, .name = "memoria::TimestampWithTZ", .size = 8,
-         .to_text = text<int64_text, 8>, .compare = compare<int64_compare, 8>},
+         .to_text = int64_text, .compare = int64_compare},
         {.code = WritUserCode<Date>, .name = "memoria::Date", .size = 8,
-         .to_text = text<int64_text, 8>, .compare = compare<int64_compare, 8>},
+         .to_text = int64_text, .compare = int64_compare},
         {.code = WritUserCode<Time>, .name = "memoria::Time", .size = 8,
-         .to_text = text<int64_text, 8>, .compare = compare<int64_compare, 8>},
+         .to_text = int64_text, .compare = int64_compare},
         {.code = WritUserCode<TimeWithTZ>, .name = "memoria::TimeWithTZ", .size = 8,
-         .to_text = text<int64_text, 8>, .compare = compare<int64_compare, 8>},
+         .to_text = int64_text, .compare = int64_compare},
         {.code = WritUserCode<Interval>, .name = "memoria::Interval", .size = 16,
-         .to_text = text<interval_text, 16>, .compare = compare<interval_compare, 16>},
+         .to_text = interval_text, .compare = interval_compare},
     };
     // Two threads' first initialisations: the check and the registration
     // are one step (M-R8: both passed the check, the second registration

@@ -32,7 +32,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 #include <logos/writ/arena_string.hpp>
 #include <logos/writ/object_array.hpp>
@@ -107,5 +106,3 @@ private:
 Expected<std::string> image_of(lw::AnyVal v);
 
 }
-
-#endif

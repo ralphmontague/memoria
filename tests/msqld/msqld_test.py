@@ -633,10 +633,14 @@ def review_q9(port):
               "select " + "1+" * 20000 + "1", "select " + "array[" * 3000 + "1" + "]" * 3000,
               # X-R10 (docs/system-review.md): nestings not counted before, each killed the server.
               "select " + "case when true then " * 3000 + "1" + " end" * 3000,
-              "select " + "case when true then (" * 199 + "1" + ") end" * 199,
+              "select " + "case when true then (" * 3000 + "1" + ") end" * 3000,
+              "select 1 from " + "(" * 20000 + "(select 1) x" + " cross join (select 1) y)" * 20000,
               "select 1" + " union select 1" * 20000]:
         res, err = a.query(q)
         check(err is not None and err.code == "54001", "deep nesting refused: %s" % (err and err.fields))
+    # The parser has its frames in the heap: what was refused by a count is no error.
+    res, err = a.query("select " + "case when true then (" * 199 + "1" + ") end" * 199)
+    check(err is None and rows_of(res) == [["1"]], "199 levels are taken: %s" % (err and err.fields))
     res, err = a.query("select 1")
     check(rows_of(res) == [["1"]], "the session lives after it")
     # Another session's failed SET/SHOW does not abort a transaction.

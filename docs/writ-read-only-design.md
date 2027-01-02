@@ -62,13 +62,6 @@ plans:
 - `set` and `set_root` terminate on a borrowed object;
 - the feature macro `LOGOS_WRIT_BORROWED_READ_ONLY` in `logos/writ/config.hpp`.
 
-Memoria builds with every Logos from its minimum (cmake/LogosWrit.cmake), not with one
-version only. `memoria::writ_borrowed_read_only` is true when the macro is defined, and:
-
-- the test "M-R16: a document read in place refuses writes" runs only then (it is skipped
-  before);
-- with an older Logos a document found in place is read-only by convention: writ_find's
-  comment and the kb entry (structured-documents) say not to modify it, and to copy it
-  (`writ_load_image(writ_image_bytes(...))`) to edit it.
-
-The minimum is not raised for this.
+Memoria relies on it since 2027-01-01, when it gave up older Logos versions (the test
+"M-R16: a document read in place refuses writes"). To edit such a document copy it
+(`writ_load_image(writ_image_bytes(...))`).

@@ -56,9 +56,8 @@ compactified image. A tiny document costs its root word: `'1'::jsonb` is 8 bytes
   whose values differ in size (a value's length, its hash by value: `1.0` and `1.00` are equal).
   One form for every number, its display scale kept; converted to and from the SQL engine's
   `Numeric` (docs/sql-numeric-design.md: the same digits) without text.
-- **The ordered map and Numeric are required.** `LOGOS_WRIT_ORDERED_MAP` (Logos 0.192) and
-  variable-size user datatypes are probed; without them `jsonb` is refused (0A000, "jsonb needs a
-  newer Logos"); `json` stays. Memoria's minimum Logos is not raised (AGENTS.md).
+- **The ordered map and Numeric are required.** Every Logos that Memoria builds
+  with has both (until 2027-01-01 they were probed, and `jsonb` was refused without them).
 
 **R3. Order and hash.** `compare_jsonb` is PostgreSQL's `compareJsonbContainers` (section 1),
 with strings compared bytewise (the engine's collation is C). `hash_jsonb` agrees with it
@@ -160,7 +159,7 @@ AST's image; the evaluator walks the AST over a jsonb's Writ value.
   matrix's json and jsonb lines (F50) the same as PostgreSQL's for every client. Errors carry PostgreSQL's
   HINT and CONTEXT (msqld's ErrorResponse 'H' and 'W', msql's output). Numbers are the variable-size Writ
   user datatype `memoria::sql::Numeric` (numeric.hpp, NumericWritHeader); Memoria's user datatype
-  callbacks take the value's length (writ_udt in writ_datatypes.hpp adapts them to an older Logos).
+  callbacks take the value's length.
   Not yet: jsonb in keys and indexes (J5); an image is checked at each read in place (its cost: J2's
   measurements).
 - **J2.1 done** 2026-12-11: the accessors and jsonb's operators: `->` `->>` `#>` `#>>` of json and jsonb,

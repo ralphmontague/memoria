@@ -224,10 +224,6 @@ bool stack_too_deep() noexcept;
 
 Unexpected stack_depth_error();
 
-// The text nests deeper than the parser's stack takes (parentheses,
-// brackets, prefix operators): 54001 before it is parsed.
-Expected<void> check_nesting(std::string_view source);
-
 // One at a byte offset of the statement's text (S1).
 Unexpected sql_error_at(std::string_view state, std::string message, uint32_t pos);
 

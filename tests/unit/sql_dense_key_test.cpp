@@ -194,7 +194,6 @@ TEST_CASE("sql dense key: NULL after every value, a column of its own", "[sql-de
 // docs/sql-gin-design.md, G1: jsonb's and arrays' keys, the same laws.
 TEST_CASE("sql dense key: jsonb and arrays order as compareJsonbContainers and array_cmp", "[sql-dense]")
 {
-    if (!jsonb_supported()) SKIP("jsonb needs a newer Logos");
     std::mt19937_64 rng(5);
     std::deque<std::string> keep;
     // A JSON text: few keys and values, nested, empty containers, numbers of several scales.

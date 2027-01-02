@@ -9,12 +9,9 @@ lives in the machine; ask a tool before reading code.
 
 **The toolchain is GCC 16.2 with `-std=c++26 -freflection`**, from `MEMORIA_GCC_ROOT`, and
 CMake 4 (the system CMake 3.28 does not know C++26). Writ comes from a Logos build
-(`-DLogosWrit_DIR=<logos-build>`), any version from the minimum in
-[cmake/LogosWrit.cmake](cmake/LogosWrit.cmake) on.
-- A newer Logos feature is used behind a probe (a Logos feature macro or a
-  requires-expression), not by raising the minimum.
-- `scripts/check-logos-minimum.sh <logos-repo> <dir>` builds and tests Memoria against the
-  minimum.
+(`-DLogosWrit_DIR=<logos-build>`) of its current `dev`. Older ones are not supported: a new
+feature of Logos is used as it is, without a probe, and
+[cmake/LogosWrit.cmake](cmake/LogosWrit.cmake) looks for what is needed last.
 
 Details: [README.md](README.md), "Build and Run".
 

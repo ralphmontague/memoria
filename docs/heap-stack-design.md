@@ -102,7 +102,7 @@ Where 190 instructions a level are too many, the frames can be made by hand with
 
 ## 6. Whose it is
 
-Writ is Logos's, and is used without Memoria. The header needs nothing but the standard library, so that Logos can have it as its own. Memoria keeps one too, as its minimum of Logos does not have it. When it does, Memoria's becomes the name of theirs.
+Writ is Logos's, and is used without Memoria. The header needs nothing but the standard library, so that Logos can have it as its own. Memoria keeps one too, from before Logos had it.
 
 ## 7. Steps
 
@@ -110,7 +110,7 @@ Writ is Logos's, and is used without Memoria. The header needs nothing but the s
 2. **HS2 (built in Logos, 2026-12-28).** Writ: the check, the copy, comparison, text; a limit in bytes in place of 4096 levels.
 3. **HS3 (built).** Memoria's walks of the table above; see 8.
 4. **HS4 (built).** Documents of Writ and `jsonb`, on HS2; see 9.
-5. **HS5.** To be decided: the SQL compiler.
+5. **HS5.** To be decided: the SQL compiler. Its parser is done (2027-01-01), see 10.
 
 ## 8. Memoria's walks (HS3)
 
@@ -164,8 +164,6 @@ Status: built, 2026-12-29. Writ (Logos, HS2) checks, copies, orders, hashes and 
 5. **HRPC keeps 4096 levels**, a rule of the protocol for both sides ([hrpc-transport.md](hrpc-transport.md)), whatever Writ copies: `MAX_DOCUMENT_DEPTH`. It was Writ's limit that made it hold; the session says so itself now, when it packs a message and when it checks one.
 6. **A key of a container** (`WritKey`) stays within 4096 levels: it is a tuple of values.
 
-With a Logos before HS2 (`cmake/LogosWrit.cmake` has the oldest) the limit is Writ's 4096 as before, and the same errors tell of it.
-
 **Costs**, `instructions:u`, `build/release`, `benchmarks/json_bench`, before and after, both on Writ after HS2:
 
 | | a small document | 1000 rows, 86 KB |
@@ -182,3 +180,23 @@ With a Logos before HS2 (`cmake/LogosWrit.cmake` has the oldest) the limit is Wr
 The last one has each value as often as the path gives it now, and so it costs the square of the depth: 3.1 M and 817 M for 1000 arrays in one another.
 
 **Checked:** `sql_json_test.cpp`, on the three stores: 50,000 levels through every walk of 3, what has the square of its levels, values given twice, `@>` against its definition. Random documents through the same walks in a build with ASan and in an ordinary one, with the same answers. 4000 levels to a service and back with ASan too, where 100 were as many as its larger frames let.
+
+## 10. The parsers of SQL, Datalog and jsonpath
+
+*2027-01-01, built. Logos's ADR 0070.* `peg_gen_cpp` makes each rule that can come to itself a coroutine now, with its frame on a stack in the heap. A parse takes the system's stack for one frame, however deep the text nests, and 64 MB of frames at most; `nested_too_deep()` tells that from a syntax error.
+
+So `check_nesting()` is gone. It read each statement before the parser, and refused more than 200 levels or what a measured table said would not fit the stack that was left: 24 kB for a parenthesis, 49 kB for a `CASE`. Two hundred parentheses are no error any more.
+
+**What comes after the parser still recurses** (HS5): the lowering, the binder, the planner. Each function of them that calls itself asks `stack_too_deep()`, and `54001` comes from there: after some hundreds of levels, and by the stack that there is. The estimate had hidden that some did not ask. 20,000 parentheses around a `JOIN` ended the process without it. In the lowering they are `table()`, `group_elem()` (`GROUPING SETS`), `json_table_cols()` (`NESTED`), `stmt()` and `field_assignment()` now, by way of one `Lower::deep()`; the arrays of a type are a loop.
+
+Datalog's and jsonpath's own counts stay, 200 levels and 4000 operators: what runs after their parsers relies on them.
+
+**Checked:** `sql_system_review_test.cpp`, `AllThatNests`: 41 ways to nest a statement or to make a long chain of it, up to 20,000 levels, on a fiber of 8 MB and on one of 1 MB. None ends the process, and the session goes on.
+
+**Costs**, `instructions:u` of one parse, the texts of `sql_bench prepare-*`, the two generated parsers with the flags of `build/release`, before and after:
+
+| | point | insert | update | join3 | view | a wide `CREATE TABLE` |
+|---|---|---|---|---|---|---|
+| a parse | 34.5 K, 50.6 K | 20.1 K, 32.2 K | 35.6 K, 50.5 K | 152 K, 205 K | 56.0 K, 81.4 K | 400 K, 485 K |
+
+That is 2 to 7 µs for a statement that is seen the first time; one that a session has the plan of is not parsed (C2 of [sql-plan-cache-design.md](sql-plan-cache-design.md)).

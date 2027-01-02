@@ -1000,57 +1000,51 @@ TEST_CASE("M-R16: WritImageMode::COMPACT writes no dead content", "[writ-key][me
     }));
 }
 
-// M-R16: with a Logos that refuses writes into borrowed bytes
-// (LOGOS_WRIT_BORROWED_READ_ONLY), a document writ_find() reads in place
+// M-R16: Logos refuses writes into borrowed bytes: a document writ_find() reads in place
 // cannot change the store's block: put() fails and the block is as it was.
 TEST_CASE("M-R16: a document read in place refuses writes", "[writ-key][memoria-review]")
 {
-    if constexpr (!writ_borrowed_read_only) {
-        SKIP("this Logos does not refuse writes into borrowed bytes (no LOGOS_WRIT_BORROWED_READ_ONLY)");
-    }
-    else {
-        using Docs = Map<BigInt, WritDoc>;
-        auto doc = *writ::WritCtr::make(4096);
-        auto root = *doc.make_object_map(4);
-        REQUIRE(root.put("name", doc.make_string("order 1")->to_anyval()));
-        doc.set_root(root.to_anyval());
+    using Docs = Map<BigInt, WritDoc>;
+    auto doc = *writ::WritCtr::make(4096);
+    auto root = *doc.make_object_map(4);
+    REQUIRE(root.put("name", doc.make_string("order 1")->to_anyval()));
+    doc.set_root(root.to_anyval());
 
-        auto store = create_memory_store();
-        (void)(store->write([&](auto& snp) {
-            auto map = create(snp, Docs(), ctr_id(32));
-            CHECK_FALSE(ok(writ_upsert(*map, 1, doc)));
-            WritRead how{};
-            auto found = ok(writ_find(*map, 1, &how));
-            REQUIRE(found);
-            REQUIRE(how == WritRead::IN_PLACE);
-            auto bytes = writ_image_bytes(*found);
-            const std::vector<uint8_t> before(bytes.begin(), bytes.end());
+    auto store = create_memory_store();
+    (void)(store->write([&](auto& snp) {
+        auto map = create(snp, Docs(), ctr_id(32));
+        CHECK_FALSE(ok(writ_upsert(*map, 1, doc)));
+        WritRead how{};
+        auto found = ok(writ_find(*map, 1, &how));
+        REQUIRE(found);
+        REQUIRE(how == WritRead::IN_PLACE);
+        auto bytes = writ_image_bytes(*found);
+        const std::vector<uint8_t> before(bytes.begin(), bytes.end());
 
-            // Object only reads; a View made from the root writes.
-            writ::MapView map_view(found->root(), found->holder());
-            CHECK_FALSE(map_view.put("name", writ::AnyVal::pod(1, uint8_t(writ::tc::WA_BOOL))));
-            CHECK_FALSE(map_view.put("added", writ::AnyVal::pod(1, uint8_t(writ::tc::WA_BOOL))));
+        // Object only reads; a View made from the root writes.
+        writ::MapView map_view(found->root(), found->holder());
+        CHECK_FALSE(map_view.put("name", writ::AnyVal::pod(1, uint8_t(writ::tc::WA_BOOL))));
+        CHECK_FALSE(map_view.put("added", writ::AnyVal::pod(1, uint8_t(writ::tc::WA_BOOL))));
 
-            auto again = ok(writ_find(*map, 1));
-            REQUIRE(again);
-            auto after = writ_image_bytes(*again);
-            CHECK(std::vector<uint8_t>(after.begin(), after.end()) == before);
+        auto again = ok(writ_find(*map, 1));
+        REQUIRE(again);
+        auto after = writ_image_bytes(*again);
+        CHECK(std::vector<uint8_t>(after.begin(), after.end()) == before);
 
-            // The same of a multimap's document (its value column, in place).
-            auto mm = create(snp, Multimap<UBigInt, UBigInt>(), ctr_id(33));
-            CHECK_FALSE(ok(writ_upsert(*mm, 1, doc)));
-            WritRead mhow{};
-            auto mfound = ok(writ_find(*mm, 1, &mhow));
-            REQUIRE(mfound);
-            REQUIRE(mhow == WritRead::IN_PLACE);
-            auto mbytes = writ_image_bytes(*mfound);
-            const std::vector<uint8_t> mbefore(mbytes.begin(), mbytes.end());
-            writ::MapView mview(mfound->root(), mfound->holder());
-            CHECK_FALSE(mview.put("name", writ::AnyVal::pod(1, uint8_t(writ::tc::WA_BOOL))));
-            auto magain = ok(writ_find(*mm, 1));
-            REQUIRE(magain);
-            auto mafter = writ_image_bytes(*magain);
-            CHECK(std::vector<uint8_t>(mafter.begin(), mafter.end()) == mbefore);
-        }));
-    }
+        // The same of a multimap's document (its value column, in place).
+        auto mm = create(snp, Multimap<UBigInt, UBigInt>(), ctr_id(33));
+        CHECK_FALSE(ok(writ_upsert(*mm, 1, doc)));
+        WritRead mhow{};
+        auto mfound = ok(writ_find(*mm, 1, &mhow));
+        REQUIRE(mfound);
+        REQUIRE(mhow == WritRead::IN_PLACE);
+        auto mbytes = writ_image_bytes(*mfound);
+        const std::vector<uint8_t> mbefore(mbytes.begin(), mbytes.end());
+        writ::MapView mview(mfound->root(), mfound->holder());
+        CHECK_FALSE(mview.put("name", writ::AnyVal::pod(1, uint8_t(writ::tc::WA_BOOL))));
+        auto magain = ok(writ_find(*mm, 1));
+        REQUIRE(magain);
+        auto mafter = writ_image_bytes(*magain);
+        CHECK(std::vector<uint8_t>(mafter.begin(), mafter.end()) == mbefore);
+    }));
 }

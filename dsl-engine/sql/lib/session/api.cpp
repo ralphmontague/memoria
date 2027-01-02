@@ -76,9 +76,7 @@ Expected<Database> Database::open()
         const char* dir = std::getenv("TMPDIR");
         const std::string_view kn(k);
         const std::string path = std::format("{}/memoria-sql-{}-{}.{}", dir && *dir ? dir : "/tmp", ::getpid(), n++, kn);
-        if (jsonb_supported()) {
-            LOGOS_TRY_VOID(register_writ_numeric());
-        }
+        LOGOS_TRY_VOID(register_writ_numeric());
         auto e = std::make_shared<Engine>(std::make_shared<Core>());
         LOGOS_TRY(e->st, Storage::create(path, true, kn == "swmr" ? StoreKind::swmr : StoreKind::oltp));
         e->st->set_settings_source(&e->settings);
@@ -111,9 +109,7 @@ Expected<Database> Database::open(std::string_view path, StoreKind kind) { retur
 Expected<Database> DatabaseAccess::open(std::string_view path, StoreKind kind, bool copied)
 {
     // jsonb's numbers in the file's values and keys (Q-R23).
-    if (jsonb_supported()) {
-        LOGOS_TRY_VOID(register_writ_numeric());
-    }
+    LOGOS_TRY_VOID(register_writ_numeric());
     auto e = std::make_shared<Engine>(std::make_shared<Core>());
     LOGOS_TRY(e->st, Storage::open(std::string(path), kind, copied));
     e->st->set_settings_source(&e->settings);
@@ -1184,9 +1180,7 @@ std::string Database::name() const
 
 Expected<Database> Database::open_cluster(std::string_view path, std::function<bool (const UUID&)> decided)
 {
-    if (jsonb_supported()) {
-        LOGOS_TRY_VOID(register_writ_numeric());
-    }
+    LOGOS_TRY_VOID(register_writ_numeric());
     auto e = std::make_shared<Engine>(std::make_shared<Core>());
     LOGOS_TRY(e->st, Storage::open_cluster(std::string(path), std::move(decided)));
     e->st->set_settings_source(&e->settings);

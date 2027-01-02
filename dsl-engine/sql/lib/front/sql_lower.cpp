@@ -92,6 +92,12 @@ public:
     // A recursion past the stack's budget (a chain of 20000 binary operators:
     // Q-R9): a placeholder, and parse_sql's 54001.
     bool too_deep = false;
+    // In each function here that calls itself by way of the tree: it goes as deep as the text nests, and the parser has no limit but its memory.
+    bool deep() noexcept
+    {
+        if (!too_deep && stack_too_deep()) [[unlikely]] too_deep = true;
+        return too_deep;
+    }
     // A comparison of a comparison without parentheses: PostgreSQL's comparisons do
     // not associate (`a < b < c` is a syntax error at the second); the first such.
     std::optional<std::pair<Pos, std::string>> nonassoc;
@@ -111,7 +117,9 @@ public:
             tls_truncations = &tr;
             {
                 L2Scope l2on(*this, true);   // B2c4a: every statement's expressions L2, a document each
-                r.push_back(seal(stmt(s)));   // B4d, B6b
+                const auto made = stmt(s);
+                if (too_deep) return {};      // it has holes
+                r.push_back(seal(made));   // B4d, B6b
             }
             tls_truncations = nullptr;
             if (r.back()) r.back()->truncated = std::move(tr.messages);
@@ -177,6 +185,7 @@ private:
     Sets group_elem(Query& q, AnyVal n, bool& sets)
     {
         if (code_of(n) != T::GROUPING_SET) return Sets{group_cols(q, n)};
+        if (deep()) [[unlikely]] return {};
         sets = true;
         if (!has(n, T::OP)) return Sets{{}};
         const auto op = op_text(get(n, T::OP));
@@ -629,8 +638,10 @@ private:
     TypeName type(AnyVal n)
     {
         if (code_of(n) == T::ARRAY_TYPE) {
-            TypeName t = type(get(n, T::TYPE));
-            t.name += "[]";
+            size_t dims = 0;
+            for (; code_of(n) == T::ARRAY_TYPE; n = get(n, T::TYPE)) dims++;
+            TypeName t = type(n);
+            for (; dims; dims--) t.name += "[]";
             return t;
         }
         TypeName t;
@@ -881,6 +892,7 @@ private:
     ExprH field_assignment(ExprH base, const std::vector<std::string>& path, size_t k, ExprH value, Pos at)
     {
         auto e = node(EK::func, at);
+        if (deep()) [[unlikely]] return node(EK::literal, at);
         e->op = "\x01field_set";
         e->text = path[k];
         if (k + 1 < path.size()) {
@@ -1023,10 +1035,7 @@ private:
     ExprH expr(AnyVal n)
     {
         const Pos p = pos(n);
-        if (too_deep || stack_too_deep()) [[unlikely]] {
-            too_deep = true;
-            return node(EK::literal, p);
-        }
+        if (deep()) [[unlikely]] return node(EK::literal, p);
         switch (code_of(n)) {
         case T::LIT_INT: return literal(Lit::integer, p, std::string(text_of(get(n, T::VALUE))));
         case T::LIT_DEC: return literal(Lit::decimal, p, std::string(text_of(get(n, T::VALUE))));
@@ -1384,6 +1393,7 @@ private:
     std::vector<JsonTableCol> json_table_cols(AnyVal list, const JsonTable& jt)
     {
         std::vector<JsonTableCol> r;
+        if (deep()) [[unlikely]] return r;
         for (AnyVal c: items_of(list)) {
             JsonTableCol col;
             const auto op = has(c, T::OP) ? lower(text_of(get(c, T::OP))) : std::string{};
@@ -1731,8 +1741,7 @@ private:
     QueryM query(AnyVal n)   // B3e: a maker's own
     {
         // X-R10: a chain of 20000 UNIONs recursed here, unchecked, past the stack.
-        if (too_deep || stack_too_deep()) [[unlikely]] {
-            too_deep = true;
+        if (deep()) [[unlikely]] {
             auto q = std::make_shared<Query>();
             q->pos = pos(n);
             return q;
@@ -2035,6 +2044,7 @@ private:
     {
         auto t = std::make_shared<TableRef>();
         t->pos = pos(n);
+        if (deep()) [[unlikely]] return t;
         switch (code_of(n)) {
         case T::SUBQUERY_REF:
             t->kind = TableRef::K::subquery;
@@ -2494,6 +2504,7 @@ private:
 
     DraftP stmt(AnyVal n)
     {
+        if (deep()) [[unlikely]] return make(SK::select, n);
         switch (code_of(n)) {
         case T::EXPLAIN: {
             auto s = make(SK::explain, n);
@@ -4996,13 +5007,13 @@ std::string_view foreign_object(std::string_view rest)
 Expected<std::vector<StmtP>> parse_sql(std::string_view source)
 {
     StackAnchor anchor;
-    LOGOS_TRY_VOID(check_nesting(source));
     const std::string_view original = source;
     const auto blanked = blank_nested_comments(source);
     if (blanked) source = *blanked;
     sql_grammar::SqlParser p(source);
     auto doc = p.parse_script();
     if (!doc || doc.root().is_null() || !p.at_eof()) {
+        if (p.nested_too_deep()) return sql_error_detail("54001", "stack depth limit exceeded", "The statement nests too deeply to be parsed.");
         const auto last = p.furthest_text();
         const size_t from = last.data() ? size_t(last.data() - source.data()) + last.size() : 0;
         const auto text = token_at(original, from);   // as written (a masked $tag$ string's)

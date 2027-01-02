@@ -60,9 +60,7 @@ Expected<void> json_parse(std::string_view text, JsonEvents* events, bool decode
 // `s` as a JSON string, quoted (PostgreSQL's escape_json).
 void json_escape(std::string& out, std::string_view s);
 
-// jsonb (R2): a Writ document's image. Needs the ordered Writ map and
-// variable-size user datatypes of Logos (jsonb_supported(); else 0A000).
-bool jsonb_supported() noexcept;
+// jsonb (R2): a Writ document's image.
 // numeric in Writ documents: Memoria's user datatype (numeric.hpp's bytes),
 // registered once.
 inline constexpr uint64_t WritNumericCode = (uint64_t(1) << 32) + 0x6E756D65726963ull;   // + "numeric"
