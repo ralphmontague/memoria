@@ -57,8 +57,15 @@ struct Value {
 };
 
 // PostgreSQL's text of a value (float8out, numeric_out, boolout: t/f); nullopt
-// for NULL.
+// for NULL, and for a value whose text is longer than MaxTextBytes: a record in
+// a record doubles its quotes at each level.
 std::optional<std::string> format(const Value& v);
+inline constexpr size_t MaxTextBytes = (size_t(1) << 30) - 1;
+// The same of a value that is not NULL, 54000 if its text is too long.
+Expected<std::string> text_of(const Value& v);
+// Appends `t` between quotes, each `"` and `\` in it after `escape`, or itself
+// if that is 0. False: `out` would be too long, and is as it was.
+bool append_quoted(std::string& out, std::string_view t, char escape);
 
 // extra_float_digits (F66), PostgreSQL's float8out's: above 0 the shortest
 // text that reads back; 0 and below `%.*g` of 15 (real: 6) plus it digits.

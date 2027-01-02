@@ -753,31 +753,29 @@ std::string empty_array(TypeId elem)
 
 namespace {
 
-void format_element(std::string& r, const Value& v)
+// False: the text is too long.
+bool format_element(std::string& r, const Value& v)
 {
     if (v.null) {
         r += "NULL";
-        return;
+        return true;
     }
-    const std::string t = format(v).value_or("");
+    const auto text = format(v);
+    if (!text || r.size() + text->size() >= MaxTextBytes) return false;
+    const std::string& t = *text;
     bool quote = t.empty() || (t.size() == 4 && (t[0] == 'n' || t[0] == 'N') && (t[1] == 'u' || t[1] == 'U') &&
                                (t[2] == 'l' || t[2] == 'L') && (t[3] == 'l' || t[3] == 'L'));
     for (char c: t) quote |= c == '{' || c == '}' || c == ',' || c == '"' || c == '\\' || std::isspace(uint8_t(c));
     if (!quote) {
         r += t;
-        return;
+        return true;
     }
-    r += '"';
-    for (char c: t) {
-        if (c == '"' || c == '\\') r += '\\';
-        r += c;
-    }
-    r += '"';
+    return append_quoted(r, t, '\\');
 }
 
 }
 
-std::string format_array(std::string_view bytes)
+std::optional<std::string> format_array(std::string_view bytes)
 {
     auto a = ArrayView::of(bytes);
     if (!a) return "?";
@@ -796,9 +794,10 @@ std::string format_array(std::string_view bytes)
         for (Value v: *a) {
             if (!first) r += ',';
             first = false;
-            format_element(r, v);
+            if (!format_element(r, v)) return std::nullopt;
         }
-        return r + "}";
+        r += '}';
+        return r;
     }
     // G12: the bounds when one is not 1, then the braces by dimension (array_out's).
     const ArrayShape sh = a->shape();
@@ -812,7 +811,7 @@ std::string format_array(std::string_view bytes)
     uint32_t at[MaxArrayDims]{};   // the index in each dimension
     for (int d = 0; d < sh.ndim; d++) r += '{';
     for (Value v: *a) {
-        format_element(r, v);
+        if (!format_element(r, v)) return std::nullopt;
         // Close the dimensions this element ends, open the next ones.
         int d = sh.ndim - 1;
         while (d >= 0 && ++at[d] == sh.dims[d]) {

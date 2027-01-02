@@ -234,7 +234,8 @@ std::string empty_array(TypeId elem);
 
 // PostgreSQL's array_out: {1,2,NULL}, an element quoted when empty, "NULL" in
 // any case, or with {}," \ or white space.
-std::string format_array(std::string_view bytes);
+// None: it is too long (format()).
+std::optional<std::string> format_array(std::string_view bytes);
 
 // PostgreSQL's array_in for an array of `elem` (its mod for the elements'
 // casts): 22P02 for malformed text (PostgreSQL's DETAILs), 54000 past

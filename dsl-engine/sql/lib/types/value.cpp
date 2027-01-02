@@ -425,6 +425,27 @@ Expected<int64_t> check_range(TypeId t, int64_t v)
 void set_extra_float_digits(int n) noexcept { tl_extra_float_digits = std::clamp(n, -15, 3); }
 int extra_float_digits() noexcept { return tl_extra_float_digits; }
 
+bool append_quoted(std::string& out, std::string_view t, char escape)
+{
+    const auto special = [](char c) { return c == '"' || c == '\\'; };
+    const size_t size = out.size() + t.size() + size_t(std::ranges::count_if(t, special)) + 2;
+    if (size > MaxTextBytes) return false;
+    if (size > out.capacity()) out.reserve(std::max(size, std::min(out.capacity() * 2, MaxTextBytes)));
+    out += '"';
+    for (char c: t) {
+        if (special(c)) out += escape ? escape : c;
+        out += c;
+    }
+    out += '"';
+    return true;
+}
+
+Expected<std::string> text_of(const Value& v)
+{
+    if (auto t = format(v)) return std::move(*t);
+    return sql_error_detail("54000", std::format("the text of a value of type {} is too long", type_name(SqlType{v.type})), std::format("The largest is {} bytes.", MaxTextBytes));
+}
+
 std::optional<std::string> format(const Value& v)
 {
     if (v.null) {
@@ -954,8 +975,8 @@ Expected<Value> cast(const Value& v, SqlType to, TextPool& pool, bool assignment
     }
     if (to.id == TypeId::name) {
         if (is_string(from)) return Value::of_text(to.id, name_of(from == TypeId::bpchar ? rtrim_spaces(v.s) : v.s));
-        auto s = format(v);
-        return Value::of_text(to.id, name_of(pool.keep(std::move(*s))));
+        LOGOS_TRY(auto s, text_of(v));
+        return Value::of_text(to.id, name_of(pool.keep(std::move(s))));
     }
     if (is_string(to.id)) {
         if (is_string(from)) {
@@ -966,9 +987,11 @@ Expected<Value> cast(const Value& v, SqlType to, TextPool& pool, bool assignment
             if (from == TypeId::name) t.type = to.id;
             return apply_string_mod(t, to, pool, assignment);
         }
-        auto s = format(v);
-        const std::string_view kept = from == TypeId::boolean ? std::string_view(v.b ? "true" : "false")
-                                                               : pool.keep(std::move(*s));
+        std::string_view kept = v.b ? "true" : "false";
+        if (from != TypeId::boolean) {
+            LOGOS_TRY(auto s, text_of(v));
+            kept = pool.keep(std::move(s));
+        }
         return apply_string_mod(Value::of_text(to.id, kept), to, pool, assignment);
     }
     if (is_string(from)) {

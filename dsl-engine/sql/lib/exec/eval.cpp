@@ -1329,11 +1329,10 @@ std::string quote_literal_text(std::string_view s)
 }
 
 // The text of a value as format() and the quote functions see it (its type's output).
-std::string text_of_value(const Value& v)
+Expected<std::string> text_of_value(const Value& v)
 {
     if (is_string(v.type)) return std::string(v.s);
-    auto t = format(v);
-    return t ? *t : std::string();
+    return text_of(v);
 }
 
 // format(): PostgreSQL's text_format (%[n$][-][width|*[n$]]{s,I,L}, %%).
@@ -1405,7 +1404,7 @@ Expected<std::string> format_text(std::string_view f, std::span<const Value> arg
                     int64_t w = 0;
                     if (is_integer(wv.type)) w = wv.i;
                     else {
-                        auto t = text_of_value(wv);
+                        LOGOS_TRY(auto t, text_of_value(wv));
                         w = std::atoll(t.c_str());
                     }
                     if (w < 0) {
@@ -1436,14 +1435,19 @@ Expected<std::string> format_text(std::string_view f, std::span<const Value> arg
         const Value& v = args[ai];
         std::string piece;
         if (t == 's') {
-            if (!v.null) piece = text_of_value(v);
+            if (!v.null) { LOGOS_TRY(piece, text_of_value(v)); }
         }
         else if (t == 'I') {
             if (v.null) return sql_error("22004", "null values cannot be formatted as an SQL identifier");
-            piece = quote_ident_text(text_of_value(v));
+            LOGOS_TRY(const auto name, text_of_value(v));
+            piece = quote_ident_text(name);
         }
         else {
-            piece = v.null ? std::string("NULL") : quote_literal_text(text_of_value(v));
+            piece = "NULL";
+            if (!v.null) {
+                LOGOS_TRY(const auto t, text_of_value(v));
+                piece = quote_literal_text(t);
+            }
         }
         if (width > 0) {
             // Characters, not bytes (UTF-8).
@@ -2293,7 +2297,8 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         case Fn::quote_nullable: {
             LOGOS_TRY(auto v, eval(*e.args[0], row, ctx));
             if (v.null) return e.fn == Fn::quote_literal ? Value::null_of(TypeId::text) : Value::of_text(TypeId::text, "NULL");
-            return Value::of_text(TypeId::text, ctx.pool.keep(quote_literal_text(text_of_value(v))));
+            LOGOS_TRY(const auto t, text_of_value(v));
+            return Value::of_text(TypeId::text, ctx.pool.keep(quote_literal_text(t)));
         }
         case Fn::concat_fn:
         case Fn::concat_ws: {
@@ -2314,8 +2319,9 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 if (is_string(v.type)) {
                     r.append(v.s);
                 }
-                else if (auto t = format(v)) {
-                    r.append(*t);   // the type's output: true is 't', as PostgreSQL's
+                else {
+                    LOGOS_TRY(const auto t, text_of(v));
+                    r.append(t);    // the type's output: true is 't', as PostgreSQL's
                 }
             }
             if (r.size() > MaxValueBytes) return too_long();
@@ -2505,7 +2511,11 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 if (!first) r.append(d.s);
                 first = false;
                 if (v.null) r.append(nul.s);
-                else r.append(format(v).value_or(""));
+                else {
+                    LOGOS_TRY(const auto t, text_of(v));
+                    r.append(t);
+                }
+                if (r.size() > MaxValueBytes) return too_long();
             }
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(r)));
         }

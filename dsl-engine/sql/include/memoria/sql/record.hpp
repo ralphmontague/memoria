@@ -40,7 +40,8 @@ std::vector<Value> record_fields(std::string_view bytes);
 
 // PostgreSQL's record_out: (1,"a b",), a field quoted when empty or with
 // (),"\ or white space, " and \ doubled in it.
-std::string format_record(std::string_view bytes);
+// None: it is too long (format()).
+std::optional<std::string> format_record(std::string_view bytes);
 int compare_records(std::string_view a, std::string_view b) noexcept;
 uint64_t hash_record(std::string_view a) noexcept;
 

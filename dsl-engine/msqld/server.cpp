@@ -1667,7 +1667,13 @@ Expected<void> Session::data_row(const sql::Statement& st, const std::vector<int
             continue;
         }
         const int16_t fmt = formats.empty() ? 0 : formats.size() == 1 ? formats[0] : formats[i];
-        std::optional<std::string> bytes = fmt == 1 ? sql::to_binary(v) : sql::format(v);
+        std::optional<std::string> bytes;
+        if (fmt == 1) bytes = sql::to_binary(v);
+        else if (auto t = sql::text_of(v)) bytes = std::move(*t);
+        else {
+            out_.resize(start);     // the row unsent
+            return std::unexpected(std::move(t).error());
+        }
         if (!bytes) {
             out_.resize(start);   // the row unsent
             return sql_failure("0A000", std::format("no {} format for the type of column \"{}\"", fmt == 1 ? "binary" : "text",

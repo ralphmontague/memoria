@@ -124,7 +124,14 @@ public:
                 auto& row = rs.rows.emplace_back(n);
                 for (size_t c = 0; c < n; c++) {
                     const auto& v = st->column(c);
-                    if (!v.null) row[c] = sql::format(v);
+                    if (v.null) continue;
+                    auto t = sql::text_of(v);
+                    if (!t) {
+                        rs.rows.pop_back();
+                        failed_if_in_txn();
+                        return error_of(t.error(), text, s->pos);
+                    }
+                    row[c] = std::move(*t);
                 }
             }
             rs.tag = st->tag();

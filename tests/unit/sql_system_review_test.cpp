@@ -182,3 +182,20 @@ TEST_CASE("X-R10: a statement on a small stack: its end, not MaxStackDepth, boun
     CHECK(chain == "error 54001");
     CHECK(small == "1");
 }
+
+// The text of a record in a record doubles its quotes at each level: that of 30 levels would be GBs.
+TEST_CASE("system review: a record's text that is too long is refused", "[sql][system-review][long-text]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    const auto row = [](int n) { return repeat("ROW(", n) + "'a b'" + repeat(")", n); };
+    CHECK(run(*db, "SELECT " + row(3)) == R"x(("(""(""""a b"""")"")"))x");
+    CHECK(run(*db, "SELECT length((" + row(12) + ")::text)") == "8217");
+    CHECK(run(*db, "SELECT length(concat(ARRAY[" + row(40) + "]))") == "error 54000");
+    auto st = db->prepare("SELECT " + row(40));
+    REQUIRE(st);
+    REQUIRE(st->step());
+    const auto text = text_of(st->column(0));
+    REQUIRE(!text);
+    CHECK(sql_message(text.error()) == "the text of a value of type record is too long");
+}

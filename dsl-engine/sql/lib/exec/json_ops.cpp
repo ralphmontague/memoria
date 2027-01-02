@@ -960,8 +960,8 @@ Expected<void> json_text_of(std::string& out, const Value& v, SqlType t, bool pr
         out += v.b ? "true" : "false";
         return {};
     }
-    auto text = format(v);
-    if (!text) return sql_error("XX000", "a value without its text");
+    LOGOS_TRY(const std::string own, text_of(v));
+    const std::string* text = &own;
     switch (id) {
         case TypeId::json: case TypeId::jsonb: out += *text; return {};
         case TypeId::int2: case TypeId::int4: case TypeId::int8: case TypeId::float4: case TypeId::float8:

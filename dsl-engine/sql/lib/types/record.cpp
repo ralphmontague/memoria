@@ -54,7 +54,7 @@ std::vector<Value> record_fields(std::string_view bytes)
     return r;
 }
 
-std::string format_record(std::string_view bytes)
+std::optional<std::string> format_record(std::string_view bytes)
 {
     std::string r = "(";
     bool first = true;
@@ -62,21 +62,19 @@ std::string format_record(std::string_view bytes)
         if (!first) r += ',';
         first = false;
         if (v.null) continue;
-        const std::string t = format(v).value_or("");
+        const auto text = format(v);
+        if (!text || r.size() + text->size() >= MaxTextBytes) return std::nullopt;
+        const std::string& t = *text;
         bool quote = t.empty();
         for (char c: t) quote |= c == '(' || c == ')' || c == ',' || c == '"' || c == '\\' || std::isspace(uint8_t(c));
         if (!quote) {
             r += t;
             continue;
         }
-        r += '"';
-        for (char c: t) {
-            if (c == '"' || c == '\\') r += c;
-            r += c;
-        }
-        r += '"';
+        if (!append_quoted(r, t, 0)) return std::nullopt;
     }
-    return r + ")";
+    r += ')';
+    return r;
 }
 
 namespace {

@@ -1275,8 +1275,12 @@ struct Exec {
         std::vector<std::string> ps;
         for (const auto& p: s.params) {
             LOGOS_TRY(auto v, value(p));
-            auto t = format(v);
-            ps.push_back(t ? *t : std::string("<NULL>"));
+            if (v.null) {
+                ps.push_back("<NULL>");
+                continue;
+            }
+            LOGOS_TRY(auto t, text_of(v));
+            ps.push_back(std::move(t));
         }
         std::string out;
         size_t k = 0;
@@ -1322,8 +1326,7 @@ struct Exec {
             if (v.null) {
                 return sql_error("22004", std::format("RAISE statement option cannot be null"));
             }
-            auto t = format(v);
-            const std::string text = t ? *t : std::string();
+            LOGOS_TRY(const std::string text, text_of(v));
             if (o.name == "message") {
                 if (s.format) return sql_error("42601", "RAISE option already specified: MESSAGE");
                 message = text;
@@ -1973,7 +1976,7 @@ struct Exec {
                 std::string msg = "assertion failed";
                 if (s.message) {
                     LOGOS_TRY(auto v, value(*s.message));
-                    if (!v.null) msg = *format(v);
+                    if (!v.null) { LOGOS_TRY(msg, text_of(v)); }
                 }
                 return sql_error("P0004", msg);
             }

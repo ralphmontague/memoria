@@ -740,9 +740,9 @@ Expected<void> run_copy_to(Prepared& p)
                     buf += o.null_print;
                     continue;
                 }
-                const auto text = format(row[i]);
-                if (o.format == CopyFormat::csv) copy_out_csv(buf, *text, o, forced[i], n == 1);
-                else copy_out_text(buf, *text, o.delim);
+                LOGOS_TRY(const auto text, text_of(row[i]));
+                if (o.format == CopyFormat::csv) copy_out_csv(buf, text, o, forced[i], n == 1);
+                else copy_out_text(buf, text, o.delim);
             }
         }
         buf += '\n';
